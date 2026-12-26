@@ -20,7 +20,7 @@ class Model(http.server.BaseHTTPRequestHandler):
     """Answers with the next of `replies`: a text, or a command it wants to run. Of a pair, the first
     is written at once and the second when `hold` is set. Whoever begins with a task named in `to` has
     replies of its own, as several ask at once."""
-    replies, asked, hold, bodies, wrote, cache, to, where = [], 0, threading.Event(), [], 0, {}, {}, []
+    replies, asked, hold, bodies, wrote, cache, to, where, looked = [], 0, threading.Event(), [], 0, {}, {}, [], []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -62,6 +62,24 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def do_GET(self):
+        """OpenRouter's public lists, without a key."""
+        Model.looked.append((self.path, self.headers.get("Authorization")))
+        price = {"prompt": "0.000001", "completion": "0.000002"}
+        served = lambda tag, by: {"tag": tag, "provider_name": by, "context_length": 9000, "pricing": price, "supported_parameters": ["tools"]}
+        path = self.path.split("?")[0]
+        if path.endswith("/endpoints"):
+            say = {"data": {"endpoints": [served("acme", "Acme"), served("acme/flex", "Acme"), served("bolt", "Bolt")]}}
+        elif path.endswith("/models"):
+            say = {"data": [{"id": f"acme/{n}", "name": n, "context_length": 9000, "pricing": price, "supported_parameters": ["tools"]} for n in ("swift", "slow")]}
+        else:
+            say = {"data": {"id": "acme/swift", "reasoning": {"supported_efforts": ["high", "low"]}}}
+        body = json.dumps(say).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def piece(self, v):
         self.wfile.write(b"data: " + json.dumps({"model": self.model, **v}).encode() + b"\n\n")
@@ -141,7 +159,7 @@ def many(url):
     h.ask("-n", "far-last", "What came last?", replies=["Only this."])
     h.work = home
 
-    t = Window(h, 90, 20, desk=False)
+    t = Window(h, 90, 17, desk=False)
     ok("Enter goes on with the last thread about this folder", t.until("goes on with near-7") and "far-last" not in t.screen(), t.screen())
     t.type("/list")
     t.key("Enter", wait=0.4)
@@ -177,8 +195,8 @@ def one_thread(url):
     t.type("/list")
     t.key("Enter", wait=0.3)
     ok("an empty desk says so, and where assignments come from", "A clear desk." in t.screen() and "skein ask" in t.screen(), t.screen())
-    t.key("C-d", wait=0.4)
-    ok("Ctrl-D leaves", "EXIT 0" in t.screen(), t.screen())
+    t.key("q", wait=0.4)
+    ok("q leaves", "EXIT 0" in t.screen(), t.screen())
     ok("a visit leaves nothing behind", not os.path.exists(h.dir + "/.local"), os.listdir(h.dir))
     t.close()
 
@@ -232,8 +250,8 @@ def one_thread(url):
     for page in ("/cost", "/cost " + first, "/refs " + first, "/show " + first, "/show", "/help", "/list"):
         t.type(page, wait=0.05)
         t.key("Enter", wait=0.2)
-        ok(f"{page.split()[0]} shows a page", re.search(r"(?m)^%", t.screen()) and "EXIT" not in t.screen(), t.screen())
-    t.key("C-d", wait=0.4)
+        ok(f"{page.split()[0]} shows a page", re.search(r"(?m)^%|← |Enter opens", t.screen()) and "EXIT" not in t.screen(), t.screen())
+    t.key("q", wait=0.4)
     ok("leaving", "EXIT 0" in t.screen(), t.screen())
     t.close()
     ok("looking around wrote nothing and asked no model", h.everything() == before and Model.asked == asked, set(h.everything().items()) ^ set(before.items()))
@@ -335,7 +353,7 @@ def one_thread(url):
     t.key("Enter", wait=0.4)
     ok("under a printed answer stands how to open what it names", "→ choose what to open" in t.screen(), t.screen())
     t.key("Right", wait=0.3)
-    ok("(the answer's own line comes first)", "Enter opens notes.md at 3" in t.flat() and "↑↓ choose" in t.screen(), t.screen())
+    ok("(the answer's own line comes first)", "Enter opens notes.md at 3" in t.flat(), t.screen())
     t.key("Space", wait=0.2)
     ok("Space turns the page and is not typed", "Enter opens" in t.screen(), t.screen())
     t.key("Enter", wait=0.3)
@@ -364,9 +382,10 @@ def one_thread(url):
     e.close()
     os.remove(editor)
     os.remove(h.dir + "/given")
+    t.key("i")
     t.type("why?")
     ok("and what is typed there is about its line", "Enter asks this about notes.md:3" in t.flat(), t.screen())
-    t.key("C-u", wait=0.1)
+    t.key("C-u", "Escape", wait=0.1)
     t.key("Down", wait=0.2)
     ok("(the next line)", "lib/a.rs at 5" not in t.flat(), t.screen())
     t.key("Down", wait=0.2)
@@ -628,6 +647,102 @@ def one_thread(url):
     shutil.rmtree(h.dir)
 
 
+def picking(url):
+    """Models and roles from the menus: what is near at hand, and what needs his word before it reaches further."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    route = lambda name, **more: json.dump({"base_url": url, "model": name, "billing": "local", "stream": True, **more}, open(f"{conf}routes/{name}.json", "w"))
+    route("near", efforts=["low", "high"])
+    route("far", billing="metered")
+    open(conf + "openrouter.key", "w").write("sk-planted")
+    route("his", billing="metered", credential_file=conf + "openrouter.key", provider_only=["acme"])
+    json.dump({"routes": ["mock", "near", "his"], "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
+    allowed = lambda role="look": json.load(open(f"{conf}roles/{role}.json"))
+    Model.replies[:] = ["One.", "Two.", "Three."]
+    n = Model.asked
+    t = Window(h, 100, 40, desk=False)
+    t.type("First")
+    t.key("Enter", wait=0)
+    t.until("One\\.[\\s\\S]*●")
+    # Favourites, and an effort in the same step.
+    t.type("/model near", wait=0.3)
+    t.key("Tab", "Right", "Right", wait=0.3)
+    ok("Tab keeps a favorite, and → another effort", re.search(r"(?m)^› ★ near .*high", t.screen()), t.screen())
+    t.key("Enter", wait=0.5)
+    ok("Enter takes both", "goes on with near, effort high" in t.flat() and "* near" in h.run("model", "first")[1] and "* high" in h.run("effort", "first")[1], t.screen())
+    t.type("/model ", wait=0.4)
+    s = t.flat()
+    ok("favorites come first, then the latest, then the role's own, then what it may not use yet", 0 < s.find("Your favorites") < s.find("Role look may use") < s.find("Role look may not use yet") < s.find("far"), t.screen())
+    # More than the role has.
+    t.key("C-u")
+    t.type("far", wait=0.3)
+    t.key("Enter", wait=0.3)
+    ok("another one's reach and price are said before anything changes", "Role look may not use far yet. Let it?" in t.flat() and "paid per request" in t.flat() and "far" not in allowed()["routes"], t.screen())
+    t.key("Escape", wait=0.2)
+    ok("Esc takes only the question away", "Let it?" not in t.flat() and "Model for" in t.flat(), t.screen())
+    t.key("Enter", "Enter", wait=0.1)
+    ok("Enter that is held down is no answer", "Let it?" in t.flat() and "far" not in allowed()["routes"], t.screen())
+    time.sleep(0.6)
+    t.key("Enter", wait=0.6)
+    ok("a second Enter lets the role and goes on with it", allowed()["routes"][-1] == "far" and "* far" in h.run("model", "first")[1], t.screen())
+    # Any model there is.
+    t.type("/model another", wait=0.3)
+    t.key("Enter", wait=0.8)
+    ok("another one: all that OpenRouter has", "acme/swift" in t.screen() and "acme/slow" in t.screen(), t.screen())
+    t.type("swi", wait=0.3)
+    t.key("Enter", wait=0.8)
+    ok("then who serves it, and what that costs", "bolt" in t.screen() and "$1.00 in" in t.screen(), t.screen())
+    t.type("bolt", wait=0.3)
+    t.key("Right", wait=0.2)
+    t.key("Enter", wait=0.3)
+    ok("the price of another tier is not made up", "at the tier flex" in t.flat() and "$1.00" not in t.flat().split("then send")[1], t.screen())
+    t.key("Escape", "Left", wait=0.2)
+    t.key("Enter", wait=0.6)
+    before = allowed()["routes"]
+    t.key("Enter", wait=1)
+    new = [r for r in allowed()["routes"] if r not in before]
+    ok("and then it is his", before[-1] == "far" and len(new) == 1 and json.load(open(f"{conf}routes/{new[0]}.json"))["provider_only"] == ["bolt"], (new, t.screen()))
+    ok("no key went along, and nobody was asked anything", Model.looked and not any(key for _, key in Model.looked) and Model.asked == n + 1, Model.looked)
+    t.type("/model another", wait=0.3)
+    t.key("Escape", wait=0.2)
+    ok("Esc closes the menu and leaves the thread", "Say something to first" in t.screen(), t.screen())
+    # A role of his own, without an editor.
+    t.type("/role mine", wait=0.4)
+    t.key("Enter", wait=0.8)
+    ok("a name that is not there makes a role", "The role mine" in t.screen() and "The role mine is there" in t.flat(), t.screen())
+    def to(row):
+        t.key("g")
+        for _ in range(14):
+            if re.search(f"(?m)^› {row}", t.screen()):
+                return
+            t.key("j")
+    to("files")
+    t.key("Enter", wait=0.3)
+    t.type("chang", wait=0.3)
+    t.key("Enter", wait=0.6)
+    before = h.run("role", "mine")[1]
+    ok("more reach is written out first", "This gives the role more than it has" in t.flat() and "can change" not in before, t.screen() + before)
+    t.key("Enter", wait=0.6)
+    ok("and is there after a second Enter", "Role mine is changed" in t.flat() and "can change" in h.run("role", "mine")[1], t.screen())
+    to("time")
+    t.key("Enter", wait=0.3)
+    t.type("7", wait=0.3)
+    h.run("role", "-s", "requests=9", "mine")
+    t.key("Enter", wait=0.6)
+    ok("what was changed elsewhere meanwhile is shown first", "was changed elsewhere" in t.flat() and "after 9 requests" in t.screen() and "after 7" not in t.screen(), t.screen())
+    t.key("Enter", wait=0.3)
+    t.type("7", wait=0.3)
+    t.key("Enter", wait=0.6)
+    ok("a number that no list has is typed", re.search("(?m)^› time +after 7 minutes", t.screen()), t.screen())
+    ok("the role it is like has kept its own", "write" not in allowed()["view"] and "after 7" not in h.run("role", "look")[1], allowed())
+    for w, w_h in ((60, 20), (170, 46), (100, 40)):
+        t.size(w, w_h)
+        ok(f"at {w} by {w_h} he is still at that row", re.search("(?m)^› time", t.screen()), t.screen())
+    ok("all this asked no model", Model.asked == n + 1)
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def roles(url):
     """A role is chosen, looked at and written without leaving."""
     h = Home(url)
@@ -637,16 +752,18 @@ def roles(url):
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(his + "edit.json", "w"))
     t = Window(h, 110, 44, desk=False, env="EDITOR='sh -c \"echo Added. >> \\$0\"'")
     t.until("What shall we do")
-    t.type("/role", wait=0.4)
+    t.type("/role ", wait=0.4)
     s = " ".join(t.screen().split())
-    ok("the roles say what they are for, what they reach and whose they are", "can read this folder · mock · like look, from this project · “Writes the notes”" in s and "Looks for faults in a change" in s and "comes with Skein" in s, t.screen())
-    t.type(" rev", wait=0.3)
+    ok("the roles say what they are for, what they reach and whose they are", re.search("Of this project notes .*Writes the notes", s) and re.search("review .*Looks for faults in a change", s), t.screen())
+    t.type("rev", wait=0.3)
     t.key("Right", wait=0.4)
     s = t.screen()
-    ok("→ shows all that one can do, before it is used", all(w in s for w in ("The role review", "can read ~/work", "without a network", "ends after 20 requests", "The model is told", "Ctrl-G write it")), s)
+    ok("→ shows all that one can do, before it is used", all(w in s for w in ("The role review", "can read this folder", "not reached", "after 20 requests", "What the model is told", "e your editor")), s)
+    t.key("Right", "l", wait=0.3)
+    ok("and → uses nothing", "The role review" in t.screen() and "Enter uses it" in t.flat(), t.screen())
     for w, wide in ((40, 12), (160, 50), (110, 44)):
         t.size(w, wide)
-        ok(f"and at {w} columns", "The role review" in t.screen() and "Enter begins" in t.flat(), t.screen())
+        ok(f"and at {w} columns", "The role review" in t.screen() and "Use it for the next new thread" in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
     ok("Enter takes it for the next thread, and the line below says so", "role review" in t.flat() and "What shall we do" in t.screen(), t.screen())
     n = Model.asked
@@ -656,15 +773,23 @@ def roles(url):
     t.until("No fault found")
     system = Model.bodies[-1]["messages"][0]["content"]
     ok("the model is told what the page showed", Model.asked == n + 1 and "Find what is wrong with a change" in system and "# Looks for" not in system, system)
+    # His editor from a page takes up what he was writing, and shows it.
+    t.type("Half of it")
+    t.key("C-t", wait=0.3)
+    t.key("C-g", wait=0.8)
+    ok("what he was writing is not lost to the editor", re.search("(?m)^% Half of it", t.screen()) and "Added." in t.screen(), t.screen())
+    t.key("Escape", "Left", wait=0.3)
+    t.key("C-u", "Up", wait=0.2)
+    t.key("C-c", wait=0.2)
     # From inside a thread, it is about a copy of that one.
     t.type("/role notes", wait=0.4)
     t.key("Right", wait=0.4)
-    ok("in a thread it offers a copy", "Enter goes on in a copy" in t.flat(), t.screen())
+    ok("in a thread it offers a copy", "goes on in a copy" in t.flat().lower() or "go on in a copy" in t.flat().lower(), t.screen())
     t.key("Left", wait=0.3)
     ok("← goes back to the thread", "Say something to" in t.screen(), t.screen())
     t.key("Left", wait=0.4)
     t.type("/role mine", wait=0.3)
-    ok("one that is not there can be written", "Ctrl-G writes one" in t.flat(), t.screen())
+    ok("one that is not there can be made or written", "New: mine" in t.flat() and "Ctrl-G write it" in t.flat(), t.screen())
     t.key("C-g", wait=0.8)
     ok("he writes it in his editor and sees what became of it", t.until("The role mine") and "Added." in t.screen() and os.path.exists(his + "mine.md"), t.screen())
     t.key("C-g", wait=0.8)
@@ -679,7 +804,7 @@ def roles(url):
     t.key("Enter", wait=0.4)
     t.type("/role review")
     t.key("Enter", wait=0.4)
-    t.type("/role", wait=0.4)
+    t.type("/role ", wait=0.4)
     for _ in range(12):
         if any(l.replace("›", "").split()[:1] == ["look"] for l in t.screen().split("\n") if "›" in l):
             break
@@ -906,9 +1031,9 @@ def helping(url):
     show(t, "list")
     t.type("/search quaggafinch")
     ok("what a helper said is found", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
-    t.key("C-u")
     # Those he sends himself: the model that answers has no say in it.
-    t.key("Escape", wait=0.2)
+    t.key("C-u", "Escape")
+    t.key("n", wait=0.2)
     t.type("/with ")
     ok("/with shows whom he can name", re.search(r"mock .*\n.*\n +small", t.screen()) and "a comma adds another" in t.flat(), t.screen())
     show(t, "with")
@@ -1041,11 +1166,11 @@ def beginning(url):
     answer(t, "n")
     ok("without settings he can look around, and is told what is missing", t.until("What shall we do") and "Skein cannot ask yet" in t.flat() and "~/.config/skein/roles/look.json is" in t.flat() and "Nothing needs you" not in t.flat() and not os.path.exists(conf), t.screen())
     ok("what helps stands below", "cannot ask yet: skein config in the shell, then Enter here" in t.flat(), t.screen())
-    t.type("/role")
+    t.type("/role ", wait=0.3)
     ok("and it does not look for a role where there are none", "There are no roles yet: skein config" in t.flat(), t.screen())
     t.key("C-u")
-    t.type("/model")
-    ok("nor for a thread, to choose a model", "Open a thread first" not in t.flat() and "% /model there is no role" in t.flat(), t.screen())
+    t.type("/model ", wait=0.3)
+    ok("nor for a thread, to choose a model", "Open a thread first" not in t.flat() and "there is no role" in t.flat().lower(), t.screen())
     t.key("C-u")
     t.type("Is it repaired?")
     t.key("Enter", wait=0.6)
@@ -1164,8 +1289,8 @@ def known(url):
     t.type("!")
     ok("and then said before Enter", t.until("Fourth!") and said in t.flat(), t.screen())
     t.key("C-u")
-    t.type("/model")
-    ok("the list says it too", t.until("› mock +· has changed: max tokens was not set, is 77") and "Enter lets this thread go on with mock" in t.flat(), t.screen())
+    t.type("/model ", wait=0.4)
+    ok("the list says it too", "Its file says something else since: max tokens was not set, is 77. Enter accepts that." in t.flat(), t.screen())
     t.key("Enter", wait=0.6)
     Model.replies[:] = ["Four."]
     t.type("Fourth")
@@ -1182,21 +1307,26 @@ def known(url):
         json.dump({**good, "model": f"Maker/m{i}", **({"credential_file": "/gone"} if i == 0 else {})}, open(f"{h.dir}/.config/skein/routes/m{i}.json", "w"))
     json.dump({"routes": ["mock", *(f"m{i}" for i in range(14))]}, open(h.dir + "/.config/skein/roles/look.json", "w"))
     t = Window(h, desk=False)
-    t.type("/model")
-    ok("many models are a short list, and typing finds the others", t.until(r"\d+ more · ↑ ↓, or type a part of a name") and "m13" not in t.screen() and not re.search(r"^ +m0\b", t.screen(), re.M), t.screen())
-    t.type(" maker/M13")
-    ok("by the name the provider has for it, in any case", t.until("Enter begins the next thread with m13") and "m12" not in t.screen(), t.screen())
-    t.key("C-u")
+    t.type("/model ", wait=0.4)
+    ok("many models are one list, and what cannot be used comes last", re.search(r"(?m)^› +mock [\s\S]*^ +m13 .*\n +m0$", t.screen()), t.screen())
+    t.type("maker/M13", wait=0.3)
+    ok("by the name the provider has for it, in any case", re.search("(?m)^› +m13 ", t.screen()) and "m12" not in t.screen(), t.screen())
+    t.key("C-u", wait=0.2)
+    t.type("m0", wait=0.3)
+    ok("what cannot be used says why", "/gone" in t.flat(), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("and Enter does not take it", "m0 cannot be used as it is" in t.flat() and "Model for" in t.flat(), t.screen())
+    t.key("Escape")
     # A whole name is that one, wherever it stands, and the list begins with the one that counts.
     json.dump({"routes": ["m13", "m12", "m1", "mock"]}, open(h.dir + "/.config/skein/roles/look.json", "w"))
     t.close()
     t = Window(h, desk=False)
-    t.type("/model m1")
-    ok("a name typed whole is not taken for another that begins with it", t.until("Enter begins the next thread with m1\\."), t.screen())
+    t.type("/model m1", wait=0.3)
+    ok("a name typed whole is not taken for another that begins with it", re.search("(?m)^› +m1 ", t.screen()), t.screen())
     t.key("Enter", wait=0.4)
-    t.type("/model")
-    ok("the list starts at the one that counts", t.until("› m1 +· answers now") and "already goes by this one" in t.flat(), t.screen())
-    t.key("C-u")
+    t.type("/model ", wait=0.3)
+    ok("the list starts at the one that counts", re.search("(?m)^› +m1 .* now$", t.screen()), t.screen())
+    t.key("Escape")
     t.close()
     # In a small window the way out is whole, and what it costs stays.
     json.dump({**good, "model": "mock", "stream": True, "context_tokens": 100}, open(h.dir + "/.config/skein/routes/m1.json", "w"))
@@ -1213,18 +1343,18 @@ def editing(url):
     h = Home(url)
     # Settings from a time when no role could change files.
     t = Window(h, desk=False)
-    t.type("/role")
-    ok("who has no role that may change files is told how to get one", t.until("No role may change files yet: skein config in the shell adds one"), t.screen())
-    t.type(" edit")
+    t.type("/role ", wait=0.3)
+    ok("who has no role that may change files is told so", re.search(r"(?m)^ +edit +not there yet", t.screen()), t.screen())
+    t.type("edit")
+    ok("and how to get it", "There is no role edit yet: skein config in the shell adds it" in t.flat() and "New: edit" not in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
-    ok("also if he asks for it by name", t.until("There is no role edit yet: skein config in the shell adds it"), t.screen())
+    ok("Enter makes no other one by that name", not os.path.exists(h.dir + "/.config/skein/roles/edit.md") and "cannot be used as it is" in t.flat(), t.screen())
+    t.key("Escape")
     said = subprocess.run([SKEIN, "ask", "-r", "edit", "x"], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True, text=True).stderr
     ok("and the shell says the same", "no role \"edit\" yet" in said and "try: skein config" in said, said)
     subprocess.run([SKEIN, "config"], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True)
-    for _ in range(12):
-        t.key("BSpace", wait=0.02)
-    t.type("/role edit")
-    ok("after that it is there without starting again", t.until("Enter begins the next new thread in role edit"), t.screen())
+    t.type("/role edit", wait=0.4)
+    ok("after that it is there without starting again", re.search(r"(?m)^› +edit +changes files", t.screen()), t.screen())
     t.close()
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
     file = h.work + "/lib/a.rs"
@@ -1506,11 +1636,11 @@ def choosing(url):
     t.type("Where is five?")
     t.key("Enter", wait=0)
     ok("the model, the cost and the context stand below", t.until("Here.") and t.until(r"on this computer +\$0") and re.search(r"─ context 1.2k tokens\n", t.screen()) and re.search(r"mock · on this computer +\$0$", t.screen()), t.screen())
-    t.type("/model")
+    t.type("/model ", wait=0.4)
     s = t.flat()
-    ok("/model shows all that belongs to the choice", about in s and "mock · answers now" in s and "already goes by this one" in s, t.screen())
+    ok("/model shows what there is, by where it stands with this thread", "Model for five" in s and re.search(r"Lately.* mock +mock .*Role look may use.* dear ", s) and "Another one…" in s, t.screen())
     t.key("Down")
-    ok("and says who has not seen the thread", f"Enter lets this thread go on with dear. {who} {new}." in t.flat(), t.screen())
+    ok("and all that belongs to the marked one, with who has not seen the thread", about in t.flat() and f"{who} {new}." in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
     ok("chosen: it is on record, and nothing was sent", "from here on mock · effort high · acme at" in t.flat() and Model.asked == n + 1 and "* dear" in h.run("model", "five")[1], t.screen())
     t.key("C-d", wait=0.3)
@@ -1520,7 +1650,7 @@ def choosing(url):
         t = Window(h, w, 30, desk=False)
         t.type("/show five")
         t.key("Enter", wait=0.3)
-        t.type("/model")
+        t.type("/model dear", wait=0.3)
         ok(f"at {w} columns nothing of it is cut off", about in t.flat(), t.screen())
         t.key("Escape")
         t.close()
@@ -1589,6 +1719,7 @@ def choosing(url):
     ok("/search still finds it", t.until("Enter opens step-five-many", 5), t.screen())
     t.key("Enter", wait=0.3)
     Model.replies[:] = ["Welcome back."]
+    t.key("i")
     t.type("Back")
     t.key("Enter", wait=0)
     ok("and words bring it back", t.until("Welcome back.") and "step-five-many" in h.run("list")[1], t.screen())
@@ -1600,7 +1731,7 @@ def choosing(url):
     t.type("/rm step-five-many")
     t.until("Enter deletes step-five-many for good")
     t.key("Enter", wait=0.6)
-    ok("with its name the thread is gone, here and in the shell", "step-five-many" not in t.flat() and "What shall we do" in t.screen() and h.run("list", "-a")[1] == "" and not os.listdir(h.state + "/threads/look"), t.screen())
+    ok("with its name the thread is gone, here and in the shell", "step-five-many" not in t.flat() and "n new" in t.screen() and h.run("list", "-a")[1] == "" and not os.listdir(h.state + "/threads/look"), t.screen())
     ok("and what it cost is still counted", h.run("cost")[1] == cost, h.run("cost")[1])
     Model.replies[:] = ["Hello."]
     t.type("Only for this thread")
@@ -1623,8 +1754,8 @@ def choosing(url):
 
     # For a new thread.
     t = Window(h, desk=False)
-    t.type("/model dear")
-    ok("a new thread can begin with another one", "Enter begins the next thread with dear." in t.flat(), t.screen())
+    t.type("/model dear", wait=0.3)
+    ok("a new thread can begin with another one", "Model for the next new thread" in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
     t.key("Enter", wait=0.3)
     ok("which stands there", "acme at" in t.flat().split("a new thread in")[0][-200:], t.screen())
     t.key("C-d", wait=0.3)
@@ -1638,7 +1769,7 @@ def choosing(url):
     t.close()
     t = Window(h, desk=False)
     ok("it was chosen for that one only", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
-    t.type("/effort hi")
+    t.type("/effort hi", wait=0.3)
     ok("a route that does not say what its model takes has nothing to pin", "does not say which efforts" in t.flat(), t.screen())
     t.key("Escape")
     # Work under way keeps its model, and says so.
@@ -1647,7 +1778,7 @@ def choosing(url):
     t.type("Take long")
     t.key("Enter", wait=0)
     t.until("Slow")
-    t.type("/model dear")
+    t.type("/model dear", wait=0.3)
     ok("work under way keeps its model", "is at work. This can be changed once it is done." in t.flat(), t.screen())
     Model.hold.set()
     ok("(it ends)", t.until("Slowly."), t.screen())
@@ -1656,7 +1787,7 @@ def choosing(url):
     # Nothing to choose from: it says why.
     open(conf + "roles/look.json", "w").write("{")
     t = Window(h, desk=False)
-    t.type("/model")
+    t.type("/model ", wait=0.3)
     ok("settings that cannot be read are named", 'role "look"' in t.flat(), t.screen())
     t.close()
     shutil.rmtree(h.dir)
@@ -1677,8 +1808,8 @@ def pinning(h, conf, url):
         time.sleep(0.2)
         t.key("Enter", wait=0.5)
     t = Window(h, desk=False)
-    t.type("/effort")
-    ok("/effort shows what the model takes and what counts", re.search(r"default +low\n +low *\n +high *\n +xhigh", t.screen()) and "default is what counts now" in t.flat(), t.screen())
+    t.type("/effort ", wait=0.3)
+    ok("/effort shows what the model takes and what counts", re.search(r"(?m)^› +default +as its route says: low .*now$\n +low *\n +high *\n +xhigh", t.screen()), t.screen())
     t.key("Escape")
     choose(t, "/effort xh")
     ok("a new thread can begin with a pin, and shows it", "effort xhigh, pinned" in t.flat(), t.screen())
@@ -1689,33 +1820,31 @@ def pinning(h, conf, url):
     Model.replies[:] = ["Thought hard."]
     t.type("Pinned question")
     t.key("Enter", wait=0)
-    ok("it is sent, and stands below the thread", t.until("Thought hard.") and effort() == "xhigh" and "effort xhigh, pinned" in t.flat() and marked("pinned-question") == "* xhigh  pinned", t.screen())
+    ok("it is sent, and stands below the thread", t.until("Thought hard.[\\s\\S]*●") and effort() == "xhigh" and "effort xhigh, pinned" in t.flat() and marked("pinned-question") == "* xhigh  pinned", t.screen())
     n = Model.asked
-    t.type("/model")
-    ok("a model that does not take it says so, before anything is chosen", 'route "slim" takes effort low, high, and not "xhigh"' in t.flat(), t.screen())
-    t.key("Down", wait=0.2)
-    t.key("Enter", wait=0.4)
-    ok("and cannot be chosen, nor is the effort changed for it", "slim cannot be used" in t.flat() and marked("pinned-question") == "* xhigh  pinned" and Model.asked == n, t.screen())
-    t.key("C-u")
+    t.type("/model slim", wait=0.3)
+    ok("a model that does not take it says so, before anything is chosen", "It does not take the effort that is pinned, so the pin goes." in t.flat(), t.screen())
+    t.key("Escape")
+    ok("and looking changed nothing", marked("pinned-question") == "* xhigh  pinned" and Model.asked == n, t.screen())
     choose(t, "/effort high")
     ok("pinned to another, it says so in the thread", "from here on mock · effort high, pinned · acme at" in t.flat(), t.screen())
     choose(t, "/model slim")
     Model.replies[:] = ["As before."]
     t.type("And now?")
     t.key("Enter", wait=0)
-    ok("which goes along to the other model", t.until("As before.") and effort() == "high" and marked("pinned-question") == "* high  pinned", (Model.bodies[-1], t.screen()))
+    ok("which goes along to the other model", t.until("As before.[\\s\\S]*●") and effort() == "high" and marked("pinned-question") == "* high  pinned", (Model.bodies[-1], t.screen()))
     # The route does not take it any more, and he can still take it off.
     route("slim", efforts=["low"])
-    t.type("/effort")
+    t.type("/effort ", wait=0.3)
     ok("a pin the route does not take any more is named", "high pinned, and not among what this route takes" in t.flat(), t.screen())
-    t.key("C-u")
+    t.key("Escape")
     t2 = Window(h, 60, 14, desk=False)
     t2.type("/show pinned-question")
     t2.key("Enter", wait=0.3)
     ok("in a low window the pin is still in sight", "mock · effort high, pinned" in t2.flat(), t2.screen())
     t2.close()
     choose(t, "/effort default")
-    ok("until the pin comes off", marked("pinned-question") == "* default  not set" and "effort" not in t.flat().split("% Say")[1], t.screen())
+    ok("until the pin comes off", marked("pinned-question") == "* default  not set" and "effort high" not in t.flat().split("% Say")[1], t.screen())
     t.close()
     t = Window(h, desk=False)
     ok("a new thread is not pinned because the last one was", "pinned" not in t.flat().split("last checked")[-1], t.screen())
@@ -1877,10 +2006,10 @@ def acting(h):
 
     # The same conversation, where more may be done.
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
-    t.type("/role")
-    ok("in a thread, /role shows the one it has", t.until(r"look +· this thread"), t.screen())
-    t.type(" edit")
-    ok("and that another one goes on in a copy", t.until("Enter goes on in a copy of five in role edit. five stays as it is"), t.screen())
+    t.type("/role ", wait=0.3)
+    ok("in a thread, /role shows the one it has", t.until(r"(?m)^› look .* now$"), t.screen())
+    t.type("edit", wait=0.3)
+    ok("and that another one goes on in a copy", "Enter goes on in a copy of five in this role. five itself stays as it is" in t.flat(), t.screen())
     t.key("Enter", wait=0)
     ok("the copy is open, and says what it may do", t.until("Say something to five-3") and "role edit · can change files here only" in t.history(), t.screen())
     Model.replies[:] = [{"command": "echo 1 > made"}, "Made."]
@@ -1897,8 +2026,8 @@ def acting(h):
     json.dump({"routes": ["mock"], "system_prompt": "Talk."}, open(roles + "talk.json", "w"))
     before = t
     t = Window(h, desk=False)
-    t.type("/role")
-    ok("/role shows what each may read", t.until("sees no files · mock · Talk") and "can read this folder" in t.flat() and re.search("look +· chosen", t.screen()), t.screen())
+    t.type("/role ", wait=0.4)
+    ok("/role shows what each may read", re.search(r"(?m)^› look +reads files .* now$\n +talk +no files +Talk", t.screen()), t.screen())
     t.key("Down", wait=0.3)
     t.key("Enter", wait=0.4)
     ok("the one he chose stands where the next thread is described", "mock · on this computer · role talk · a new thread in" in t.flat(), t.screen())
@@ -2090,7 +2219,7 @@ def main(parts):
 
 
 # What takes about as long as another stands beside it. Each has a model, homes and terminals of its own.
-PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles"]]
+PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

@@ -11,6 +11,7 @@ pub mod dogs;
 pub mod edit;
 pub mod event;
 pub mod goose;
+pub mod menu;
 pub mod model;
 /// The same file as in Skein, so that both give a thread the same name.
 #[path = "../../src/name.rs"]

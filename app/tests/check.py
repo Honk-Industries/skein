@@ -128,7 +128,14 @@ class T:
             time.sleep(0.03)
         time.sleep(wait)
 
+    def on_page(self):
+        """Whether a page has the keyboard, and not the line: then the cursor is at what is chosen."""
+        return self.tmux("display-message", "-p", "-t", "t", "#{alternate_on} #{cursor_x}").split() == ["1", "0"]
+
     def type(self, text, wait=0.15):
+        # A command, wherever he is: on a page `/` looks for a text, and `:` is where commands begin.
+        if text.startswith("/") and self.on_page():
+            text = ":" + text[1:]
         self.tmux("send-keys", "-t", "t", "-l", "--", text)
         time.sleep(wait)
 
@@ -146,6 +153,16 @@ class T:
 
     def history(self):
         return self.tmux("capture-pane", "-p", "-S", "-", "-t", "t").rstrip("\n")
+
+    def settled(self):
+        """The screen once it has stayed the same for a moment, on a busy machine too."""
+        was, since, end = self.screen(), time.time(), time.time() + 10
+        while time.time() < end and time.time() - since < 0.4:
+            time.sleep(0.05)
+            now = self.screen()
+            if now != was:
+                was, since = now, time.time()
+        return was
 
     def until(self, pattern, seconds=15):
         end = time.time() + seconds
@@ -178,6 +195,105 @@ def body(history):
                 i -= 1  # what is happening right now
             return lines[: i - 1]
     return lines
+
+
+def paging():
+    """Two kinds of place: a conversation is typed to, and a page has the keyboard itself."""
+    def said(t):
+        try:
+            return [d for d in map(json.loads, open(t.dir + "/w/did.jsonl")) if d["do"] in ("tell", "start", "ask")]
+        except FileNotFoundError:
+            return []
+    top = lambda t: t.screen().split("\n")[0]
+    t = T(100, 30, "open exec-limit")
+    t.key("PageUp", wait=0.3)
+    ok("PageUp in a conversation goes up in the whole of it", t.on_page() and " above · " in t.screen() and "i writes" in t.screen(), t.screen())
+    # As in a pager.
+    for forth, back in (("Space", "b"), ("d", "u"), ("C-d", "C-u"), ("PageDown", "PageUp"), ("C-e", "C-y"), ("G", "g"), ("End", "Home")):
+        t.key("g")
+        t.key("d", "d")
+        was = top(t)
+        t.key(forth)
+        there = top(t)
+        t.key(back)
+        ok(f"{forth} goes on and {back} goes back", there != was and (back in ("g", "Home") or top(t) == was), (was, there, t.screen()))
+    t.key("g", "/")
+    t.type("ulimit")
+    n = re.search(r"1 of (\d+)", t.screen())
+    ok("/ finds while he types", n and int(n[1]) > 2 and "ulimit" in t.screen().split("\n/ ")[0], t.screen())
+    t.key("Escape")
+    ok("Esc: as if he had not looked", top(t) != "" and "n N next" not in t.screen() and "/ find" in t.screen(), t.screen())
+    first = top(t)
+    t.key("/")
+    t.type("ulimit")
+    t.key("Enter", "n", "n", "n")
+    third = top(t)
+    t.key("N", "N", "N")
+    ok("Enter keeps the place, n and N go on from it", "n N next" in t.screen() and third != first and t.on_page(), (first, third, t.screen()))
+    t.key("z")
+    ok("a letter without a meaning says what there is, and is not typed", "z does nothing here." in t.screen() and "i writes to the thread" in t.screen() and t.on_page(), t.screen())
+    t.key("i")
+    t.type("half a word")
+    t.key("Escape")
+    ok("i goes to the line, and Esc to the page", t.on_page() and "EXIT" not in t.screen(), t.screen())
+    t.key("M-BSpace", "M-d", "Tab", "C-w", "C-k")
+    t.key("q")
+    ok("q goes back, and what he wrote is still there", re.search("(?m)^% half a word", t.screen()), t.screen())
+    t.key("C-u")
+    # In the conversation nothing leaves by accident.
+    t.key("Escape", "Escape", "Escape")
+    ok("Esc never leaves a conversation", "Say something to exec-limit" in t.screen() and "← goes to the list" in t.screen(), t.screen())
+    t.type("a draft")
+    t.key("C-p", wait=0.2)
+    old = re.search("(?m)^% (.*)", t.screen())[1]
+    t.key("C-p", "Down", "Down", wait=0.2)
+    ok("Ctrl-P and Up bring what he said, and Down the draft", old != "a draft" and re.search("(?m)^% a draft$", t.screen()), (old, t.screen()))
+    t.key("C-u", "C-r", wait=0.3)
+    ok("Ctrl-R shows all of it, to search", re.search("(?m)^› ", t.screen()) and "Esc closes" in t.screen(), t.screen())
+    t.key("Escape")
+    t.type("begun")
+    t.key("C-r", wait=0.3)
+    t.type(old[:6])
+    t.key("Enter", wait=0.3)
+    ok("and Enter writes it on the line, unsent", "% " + old[:20] in t.screen() and not said(t), t.screen())
+    t.key("Up", wait=0.2)
+    ok("what he had begun is one step back", re.search("(?m)^% begun$", t.screen()), t.screen())
+    t.key("C-u")
+    t.type("begun again")
+    t.key("Up", "C-c", "Up", "Up", wait=0.2)
+    ok("and is not lost with what he went back to", re.search("(?m)^% begun again$", t.screen()), t.screen())
+    t.key("C-u", "?", wait=0.3)
+    ok("? on an empty line is the help", t.on_page() and "as in a pager" in t.screen(), t.screen())
+    t.key("q", "Left", wait=0.3)
+    ok("← on an empty line goes to the list", "Enter opens exec-limit" in t.screen() and t.on_page(), t.screen())
+    # The list: a name in a menu, as anywhere.
+    t.key("G", "g", "j", "j", "k", wait=0.2)
+    ok("j and k move in the list", re.search(r"(?m)^› . exec-limit", t.screen()), t.screen())
+    t.key("Escape", wait=0.3)
+    ok("Esc: to the conversation he came from", "Say something to exec-limit" in t.screen(), t.screen())
+    t.key("Left", wait=0.3)
+    t.type("yes, delete it")
+    t.key("Enter", wait=0.4)
+    ok("words typed to a page reach nobody", not said(t) and "EXIT" not in t.screen(), (said(t), t.screen()))
+    t.close()
+    t = T(100, 30, "desk")
+    t.type(":cost")
+    ok(": begins a command, as in vi", "% /cost" in t.screen(), t.screen())
+    t.key("C-u", "Escape")
+    t.key("n", wait=0.2)
+    ok("n begins a thread", "What shall we do" in t.screen(), t.screen())
+    t.key("Left", "q", wait=0.4)
+    ok("q leaves from the list", "EXIT 0" in t.screen(), t.screen())
+    t.close()
+    t = T(100, 30, "open exec-limit")
+    t.key("C-c")
+    ok("Ctrl-C says that another one leaves", "Ctrl-C again leaves" in t.screen() and "EXIT" not in t.screen(), t.screen())
+    time.sleep(2.2)
+    t.key("C-c")
+    ok("a late one is a first one again", "EXIT" not in t.screen(), t.screen())
+    t.key("C-c", wait=0.4)
+    ok("and the second leaves", "EXIT 0" in t.screen(), t.screen())
+    t.close()
 
 
 def talking():
@@ -290,7 +406,8 @@ def deciding():
 
 def finding():
     t = T(100, 30, "desk")
-    t.type("/search zebracrossing")
+    t.key("/")
+    t.type("zebracrossing")
     before = t.screen()
     t.cli("tell", "exec-limit", "zebracrossing please")
     t.key("Enter", wait=0.5)
@@ -305,7 +422,7 @@ def finding():
 def refusing():
     t = T(90, 40, "open release-notes")
     t.type("/cost")
-    t.key("Enter")
+    t.key("Enter", "1", "i")
     t.type("1")
     ok("no decision on a page that does not show the question", "Open it first" in t.screen(), t.screen())
     t.key("Enter", "Enter")
@@ -329,7 +446,7 @@ def refusing():
     # The next write fails: the terminal must come back all the same.
     log = t.dir + "/w/did.jsonl"
     os.chmod(log, 0o400)
-    t.key("Escape")
+    t.key("C-u", "Escape", "Escape")
     t.type("hello")
     t.key("Enter", wait=0.5)
     ok("an error is said, and what he typed stays", "Permission denied" in t.screen() and "hello" in t.screen() and "EXIT" not in t.screen(), t.screen())
@@ -415,7 +532,7 @@ def goose():
     t.close()
     t = T(92, 34, "open release-notes")
     ok("she never stands beside a question", not pixels(t), t.screen())
-    t.key("Left")
+    t.key("Left", "n")
     t.type("find the lock")
     t.key("Enter", wait=0.4)
     ok("she is there while something works", pixels(t), t.screen())
@@ -553,7 +670,7 @@ def following():
     t.key("Left", "Enter")
     write("a.rs", ["// newest"] + open(folder + "/lib/a.rs").read().split("\n")[:-1])
     t.size(100, 31)
-    ok("edited while it is open: it says the new place, and he is still at his line", "now at line 9." in flat() and re.search(r"(?m)^› +9 .*step_05", t.screen()) and "Ask about a.rs:9" in flat(), t.screen())
+    ok("edited while it is open: it says the new place, and he is still at his line", "now at line 9." in flat() and re.search(r"(?m)^› +9 .*step_05", t.screen()) and "i asks about a.rs:9" in flat(), t.screen())
     t.key("Left", "Down")
     ok("a changed line offers what the model saw", "Enter shows what the model saw of lib/a.rs:12" in flat(), t.screen())
     t.key("Enter")
@@ -564,7 +681,7 @@ def following():
     t.key("Left", "Left", "Down")
     ok("in part: the link leads to what was shown", "Enter opens lib/a.rs at 22, where 18 is now" in flat(), t.screen())
     t.key("Enter")
-    ok("lines that were never shown are counted, and not marked", "4 of these 7 lines were never shown to the model." in flat() and "Ask about a.rs:22 " in flat() + " ", t.screen())
+    ok("lines that were never shown are counted, and not marked", "4 of these 7 lines were never shown to the model." in flat() and "i asks about a.rs:22 " in flat() + " ", t.screen())
     t.key("Left", "Down", "Enter")
     ok("never shown at all: only the number", "No output here shows line 30" in flat() and re.search(r"(?m)^› 30 ", t.screen()), t.screen())
     t.key("Right")
@@ -654,7 +771,7 @@ def following():
     before = " ".join(m.screen().split())
     write("c.rs", ["// newer", "// new"] + old)
     m.size(100, 31)
-    ok("what he has marked himself does not wander", "Ask about c.rs:5-8" in before and "Ask about c.rs:5-8" in " ".join(m.screen().split()), before + m.screen())
+    ok("what he has marked himself does not wander", "i asks about c.rs:5-8" in before and "i asks about c.rs:5-8" in " ".join(m.screen().split()), before + m.screen())
     m.close()
     write("c.rs", ["// late"] + old)
     read = lambda i, lines: call(i, "read", {"path": "lib/c.rs"}, {"path": "lib/c.rs", "truncated": False, "content": "\n".join(lines)})
@@ -693,7 +810,7 @@ def typing():
 
 def hints():
     t = T(100, 34, "open mock-flake")
-    for typed, meant in (("/modle", "/model"), ("/serach the lock", "/search"), ("/lsit", "/list")):
+    for typed, meant in (("/retyr", "/retry"), ("/serach the lock", "/search"), ("/lsit", "/list")):
         t.type(typed)
         ok(f"{typed}: it says what may have been meant", f"Did you mean {meant}?" in t.screen(), t.screen())
         t.key("Enter")
@@ -721,7 +838,7 @@ def hints():
     t.type("?")
     t.key("Enter")
     s = t.screen()
-    here = s.split("Everything else")[0]
+    here = s.split("\nIn a conversation\n")[0]
     ok("help begins with what matters in a finished thread", "Here" in s and "/copy" in here and "/put-away" in here and "/stop" not in here, s)
     t.key("End")
     ok("and the rest is below, each once", "/stop" in t.screen() and "/copy" not in t.screen(), t.screen())
@@ -729,7 +846,7 @@ def hints():
     t = T(100, 34, "desk")
     t.type("?")
     t.key("Enter")
-    here = t.screen().split("Everything else")[0]
+    here = t.screen().split("\nIn a conversation\n")[0]
     ok("on the list it begins with other things", "/put-away" in here and "/copy" not in here, t.screen())
     t.close()
 
@@ -764,31 +881,31 @@ def sizes():
     for w, h in [(20, 8), (36, 12), (40, 12), (80, 24), (130, 18), (160, 50), (200, 60), (420, 100)]:
         t = T(w, h, "desk")
         s = used[w] = t.screen()
-        ok(f"{w}x{h}: says whether you are needed, and has an input line", ("need you" in s or w == 20) and re.search(r"(?m)^%", s), s)
+        ok(f"{w}x{h}: says whether you are needed, and what Enter does", ("need you" in s or w == 20) and "Enter opens" in s, s)
         for page in ("/helpers heat", "/help", "/cost heat", "/show exec-limit", "/show"):
             t.type(page, wait=0.05)
             t.key("Enter", wait=0.1)
             lines = t.screen().split("\n")
-            if not re.search(r"(?m)^%", t.screen()) or max(map(len, lines)) > w:
+            if not re.search(r"(?m)^%|─|←", t.screen()) or max(map(len, lines)) > w:
                 ok(f"{w}x{h} {page}", False, t.screen())
             t.key("Escape", wait=0.1)
         t.close()
     count = lambda s: sum(1 for l in s.split("\n") if l.strip())
     ok("a larger window shows more", count(used[80]) < count(used[160]) and "I never ran the change" in used[200] and "I never ran" not in used[80], used[200])
-    line = next(i for i, l in enumerate(used[420].split("\n")) if l.startswith("%"))
-    ok("in a very tall window the line stays near what it speaks of", 38 < line < 98, line)
+    line = next(i for i, l in enumerate(used[420].split("\n")) if "Enter opens" in l)
+    ok("in a very tall window what Enter does stays near what it speaks of", 38 < line < 98, line)
     t = T(200, 100, "desk")
-    line = lambda: next((i for i, l in enumerate(t.screen().split("\n")) if l.startswith("%")), None)
+    line = lambda: next((i for i, l in enumerate(t.screen().split("\n")) if "────" in l), None)
     before = line()
     t.type("/", wait=0.2)
-    ok("and what is offered above it does not move it", "/ask" in t.screen() and line() == before, (before, line(), t.screen()))
+    ok("and what is offered above it does not move it", "/ask" in t.screen() and re.match("% /", t.screen().split("\n")[before + 1]), (before, t.screen()))
     t.key("C-u")
     t.type("/help")
     t.key("Enter", wait=0.3)
     t.type("/", wait=0.2)
-    covered = " below" in t.screen()
+    covered = re.search(r"\d below", t.screen())
     t.key("PageDown", "PageDown", "PageDown", wait=0.2)
-    ok("and the end of what it covers can be scrolled to", covered and " above" in t.screen() and " below" not in t.screen(), t.screen())
+    ok("and the end of what it covers can be scrolled to", covered and " above" in t.screen() and not re.search(r"\d below", t.screen()), t.screen())
     t.close()
 
 
@@ -828,6 +945,7 @@ def moving():
     t.key("Enter", "Enter", wait=0.4)
     s = t.screen()
     ok("beside a line that was named stands what he had asked", re.search(r"(?m)^› 230 .*why does watch\(\) compute", s), s)
+    t.key("i")
     t.type("why", wait=0.1)
     lost = []
     for w, h in around:
@@ -841,10 +959,10 @@ def moving():
     t.type("/show")
     t.key("Enter", wait=0.4)
     t.key("PageUp", "PageUp", "PageUp", wait=0.2)
-    words = " ".join(l.strip() for l in t.screen().split("\n")[:8]).split()
+    words = " ".join(l.strip() for l in t.settled().split("\n")[:8]).split()
     for w, h in around + [(100, 30)]:
         t.size(w, h)
-    again = " ".join(l.strip() for l in t.screen().split("\n")[:12])
+    again = " ".join(l.strip() for l in t.settled().split("\n")[:12])
     ok("so does the place in a text", " ".join(words[4:9]) in " ".join(again.split()), (words, t.screen()))
     t.close()
 
@@ -938,7 +1056,9 @@ def reading():
     ok("→ from the line: where it came up", re.search(r"src/exec.rs:258 came up \d times", t.screen()) and "Two places enforce" in t.screen(), t.screen())
     t.key("Left")
     t.key("Tab", "Down", "Down")
-    ok("marking lines", "Ask about exec.rs:258-260" in t.screen(), t.screen())
+    ok("marking lines", "i asks about exec.rs:258-260" in t.screen(), t.screen())
+    t.key("i")
+    ok("i goes to the line, and it says what about", "% Ask about exec.rs:258-260" in t.screen(), t.screen())
     t.type("what is this")
     ok("typing is about those lines", "Enter asks this about src/exec.rs:258-260" in t.screen(), t.screen())
     t.key("Enter")
@@ -957,13 +1077,13 @@ def reading():
     ok("Enter again offers not to wait", "Enter again: stop this step and read it now" in t.screen(), t.screen())
     t.key("Enter")
     ok("and the step ends at once", t.until("quickly please\n(.*\n)*.*(read that too|You said|stand-in|closest|found nothing)", 8), t.screen())
-    t.type("/model")
+    t.type("/model ", wait=0.3)
     ok("/model lists what the role allows", all(m in t.screen() for m in ("deepseek-v4.1-flash", "gpt-6-luna", "gpt-6.3-astra")), t.screen())
     t.tmux("send-keys", "-t", "t", "-H", "20", "6c", "75", "0d")
     time.sleep(0.3)
-    ok("a model in one burst with Enter changes nothing", "from here on gpt-6-luna" not in t.history() and "Not decided yet" in t.screen(), t.screen())
+    ok("a model in one burst with Enter changes nothing", "from here on gpt-6-luna" not in t.history() and "Look at the one that is marked" in t.screen(), t.screen())
     t.key("C-c")
-    t.type("/model astra")
+    t.type("/model astra", wait=0.3)
     ok("another model: who gets what is said first", "has not seen this thread and is sent all of it" in " ".join(t.screen().split()), t.screen())
     t.key("Enter")
     ok("and then it says so", t.until("from here on gpt-6.3-astra"), t.screen())
@@ -1022,7 +1142,7 @@ if __name__ == "__main__":
     files()
     # Each has terminals of its own, and mostly waits.
     with ThreadPoolExecutor(4) as pool:
-        for done in [pool.submit(part) for part in (goose, reading, following, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, helpers)]:
+        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, helpers)]:
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)

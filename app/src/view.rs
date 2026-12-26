@@ -33,6 +33,10 @@ pub enum Target {
     /// The n-th open place on the page, so that two that lead to the same file stay two. In a file
     /// and in an output it is the line that names it.
     Link(usize, Box<Target>),
+    /// Of a role: one of its settings, what the model is told in it, and to go by it.
+    Set(String),
+    Words,
+    Use,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1767,20 +1771,99 @@ pub fn costs(text: &str, w: usize) -> Page {
     page
 }
 
-/// What a role can do comes first, then what the model is told in it.
-pub fn role(name: &str, (facts, told): &(Vec<(String, String)>, String), w: usize) -> Page {
+/// What a role can do, each of it to be changed where it stands, and what the model is told in it. `used`: what it
+/// would do to go by it, or nothing if that is so already.
+pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: usize) -> Page {
+    let two = w >= WIDE;
+    let whole = w;
+    let w = if two { w / 2 - 2 } else { w };
     let mut page = Page::new();
     put(&mut page, vec![vec![p(S::Bold, format!("The role {name}"))]]);
-    gap(&mut page);
-    let mut before = "";
-    for (what, is) in facts {
-        put(&mut page, labelled(if what == before { "" } else { what }, &clean(is), S::Plain, w));
-        before = what;
+    let fact = |what: &str| role.facts.iter().filter(|f| f.0 == what).map(|f| clean(&f.1)).collect::<Vec<_>>();
+    for about in fact("for") {
+        put(&mut page, prose(&about, S::Plain, 2, w));
     }
     gap(&mut page);
-    let head = if told.is_empty() { "The model is told nothing before your words." } else { "The model is told" };
-    put(&mut page, vec![vec![p(S::Dim, format!("  {head}"))], Row::new()]);
-    put(&mut page, prose(&clean(told), S::Plain, 2, w));
+    match used {
+        Some(what) => link(&mut page, vec![vec![p(S::Plain, "  "), p(S::Bold, what)]], Target::Use),
+        None => put(&mut page, vec![vec![p(S::Dim, "  This is the one in use here.")]]),
+    }
+    let mut group = "";
+    for s in &role.settings {
+        if s.group != group {
+            gap(&mut page);
+            group = &s.group;
+            put(&mut page, vec![vec![p(S::Dim, format!("  {group}"))]]);
+        }
+        const L: usize = 24;
+        let rows = if w < 60 {
+            let mut rows = vec![vec![p(S::Plain, "  "), p(S::Plain, s.label.clone())]];
+            rows.extend(prose(&clean(&s.is), S::Dim, 4, w));
+            rows
+        } else {
+            let mut rows = prose(&clean(&s.is), S::Plain, 2 + L, w);
+            if let Some(first) = rows.first_mut() {
+                let text = first.split_off(1);
+                *first = vec![p(S::Plain, "  "), p(S::Plain, s.label.clone())];
+                first.push(p(S::Plain, " ".repeat(L.saturating_sub(width(&s.label)))));
+                first.extend(text.into_iter().map(|(_, t)| p(S::Dim, t)));
+            }
+            rows
+        };
+        if role.project {
+            put(&mut page, rows)
+        } else {
+            link(&mut page, rows, Target::Set(s.key.clone()))
+        }
+    }
+    if role.settings.is_empty() {
+        for (what, is) in &role.facts {
+            put(&mut page, labelled(what, &clean(is), S::Plain, w));
+        }
+    }
+    if !role.project && !role.settings.is_empty() {
+        gap(&mut page);
+        put(&mut page, vec![vec![p(S::Dim, "  What it is told")]]);
+        let row = vec![p(S::Plain, "  "), p(S::Plain, "words"), p(S::Dim, format!("{}in your editor", " ".repeat(19)))];
+        link(&mut page, vec![row], Target::Words);
+    }
+    let mut rest = Page::new();
+    let told =
+        if role.told.is_empty() { "The model is told nothing before your words" } else { "What the model is told" };
+    put(&mut rest, vec![vec![p(S::Dim, format!("  {told}"))]]);
+    gap(&mut rest);
+    put(&mut rest, prose(&clean(&role.told), S::Plain, 2, w));
+    gap(&mut rest);
+    let mut known = |what: &str, all: Vec<String>| {
+        for (i, is) in all.iter().enumerate() {
+            put(&mut rest, labelled(if i == 0 { what } else { "" }, is, S::Dim, w));
+        }
+    };
+    known("models", fact("model"));
+    known("commands", fact("commands"));
+    known("from", fact("from"));
+    if !role.followers.is_empty() {
+        known("changes with it", vec![role.followers.join(", ")]);
+    }
+    if role.project {
+        known("changed by", vec!["the files of this project, which cannot give it more than your own role has".into()]);
+    }
+    if !two {
+        gap(&mut page);
+        page.extend(rest);
+        return page;
+    }
+    // Side by side: what can be set, and what it is told.
+    let at = whole / 2 + 2;
+    let mut rest: Vec<Option<Line>> =
+        [vec![Line::default(), Line::default()], rest].concat().into_iter().map(Some).collect();
+    let n = page.len().max(rest.len());
+    page.resize(n, Line::default());
+    for (l, right) in page.iter_mut().zip(rest.iter_mut()) {
+        let Some(right) = right.take().filter(|r| !r.row.is_empty()) else { continue };
+        l.row.push(p(S::Plain, " ".repeat(at.saturating_sub(row_width(&l.row)))));
+        l.row.extend(right.row);
+    }
     page
 }
 
@@ -1921,33 +2004,64 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
     let two = w >= WIDE;
     let w = if two { (w - 4) / 2 } else { w };
     let mut page = Page::new();
-    let first = "Typing is always talking. The line under it says what Enter will do.";
+    let first = "In a conversation you type. On a page the letters are keys, as in a pager. The bottom row says what Enter does.";
     let mut rows = wrap_row(&vec![p(S::Bold, first)], w);
     rows.push(Row::new());
     let (mut near, mut rest) = (Vec::new(), Vec::new());
     // What is said of a key, and what is left of it where work under way cannot be steered.
-    for (k, t, without) in [
+    type Keys = &'static [(&'static str, &'static str, &'static str)];
+    let talk: Keys = &[
         ("Enter", "whatever the line below says. Twice while it works: stop the step and read this now", "whatever the line below says"),
-        ("Tab", "send, but only once the work is done. Completes a /command, a path, or a file's name after @. In a file, marks lines, and again unmarks them", "="),
-        ("│ ┊", "beside a line of source: it came up in this thread. Broken: only its number did, and nothing shows that it is the same line", "="),
-        ("← →", "out and in. → steps into the last answer, to choose what it names: files, outputs, helpers. While helpers work, to them. From a line of source, to where it came up. ← goes back, and in the end to the list", "out and in. → steps into the last answer, to choose what it names: files, outputs, helpers. While helpers work, to them. From a line of source, to where it came up. ← goes back, and in the end to the list"),
-        ("↑ ↓", "choose, or scroll; in a thread, what you typed before", "="),
-        ("Ctrl-F", "find anything while you type: what was said, helpers, files, lines of the open file", "find anything while you type: what was said, helpers, files, lines of the open file"),
-        ("Ctrl-T", "the turns of a long thread, in your own words", "="),
-        ("Ctrl-L", "", "look again: the list is as it was when you came. The open thread follows by itself"),
-        ("Ctrl-N", "what needs you, or what ended after you left it", "what ended after you left it"),
-        ("/goose", "sends Gossamer away, or calls her back", "="),
-        ("Ctrl-O", "the whole output of the last command", "="),
-        ("Ctrl-C", "clears the line. On an empty line it offers to stop the work, and Enter or Ctrl-C again confirms", "="),
-        ("Ctrl-D", "leave. Work goes on", "="),
+        ("↑ ↓", "what you said before, and back to what you are writing. Ctrl-R shows all of it, to search", "="),
+        ("→", "on an empty line: into the last answer, to choose what it names. While helpers work, to them", "on an empty line: into the last answer, to choose what it names"),
+        ("←", "on an empty line: back, and in the end to the list", "="),
+        ("PageUp", "the whole thread, from its end up. Ctrl-T has only its turns, in your own words", "="),
+        ("Tab", "send, but only once the work is done. Completes a /command, a path, or a file's name after @", "completes a /command, a path, or a file's name after @"),
+        ("Ctrl-C", "clears the line. On an empty one it offers to stop the work or, if nothing works, to leave. Again confirms", "clears the line. On an empty one, twice: leave"),
+        ("Ctrl-D", "on an empty line: leave. Work goes on", "on an empty line: leave"),
         ("Ctrl-J", "a new line in your text", "="),
-        ("Ctrl-G", "your own editor, $VISUAL or $EDITOR: for what you are writing, for the file that is open, at its line, or for a role you choose in /role", "="),
-        ("Alt-← →", "by whole words. Ctrl-W, Ctrl-U and Ctrl-K cut, and Ctrl-Y puts back what was cut, as in a shell", "="),
-        ("Space", "a page down, where there is something to read", "="),
-    ] {
-        let t = if steers || without == "=" { t } else { without };
-        if !t.is_empty() {
-            if here.contains(&k) { &mut near } else { &mut rest }.extend(labelled(k, t, S::Plain, w));
+        ("Ctrl-O", "the whole output of the last command", "="),
+        ("Alt-← →", "by whole words. Ctrl-A, E, W, U and K do as in a shell, and Ctrl-Y puts back what was cut", "="),
+    ];
+    let page_keys: Keys = &[
+        ("j k  ↑ ↓", "choose or, where there is nothing to choose, scroll", "="),
+        ("l  → Enter", "open what is chosen. From a line of source, → goes to where it came up", "="),
+        ("q  Esc h ←", "back. In the list, q leaves Skein, and Esc goes to the conversation you came from", "="),
+        ("Space b", "a page down, and up. d and u go half of one, g and G to the beginning and the end", "="),
+        ("/", "find on this page. In the list, in everything", "="),
+        ("n N", "the next one found, and the one before", "="),
+        ("n i", "in the list: a new thread", "="),
+        ("i", "write, about what is chosen. Esc gives the keys back to the page", "="),
+        (":", "a command", "="),
+        ("e", "your own editor, $VISUAL or $EDITOR, for a file at its line or for a role", "="),
+        ("v", "marks lines of a file, to ask about them", "="),
+        ("│ ┊", "beside a line of source: it came up in this thread. Broken: only its number did, and nothing shows that it is the same line", "="),
+    ];
+    let everywhere: Keys = &[
+        ("Ctrl-F", "find anything: what was said, helpers, files, lines of the open file", "="),
+        ("Ctrl-N", "what needs you, or what ended after you left it", "what ended after you left it"),
+        ("Ctrl-G", "your own editor, also for what you are writing", "="),
+        ("Ctrl-L", "", "look again: the list is as it was when you came. The open thread follows by itself"),
+    ];
+    let menus: Keys = &[
+        ("type", "only what has these letters stays. ↑ ↓ choose, Enter takes, Esc closes and changes nothing", "="),
+        ("Tab", "in /model: keeps a favorite", "="),
+    ];
+    for (head, keys) in
+        [("In a conversation", talk), ("On a page", page_keys), ("In a menu", menus), ("Everywhere", everywhere)]
+    {
+        let mut under = Vec::new();
+        for (k, t, without) in keys {
+            let t = if steers || *without == "=" { t } else { without };
+            if !t.is_empty() {
+                let is_near = here.contains(k) && head != "In a menu";
+                if is_near { &mut near } else { &mut under }.extend(labelled(k, t, S::Plain, w));
+            }
+        }
+        if !under.is_empty() {
+            rest.push(vec![p(S::Bold, head)]);
+            rest.append(&mut under);
+            rest.push(Row::new());
         }
     }
     let mut commands = Vec::new();
@@ -1963,13 +2077,12 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
         rows.push(vec![p(S::Bold, "Here")]);
         rows.append(&mut near);
         rows.push(Row::new());
-        rows.push(vec![p(S::Bold, "Everything else")]);
     }
+    commands.insert(0, vec![p(S::Bold, "Commands")]);
     if two {
         rows.extend(columns(rest, commands, w + 4));
     } else {
         rows.append(&mut rest);
-        rows.push(Row::new());
         rows.append(&mut commands);
     }
     rows.push(Row::new());

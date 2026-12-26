@@ -42,9 +42,15 @@ impl Home {
                 }
                 let head = String::from_utf8(head).unwrap();
                 let list = list.lock().unwrap();
+                let one = |id: &str| {
+                    json!({"id": id, "context_length": 9000, "supported_parameters": ["tools"],
+                    "pricing": {"prompt": "0.000001", "completion": "0.000002"}})
+                };
+                let many = ["acme/swift-2.5", "acme/old", "other/swift"].map(one);
                 let (code, body) = match head.split(' ').nth(1).unwrap() {
                     "/v1/model/acme/swift-2.5" => (200, json!({"data": list["about"]})),
                     "/v1/models/acme/swift-2.5/endpoints" => (200, json!({"data": {"endpoints": list["endpoints"]}})),
+                    "/v1/models" => (200, json!({"data": many})),
                     _ => (404, json!({"error": {"code": 404}})),
                 };
                 asked.lock().unwrap().push(head);
@@ -137,7 +143,16 @@ fn a_model_is_added_with_who_answers_and_no_role_gets_it_unasked() {
     );
     assert_eq!(serde_json::from_str::<Value>(&now).unwrap()["routes"], json!(["his", "swift-2-5"]));
     home.skein(&["add", "-r", "look", "acme/swift-2.5@acme/flex:high"]);
-    assert_eq!((home.read("roles/look.json"), home.routes()), (now, 2), "a second time changes nothing");
+    assert_eq!((home.read("roles/look.json"), home.routes()), (now.clone(), 2), "a second time changes nothing");
+
+    // A role that has its models from another one keeps those, and nothing is written that would not work.
+    home.write("roles/patient.json", "{\n  \"like\": \"look\", \"helpers\": [\"his\"]\n}\n");
+    home.write("roles/look.json", &role);
+    let (code, said) = home.skein(&["add", "-r", "patient", "swift-2-5"]);
+    assert!(code == 0, "{said}");
+    let patient: Value = serde_json::from_str(&home.read("roles/patient.json")).unwrap();
+    assert_eq!(patient["routes"], json!(["his", "swift-2-5"]));
+    home.write("roles/look.json", &now);
 
     // Another way to the same model is another route, and never takes the place of one.
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme"]);
@@ -259,4 +274,36 @@ fn another_model_of_a_plan_goes_the_way_of_the_one_he_has() {
     let sol = home.route("sol");
     assert!(sol["credential_file"].as_str().unwrap().ends_with("/.config/skein/chatgpt.json"), "{sol}");
     assert!(sol["credits_blocked_on"].as_str().unwrap().contains("the day you saw"), "{sol}");
+}
+
+#[test]
+fn models_are_found_by_a_part_of_their_name_and_nothing_is_written() {
+    let home = Home::new("like");
+    let (code, said) = home.skein(&["add", "-l", "SWIFT"]);
+    assert!(code == 0 && said.contains("acme/swift-2.5") && said.contains("other/swift"), "{said}");
+    assert!(!said.contains("acme/old") && said.contains("$1.00 in, $2.00 out"), "{said}");
+    let (code, said) = home.skein(&["add", "-l", "nothing-like-it"]);
+    assert!(code == 1 && said.contains("has no model"), "{said}");
+    let (code, said) = home.skein(&["add", "-j", "acme/swift-2.5"]);
+    let page: Value = serde_json::from_str(&said).unwrap();
+    assert!(code == 0 && page["providers"].as_array().unwrap().len() == 2, "{said}");
+    assert_eq!(home.routes(), 1);
+    // Neither his key nor what he looks for goes along.
+    let asked = home.asked.lock().unwrap().join("\n").to_lowercase();
+    assert!(
+        !asked.contains("authorization") && !asked.contains("sk-planted") && !asked.contains("nothing-like"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_tier_is_asked_for_and_only_one_there_is() {
+    let home = Home::new("tier");
+    let (code, said) = home.skein(&["add", "-t", "priority", "-n", "fast", "acme/swift-2.5@acme"]);
+    assert!(code == 0, "{said}");
+    assert_eq!(home.route("fast")["service_tier"], "priority");
+    // What that costs, the list does not say, and nothing is made up.
+    assert!(home.route("fast").get("price").is_none(), "{}", home.route("fast"));
+    let (code, said) = home.skein(&["add", "-t", "sooner", "acme/swift-2.5@acme"]);
+    assert!(code == 2 && said.contains("a tier is default, flex or priority") && home.routes() == 2, "{said}");
 }

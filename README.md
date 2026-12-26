@@ -19,15 +19,17 @@ An answer, with what was run for it and what it cost:
 
 ![A question, the command that was run, the answer with the lines it names, and the cost](art/screens/answer.webp)
 
-What you read is printed, so it belongs to your terminal: scroll it, search it, copy it. To look closer, press →. Then ↑↓ choose a file or an output, Enter opens it, and ← comes back.
+What you read is printed, so it belongs to your terminal: scroll it, search it, copy it. To look closer, press →. Then ↑↓ choose a file or an output, Enter opens it, and ← comes back. There the keys are those of a pager: `j`, `k`, `/`, `n`, `q`.
 
 A file opens at the line that was meant, and says so if that line has moved or changed since:
 
 ![Source code, open at the line the answer named](art/screens/line.webp)
 
 <details>
-<summary>More: helpers, the list, work under way, help, a mistyped command, a narrow window, the dogs</summary>
+<summary>More: choosing a model, changing a role, helpers, the list, work under way, help, a mistyped command, a narrow window, the dogs</summary>
 
+![Models: those you keep, those used lately, and those the role may not use yet, with what each costs](art/screens/model.webp)
+![A role, and what a change would let it do, written out before it holds](art/screens/role.webp)
 ![Three helpers, what each cost, and the answer made of theirs](art/screens/helpers.webp)
 ![Every thread and how it stands](art/screens/list.webp)
 ![An answer while it is being written](art/screens/working.webp)
@@ -123,13 +125,18 @@ What has worked best is a strong model that leads and a cheap one that reads:
 skein add -n deepseek -r look deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8:high
 ```
 
-Then put `"helpers": ["deepseek"]` into `~/.config/skein/roles/look.json`. A strong model that may choose tends to send its own kind. With `"web": true` beside it, helpers may read public pages:
+A strong model that may choose tends to send its own kind, so name the helper. With `web` on, helpers may also read public pages:
+
+```sh
+skein role -s helpers=deepseek -s web=on look
+```
+
 
 ```sh
 skein ask "Have a helper read https://sqlite.org/limits.html. How many columns can a table have?"
 ```
 
-`skein` alone opens the application, where `?` helps.
+`skein` alone opens the application, where `?` helps. `/model` finds a model by a part of its name, and `/role` shows what a role may do and changes it there. What reaches further or costs more is said first.
 
 The settings are small files in `~/.config/skein`. A **route** is one way to reach one model, and says who pays. A **role** says what the model is told, what it may read or change, and which routes may see it. `man skein` has every setting, and the rest.
 

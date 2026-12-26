@@ -333,9 +333,56 @@ fn over(like: &str, own: &str) -> Result<RoleFile, String> {
     serde_json::from_value(all).map_err(|e| e.to_string())
 }
 
+/// The role of his whose file names the routes that this one uses. Only there one can be allowed.
+pub fn granted_by(config: &Path, name: &str, here: &Path) -> String {
+    let own = fs::read_to_string(config.join(format!("roles/{name}.json"))).unwrap_or_default();
+    let own: Value = serde_json::from_str(&own).unwrap_or_default();
+    let like = || open(config, name, here).ok().and_then(|r| r.like);
+    if own["routes"].is_array() {
+        name.to_string()
+    } else {
+        like().unwrap_or_else(|| name.to_string())
+    }
+}
+
+/// The roles that say they are like this one: what changes in it changes in them, where they do not say otherwise.
+pub fn followers(config: &Path, name: &str, here: &Path) -> Vec<String> {
+    let mut all = self::all(config, here);
+    all.retain(|n| n != name && open(config, n, here).is_ok_and(|r| r.like.as_deref() == Some(name)));
+    all
+}
+
 /// A role as it is now, for work in the folder `here`.
 pub fn open(config: &Path, name: &str, here: &Path) -> Result<Role, String> {
-    let (from, (settings, words, mut files)) = find(config, name, here)?;
+    made(config, name, find(config, name, here)?, None)
+}
+
+/// A role of his as it would be with these settings and words in its files.
+pub fn would_be(config: &Path, name: &str, settings: &str, words: Option<String>) -> Result<Role, String> {
+    check_name("role", name)?;
+    let files = (Some(settings.to_string()), words, vec![config.join(format!("roles/{name}.json"))]);
+    made(config, name, (From::Him, files), None)
+}
+
+/// The first role of his that is like this one, works now, and with these settings in this one would not any more.
+/// With it, why. What a project keeps has no say in what he changes.
+pub fn breaks(config: &Path, name: &str, settings: &str, here: &Path) -> Option<(String, String)> {
+    let works = |f: &str, with| {
+        let role = find(config, f, here).and_then(|found| made(config, f, found, with))?;
+        Ok(role.from == From::Him && settings_of(config, f, role, None, here).map(|_| true)?)
+    };
+    let mut all = followers(config, name, here).into_iter().filter(|f| works(f, None) == Ok(true));
+    all.find_map(|f| works(&f, Some(settings)).err().map(|e| (f, e)))
+}
+
+/// The same, and why it could not be used.
+pub fn try_out(config: &Path, name: &str, settings: &str, words: Option<String>, here: &Path) -> Result<(), String> {
+    settings_of(config, name, would_be(config, name, settings, words)?, None, here).map(|_| ())
+}
+
+/// `instead`: what the one that it is like says, if that is not what stands in its file.
+fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) -> Result<Role, String> {
+    let (from, (settings, words, mut files)) = found;
     let bad = |e: String| match files.first() {
         Some(file) => format!("role {name:?}: {}: {e}", short(file)),
         None => format!("role {name:?}: {e}"),
@@ -378,7 +425,7 @@ pub fn open(config: &Path, name: &str, here: &Path) -> Result<Role, String> {
     let none = || bad(format!("it is like {like:?}, and you have no such role"));
     let (settings_there, words_there, files_there) =
         self::files(&config.join("roles"), &like, From::Him)?.ok_or_else(none)?;
-    let base = settings_there.ok_or_else(none)?;
+    let base = instead.map(str::to_string).or(settings_there).ok_or_else(none)?;
     let there: RoleFile = parse(&base).map_err(|e| format!("role {like:?}: {e}"))?;
     if there.like.is_some() || there.routes.is_none() {
         return Err(bad(format!("it is like {like:?}, which does not stand by itself; name one that has \"routes\"")));
@@ -494,6 +541,19 @@ impl Role {
             View::open(&v, None)
         };
         self.view(here).and_then(|v| v.map(open).transpose()).err()
+    }
+
+    /// What it says itself, for whoever changes it: its view, its limits, its stop line and who its helpers are.
+    pub fn parts(&self) -> (Option<&ViewConfig>, RunLimitsConfig, StopConfig, Option<&[String]>) {
+        let (limits, stop) = (self.limits.clone().unwrap_or_default(), self.stop.clone().unwrap_or_default());
+        (self.view.as_ref(), limits, stop, self.helpers.as_deref())
+    }
+
+    /// The routes that helpers may be sent on where `own` answers, and that are paid by use.
+    pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
+        let all = if self.view.is_some() { offers(config, self, own) } else { Vec::new() };
+        let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
+        all.into_iter().map(|o| o.route).filter(paid).collect()
     }
 
     /// What its commands may do with files, in words.
@@ -617,7 +677,16 @@ pub fn context_limit(folder: &Path, route: &str) -> Option<u64> {
 /// The settings for one run: a role, on one of its routes, for the folder `here`. Also the name of
 /// that route.
 pub fn settings(folder: &Path, role: &str, route: Option<&str>, here: &Path) -> Result<(SkeinConfig, String), String> {
-    let file = open(folder, role, here)?;
+    settings_of(folder, role, open(folder, role, here)?, route, here)
+}
+
+fn settings_of(
+    folder: &Path,
+    role: &str,
+    file: Role,
+    route: Option<&str>,
+    here: &Path,
+) -> Result<(SkeinConfig, String), String> {
     let first = file.routes.first().ok_or_else(|| format!("role {role:?} names no route"))?;
     let route_name = match route {
         Some(name) if file.routes.iter().any(|r| r == name) => name,

@@ -243,6 +243,8 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         "id": t.id(),
         "name": name,
         "role": p.role,
+        // The name of its route, if that is on record.
+        "route": was.map(|r| &r.name),
         "away": is_away(&p.dir, t),
         "folder": t.terms().map(|t| &t.folder),
         "state": state,

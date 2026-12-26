@@ -8,7 +8,7 @@ use crate::setup;
 use crate::voice::{self, clean, header, note, one_line, say, Ending, Voice};
 use crate::Given;
 use serde_json::{json, Value};
-use skein::config::{Billing, RouteConfig};
+use skein::config::{Billing, RouteConfig, SkeinConfig};
 use skein::context::Context;
 use skein::durability::random_hex;
 use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, TAKEN_ALREADY};
@@ -19,6 +19,7 @@ use skein::frame::Tail;
 use skein::helpers::{self, Errand};
 use skein::interrupt::{install_signal_handlers, is_cancelled};
 use skein::journal::{self, Effect, Journal, Next, Outcome, Record, Speaker, Thread, Watch, Why};
+use skein::models::ON_PLANS;
 use skein::money::BillingOutcome;
 use skein::name::slug;
 use skein::notes::{self, Note};
@@ -169,7 +170,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         no_role_yet(&config, role, &order.folder)?;
         let settled = Terms::first(&config, role, wish, &order.folder).map_err(|e| {
             // Another one may be ready. It may also cost money, so he is only told where to look.
-            let all = if order.route.is_none() { choices(None, Some(role), None) } else { Ok(Vec::new()) };
+            let all = if order.route.is_none() { choices(None, Some(role), None, false) } else { Ok(Vec::new()) };
             let other = all.is_ok_and(|a| a.iter().any(|r| r["trouble"].is_null()));
             let list = if role == "look" { "skein model".to_string() } else { format!("skein model -r {role}") };
             if other {
@@ -1146,7 +1147,8 @@ fn levels(takes: Vec<String>, own: Option<String>, pinned: Option<&str>, recorde
 
 /// The routes a thread may use, each with the effort it would have. Without a thread, those of a
 /// new one in that role. `effort`: as if he had pinned this.
-fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>) -> Result<Vec<Value>, Fail> {
+/// `others`: also those that this role may not use yet, each with what `skein add -r` would be given.
+fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, others: bool) -> Result<Vec<Value>, Fail> {
     let config = home()?.join(".config/skein");
     if thread.is_some() && role.is_some() {
         return Err("a thread keeps its role; -r goes without a thread".into());
@@ -1171,7 +1173,14 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>) -> 
         let goes_by = terms.map_or(i == 0, |t| t.route.name == name);
         let recorded = terms.filter(|_| goes_by).map(|t| t.route.effort.as_deref());
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": goes_by,
-            "levels": levels(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null});
+            "levels": levels(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null,
+            "model": null, "payer": null, "add": null, "only_effort": false});
+        if let Ok((cfg, _)) = &read {
+            out["model"] = json!(one_line(&cfg.route.model));
+            out["payer"] = json!(payer(&cfg.route));
+            // Then another effort helps, and he need not sign in or write a file.
+            out["only_effort"] = json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
+        }
         match read.and_then(|(mut cfg, _)| pin(&mut cfg, &name, effort).map(|()| cfg)) {
             Ok(cfg) => {
                 let mut route = Route::of(name, &cfg.route);
@@ -1194,7 +1203,75 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>) -> 
         }
         out
     };
-    Ok(names.into_iter().enumerate().map(one).collect())
+    let mut all: Vec<Value> = names.iter().cloned().enumerate().map(one).collect();
+    if others {
+        all.extend(not_yet(&config, &names, t.as_ref()));
+    }
+    Ok(all)
+}
+
+/// Who pays, in as few words as a list has room for. A price only where each request is paid.
+fn payer(r: &RouteConfig) -> String {
+    let plan = Route::of(String::new(), r).plan();
+    match (r.billing, &r.price) {
+        (Billing::Subscription, _) if plan.contains("Claude") => "Claude plan".into(),
+        (Billing::Subscription, _) => "ChatGPT plan".into(),
+        (Billing::Local, _) => "this computer".into(),
+        (Billing::Metered, Some(p)) => format!("${} in, ${} out", p.input_usd, p.output_usd),
+        (Billing::Metered, None) => "paid, price unknown".into(),
+    }
+}
+
+/// What he has a way to and this role may not use: his other routes, and the models of his plans that
+/// have none. That they are shown lets nobody use them.
+fn not_yet(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
+    let folder = config.join("routes");
+    let row = |name: &str, add: &str, r: Result<RouteConfig, String>| {
+        let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": false,
+            "levels": [], "new_provider": null, "changed": null, "trouble": null, "model": null, "payer": null,
+            "add": add, "only_effort": false});
+        match r {
+            Ok(r) => {
+                let route = Route::of(name.to_string(), &r);
+                let price = (r.billing == Billing::Metered)
+                    .then(|| r.price.as_ref().map_or("price not in its route file".into(), |p| p.words()));
+                let about = [Some(voice::route(&route)), price].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                out["about"] = json!(one_line(&about));
+                out["brief"] = json!(one_line(&route.brief()));
+                out["model"] = json!(one_line(&r.model));
+                out["payer"] = json!(payer(&r));
+                out["levels"] = json!(levels(r.levels(), r.reasoning_effort.clone(), None, None));
+                out["new_provider"] = json!(t.and_then(|t| stranger(t, &route)));
+            }
+            Err(e) => out["trouble"] = json!(one_line(&e)),
+        }
+        out
+    };
+    let his = setup::names(&folder);
+    let usable = |route: &Value| {
+        let cfg = SkeinConfig::parse_strict_json(&json!({"route": route}).to_string())?;
+        setup::find_files(&cfg).map(|()| cfg.route)
+    };
+    let mut all: Vec<Value> = his
+        .iter()
+        .filter(|n| !names.contains(n))
+        .map(|n| {
+            let read = usable(&setup::read_route(&folder, n));
+            row(n, n, read.map_err(|e| setup::first_trouble(&folder, n, e)))
+        })
+        .collect();
+    let on_plans: Vec<Value> = his.iter().map(|n| setup::read_route(&folder, n)).collect();
+    let has = |claude: bool| {
+        on_plans.iter().any(|r| r["billing"] == "subscription" && r["claude_code"].is_string() == claude)
+    };
+    for (short, model, context, _) in ON_PLANS {
+        let there = on_plans.iter().any(|r| r["billing"] == "subscription" && r["model"] == model);
+        if !there && has(model.starts_with("claude-")) && !his.iter().any(|n| n == short) {
+            let made = setup::plan_route(config, model, context, true).map_err(|e| e.error);
+            all.push(row(short, short, made.and_then(|r| usable(&r))));
+        }
+    }
+    all
 }
 
 /// Put on record what a thread goes by from here on. Nothing is sent.
@@ -1223,7 +1300,7 @@ pub fn effort(g: &Given) -> Result<i32, Fail> {
     if let (Some(place), Some(level)) = (&place, g.operands.get(1)) {
         return settle(place, None, Some(level.clone()));
     }
-    let all = choices(place.as_ref(), g.value("-r"), None)?;
+    let all = choices(place.as_ref(), g.value("-r"), None, false)?;
     let r = all.iter().find(|r| r["goes_by"] == true).ok_or("this thread goes by a route its role does not name")?;
     let rows = r["levels"].as_array().map_or(&[][..], Vec::as_slice);
     for l in rows {
@@ -1243,22 +1320,33 @@ pub fn effort(g: &Given) -> Result<i32, Fail> {
 pub fn model(g: &Given) -> Result<i32, Fail> {
     let place = g.operands.first().map(|name| desk::find(name)).transpose()?;
     let (Some(place), Some(route)) = (&place, g.operands.get(1)) else {
-        let all = choices(place.as_ref(), g.value("-r"), g.value("-e"))?;
+        let all = choices(place.as_ref(), g.value("-r"), g.value("-e"), g.has("-a"))?;
         if g.has("-j") {
-            say(&format!("{}\n", json!({"skein_model": 1, "routes": all})))?;
+            let role = place.as_ref().map(|p| p.role.as_str()).or(g.value("-r")).unwrap_or("look");
+            let folder = place.as_ref().and_then(|p| journal::read(&p.dir).ok()?.0.terms().map(|t| t.folder.clone()));
+            let here = folder.map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+            let grants = role::granted_by(&home()?.join(".config/skein"), role, &here);
+            say(&format!("{}\n", json!({"skein_model": 1, "routes": all, "in": grants})))?;
             return Ok(0);
         }
         let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
         let wide = all.iter().map(|r| text(r, "name").len()).max().unwrap_or(0);
         for r in &all {
             let mark = if r["current"] == true { "*" } else { " " };
+            let mark = if r["add"].is_string() { "-" } else { mark };
             let what = r["trouble"].as_str().map_or_else(|| text(r, "about"), |e| format!("cannot be used: {e}"));
             say(&format!("{mark} {:wide$}  {what}\n", text(r, "name")))?;
+        }
+        if all.iter().any(|r| r["add"].is_string()) {
+            note("a role uses those with a - only once you say so: skein add -r ROLE NAME");
         }
         return Ok(0);
     };
     if g.has("-j") {
         return Err("-j goes without a route".into());
+    }
+    if g.has("-a") {
+        return Err("-a goes without a route".into());
     }
     settle(place, Some(route.clone()), g.value("-e").map(str::to_string))
 }

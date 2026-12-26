@@ -204,9 +204,11 @@ pub enum Act {
     Hurry {
         who: String,
     },
+    /// `effort`: with it, or as it is pinned already.
     Route {
         who: String,
         route: String,
+        effort: Option<String>,
     },
     /// What the next new thread is: what it may read and is told.
     Role {
@@ -329,6 +331,51 @@ pub struct Choice {
     pub trouble: Option<String>,
     /// A role that belongs to the project he stands in.
     pub project: bool,
+    /// What it calls the model, and who pays with how much, for a column each.
+    pub model: String,
+    pub payer: String,
+    /// This role may not use it yet. What it is allowed by.
+    pub add: Option<String>,
+    /// Another effort than the pinned one is all it needs.
+    pub only_effort: bool,
+    /// Of a role: what it is for, and what it does with files.
+    pub purpose: String,
+    pub reach: String,
+}
+
+/// One thing that can be set in a role, as Skein says it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setting {
+    pub group: String,
+    pub key: String,
+    pub label: String,
+    /// What holds now, in words.
+    pub is: String,
+    pub choices: Vec<Pick>,
+    /// Any number of them hold, each by itself.
+    pub many: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pick {
+    pub value: String,
+    pub means: String,
+    pub on: bool,
+    /// The role could do, reach or spend more with it than now.
+    pub grows: Option<String>,
+}
+
+/// All of a role.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RolePage {
+    pub facts: Vec<(String, String)>,
+    pub told: String,
+    pub settings: Vec<Setting>,
+    /// The roles that change with it.
+    pub followers: Vec<String>,
+    /// It stands in a file of his. Otherwise a change makes it his, unless it is the project's.
+    pub his: bool,
+    pub project: bool,
 }
 
 /// Where assignments come from and where what the owner does goes to.
@@ -436,9 +483,45 @@ pub trait World {
     fn costs(&self) -> Result<String, String> {
         Err("That cannot be told here.".into())
     }
-    /// Everything a role can do, as facts, and what the model is told in it.
-    fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<(Vec<(String, String)>, String), String> {
+    fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
         Err("That cannot be told here.".into())
+    }
+    /// Change settings of a role, each as `key=value`. `like`: there is none by that name yet, and it begins as that one.
+    fn set_role(
+        &mut self,
+        _name: &str,
+        _folder: Option<&str>,
+        _like: Option<&str>,
+        _changes: &[String],
+    ) -> Result<(), String> {
+        Err("That cannot be done here.".into())
+    }
+    /// His other models, which the role of that thread may not use yet, and the role that would have to allow them.
+    fn others(&self, _who: &str) -> Result<(Vec<Choice>, String), String> {
+        Ok(Default::default())
+    }
+    /// Let a role use a model, by the name of a route or as `model@provider`, in that tier.
+    fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {
+        Err("That cannot be done here.".into())
+    }
+    /// Every model at OpenRouter: its name, and what it costs. The list is public.
+    fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
+        Err("That cannot be told here.".into())
+    }
+    /// Who serves one of them, and for how much.
+    fn providers(&self, _model: &str) -> Result<Vec<(String, String)>, String> {
+        Err("That cannot be told here.".into())
+    }
+    /// The models he keeps at the top.
+    fn favorites(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn favor(&mut self, _model: &str, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// The models that answered last, the latest first.
+    fn recent(&self) -> Vec<String> {
+        Vec::new()
     }
     /// Hand it to his editor, who has the terminal meanwhile. One that is not his yet is made from it.
     fn write_role(&self, _name: &str, _folder: Option<&str>) -> Result<(), String> {

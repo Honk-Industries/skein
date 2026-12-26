@@ -21,6 +21,8 @@ case $words[CURRENT-1] in
   -e) [[ $cmd == role ]] && roles || compadd -a efforts; return ;;
   -p) _files; return ;;
   -C) _files -/; return ;;
+  -t) compadd flex priority; return ;;
+  -s) compadd -S '' {files,web,search,routes,default,effort,helpers,minutes,requests,commands,warn,stop,about}=; return ;;
   -n) return ;;
 esac
 
@@ -40,7 +42,7 @@ fi
 integer i
 for (( i = 3; i < CURRENT; i++ )); do
   case $words[i] in
-    -[emnprwC]) (( i++ )) ;;
+    -[emnprstwC]) (( i++ )) ;;
     -*) ;;
     *) operands+=($words[i]) ;;
   esac

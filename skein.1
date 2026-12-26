@@ -9,8 +9,10 @@
 .Op Fl hV
 .Nm
 .Cm add
+.Op Fl jl
 .Op Fl n Ar name
 .Op Fl r Ar role
+.Op Fl t Ar tier
 .Sm off
 .Ar model
 .Op @ Ar provider
@@ -50,7 +52,7 @@
 .Cm claude | chatgpt | openrouter
 .Nm
 .Cm model
-.Op Fl j
+.Op Fl aj
 .Op Fl e Ar effort
 .Op Fl r Ar role
 .Op Ar thread Op Ar route
@@ -63,7 +65,9 @@
 .Nm
 .Cm role
 .Op Fl j
-.Op Fl e Op Fl r Ar role
+.Op Fl e
+.Op Fl r Ar role
+.Op Fl s Ar setting Ns = Ns Ar value
 .Op Ar role
 .Nm
 .Cm refresh
@@ -139,7 +143,8 @@ does not.
 .Pp
 Without a command,
 .Nm
-opens an application that shows the same threads.
+opens an application that shows the same threads; see
+.Sx The application .
 .Pp
 The commands are as follows:
 .Bl -tag -width put-away
@@ -157,6 +162,10 @@ that is asked for.
 Without a
 .Ar provider ,
 those that serve it are listed with their prices, and nothing is written.
+With
+.Fl l ,
+.Ar model
+is a part of a name, and all models at OpenRouter that have it are listed.
 The price, the efforts and how much text it takes come from OpenRouter's public
 list, which is asked without your key.
 The route asks OpenRouter to pass over providers that may store what they are
@@ -247,6 +256,10 @@ With a
 .Ar route ,
 use that from now on.
 Nothing is sent.
+With
+.Fl a ,
+the routes that the role may not use yet are listed too, with a
+.Sq - .
 .It Cm name
 Give a thread another name.
 .It Cm put-away
@@ -285,6 +298,45 @@ with Skein, is written to your own roles first, like the role that
 .Fl r
 names, or
 .Cm look .
+With
+.Fl s ,
+change one setting of a role without opening its file, or more if the option is
+given more than once:
+.Cm files
+to
+.Li none , read
+or
+.Li change ;
+.Cm web
+to
+.Li on
+or
+.Li off ;
+.Cm search
+to a service or
+.Li off ;
+.Cm routes
+and
+.Cm helpers
+to names with commas between;
+.Cm default
+to the route used first;
+.Cm effort ;
+.Cm minutes , requests
+and
+.Cm commands
+to the most of a turn;
+.Cm warn
+and
+.Cm stop
+to dollars; and
+.Cm about
+to what it is for.
+Nothing is written unless the role can be used afterwards.
+If there is no such role,
+.Fl r
+names the one that a new one is like.
+What belongs to a project is not changed.
 A thread keeps the role it began in; a copy can have another one, see
 .Cm fork .
 .It Cm rm
@@ -363,7 +415,9 @@ If something works on the thread, have the words read when it is done, as a
 question of their own.
 Its limits begin anew, and it goes by the settings of that time.
 .It Fl a
-List also the threads that were put away.
+List also the threads that were put away or, with
+.Cm model ,
+the routes that the role may not use yet.
 .It Fl C Ar dir
 Continue in
 .Ar dir ,
@@ -414,6 +468,14 @@ Begin the thread in
 or print what a new one in it could use.
 The default is
 .Sq look .
+.It Fl s Ar setting Ns = Ns Ar value
+Change a setting of a role; see
+.Cm role .
+.It Fl t Ar tier
+Have OpenRouter ask for the tier
+.Li flex ,
+which is slower and cheaper, or
+.Li priority .
 .It Fl V
 Print the version.
 .It Fl w Ar helper
@@ -436,6 +498,72 @@ It goes by the effort of its route; one model can have a route for each.
 An argument that begins with a dash is an option unless it follows
 .Sq -- .
 An unknown option is refused and nothing is sent.
+.Ss The application
+There are two kinds of place.
+In a conversation you type, and
+.Aq Enter
+sends.
+Every other page has the keyboard itself, as in a pager: letters are keys, and
+none of them is on its way to a model.
+The bottom row says what
+.Aq Enter
+does, and
+.Ql \&?
+shows all keys.
+.Pp
+On a page,
+.Ql j
+and
+.Ql k
+or the arrows move,
+.Aq Enter
+or
+.Ql l
+opens what is chosen, and
+.Ql h ,
+.Ql q
+or
+.Aq Esc
+goes back.
+.Ql /
+finds, and
+.Ql n
+and
+.Ql N
+go from one to the next.
+.Ql \&:
+begins a command, and
+.Ql i
+goes to the line, to write about what is chosen.
+In the list,
+.Ql n
+begins a thread and
+.Ql q
+leaves.
+Work goes on.
+.Pp
+In a conversation,
+.Aq Up
+brings back what you said before, and
+.Ic Ctrl-R
+searches it.
+On an empty line,
+.Aq Left
+goes back, and
+.Ic Ctrl-C
+offers to stop the work or, twice where nothing works, leaves.
+.Pp
+.Ic /model
+shows your favorites, which
+.Aq Tab
+keeps, what you used lately, the routes of the role, and those it may not use
+yet.
+.Ic /role
+shows the roles;
+.Aq Right
+opens one with all it can do, and each setting can be changed there.
+What gives a role more than it has is written out first, and needs a second
+.Aq Enter .
 .Ss Helpers
 In a role that reads files, the model can send up to eight helpers at a time:
 other models, or itself once more, which work side by side on parts of the
@@ -857,6 +985,12 @@ Have what is not committed looked through, and write a role of your own:
 .Pp
 .Dl $ skein ask -r review \(dqWhat is wrong with this change?\(dq
 .Dl $ skein role -e -r edit docs
+.Pp
+Make one that takes longer, and let it use a cheap model that you look for:
+.Pp
+.Dl $ skein role -r edit -s minutes=60 patient
+.Dl $ skein add -l deepseek
+.Dl $ skein add -r patient deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8
 .Pp
 Ask about a picture:
 .Pp

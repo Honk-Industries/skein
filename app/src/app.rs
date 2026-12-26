@@ -4,8 +4,9 @@ use crate::cited::Stands;
 use crate::code;
 use crate::dogs;
 use crate::edit;
-use crate::event::{now, Act, Choice, Event, Ms, World};
+use crate::event::{now, Act, Choice, Event, Ms, RolePage, World};
 use crate::goose;
+use crate::menu::{Menu, What};
 use crate::model::{words_settle, Agent, Entry, Model, State};
 use crate::name::slug;
 use crate::picture;
@@ -15,6 +16,9 @@ use crate::text::{clean, clusters, cut, row_width, spread, width, wrap_row, Row,
 use crate::view::{self, Page, Target};
 use crate::{Verb, VERBS};
 use std::collections::{HashMap, HashSet};
+
+mod choose;
+mod read;
 
 /// Stands between what Enter does and the pictures that go along.
 const ALONG: &str = " · with ";
@@ -116,15 +120,21 @@ struct Screen {
     stood: Option<(usize, Option<usize>)>,
     /// The words that led to this turn, in small letters.
     words: Option<String>,
+    /// The row of them where he is.
+    hit: Option<usize>,
     /// The page of the web that is shown there.
     leaf: view::Read,
+    /// What he types goes to the line, and not to the page.
+    typing: bool,
 }
 
 #[derive(Default, Clone)]
 struct Editor {
     text: String,
     at: usize,
+    /// How far back he is in what he typed before, and what stood here when he went there.
     back: usize,
+    aside: String,
 }
 
 impl Editor {
@@ -229,6 +239,7 @@ enum Do {
     Leave,
     /// Show the question again and keep what is typed.
     Look(String),
+    Menu(What),
     Honk,
     Dogs,
     Goose,
@@ -240,18 +251,19 @@ impl Do {
     fn careful(&self) -> bool {
         matches!(
             self,
-            Do::Act(
-                Act::Answer { pick: Some(_), .. }
-                    | Act::Stop { .. }
-                    | Act::Undo { .. }
-                    | Act::Shorten { .. }
-                    | Act::PutAway { .. }
-                    | Act::Remove { .. }
-                    | Act::Fork { .. }
-                    | Act::Route { .. }
-                    | Act::Role { .. }
-                    | Act::Effort { .. }
-            )
+            Do::Go(Target::Use)
+                | Do::Act(
+                    Act::Answer { pick: Some(_), .. }
+                        | Act::Stop { .. }
+                        | Act::Undo { .. }
+                        | Act::Shorten { .. }
+                        | Act::PutAway { .. }
+                        | Act::Remove { .. }
+                        | Act::Fork { .. }
+                        | Act::Route { .. }
+                        | Act::Role { .. }
+                        | Act::Effort { .. }
+                )
         )
     }
 }
@@ -270,7 +282,19 @@ pub struct App {
     /// What `/cost` showed last.
     costs: String,
     /// The role that is shown: what it can do, and what the model is told.
-    role: (Vec<(String, String)>, String),
+    role: RolePage,
+    /// The menus that are open, the last one on top.
+    menus: Vec<Menu>,
+    /// Models that the role may not use yet, and the role that would have to allow them.
+    others: Vec<Choice>,
+    grants: String,
+    /// What OpenRouter lists, once it was asked.
+    catalogue: Vec<(String, String)>,
+    seek: Option<read::Seek>,
+    /// The conversation he came to the list from.
+    left: Option<Place>,
+    /// When Ctrl-C had nothing to do. Once more, and he leaves.
+    leaving: Ms,
     /// What `/diff` showed last, and how often something had been undone in that thread by then.
     diff: (String, usize),
     /// The page that is about to be open: what it is, its text, and the lines that are marked.
@@ -295,8 +319,7 @@ pub struct App {
     note: Option<String>,
     /// Whether what stands on the line was written there by Ctrl-C.
     offered: bool,
-    /// Which of the places found is chosen.
-    /// Which one of a list he has marked himself. `at` says what is marked before that.
+    /// Which one of a list under the line he has marked himself. `at` says what is marked before that.
     pick: Option<usize>,
     /// The place found that he has chosen, wherever it stands in the list by now.
     picked: Option<Target>,
@@ -345,6 +368,13 @@ impl App {
             kept: HashMap::new(),
             costs: String::new(),
             role: Default::default(),
+            menus: Vec::new(),
+            others: Vec::new(),
+            grants: String::new(),
+            catalogue: Vec::new(),
+            seek: None,
+            left: None,
+            leaving: 0,
             diff: Default::default(),
             leaf: Default::default(),
             pages: Default::default(),
@@ -409,10 +439,7 @@ impl App {
                     if let Some((_, awake)) = &mut self.goose.dogs {
                         awake.get_or_insert(now());
                     }
-                    // One letter is enough to mean `/model`, `/effort` or `/with`.
-                    let chooses = |line: &str| ["/m", "/e", "/w"].iter().any(|w| line.starts_with(w));
-                    let choosing = chooses(self.line());
-                    let naming = self.line().starts_with("/ro");
+                    let naming = self.line().starts_with("/w");
                     let leaves = self.key(k)?;
                     self.keep_drafts();
                     if leaves {
@@ -421,10 +448,7 @@ impl App {
                     if self.line().starts_with("/search ") {
                         self.world.need_all();
                     }
-                    if !naming && self.line().starts_with("/ro") {
-                        self.note = self.need_roles().err();
-                    }
-                    if !choosing && chooses(self.line()) {
+                    if !naming && self.line().starts_with("/w") {
                         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
                         self.note = self.world.need_routes(&who).err();
                     }
@@ -600,6 +624,16 @@ impl App {
     fn keep_drafts(&mut self) {
         for (who, e) in &mut self.drafts {
             let (kept, covered) = self.kept.entry(who.clone()).or_default();
+            // While he goes through what he typed before, it is what he had begun that is his.
+            if e.back > 0 && !e.aside.is_empty() {
+                if e.aside != *kept {
+                    match self.world.keep_draft(who, &e.aside) {
+                        Ok(()) => kept.clone_from(&e.aside),
+                        Err(why) => self.note = Some(why),
+                    }
+                }
+                continue;
+            }
             if picture::is_command(&e.text) {
                 *covered = true;
             } else if std::mem::take(covered) && e.text.is_empty() {
@@ -755,18 +789,6 @@ impl App {
         self.world.need_roles(folder.as_deref())
     }
 
-    /// The role that he is looking at or about to choose. One that he names and that is not there yet
-    /// can be written.
-    fn role_named(&self) -> Option<String> {
-        if let (Place::Role(_, name), true) = (self.place(), self.line().is_empty()) {
-            return Some(name.clone());
-        }
-        let part = self.line().strip_prefix("/role").filter(|p| p.is_empty() || p.starts_with(' '))?;
-        let all = self.roles(part);
-        let marked = all.get(self.at(part, &all)).map(|r| r.name.clone());
-        marked.or(Some(part.trim().to_string()).filter(|p| !p.is_empty()))
-    }
-
     /// Paths mean files in the folder of the conversation he is in.
     fn stand(&self) {
         let folder = self.place().who().and_then(|w| self.m.get(w)).and_then(|a| a.folder.as_deref());
@@ -776,6 +798,9 @@ impl App {
 
     fn go(&mut self, place: Place) {
         self.goose.dogs = None;
+        if place == Place::Desk && matches!(self.place(), Place::Talk(_) | Place::Start) && !self.stack.is_empty() {
+            self.left = Some(self.place().clone());
+        }
         if matches!(place, Place::Refs(_)) {
             // A name can be another thread's by now.
             self.pages.clear();
@@ -807,8 +832,13 @@ impl App {
                 cited: None,
                 stood: None,
                 words: None,
+                hit: None,
+                typing: false,
                 leaf: std::mem::take(&mut self.leaf),
             });
+        }
+        if place == Place::Desk {
+            self.at_the_one_he_left();
         }
         self.stand();
         // In the middle of the screen, where the eye is.
@@ -835,6 +865,18 @@ impl App {
         }
     }
 
+    /// In the list he is at the thread he comes from, as in a folder he goes up from. What needs him, Ctrl-N finds.
+    fn at_the_one_he_left(&mut self) {
+        let who = self.left.as_ref().and_then(|p| p.who()).and_then(|w| w.split('/').next());
+        let Some(t) = who.map(|w| Target::Talk(w.into())) else { return };
+        if self.page().is_some_and(|p| Self::heads(&p).iter().any(|(_, x)| **x == t)) {
+            if let Some(s) = self.stack.last_mut() {
+                s.sel = Some(t);
+            }
+            self.show_selected();
+        }
+    }
+
     fn back(&mut self) {
         if self.stack.len() > 1 {
             // What arrived while it was open has been seen.
@@ -843,8 +885,13 @@ impl App {
                     let _ = self.act(Act::Seen { who: w });
                 }
             }
-            let left = self.stack.pop().and_then(|s| s.place.who().map(str::to_string));
+            let from = self.stack.pop().map(|s| s.place);
+            let left = from.as_ref().and_then(|p| p.who().map(str::to_string));
             let here = self.place().clone();
+            if here == Place::Desk {
+                self.left = from.filter(|p| matches!(p, Place::Talk(_) | Place::Start));
+                self.at_the_one_he_left();
+            }
             // The window can be another one since.
             self.show_selected();
             // Another thread is the open one again.
@@ -909,6 +956,16 @@ impl App {
             }
             Target::Page(w, file, line, end) => self.go(Place::Page(w, file, line, end)),
             Target::Line(_) => {}
+            Target::Set(key) => self.choose(What::Setting(key), ""),
+            Target::Words => self.elsewhere(),
+            Target::Use => {
+                if let Place::Role(_, name) = self.place().clone() {
+                    // Whoever chooses one for a new thread wants to begin it.
+                    if self.use_role(&name) && matches!(self.place(), Place::Role(..)) {
+                        self.back();
+                    }
+                }
+            }
         }
     }
 
@@ -932,6 +989,7 @@ impl App {
             s.scroll = at.saturating_sub(h / 3);
             s.sel = near.or(s.sel.take());
             s.words = Some(words);
+            s.hit = Some(at);
         }
     }
 
@@ -953,6 +1011,8 @@ impl App {
             cited,
             stood: Some((line, mark)),
             words: None,
+            hit: None,
+            typing: false,
             leaf: Default::default(),
         });
         self.go(place);
@@ -1023,7 +1083,7 @@ impl App {
             Place::Detail(a, i) => view::detail_page(agent(a)?, *i, w),
             Place::Cost(a) => view::cost_page(&self.m, agent(a)?, w),
             Place::Costs => view::costs(&self.costs, w),
-            Place::Role(_, name) => view::role(name, &self.role, w),
+            Place::Role(_, name) => view::role(name, &self.role, self.would_use(name).as_deref(), w),
             Place::Page(..) => view::read_page(&self.stack.last()?.leaf, w).0,
             Place::Diff(a) => view::diff(agent(a)?, &self.diff.0, view::undone(agent(a)?) > self.diff.1, w),
             Place::Refs(a) => view::refs_in_app(agent(a)?, self.m.now, w, Some(&self.pages)),
@@ -1056,22 +1116,24 @@ impl App {
     fn useful(&self) -> Vec<&'static str> {
         let Some(from) = self.stack.iter().rev().nth(1).map(|s| &s.place) else { return Vec::new() };
         match from {
-            Place::Start => vec!["Enter", "← →", "Ctrl-F", "list", "model", "role", "effort"],
-            Place::Desk => vec!["Enter", "← →", "↑ ↓", "Ctrl-F", "Ctrl-L", "put-away"],
+            Place::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
+            Place::Desk => vec!["j k  ↑ ↓", "l  → Enter", "n i", "/", ":", "q  Esc h ←", "Ctrl-L", "put-away"],
             Place::Talk(w) | Place::Question(w) => {
                 let Some(a) = self.m.get(w) else { return Vec::new() };
                 if a.busy() || a.ask.is_some() {
-                    return vec!["Enter", "Tab", "← →", "Ctrl-O", "Ctrl-C", "stop", "later", "unsend"];
+                    return vec!["Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "later", "unsend"];
                 }
                 let mut out =
-                    vec!["Enter", "← →", "Ctrl-T", "Ctrl-O", "show", "model", "effort", "refs", "copy", "name", "fork"];
+                    vec!["Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "refs", "copy", "name", "fork"];
                 out.push(if a.state == State::Finished { "put-away" } else { "retry" });
                 out
             }
-            Place::Code(..) => vec!["Enter", "Tab", "│ ┊", "← →", "↑ ↓", "Ctrl-F", "Ctrl-G"],
-            Place::Turns(_) | Place::Lines(..) | Place::Helpers(_) => vec!["Enter", "← →", "↑ ↓", "Ctrl-F"],
-            Place::Role(..) => vec!["Enter", "Ctrl-G", "← →", "↑ ↓", "role"],
-            _ => vec!["← →", "↑ ↓", "Space", "Ctrl-F"],
+            Place::Code(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "v", "i", "e", "│ ┊"],
+            Place::Turns(_) | Place::Lines(..) | Place::Helpers(_) => {
+                vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
+            }
+            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "e", "role"],
+            _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
         }
     }
 
@@ -1084,7 +1146,11 @@ impl App {
         self.drafts.entry(k).or_default()
     }
 
+    /// What stands on the line, if that is where the keyboard is.
     fn line(&self) -> &str {
+        if !self.typing() {
+            return "";
+        }
         self.drafts.get(&self.draft_key()).map_or("", |e| &e.text)
     }
 
@@ -1131,14 +1197,6 @@ impl App {
         if let Some(rest) = line.strip_prefix('/').filter(|_| picture::is_command(line)) {
             return self.command(rest, agent);
         }
-        if let (Place::Role(_, name), true) = (self.place(), line.is_empty()) {
-            // The one that is shown, or none: not another whose name begins like it.
-            if !self.world.roles().iter().any(|r| r.name == *name) {
-                return (Do::Nothing, self.legend(&format!("There is no role {name} any more")));
-            }
-            let (what, words) = self.command(&format!("role {name}"), agent);
-            return (what, self.legend(&words));
-        }
         if line.is_empty() {
             // Said, and not read yet: Enter once more does not wait for the step to end.
             if let (Some(a), Place::Talk(_)) = (agent, self.place()) {
@@ -1168,6 +1226,9 @@ impl App {
                         Target::At(..) => "Enter opens it".into(),
                         Target::Turn(_) => "Enter opens it".into(),
                         Target::Line(_) => "Enter opens it".into(),
+                        Target::Set(_) => "Enter changes it".into(),
+                        Target::Words => "Enter opens your editor".into(),
+                        Target::Use => "Enter uses it".into(),
                     };
                     (Do::Go(t), self.legend(&what))
                 }
@@ -1308,12 +1369,25 @@ impl App {
                     }
                 }
                 let marks = self.stack.last().is_some_and(|s| s.mark.is_some());
-                t.push((MORE, if marks { "Tab unmarks".into() } else { "Tab marks from here".into() }));
-                t.push((MORE, "Ctrl-G your editor".into()));
+                t.push((MORE, if marks { "v unmarks".into() } else { "v marks from here".into() }));
+                t.push((MORE, "e your editor".into()));
             }
-            Place::Role(..) => t.push((INTO, "Ctrl-G write it".into())),
-            _ if self.stack.last().is_some_and(|s| s.sel.is_some()) => t.push((MORE, "↑↓ choose".into())),
             _ => {}
+        }
+        // What a page can do that a conversation cannot, as nobody can guess where typing goes.
+        match self.place() {
+            Place::Desk => t.extend([(INTO, "n new".to_string()), (MORE, "/ find".into()), (MORE, "q quit".into())]),
+            Place::Role(..) if !self.typing() => t.push((INTO, "e your editor".into())),
+            _ if self.talks() || self.typing() => {}
+            p => {
+                let about = matches!(p, Place::Code(..)) && self.marked().is_some();
+                let to = self.about().filter(|_| about).map(|r| r.rsplit('/').next().unwrap_or(&r).to_string());
+                t.push(to.map_or((INTO, "i writes".into()), |r| (HELP, format!("i asks about {r}"))));
+                t.push((
+                    MORE,
+                    if self.stack.last().is_some_and(|s| s.words.is_some()) { "n N next" } else { "/ find" }.into(),
+                ));
+            }
         }
         if !matches!(self.place(), Place::Desk) {
             let asks = self.asks_from_here();
@@ -1333,10 +1407,15 @@ impl App {
         loop {
             let line = t.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("   ");
             let last = t.iter().map(|x| x.0).max().unwrap_or(STAYS);
+            // The way back is worth more than the time of day.
+            let room = if last <= BACK { self.room() } else { room };
             if last == STAYS || width(&line) <= room {
                 return line;
             }
-            t.retain(|x| x.0 != last);
+            // One after the other, so that no more goes than has to.
+            if let Some(at) = t.iter().rposition(|x| x.0 == last) {
+                t.remove(at);
+            }
         }
     }
 
@@ -1472,8 +1551,11 @@ impl App {
             return no("That word comes later.");
         }
         let verb = match (fits.iter().find(|v| v.name == word), fits.as_slice()) {
+            (Some(_), all) if self.pick.is_some() => all[self.at_verb(word, all).min(all.len() - 1)].name,
             (Some(v), _) => v.name,
             (None, [one]) => one.name,
+            // The one that is marked, as in every menu.
+            (None, [_, ..]) if args.is_empty() => fits[self.at_verb(word, &fits).min(fits.len() - 1)].name,
             // Only named. What runs is what he types.
             (None, []) => {
                 return no(&match self.meant(word) {
@@ -1626,96 +1708,9 @@ impl App {
                     format!("Enter lets {} go on from where it ended{twice}", a.name),
                 )
             }
-            "model" => {
-                let (who, name) = self.model_of().map_or(("", "A new thread"), |a| (&a.who, &a.name));
-                match self.routes(args).get(self.at(args, &self.routes(args))) {
-                    Some(r) if r.current => (Do::Nothing, format!("{name} already goes by this one · ↑ ↓ choose")),
-                    Some(Choice { name: r, trouble: Some(why), .. }) => {
-                        (Do::Nothing, format!("{r} cannot be used: {why}"))
-                    }
-                    // He names the provider, sees what it will be sent and who pays, and says yes.
-                    Some(r) => {
-                        let new = r.new_provider.as_deref().map_or(String::new(), |p| format!(" {}", unseen(p)));
-                        let what = if who.is_empty() {
-                            "Enter begins the next thread with"
-                        } else {
-                            "Enter lets this thread go on with"
-                        };
-                        (
-                            Do::Act(Act::Route { who: who.into(), route: r.name.clone() }),
-                            format!("{what} {}.{new}", r.name),
-                        )
-                    }
-                    None if who.is_empty() && self.world.routes("").is_empty() => {
-                        no(&format!("There is no model yet: {}", self.way_out("")))
-                    }
-                    None => no("This role allows no model by that name."),
-                }
-            }
-            "role" => {
-                let all = if self.at_role() { " · → all it can do" } else { "" };
-                match self.roles(args).get(self.at(args, &self.roles(args))) {
-                    // Settings of an older version have none, and nothing else would tell him.
-                    Some(r) if r.current && !self.can_change() && !matches!(self.place(), Place::Role(..)) => {
-                        (Do::Nothing, "No role may change files yet: skein config in the shell adds one".into())
-                    }
-                    Some(r) if r.current => {
-                        let what = self.model_of().map_or("The next new thread", |a| &a.name);
-                        (Do::Nothing, format!("{what} is in role {} already{all}", r.name))
-                    }
-                    Some(Choice { name: r, trouble: Some(why), .. }) => {
-                        (Do::Nothing, format!("{r} cannot be used: {why}"))
-                    }
-                    Some(r) => match self.model_of() {
-                        Some(a) if a.busy() => (Do::Nothing, format!("{} is still at work.", a.name)),
-                        // What was said and read under one role stays under it. A copy goes on under the other.
-                        Some(a) => (
-                            Do::Act(Act::Fork { who: a.who.clone(), name: String::new(), role: Some(r.name.clone()) }),
-                            format!(
-                                "Enter goes on in a copy of {} in role {}. {0} stays as it is{all}",
-                                a.name, r.name
-                            ),
-                        ),
-                        None => {
-                            let hint = format!("Enter begins the next new thread in role {}{all}", r.name);
-                            (Do::Act(Act::Role { role: r.name.clone() }), hint)
-                        }
-                    },
-                    None if self.world.roles().is_empty() => {
-                        no("There are no roles yet: skein config in the shell writes them.")
-                    }
-                    None if !self.can_change() && "edit".starts_with(args.trim()) => {
-                        no("There is no role edit yet: skein config in the shell adds it.")
-                    }
-                    None => no(&format!("There is no role {} yet. Ctrl-G writes one, like look.", args.trim())),
-                }
-            }
-            "effort" => {
-                let who = self.model_of().map_or("", |a| &a.who).to_string();
-                let Some(route) = self.routes("").into_iter().find(|r| r.goes_by) else {
-                    return no(&format!("There is no model yet: {}", self.way_out("")));
-                };
-                if matches!(route.levels.as_slice(), [(_, _, true)]) {
-                    let name = route.name;
-                    return (Do::Nothing, format!("Route {name} does not say which efforts its model takes."));
-                }
-                match self.levels(args).get(self.at_level(args)) {
-                    Some(l) if l.2 => (Do::Nothing, format!("{} is what counts now · ↑ ↓ choose", l.0)),
-                    Some((level, note, _)) => {
-                        let what = if who.is_empty() { "the next thread" } else { "this thread" };
-                        let hint = if level == UNPINNED {
-                            format!("Enter takes the pin off: {what} goes by its route, effort {note}")
-                        } else {
-                            format!("Enter pins {what} to effort {level}, also with another model, until you change it")
-                        };
-                        (Do::Act(Act::Effort { who, level: level.clone() }), hint)
-                    }
-                    None => {
-                        let all: Vec<&str> = route.levels.iter().map(|l| l.0.as_str()).collect();
-                        (Do::Nothing, format!("{} takes effort {}.", route.name, all[1..].join(", ")))
-                    }
-                }
-            }
+            "model" => (Do::Menu(What::Model), "Enter shows the models to choose from".into()),
+            "role" => (Do::Menu(What::Role), "Enter shows the roles, to choose one or to change it".into()),
+            "effort" => (Do::Menu(What::Effort), "Enter shows how hard the model can think".into()),
             "cost" if args.is_empty() && self.world.looked().is_some() => {
                 (Do::Show(Place::Costs), "Enter shows what all threads have used, by day and model".into())
             }
@@ -1736,6 +1731,10 @@ impl App {
                     " · not every file name is known"
                 } else {
                     ""
+                };
+                let more = match self.is_command(args) {
+                    Some(v) => format!("{more} · Tab makes it the command /{v}"),
+                    None => more.to_string(),
                 };
                 match self.chosen(&found).and_then(|i| found.get(i)) {
                     Some((row, t)) => {
@@ -1881,8 +1880,47 @@ impl App {
     fn key(&mut self, k: Key) -> Result<bool, String> {
         self.keep_up();
         let had_note = self.note.take().is_some();
-        let of_role = matches!(k, Key::Right | Key::Ctrl('g')) && self.line().starts_with("/role");
-        if !matches!(k, Key::Up | Key::Down | Key::Enter) && !of_role {
+        if self.seek.is_some() {
+            self.seek_key(k);
+            return Ok(false);
+        }
+        if !self.menus.is_empty() {
+            return self.menu_key(k);
+        }
+        // There the letters move. Only what means the same everywhere goes on from here.
+        if !self.typing() {
+            if let Some(leaves) = self.page_key(&k)? {
+                return Ok(leaves);
+            }
+        }
+        let was_command = picture::is_command(self.line());
+        let was_typing = self.typing();
+        let done = matches!(k, Key::Enter);
+        let leaves = self.any_key(k, had_note)?;
+        // After a command the page has the keyboard again. What he was writing is still there.
+        if done && was_typing && self.line().is_empty() && was_command {
+            self.hush();
+        }
+        // The name of what these choose from is typed in the menu.
+        for (command, what) in [("/model ", What::Model), ("/effort ", What::Effort), ("/role ", What::Role)] {
+            if let Some(name) = self.line().strip_prefix(command).map(str::to_string) {
+                *self.editor() = Editor::default();
+                self.hush();
+                self.choose(what, &name);
+            }
+        }
+        Ok(leaves)
+    }
+
+    fn any_key(&mut self, k: Key, had_note: bool) -> Result<bool, String> {
+        // While something is listed under the line, these move in it. As in a shell, they go through what was typed too.
+        let lists = self.lists();
+        let k = match k {
+            Key::Ctrl('p') => Key::Up,
+            Key::Ctrl('n') if lists || self.drafts.get(&self.draft_key()).is_some_and(|e| e.back > 0) => Key::Down,
+            k => k,
+        };
+        if !matches!(k, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Ctrl('n' | 'p')) {
             self.pick = None;
             self.picked = None;
         }
@@ -1893,12 +1931,15 @@ impl App {
         let empty = self.line().is_empty();
         match k {
             // As in every pager.
-            Key::Text(t) if t == " " && empty && !matches!(self.place(), Place::Talk(_) | Place::Start) => {
+            Key::Text(t) if t == " " && empty && matches!(self.place(), Place::Question(_)) => {
                 self.scroll(self.term.h as isize * 2 / 3)
             }
+            Key::Text(t) if t == "?" && empty => self.go(Place::Help),
             Key::Text(t) => self.editor().insert(&t),
             Key::Paste(t) => self.editor().insert(&t),
             Key::NewLine => self.editor().insert("\n"),
+            // Nothing is left to take away, so he is done with the line.
+            Key::Backspace if empty => self.hush(),
             Key::Backspace => {
                 let e = self.editor();
                 let from = e.prev();
@@ -1911,37 +1952,10 @@ impl App {
                 e.delete(from, to);
             }
             Key::Left if empty => self.back(),
-            Key::Right if empty => match (self.place().clone(), self.stack.last().and_then(|s| s.sel.clone())) {
-                (Place::Talk(w), _) if self.m.helpers(&w).iter().any(|h| h.busy() || h.ask.is_some()) => {
-                    self.go(Place::Helpers(w))
-                }
-                (Place::Talk(w), _) => {
-                    if let Some(i) = self.m.get(&w).and_then(|a| a.turns().last().copied()) {
-                        self.go(Place::Turn(w, i));
-                    }
-                }
-                (Place::Saw(w, path, line, end, by), _) => {
-                    if code::read(&path).is_some() {
-                        self.open_file(w, path, line, None, Some((line, end, by)));
-                    }
-                }
-                (Place::Code(w, path), Some(Target::Line(n))) => {
-                    if self.m.get(&w).is_some_and(|a| !view::about_line(a, &path, n).is_empty()) {
-                        self.go(Place::Lines(w, path, n));
-                    } else {
-                        self.note = Some(format!("Line {n} has not come up yet. Ask about it."));
-                    }
-                }
-                (Place::Start, _) => {
-                    if let Some(w) = view::last_talk_here(&self.m).map(|a| a.who.clone()) {
-                        self.go(Place::Talk(w));
-                    }
-                }
-                (_, None | Some(Target::Line(_))) => {}
-                (_, Some(t)) => self.follow(t),
-            },
+            Key::Right if empty => self.into(),
             Key::Ctrl('n') => self.next_ask(),
-            Key::Ctrl('f') => self.editor().set("/search "),
+            Key::Ctrl('f') => self.speak("/search "),
+            Key::Ctrl('r') => self.choose(What::Past, ""),
             Key::Ctrl('t') => match self.place().who().map(|w| w.split('/').next().unwrap_or(w).to_string()) {
                 Some(w) => self.go(Place::Turns(w)),
                 None => self.note = Some("Open a thread first.".into()),
@@ -1960,12 +1974,6 @@ impl App {
                 }
             }
             Key::Left => self.editor().at = self.editor().prev(),
-            // There is nothing further in the line, but more about the role that is marked.
-            Key::Right if self.at_role() => {
-                if let Some(name) = self.role_named() {
-                    self.show_role(self.place().who().map(str::to_string), name);
-                }
-            }
             Key::Right => self.editor().at = self.editor().next(),
             Key::Home if empty => self.scroll(isize::MIN / 2),
             Key::End if empty => self.scroll(isize::MAX / 2),
@@ -2000,6 +2008,7 @@ impl App {
                     return self.enter(false);
                 }
                 if !empty {
+                    self.keep_aside();
                     let old = std::mem::take(self.editor()).text;
                     if !picture::is_command(&old) {
                         self.history.push(old);
@@ -2009,10 +2018,14 @@ impl App {
                     let who = self.place().who().map(str::to_string);
                     match who.filter(|w| self.m.is_busy(w) || !self.m.asks_of(w).is_empty()) {
                         Some(_) => {
-                            self.editor().set("/stop");
+                            self.speak("/stop");
                             self.offered = true;
                         }
-                        None => self.note = Some("Nothing to stop here. Ctrl-D leaves.".into()),
+                        None if now() < self.leaving + 2_000 => return Ok(true),
+                        None => {
+                            self.leaving = now();
+                            self.note = Some("Ctrl-C again leaves.".into());
+                        }
                     }
                 }
             }
@@ -2022,10 +2035,26 @@ impl App {
                 e.delete(e.at, e.next());
             }
             Key::Esc if picture::is_command(self.line()) => *self.editor() = Editor::default(),
+            // What is said stays. Only the page has the keyboard again.
+            Key::Esc if self.stack.last().is_some_and(|s| s.typing) => self.hush(),
             Key::Esc if had_note => {}
+            // In a conversation it closes what is open, and never the conversation.
+            Key::Esc if self.talks() => {
+                let stops = self.place().who().is_some_and(|w| self.m.is_busy(w));
+                self.note = empty.then(|| if stops { "Ctrl-C stops the work." } else { "← goes to the list." }.into());
+            }
             Key::Esc => self.back(),
             Key::Up => self.up(-1),
             Key::Down => self.up(1),
+            // What was said is in the terminal's own scrollback, and all of it on a page.
+            Key::PageUp if matches!(self.place(), Place::Talk(_)) => {
+                if let Some(w) = self.place().who().map(str::to_string) {
+                    self.go(Place::All(w));
+                    self.settle_selection();
+                    self.scroll(isize::MAX / 2);
+                    self.scroll(-(self.term.h as isize * 2 / 3));
+                }
+            }
             Key::PageUp => self.scroll(-(self.term.h as isize * 2 / 3)),
             Key::PageDown => self.scroll(self.term.h as isize * 2 / 3),
             Key::Tab => self.tab()?,
@@ -2035,15 +2064,50 @@ impl App {
         Ok(false)
     }
 
+    /// One step further in: to what is chosen, or to what is behind it.
+    fn into(&mut self) {
+        match (self.place().clone(), self.stack.last().and_then(|s| s.sel.clone())) {
+            (Place::Talk(w), _) if self.m.helpers(&w).iter().any(|h| h.busy() || h.ask.is_some()) => {
+                self.go(Place::Helpers(w))
+            }
+            (Place::Talk(w), _) => {
+                if let Some(i) = self.m.get(&w).and_then(|a| a.turns().last().copied()) {
+                    self.go(Place::Turn(w, i));
+                }
+            }
+            (Place::Saw(w, path, line, end, by), _) => {
+                if code::read(&path).is_some() {
+                    self.open_file(w, path, line, None, Some((line, end, by)));
+                }
+            }
+            (Place::Code(w, path), Some(Target::Line(n))) => {
+                if self.m.get(&w).is_some_and(|a| !view::about_line(a, &path, n).is_empty()) {
+                    self.go(Place::Lines(w, path, n));
+                } else {
+                    self.note = Some(format!("Line {n} has not come up yet. Ask about it."));
+                }
+            }
+            (Place::Start, _) => {
+                if let Some(w) = view::last_talk_here(&self.m).map(|a| a.who.clone()) {
+                    self.go(Place::Talk(w));
+                }
+            }
+            (_, None | Some(Target::Line(_))) => {}
+            // To look further does nothing by itself.
+            (_, Some(Target::Use)) => self.note = Some("Enter uses it. → only leads to where one can look.".into()),
+            (_, Some(t)) => self.follow(t),
+        }
+    }
+
     fn up(&mut self, by: isize) {
         if let Some(all) = self.choosing(self.line()) {
             let part = choice(self.line());
             self.pick = Some(self.at(part, &all).saturating_add_signed(by).min(all.len().saturating_sub(1)));
             return;
         }
-        if let Some(part) = self.line().strip_prefix("/effort") {
-            let last = self.levels(part).len().saturating_sub(1);
-            self.pick = Some(self.at_level(part).saturating_add_signed(by).min(last));
+        if let Some(word) = self.bare_command() {
+            let last = self.fitting(word).len().saturating_sub(1);
+            self.pick = Some(self.pick.unwrap_or(0).saturating_add_signed(by).min(last));
             return;
         }
         if let Some(q) = self.line().strip_prefix("/search ") {
@@ -2080,12 +2144,23 @@ impl App {
             self.select(by);
             return;
         }
-        let back = self.editor().back;
-        let back = back.saturating_add_signed(-by).min(self.history.len());
-        let text = if back == 0 { String::new() } else { self.history[self.history.len() - back].clone() };
+        let mut past = self.past();
+        // What he changed in one of them is something new.
+        let e = self.editor().clone();
+        if e.back > 0 && past.len().checked_sub(e.back).and_then(|i| past.get(i)) != Some(&e.text) {
+            self.keep_aside();
+            past = self.past();
+        }
         let e = self.editor();
-        e.set(&text);
-        e.back = back;
+        let back = e.back.saturating_add_signed(-by).min(past.len());
+        if e.back == 0 && back > 0 {
+            e.aside = std::mem::take(&mut e.text);
+        }
+        if back != e.back {
+            let text = if back == 0 { std::mem::take(&mut e.aside) } else { past[past.len() - back].clone() };
+            e.set(&text);
+            e.back = back;
+        }
     }
 
     /// Everything on a page that can be chosen, in reading order.
@@ -2232,22 +2307,21 @@ impl App {
 
     /// Ctrl-G: the open file at its line, or what is being written, in his own editor.
     fn elsewhere(&mut self) {
-        if let Some(name) = self.role_named() {
-            let who = self.place().who().map(str::to_string);
-            let folder = self.folder_of(who.as_deref());
-            let done = self.term.lend(|| self.world.write_role(&name, folder.as_deref()));
-            self.stands = None;
-            let looked = self.need_roles();
-            if done.is_ok() {
-                self.show_role(who, name);
-            }
-            self.note = done.or(looked).err().or(self.note.take());
-            return;
+        if let (Place::Role(_, name), true) = (self.place().clone(), self.line().is_empty()) {
+            return self.write_role(name);
         }
         let file = match self.place() {
             Place::Code(_, path) if self.line().is_empty() => crate::code::resolve(path),
             _ => None,
         };
+        if file.is_none() && matches!(self.place(), Place::Code(..)) && !self.typing() {
+            self.note = Some("That file is not there now.".into());
+            return;
+        }
+        // What he was writing stands on the line again before he goes on with it.
+        if file.is_none() {
+            self.speak("");
+        }
         let (line, text) = (self.marked().map_or(1, |m| m.0), self.line().to_string());
         let done = self.term.lend(|| match &file {
             Some(file) => edit::open(file, line).map(|()| None),
@@ -2261,8 +2335,30 @@ impl App {
         }
     }
 
+    /// In his own editor, and then on the page.
+    fn write_role(&mut self, name: String) {
+        let who = self.place().who().map(str::to_string);
+        let folder = self.folder_of(who.as_deref());
+        let done = self.term.lend(|| self.world.write_role(&name, folder.as_deref()));
+        self.stands = None;
+        let looked = self.need_roles();
+        if done.is_ok() {
+            self.show_role(who, name);
+        }
+        self.note = done.and(looked).err().or(self.note.take());
+    }
+
+    /// What it would do to go by this role here. Nothing, if that is so already.
+    fn would_use(&self, name: &str) -> Option<String> {
+        match self.model_of() {
+            Some(a) if self.world.role_of(&a.who).as_deref() == Some(name) => None,
+            Some(a) => Some(format!("Go on in a copy of {} in this role", a.name)),
+            None if self.world.role().as_deref().unwrap_or("look") == name => None,
+            None => Some("Use it for the next new thread".into()),
+        }
+    }
+
     fn show_role(&mut self, who: Option<String>, name: String) {
-        self.editor().set("");
         // What was marked in the list there says nothing about the page.
         self.pick = None;
         let place = Place::Role(who, name);
@@ -2319,14 +2415,13 @@ impl App {
                 return Ok(());
             }
         }
-        if let Some(word) = line.strip_prefix('/').filter(|l| !l.contains(' ') && picture::is_command(&line)) {
-            let fits: Vec<&str> = self.verbs().iter().map(|v| v.name).filter(|n| n.starts_with(word)).collect();
-            if let Some(first) = fits.first() {
-                let same = (0..first.len())
-                    .take_while(|&i| fits.iter().all(|f| f.as_bytes().get(i) == first.as_bytes().get(i)))
-                    .count();
-                let text = format!("/{}{}", &first[..same], if fits.len() == 1 { " " } else { "" });
+        // The one that is marked, as in every menu.
+        if let Some(word) = self.bare_command().map(str::to_string) {
+            let fits = self.fitting(&word);
+            if let Some(v) = fits.get(self.at_verb(&word, &fits)) {
+                let text = format!("/{} ", v.name);
                 self.editor().set(&text);
+                self.pick = None;
             }
             return Ok(());
         }
@@ -2337,6 +2432,10 @@ impl App {
                 self.editor().set(&text);
                 self.pick = None;
             }
+            return Ok(());
+        }
+        if let Some(v) = line.strip_prefix("/search ").and_then(|t| self.is_command(t)) {
+            self.editor().set(&format!("/{v}"));
             return Ok(());
         }
         if let Some((verb, part)) = line.split_once(' ').filter(|_| picture::is_command(&line)) {
@@ -2385,8 +2484,13 @@ impl App {
         let line = self.line().trim().to_string();
         let done = |app: &mut Self| {
             if !line.is_empty() {
-                app.history.push(line.clone());
+                // Going somewhere is not something he said.
+                app.keep_aside();
+                if !picture::is_command(&line) || ["/with ", "/later ", "/ask "].iter().any(|c| line.starts_with(c)) {
+                    app.history.push(line.clone());
+                }
                 *app.editor() = Editor::default();
+                app.hush();
             }
         };
         match what {
@@ -2415,7 +2519,6 @@ impl App {
                     _ => false,
                 };
                 let away = matches!(act, Act::PutAway { .. } | Act::Remove { .. });
-                let chose = matches!(act, Act::Role { .. }) && matches!(self.place(), Place::Role(..));
                 let act_kind = matches!(act, Act::Answer { pick: Some(_), .. }).then_some(true);
                 let Some(did) = self.act(act) else { return Ok(false) };
                 done(self);
@@ -2431,8 +2534,6 @@ impl App {
                     self.go(Place::Talk(name));
                 } else if let Some(w) = answered_in {
                     self.go(Place::Talk(w));
-                } else if chose {
-                    self.back();
                 } else if away && !matches!(self.place(), Place::Desk) {
                     self.go(Place::Desk);
                 }
@@ -2459,6 +2560,11 @@ impl App {
                 }
             }
             Do::Look(w) => self.go(Place::Question(w)),
+            Do::Menu(what) => {
+                *self.editor() = Editor::default();
+                self.hush();
+                self.choose(what, "");
+            }
             Do::Dogs => {
                 done(self);
                 if !matches!(self.place(), Place::Start | Place::Talk(_)) {
@@ -2483,11 +2589,23 @@ impl App {
         self.hint_moved == 0
     }
 
-    /// He is choosing a role, and the cursor stands behind what he typed.
-    fn at_role(&self) -> bool {
-        let part = self.line().strip_prefix("/role").filter(|p| p.is_empty() || p.starts_with(' '));
-        let end = self.drafts.get(&self.draft_key()).is_some_and(|e| e.at == e.text.len());
-        end && part.is_some_and(|p| !self.roles(p).is_empty())
+    /// The word of a command that he is still typing.
+    fn bare_command(&self) -> Option<&str> {
+        self.line().strip_prefix('/').filter(|w| !w.contains(char::is_whitespace) && picture::is_command(self.line()))
+    }
+
+    fn fitting(&self, word: &str) -> Vec<&'static Verb> {
+        self.verbs().into_iter().filter(|v| v.name.starts_with(word)).collect()
+    }
+
+    /// Which command is marked: his choice, else the one he typed whole, else the first.
+    fn at_verb(&self, word: &str, fits: &[&Verb]) -> usize {
+        self.pick.or_else(|| fits.iter().position(|v| v.name == word)).unwrap_or(0)
+    }
+
+    /// Whether something is listed under the line that ↑ and ↓ move in.
+    fn lists(&self) -> bool {
+        self.bare_command().is_some() || self.line().starts_with("/search ") || naming(self.line()).is_some()
     }
 
     /// Whose model `/model` is about.
@@ -2495,12 +2613,9 @@ impl App {
         self.m.get(self.place().who()?)
     }
 
-    /// The models or the roles that what he types could mean.
+    /// The models that what he types after `/with` could mean.
     fn choosing(&self, line: &str) -> Option<Vec<Choice>> {
-        match line.strip_prefix("/model").or(naming(line).map(|n| n.1)) {
-            Some(part) => Some(self.routes(part)),
-            None => line.strip_prefix("/role").map(|part| self.roles(part)),
-        }
+        naming(line).map(|(_, part)| self.routes(part))
     }
 
     /// Which one is marked: his choice, else what he typed whole, else what counts now. So neither
@@ -2509,25 +2624,6 @@ impl App {
         let part = part.trim();
         let now = |c: &Choice| part.is_empty() && (c.goes_by || c.current);
         self.pick.or_else(|| all.iter().position(|c| c.name == part || now(c))).unwrap_or(0)
-    }
-
-    fn at_level(&self, part: &str) -> usize {
-        let part = part.trim();
-        let all = self.levels(part);
-        self.pick.or_else(|| all.iter().position(|l| l.0 == part || (part.is_empty() && l.2))).unwrap_or(0)
-    }
-
-    fn can_change(&self) -> bool {
-        self.world.roles().iter().any(|r| r.about.contains("can change "))
-    }
-
-    fn roles(&self, part: &str) -> Vec<Choice> {
-        let mut all = self.world.roles();
-        all.retain(|r| r.name.starts_with(part.trim()));
-        if let Some(own) = self.model_of().and_then(|a| self.world.role_of(&a.who)) {
-            all.iter_mut().for_each(|r| r.current = r.name == own);
-        }
-        all
     }
 
     fn routes(&self, part: &str) -> Vec<Choice> {
@@ -2540,13 +2636,6 @@ impl App {
         }
         // In the order of the role, which is his. What cannot be used stands behind what can.
         all.sort_by_key(|r| r.trouble.is_some() && !r.current);
-        all
-    }
-
-    /// The efforts he can choose from, what is to be said of each, and which one counts.
-    fn levels(&self, part: &str) -> Vec<(String, String, bool)> {
-        let mut all = self.routes("").into_iter().find(|r| r.goes_by).map_or(Vec::new(), |r| r.levels);
-        all.retain(|l| l.0.starts_with(part.trim()));
         all
     }
 
@@ -2600,11 +2689,7 @@ impl App {
         if let Some(choices) = self.choosing(line) {
             let pick = self.at(choice(line), &choices);
             let mut all: Vec<Vec<Row>> = Vec::new();
-            let words = match line.starts_with("/role") {
-                true if self.model_of().is_some() => "  · this thread",
-                true => "  · chosen",
-                false => "  · answers now",
-            };
+            let words = "  · answers now";
             for (i, r) in choices.into_iter().enumerate() {
                 let now = match &r.changed {
                     _ if r.current => words.to_string(),
@@ -2637,22 +2722,9 @@ impl App {
                 shown += 1;
             }
             if from > 0 || shown < count {
-                let more = if line.starts_with("/model") { ", or type a part of a name" } else { "" };
-                out.push(vec![(S::Dim, format!("  {} more · ↑ ↓{more}", count - (shown - from)))]);
+                out.push(vec![(S::Dim, format!("  {} more · ↑ ↓, or type a part of a name", count - (shown - from)))]);
             }
             return out;
-        }
-        if let Some(part) = line.strip_prefix("/effort") {
-            let pick = self.at_level(part);
-            let row = |(i, (level, note, _)): (usize, (String, String, bool))| {
-                let row = vec![(S::Plain, "  ".to_string()), (S::Plain, level), (S::Dim, format!("  {note}"))];
-                if i == pick {
-                    selected(row, false)
-                } else {
-                    row
-                }
-            };
-            return self.levels(part).into_iter().enumerate().map(row).collect();
         }
         if let Some(query) = line.strip_prefix("/search ").filter(|q| !q.trim().is_empty()) {
             let found = self.found(query);
@@ -2671,32 +2743,36 @@ impl App {
             }
             return out;
         }
-        let Some(word) = line.strip_prefix('/').filter(|w| !w.contains(' ')) else { return Vec::new() };
-        let fits: Vec<&Verb> = self.verbs().into_iter().filter(|v| v.name.starts_with(word)).collect();
+        let Some(word) = self.bare_command() else { return Vec::new() };
+        let fits = self.fitting(word);
         let most = (self.term.h / 3).clamp(3, 12);
+        let at = self.at_verb(word, &fits);
+        let head = |v: &Verb| format!("/{} {}", v.name, v.args);
         // The one he means is described whole.
         if let [v] = fits[..] {
-            let head = format!("  {:<20} ", format!("/{} {}", v.name, v.args));
+            let head = format!("  {:<20} ", head(v));
             let rows = wrap_row(&vec![(S::Dim, v.does.to_string())], self.term.w.saturating_sub(head.len()).max(20));
             let blank = " ".repeat(head.len());
             let row =
                 |(i, r): (usize, Row)| [vec![(S::Plain, if i == 0 { &head } else { &blank }.clone())], r].concat();
             return rows.into_iter().enumerate().map(row).collect();
         }
-        let head = |v: &Verb| format!("  /{} {}", v.name, v.args);
-        let widest = fits.iter().take(most).map(|v| head(v).len()).max().unwrap_or(0).clamp(20, 28);
-        let mut out: Vec<Row> = fits
-            .iter()
-            .take(most)
-            .map(|v| {
-                let head = head(v);
-                let pad = widest.saturating_sub(head.len());
-                let room = self.term.w.saturating_sub(head.len() + pad + 1);
-                vec![(S::Plain, head), (S::Dim, format!("{} {}", " ".repeat(pad), cut(v.does, room)))]
-            })
-            .collect();
+        let from = (at + 1).saturating_sub(most);
+        let widest = fits.iter().map(|v| head(v).len()).max().unwrap_or(0).clamp(18, 26);
+        let row = |(i, v): (usize, &&Verb)| {
+            let head = head(v);
+            let pad = widest.saturating_sub(head.len()) + 2;
+            let room = self.term.w.saturating_sub(head.len() + pad + 3);
+            let row = vec![(S::Plain, "  ".into()), (S::Plain, head), (S::Dim, " ".repeat(pad) + &cut(v.does, room))];
+            if i == at {
+                selected(row, false)
+            } else {
+                row
+            }
+        };
+        let mut out: Vec<Row> = fits.iter().enumerate().skip(from).take(most).map(row).collect();
         if fits.len() > most {
-            out.push(vec![(S::Dim, format!("  and {} more · /help", fits.len() - most))]);
+            out.push(vec![(S::Dim, format!("  {} of {} · ↑ ↓, or type more of it", at + 1, fits.len()))]);
         }
         out
     }
@@ -2707,7 +2783,19 @@ impl App {
     }
 
     /// The commands that fit, the line, and what Enter will do. The cursor is relative to them.
+    /// The rows for a menu: as much as it needs, and never all of what he chooses it for.
+    fn menu_room(&self) -> usize {
+        (self.term.h * 3 / 4).clamp(6, 34).min(self.term.h.saturating_sub(2))
+    }
+
     fn bottom(&self) -> (Vec<Row>, (usize, usize)) {
+        if let Some(m) = self.menus.last() {
+            let (rows, cur) = m.rows(self.term.w, self.menu_room(), self.note.as_deref());
+            let mut out = if self.term.h >= 12 { vec![self.seam()] } else { Vec::new() };
+            let at = (out.len() + cur.0, cur.1);
+            out.extend(rows);
+            return (out, at);
+        }
         let mut out = if self.winds() || (self.term.h >= 8 && !self.talks()) { vec![self.seam()] } else { Vec::new() };
         out.extend(self.palette());
         let prompt = self.place().who().and_then(|w| self.m.get(w)).map_or(S::Bold, |a| S::YarnBold(a.yarn));
@@ -2717,9 +2805,18 @@ impl App {
         {
             editor.set(&a.draft);
         }
-        let (rows, cur) = editor.rows(self.term.w, (self.term.h / 3).max(1), prompt, &self.invitation());
-        let at = (out.len() + cur.0, cur.1);
-        out.extend(rows);
+        let mut at = (out.len(), 0);
+        if let Some(seek) = &self.seek {
+            let (rows, cur) = self.seek_rows(seek);
+            out.extend(rows);
+            return (out, (at.0 + cur.0, cur.1));
+        }
+        // The line is there only where typing goes to it.
+        if self.typing() {
+            let (rows, cur) = editor.rows(self.term.w, (self.term.h / 3).max(1), prompt, &self.invitation());
+            at = (out.len() + cur.0, cur.1);
+            out.extend(rows);
+        }
         let hint = self.note.clone().unwrap_or_else(|| self.intent(false).1);
         let style = if self.note.is_some() { S::Bold } else { S::Dim };
         let mut hint = wrap_row(&vec![(style, clean(&hint).replace('\n', " "))], self.room());
@@ -2882,6 +2979,12 @@ impl App {
             _ => self.paint_page(),
         }
         self.more.clear();
+        // Only what has been on the screen can be taken.
+        let (w, h) = (self.term.w, self.menu_room());
+        if let Some(m) = self.menus.last_mut() {
+            m.asked.1 = m.asks_whole(w, h);
+            m.seen = m.marked().map(|i| (i.id.clone(), i.level));
+        }
     }
 
     fn paint_page(&mut self) {
@@ -2936,7 +3039,10 @@ impl App {
             rows.push(row);
         }
         rows.resize(h, Row::new());
-        let at = (rows.len() + cur.0, cur.1);
+        // The cursor is where the keyboard is: at what is chosen, or on the line.
+        let here = rows.iter().position(|r| r.iter().any(|x| x.0 == S::Here)).unwrap_or(h.saturating_sub(1));
+        let on_page = !self.typing() && self.seek.is_none() && self.menus.is_empty();
+        let at = if on_page { (here, 0) } else { (rows.len() + cur.0, cur.1) };
         rows.extend(bottom);
         self.term.draw(&rows, at);
     }

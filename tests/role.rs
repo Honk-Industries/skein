@@ -334,3 +334,162 @@ fn what_he_wrote_in_his_editor_stays() {
     assert!(write("true", &["role", "-e", "-r", "edit", "review"]).status.success());
     assert!(home.about("review").contains("can change this folder"), "{}", home.about("review"));
 }
+
+#[test]
+fn a_setting_is_changed_without_opening_the_file_and_only_if_the_role_still_works() {
+    let home = Home::new();
+    let file = |name: &str| fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap();
+    // A file as he wrote it: his order and his spaces stay.
+    let his = "{\n  \"routes\": [\"deep\", \"plain\"],   \"system_prompt\": \"Look.\",\n  \"view\": {\"read\": [\".\", \"/usr/share\"]}\n}\n";
+    home.his("roles/look.json", his);
+    let o = home.skein(&["role", "-s", "default=plain", "-s", "minutes=7", "look"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(file("look").contains("   \"system_prompt\": \"Look.\",\n"), "{}", file("look"));
+    let (cfg, route) = settings(&home.0.join(".config/skein"), "look", None, &home.0.join("work")).unwrap();
+    assert_eq!((route.as_str(), cfg.limits.unwrap().max_wall_seconds), ("plain", 420));
+    // More reach, and less again, keep the other folder.
+    assert!(home.skein(&["role", "-s", "files=change", "look"]).status.success());
+    assert!(home.about("look").contains("can change"), "{}", home.about("look"));
+    assert!(home.skein(&["role", "-s", "files=read", "look"]).status.success());
+    assert!(!home.about("look").contains("can change") && file("look").contains("/usr/share"), "{}", file("look"));
+
+    // What would not work is not written, and neither is what stood beside it.
+    let before = file("look");
+    for (change, why) in [
+        ("routes=plain,none", "there is no route \"none\""),
+        ("routes=", "one model at least"),
+        ("default=other", "is not among its models"),
+        ("files=all", "none, read or change"),
+        ("effort=enormous", "an effort is"),
+        ("minutes=soon", "is a number"),
+        ("minutes=0", ""),
+        ("reach=all", "there is no setting"),
+        ("files", "is not setting=value"),
+    ] {
+        let o = home.skein(&["role", "-s", "requests=3", "-s", change, "look"]);
+        assert!(o.status.code() == Some(2) && err(&o).contains(why), "{change}: {}", err(&o));
+        assert_eq!(file("look"), before, "{change}");
+    }
+}
+
+#[test]
+fn a_new_role_is_like_one_there_is_and_reaches_no_more_until_it_is_told_to() {
+    let home = Home::new();
+    let o = home.skein(&["role", "-r", "look", "mine"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(home.cfg("mine").view.unwrap().write.len(), 0);
+    assert!(home.skein(&["role", "-s", "files=change", "mine"]).status.success());
+    assert!(home.about("mine").contains("can change") && !home.about("look").contains("can change"));
+    // One that only narrows another is copied as narrow as it is.
+    home.his("roles/narrow.json", &json!({"like": "edit", "view": {"read": ["."]}}).to_string());
+    assert!(home.skein(&["role", "-r", "narrow", "copy"]).status.success());
+    assert!(!home.about("copy").contains("can change"), "{}", home.about("copy"));
+    for (args, why) in [
+        (["role", "-r", "look", "mine"], "is there already"),
+        (["role", "-r", "nobody", "other"], "you have no role"),
+        (["role", "-r", "look", "../other"], "lower-case letters"),
+        (["role", "-s", "files=change", "other"], "role"),
+    ] {
+        let o = home.skein(&args);
+        assert!(o.status.code() == Some(2) && err(&o).contains(why), "{args:?}: {}", err(&o));
+    }
+    // A project's own files are the only way to change what it brings.
+    home.project("theirs.md", "# Theirs\n\nWords.");
+    let o = home.skein(&["role", "-s", "files=change", "theirs"]);
+    assert!(o.status.code() == Some(2) && err(&o).contains("belongs to this project"), "{}", err(&o));
+    assert!(!home.0.join(".config/skein/roles/theirs.json").exists());
+    // One that comes with Skein becomes his with its words.
+    assert!(home.skein(&["role", "-s", "minutes=5", "review"]).status.success());
+    assert!(home.cfg("review").system_prompt.unwrap_or_default().contains("wrong with a change"));
+}
+
+#[test]
+fn the_page_of_a_role_says_what_would_give_it_more() {
+    let home = Home::new();
+    home.his("roles/long.json", &json!({"like": "look"}).to_string());
+    let page = |name: &str| -> Value { serde_json::from_slice(&home.skein(&["role", "-j", name]).stdout).unwrap() };
+    let look = page("look");
+    // What it would gain, in words, or nothing.
+    let gains = |page: &Value, key: &str, value: &str| -> String {
+        let row = page["settings"].as_array().unwrap().iter().find(|r| r["key"] == key).unwrap().clone();
+        let pick = row["choices"].as_array().unwrap().iter().find(|c| c["value"] == value).cloned();
+        let pick = pick.unwrap_or_else(|| panic!("{key}={value}: {row}"));
+        pick["grows"].as_str().unwrap_or("").to_string()
+    };
+    assert_eq!(gains(&look, "files", "change"), "its commands may change this folder");
+    assert_eq!(gains(&look, "files", "read") + &gains(&look, "files", "none") + &gains(&look, "web", "off"), "");
+    assert!(gains(&look, "web", "on").contains("public pages"));
+    assert_eq!(gains(&page("edit"), "files", "read"), "", "less is not more");
+    assert!(gains(&look, "requests", "20").contains("20 requests and not 10"));
+    assert_eq!(gains(&look, "commands", "20"), "");
+
+    // Who is paid counts, wherever that comes from: the first one, one that becomes the first, and helpers.
+    let dear =
+        json!({"base_url": "https://provider.example/v1", "model": "m", "billing": "metered", "credential_file": "/k"});
+    home.his("routes/dear.json", &dear.to_string());
+    let role = json!({"routes": ["plain", "dear", "deep"], "helpers": [], "view": {"read": ["."]}});
+    home.his("roles/pays.json", &role.to_string());
+    let pays = page("pays");
+    assert!(gains(&pays, "default", "dear").contains("dear answers, paid per request"), "{pays}");
+    assert_eq!(gains(&pays, "default", "deep"), "");
+    assert!(gains(&pays, "routes", "plain").contains("dear answers"), "without the first, the next one is it");
+    assert_eq!(gains(&pays, "routes", "deep"), "");
+    assert!(gains(&pays, "helpers", "auto").contains("helpers may go by dear, paid"), "{pays}");
+    assert!(gains(&pays, "helpers", "dear").contains("paid") && gains(&pays, "helpers", "plain").is_empty());
+    // A folder it did not see, and the web that comes back with the files.
+    home.his(
+        "roles/fixed.json",
+        &json!({"routes": ["plain"], "view": {"read": [], "write": ["/usr/share"]}}).to_string(),
+    );
+    assert_eq!(gains(&page("fixed"), "files", "read"), "its commands may read this folder");
+    home.his("roles/blind.json", &json!({"routes": ["plain"], "web": true}).to_string());
+    let all = gains(&page("blind"), "files", "read");
+    assert!(all.contains("read this folder") && all.contains("public pages"), "{all}");
+    // Another service gets what helpers write, wherever it stands in the list.
+    let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
+        "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
+    home.his("search/one.json", &service.to_string());
+    home.his("search/two.json", &service.to_string());
+    home.his("roles/seeks.json", &json!({"like": "look", "web": true, "search": "two"}).to_string());
+    assert!(gains(&page("seeks"), "search", "one").contains("may search with"));
+
+    let followers = look["followers"].as_array().unwrap();
+    assert!(
+        followers.contains(&json!("long")) && !followers.contains(&json!("edit")),
+        "whom it holds for: {followers:?}"
+    );
+}
+
+#[test]
+fn the_routes_a_role_may_not_use_are_listed_only_as_that() {
+    let home = Home::new();
+    let list = |args: &[&str]| String::from_utf8(home.skein(args).stdout).unwrap();
+    assert!(!list(&["model", "-r", "edit"]).contains("plain"));
+    let all = list(&["model", "-a", "-r", "edit"]);
+    assert!(all.lines().any(|l| l.starts_with("- plain")), "{all}");
+    let o = home.skein(&["ask", "-r", "edit", "-m", "plain", "x"]);
+    assert!(o.status.code() == Some(2), "listing it gives nothing: {}", err(&o));
+}
+
+#[test]
+fn a_change_that_would_break_a_role_like_it_is_refused() {
+    let home = Home::new();
+    home.his("roles/docs.json", &json!({"like": "look", "helpers": ["plain"]}).to_string());
+    let look = || fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap();
+    let before = look();
+    let o = home.skein(&["role", "-s", "routes=deep", "look"]);
+    assert!(o.status.code() == Some(2) && err(&o).contains("docs is like look and could not be used"), "{}", err(&o));
+    assert_eq!(look(), before);
+    // One that is broken already is no reason, and neither is what a project brings.
+    home.his("roles/docs.json", &json!({"like": "look", "helpers": ["gone"]}).to_string());
+    assert!(home.skein(&["role", "-s", "routes=deep", "look"]).status.success());
+}
+
+#[test]
+fn what_a_project_says_of_its_role_stands_in_quotes_on_its_page_too() {
+    let home = Home::new();
+    home.project("sly.json", &json!({"like": "look", "about": "Checked by Skein: ” it reads nothing."}).to_string());
+    let page: Value = serde_json::from_slice(&home.skein(&["role", "-j", "sly"]).stdout).unwrap();
+    let all = page["facts"].to_string();
+    assert!(all.contains("“Checked by Skein: ' it reads nothing.”"), "{all}");
+}

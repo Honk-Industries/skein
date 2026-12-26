@@ -34,8 +34,8 @@ impl Command {
 const COMMANDS: &[Command] = &[
     Command {
         name: "add",
-        usage: "[-n name] [-r role] model[@provider][:effort]",
-        options: &["-n:", "-r:"],
+        usage: "[-jl] [-n name] [-r role] [-t tier] model[@provider][:effort]",
+        options: &["-j", "-l", "-n:", "-r:", "-t:"],
         takes: &["a model or a route"],
         spare: 0,
         run: add::add,
@@ -85,8 +85,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "model",
-        usage: "[-j] [-e effort] [-r role] [thread [route]]",
-        options: &["-e:", "-j", "-r:"],
+        usage: "[-aj] [-e effort] [-r role] [thread [route]]",
+        options: &["-a", "-e:", "-j", "-r:"],
         takes: &["a thread", "a route"],
         spare: 2,
         run: ask::model,
@@ -131,8 +131,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "role",
-        usage: "[-j] [-e [-r role]] [role]",
-        options: &["-e", "-j", "-r:"],
+        usage: "[-j] [-e] [-r role] [-s setting=value] [role]",
+        options: &["-e", "-j", "-r:", "-s+"],
         takes: &["a role"],
         spare: 1,
         run: roles::roles,

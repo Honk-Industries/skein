@@ -371,7 +371,7 @@ pub fn play(w: &Pretend) -> Vec<Event> {
         if let Act::Start { name, text, .. } = &d.act {
             out.extend(fresh(w, name, text, d.at));
         }
-        if let Act::Route { who, route } = &d.act {
+        if let Act::Route { who, route, .. } = &d.act {
             out.push(Event { at: d.at, who: who.clone(), ev: Ev::Route(route.clone()) });
         }
         if let Act::Tell { who, text, after, .. } = &d.act {

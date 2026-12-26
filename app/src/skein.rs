@@ -5,7 +5,7 @@
 //! it has at work: each by one `skein show -fj` that ends with the work, with the conversation or with
 //! this program.
 
-use crate::event::{now, Act, Choice, Did, Ev, Event, Fact, Ms, World};
+use crate::event::{now, Act, Choice, Did, Ev, Event, Fact, Ms, Pick, RolePage, Setting, World};
 use crate::picture;
 use crate::real::{self, Story};
 use crate::term;
@@ -30,6 +30,7 @@ struct Assignment {
     id: String,
     name: String,
     role: String,
+    route: String,
     asked: String,
     answer: String,
     began: Ms,
@@ -93,6 +94,8 @@ const NEW: &str = "new";
 const NEW_MODEL: &str = "new.model";
 const NEW_EFFORT: &str = "new.effort";
 const NEW_ROLE: &str = "new.role";
+/// The models he keeps at the top, one in a line.
+const FAVORITES: &str = "favorite.models";
 /// What a thread is in if he says nothing else, as in Skein.
 const ROLE: &str = "look";
 
@@ -124,8 +127,19 @@ fn keep(file: &str, text: &str) -> Result<(), String> {
 
 /// For a new thread, `role` and `pinned` are the role and the effort he chose for it.
 fn choices(program: &Path, who: &str, role: Option<&str>, pinned: Option<&str>) -> Result<Vec<Choice>, String> {
+    models(program, "-j", who, role, pinned).map(|all| all.0)
+}
+
+/// With `-aj` also those that the role may not use yet, and the role that would have to allow them.
+fn models(
+    program: &Path,
+    how: &str,
+    who: &str,
+    role: Option<&str>,
+    pinned: Option<&str>,
+) -> Result<(Vec<Choice>, String), String> {
     let who = Some(who).filter(|w| !w.is_empty()).into_iter();
-    let args: Vec<&str> = ["model", "-j"]
+    let args: Vec<&str> = ["model", how]
         .into_iter()
         .chain(role.iter().flat_map(|r| ["-r", r]))
         .chain(pinned.iter().flat_map(|e| ["-e", e]))
@@ -147,10 +161,23 @@ fn choices(program: &Path, who: &str, role: Option<&str>, pinned: Option<&str>) 
             new_provider: some(&r["new_provider"]),
             changed: some(&r["changed"]),
             trouble: some(&r["trouble"]),
-            project: false,
+            model: some(&r["model"]).unwrap_or_default(),
+            payer: some(&r["payer"]).unwrap_or_default(),
+            add: some(&r["add"]),
+            only_effort: r["only_effort"] == true,
+            ..Choice::default()
         })
     };
-    list.iter().map(|r| one(r).ok_or(OTHER_VERSION.to_string())).collect()
+    let all = list.iter().map(|r| one(r).ok_or(OTHER_VERSION.to_string())).collect::<Result<_, _>>()?;
+    Ok((all, some(&v["in"]).ok_or(OTHER_VERSION)?))
+}
+
+/// Names and what is to be said of each, as `skein add -j` lists them.
+fn named(program: &Path, args: &[&str], what: &str) -> Result<Vec<(String, String)>, String> {
+    let all = ask(program, args)?;
+    let v = all.first().filter(|v| v["skein_add"] == 1).ok_or(OTHER_VERSION)?;
+    let some = |v: &Value| v.as_str().map(str::to_string).ok_or(OTHER_VERSION.to_string());
+    v[what].as_array().ok_or(OTHER_VERSION)?.iter().map(|m| Ok((some(&m["name"])?, some(&m["about"])?))).collect()
 }
 
 fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
@@ -165,6 +192,8 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
             about: about.or(trouble.clone())?,
             trouble,
             project: r["project"] == true,
+            purpose: some(&r["for"]).unwrap_or_default(),
+            reach: some(&r["reach"]).unwrap_or_default(),
             ..Choice::default()
         })
     };
@@ -687,6 +716,7 @@ fn assignment(v: &Value) -> Result<Assignment, String> {
         id: text("id")?,
         name: text("name").ok().filter(|n| !n.is_empty()).ok_or_else(|| bad("name"))?,
         role: text("role")?,
+        route: v["route"].as_str().unwrap_or("").to_string(),
         asked: picture::brief(&or_null("asked")?, &picture::names(&v["asked_with"])),
         answer: or_null("answer")?,
         began: began.min(now()),
@@ -730,6 +760,16 @@ impl Assignment {
         }
         out.into_iter().map(|ev| Event { at: self.began, who: self.name.clone(), ev }).collect()
     }
+}
+
+/// What a second route to one model is called: the model, who serves it, and its pace where that is not the usual one.
+/// A name has only lower-case letters, digits and hyphens, and at most 40 of them.
+fn route_name(model: &str, whom: &str, tier: Option<&str>) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+    let end = tier.map_or(String::new(), |t| format!("-{t}"));
+    let name: String = format!("{}-{whom}", model.rsplit('/').next().unwrap_or(model)).chars().map(plain).collect();
+    let name: String = name.trim_start_matches('-').chars().take(40 - end.len()).collect();
+    name.trim_end_matches('-').to_string() + &end
 }
 
 impl World for Skein {
@@ -790,10 +830,15 @@ impl World for Skein {
                 let args = ["retry", "-d", "--after", &seen].into_iter().chain(told);
                 (self.tell(&args.chain([who.as_str()]).collect::<Vec<_>>(), ""), who)
             }
-            Act::Route { who, route } if who.is_empty() => {
+            Act::Route { who, route, effort } if who.is_empty() => {
                 let first = self.fresh.iter().flatten().next().is_some_and(|c| c.name == *route);
                 self.chosen = (!first).then(|| route.clone());
                 keep(NEW_MODEL, self.chosen.as_deref().unwrap_or(""))?;
+                if let Some(level) = effort {
+                    self.pinned = (level != UNPINNED).then(|| level.clone());
+                    keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
+                    (self.fresh, self.may) = (self.begins(), self.may());
+                }
                 return Ok(Did { at: now(), id: String::new(), act });
             }
             Act::Role { role } => {
@@ -811,7 +856,11 @@ impl World for Skein {
                 return Ok(Did { at: now(), id: String::new(), act });
             }
             Act::Effort { who, level } => (self.tell(&["effort", who, level], "").map(|_| who.clone()), who),
-            Act::Route { who, route } => (self.tell(&["model", who, route], "").map(|_| who.clone()), who),
+            Act::Route { who, route, effort } => {
+                let effort = effort.iter().flat_map(|e| ["-e", e]);
+                let args: Vec<_> = ["model"].into_iter().chain(effort).chain([who.as_str(), route]).collect();
+                (self.tell(&args, "").map(|_| who.clone()), who)
+            }
             Act::Name { who, name } => {
                 let done = self.tell(&["name", who, name], "").map(|_| name.clone());
                 if let (Ok(_), Some(a)) = (&done, self.all.iter_mut().find(|a| a.name == *who)) {
@@ -1140,13 +1189,113 @@ impl World for Skein {
         Ok(())
     }
 
-    fn role_page(&self, name: &str, folder: Option<&str>) -> Result<(Vec<(String, String)>, String), String> {
+    fn role_page(&self, name: &str, folder: Option<&str>) -> Result<RolePage, String> {
         let all = ask_in(folder, &self.program, &["role", "-j", name])?;
         let v = all.first().filter(|v| v["skein_role"] == 1).ok_or(OTHER_VERSION)?;
         let some = |v: &Value| v.as_str().map(str::to_string).ok_or(OTHER_VERSION.to_string());
         let facts = v["facts"].as_array().ok_or(OTHER_VERSION)?;
         let facts = facts.iter().map(|f| Ok((some(&f[0])?, some(&f[1])?))).collect::<Result<_, String>>()?;
-        Ok((facts, some(&v["told"])?))
+        let bad = || OTHER_VERSION.to_string();
+        let pick = |c: &Value| {
+            Ok(Pick {
+                value: some(&c["value"])?,
+                means: some(&c["means"])?,
+                on: c["on"].as_bool().ok_or_else(bad)?,
+                grows: c["grows"].as_str().map(str::to_string),
+            })
+        };
+        let setting = |s: &Value| {
+            Ok(Setting {
+                group: some(&s["group"])?,
+                key: some(&s["key"])?,
+                label: some(&s["label"])?,
+                is: some(&s["is"])?,
+                choices: s["choices"].as_array().ok_or_else(bad)?.iter().map(pick).collect::<Result<_, String>>()?,
+                many: s["many"] == true,
+            })
+        };
+        let settings = v["settings"].as_array().ok_or_else(bad)?;
+        let followers = v["followers"].as_array().ok_or_else(bad)?;
+        Ok(RolePage {
+            facts,
+            told: some(&v["told"])?,
+            settings: settings.iter().map(setting).collect::<Result<_, String>>()?,
+            followers: followers.iter().map(some).collect::<Result<_, String>>()?,
+            his: v["his"] == true,
+            project: v["project"] == true,
+        })
+    }
+
+    fn set_role(
+        &mut self,
+        name: &str,
+        folder: Option<&str>,
+        like: Option<&str>,
+        changes: &[String],
+    ) -> Result<(), String> {
+        let like = like.iter().flat_map(|l| ["-r", l]);
+        let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
+        let args: Vec<&str> = ["role"].into_iter().chain(like).chain(changes).chain([name]).collect();
+        let out = at(folder, &self.program).args(&args).stdin(Stdio::null()).output();
+        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
+        if !out.status.success() {
+            return Err(reason(&String::from_utf8_lossy(&out.stderr)));
+        }
+        (self.fresh, self.may) = (self.begins(), self.may());
+        self.need_roles(folder)
+    }
+
+    fn others(&self, who: &str) -> Result<(Vec<Choice>, String), String> {
+        let role = self.role.as_deref().filter(|_| who.is_empty());
+        let (mut all, role) = models(&self.program, "-aj", who, role, None)?;
+        all.retain(|c| c.add.is_some());
+        Ok((all, role))
+    }
+
+    fn allow(&mut self, role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
+        let paces = tier.iter().flat_map(|t| ["-t", t]);
+        let args: Vec<&str> = ["add", "-r", role].into_iter().chain(paces).collect();
+        let first = self.tell(&[args.as_slice(), &[model]].concat(), "");
+        if !first.as_ref().is_err_and(|e| e.contains("name this one with -n")) {
+            return first.map(|_| ());
+        }
+        // The same model is there already, from someone else or at another pace: this one says from whom.
+        let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
+        let name = route_name(what, whom, tier);
+        self.tell(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ())
+    }
+
+    fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
+        named(&self.program, &["add", "-jl", ""], "models")
+    }
+
+    fn providers(&self, model: &str) -> Result<Vec<(String, String)>, String> {
+        named(&self.program, &["add", "-j", model], "providers")
+    }
+
+    fn favorites(&self) -> Vec<String> {
+        kept(FAVORITES).lines().map(str::to_string).collect()
+    }
+
+    fn favor(&mut self, model: &str, on: bool) -> Result<(), String> {
+        let mut all = self.favorites();
+        all.retain(|m| m != model);
+        if on {
+            all.push(model.to_string());
+        }
+        keep(FAVORITES, &all.join("\n"))
+    }
+
+    fn recent(&self) -> Vec<String> {
+        let mut all: Vec<&Assignment> = self.all.iter().filter(|a| !a.route.is_empty()).collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.fact.changed));
+        let mut out: Vec<String> = Vec::new();
+        for a in all {
+            if !out.contains(&a.route) {
+                out.push(a.route.clone());
+            }
+        }
+        out
     }
 
     fn write_role(&self, name: &str, folder: Option<&str>) -> Result<(), String> {
@@ -1227,5 +1376,20 @@ impl World for Skein {
 
     fn folder(&self) -> Option<String> {
         std::env::current_dir().ok()?.to_str().map(real::short)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::route_name;
+
+    #[test]
+    fn a_second_route_to_a_model_gets_a_name_that_skein_takes() {
+        assert_eq!(route_name("acme/swift-2.5", "acme/flex", None), "swift-2-5-acme-flex");
+        for tier in [None, Some("priority")] {
+            let name = route_name("acme/a-very-long.name-of-a-model-with-a-date-2026", "Some/Provider.eu", tier);
+            assert!(name.len() <= 40 && !name.contains(['.', '/']) && !name.ends_with('-'), "{name}");
+            assert!(tier.is_none_or(|t| name.ends_with(t)), "{name}");
+        }
     }
 }

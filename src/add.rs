@@ -14,7 +14,7 @@ use skein::claude_code;
 use skein::config::{day, Billing, PriceConfig, RouteConfig, SkeinConfig, EFFORTS};
 use skein::http_client::look_up;
 use skein::models::ON_PLANS;
-use skein::role::{check_name, plain, short};
+use skein::role::{self, check_name, plain, short};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -86,6 +86,28 @@ impl Listed {
     fn by(&self, tag: &str) -> Option<&Value> {
         self.all.iter().find(|e| e["tag"] == tag)
     }
+}
+
+/// The models there whose names hold all of these words, the newest first. The list is public, and
+/// what he looks for stays here: all of it is asked for.
+fn like(base: &str, words: &str) -> Result<Vec<Value>, String> {
+    let all = look_up(&format!("{base}/models"))?.ok_or("OpenRouter shows no list of its models")?;
+    let all = all["data"].as_array().ok_or("OpenRouter's list of models cannot be read")?;
+    let words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let fits = |m: &&Value| {
+        let text = format!("{} {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")).to_lowercase();
+        words.iter().all(|w| text.contains(w))
+    };
+    let mut found: Vec<&Value> = all.iter().filter(fits).collect();
+    found.sort_by_key(|m| std::cmp::Reverse(m["created"].as_u64()));
+    let one = |m: &Value| {
+        let name = one_line(m["id"].as_str()?).to_string();
+        let price = price(m).map(|p| p.amounts().replacen(" per million tokens", "", 1)).ok();
+        let takes = m["context_length"].as_u64().map(|n| format!("takes {}k tokens", n / 1000));
+        let about = [price, takes].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        Some(json!({"name": name, "about": one_line(&about)}))
+    };
+    Ok(found.into_iter().filter_map(one).collect())
 }
 
 /// Days of the week as one says them.
@@ -174,7 +196,14 @@ fn asked_for() -> Value {
 
 /// The route of his that is what would be written now: model, who serves it at which address and
 /// tier, what is asked for beside that and, if he named one, the effort.
-fn same(routes: &Path, base: &str, model: &str, tag: Option<&str>, effort: Option<&str>) -> Option<String> {
+fn same(
+    routes: &Path,
+    base: &str,
+    model: &str,
+    tag: Option<&str>,
+    tier: Option<&str>,
+    effort: Option<&str>,
+) -> Option<String> {
     names(routes).into_iter().find(|name| {
         let r = read_route(routes, name);
         let only = tag.map_or(Value::Null, |t| json!([t]));
@@ -182,7 +211,7 @@ fn same(routes: &Path, base: &str, model: &str, tag: Option<&str>, effort: Optio
             && r["provider_only"] == only
             && match tag {
                 None => r["billing"] == "subscription",
-                Some(_) => r["base_url"] == base && r["service_tier"].is_null() && r["request"] == asked_for(),
+                Some(_) => r["base_url"] == base && r["service_tier"].as_str() == tier && r["request"] == asked_for(),
             }
             && effort.is_none_or(|e| r["reasoning_effort"] == e)
     })
@@ -210,19 +239,22 @@ pub fn change(file: &Path, before: &str, after: Option<String>, by_hand: &str) -
     fs::write(file, after).map_err(bad)
 }
 
-/// Let a role use a route. It comes last, so what the role takes by itself stays the same.
+/// Let a role use a route. It comes last, so what the role takes by itself stays the same. One that has its models from
+/// the role it is like has them itself from then on.
 fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
     check_name("role", role)?;
+    let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     let file = config.join(format!("roles/{role}.json"));
     let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", short(&file)))?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", short(&file)))?;
-    let mut routes = value["routes"].as_array().cloned().unwrap_or_default();
+    let mut routes = role::routes(config, role, &here)?;
     if !routes.iter().any(|r| r == route) {
-        routes.push(json!(route));
-        let line =
-            serde_json::from_str(&format!("[{}]", routes.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")));
-        let new: Value = line.map_err(|e| e.to_string())?;
-        change(&file, &text, with_value(&text, "routes", &new), &format!("add {route:?} to \"routes\""))?;
+        routes.push(route.into());
+        let new = with_value(&text, "routes", &json!(routes));
+        if let Some(new) = &new {
+            let words = role::words(config, role, &here);
+            role::try_out(config, role, new, words, &here)?;
+        }
+        change(&file, &text, new, &format!("add {route:?} to \"routes\""))?;
     }
     say(&format!("{role} may use it: skein ask -r {role} -m {route}\n")).map_err(Fail::from)
 }
@@ -242,6 +274,28 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         }
     }
     let wanted = g.operands[0].as_str();
+    if g.has("-l") {
+        let found = like(&account(&config).0, wanted)?;
+        if g.has("-j") {
+            return say(&format!("{}\n", json!({"skein_add": 1, "models": found}))).map(|()| 0).map_err(Fail::from);
+        }
+        let text = |m: &Value, k: &str| m[k].as_str().unwrap_or("").to_string();
+        let wide = found.iter().map(|m| text(m, "name").len()).max().unwrap_or(0);
+        for m in &found {
+            say(&format!("{:wide$}  {}\n", text(m, "name"), text(m, "about")))?;
+        }
+        if found.is_empty() {
+            say(&format!("OpenRouter has no model whose name holds {wanted:?}.\n"))?;
+        } else {
+            say("Prices are per million tokens. Who serves one, and for how much: skein add MODEL\n")?;
+        }
+        return Ok(i32::from(found.is_empty()));
+    }
+    // The usual one is what is asked for where none is named.
+    let tier = g.value("-t").filter(|t| *t != "default");
+    if let Some(t) = tier.filter(|t| !["flex", "priority"].contains(t)) {
+        return Err(format!("a tier is default, flex or priority, not {t:?}").into());
+    }
     let (rest, effort) = match wanted.rsplit_once(':') {
         Some((rest, e)) if EFFORTS.contains(&e) => (rest, Some(e)),
         _ => (wanted, None),
@@ -252,6 +306,9 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         all => Fail::from(format!("{model} takes the efforts {all}, not {e:?}")),
     };
 
+    if tier.is_some() && tag.is_none() {
+        return Err("a tier goes with a model at OpenRouter and who serves it: -t flex model@provider".into());
+    }
     let is_route = tag.is_none() && effort.is_none() && check_name("route", model).is_ok();
     let made = if is_route && name.is_none() && routes.join(format!("{model}.json")).is_file() {
         // One he has, by its name.
@@ -273,7 +330,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         if let Some(e) = effort.filter(|e| !known.iter().any(|k| k == e)) {
             return Err(lacks(&known, e));
         }
-        match same(&routes, "", model, None, effort).filter(|_| name.is_none()) {
+        match same(&routes, "", model, None, None, effort).filter(|_| name.is_none()) {
             Some(his) => his,
             None => {
                 let mut route = plan_route(&config, model, *context, true)?;
@@ -285,11 +342,13 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         }
     } else {
         let (base, key) = account(&config);
-        if let Some(his) = tag.and_then(|t| same(&routes, &base, model, Some(t), effort)).filter(|_| name.is_none()) {
+        if let Some(his) =
+            tag.and_then(|t| same(&routes, &base, model, Some(t), tier, effort)).filter(|_| name.is_none())
+        {
             his
         } else {
             let listed = Listed::find(&base, model)?;
-            let Some(tag) = tag else { return providers(model, &listed) };
+            let Some(tag) = tag else { return providers(model, &listed, g.has("-j")) };
             let served = listed.by(tag).ok_or_else(|| {
                 Fail::from(format!("{tag:?} does not serve {model}")).hint(format!("skein add {model}"))
             })?;
@@ -298,8 +357,12 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             }
             let mut route = json!({"base_url": base, "model": model, "billing": "metered", "stream": true,
                 "provider_only": [tag], "expected_response_provider": served["provider_name"],
-                "credential_file": key, "timeout_seconds": 600, "price": price(served)?,
-                "request": asked_for()});
+                "credential_file": key, "timeout_seconds": 600, "request": asked_for()});
+            match tier {
+                // What another tier costs the list does not say, and the usual price would be a wrong one.
+                Some(tier) => route["service_tier"] = json!(tier),
+                None => route["price"] = json!(price(served)?),
+            }
             if let Some(tokens) = takes(served) {
                 route["context_tokens"] = json!(tokens);
             }
@@ -376,9 +439,19 @@ fn about(routes: &Path, name: &str) -> String {
 }
 
 /// Everyone who serves it, for him to choose from. Nothing is written.
-fn providers(model: &str, listed: &Listed) -> Result<i32, Fail> {
+fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     let tag = |e: &Value| one_line(e["tag"].as_str().unwrap_or("?")).to_string();
     let wide = listed.all.iter().map(|e| tag(e).len()).max().unwrap_or(0);
+    if json {
+        let one = |e: &Value| {
+            let price = price(e).map_or_else(|e| e, |p| p.amounts().replacen(" per million tokens", "", 1));
+            let takes = takes(e).map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
+            json!({"name": tag(e), "about": one_line(&(price + &takes))})
+        };
+        let all: Vec<Value> = listed.all.iter().map(one).collect();
+        let page = json!({"skein_add": 1, "model": model, "efforts": listed.efforts, "providers": all});
+        return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
+    }
     // What is the same for nearly all of them is said once.
     let most = listed.all.iter().filter_map(takes).max();
     for e in &listed.all {
