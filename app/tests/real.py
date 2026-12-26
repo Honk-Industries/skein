@@ -830,7 +830,8 @@ def helping(url):
     Model.to["Wait for me."] = [("Waiting", " no more.")]
     h.run("ask", "-d", "-n", "old", "Wait for me.")
     t = Window(h, 100, 40, desk=False)
-    t.type("Where is step five, and how many are there?")
+    # Long enough to fill the window. In an emptier one tmux moves rows out of reach as it wraps them.
+    t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of his." for n in range(24)))
     t.key("Enter")
     ok("each helper has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 helpers" in t.screen(), t.screen())
     # Whoever only glances is told where one failed, in every form of the list, and not as a failure of the thread.
@@ -843,8 +844,8 @@ def helping(url):
         ok(f"at {w} columns, the start and the list say that a helper failed", said and "1 failed:" not in g.flat() and re.search(r"working.* 1 helper failed|3 helpers, 1 failed, 2 at work", g.flat()), g.screen())
         g.close()
     first = t.tmux("display", "-p", "-t", "t", "#{window_width} #{window_height}").split()
-    # Not so narrow that tmux wraps them: it then moves as many rows out of reach, however empty the window is.
-    for w, high in ((200, 58), (130, 18), (90, 34), tuple(map(int, first))):
+    # Each narrower one wraps the rows of the one before.
+    for w, high in ((200, 58), (130, 40), (130, 18), (90, 34), tuple(map(int, first))):
         t.size(w, high)
         rows = [len(re.findall(rf"(?m)^\W*{n} +(?:writing|failed)", t.screen())) for n in ("finder", "counter", "moon")]
         ok(f"at {w} columns, each still has one", rows == [1, 1, 1] and "waiting for 2 helpers" in t.flat(), t.screen())
@@ -1078,7 +1079,7 @@ def beginning(url):
     answer(t, "y")
     ok("it asks what only he can know", t.until("Is extra usage off") and "claude.ai/settings/usage" in t.screen() and "credit purchases" not in t.screen(), t.screen())
     answer(t, "")
-    ok("without a plain yes the plan stays unused", t.until("What shall we do") and "stay unused" in t.flat() and "Or sign in with: skein login chatgpt." in t.flat() and "credits_blocked_on" not in t.flat() and "nobody has confirmed yet" in t.flat().lower() and "YYYY-MM-DD" in open(file).read(), t.screen())
+    ok("without a plain yes the plan stays unused", t.until("What shall we do") and "stay unused" in t.flat() and re.search(r"Or sign in with:[\s▀▄█]+skein login chatgpt\.", t.screen()) and "credits_blocked_on" not in t.flat() and "nobody has confirmed yet" in t.flat().lower() and "YYYY-MM-DD" in open(file).read(), t.screen())
     t.close()
 
     # It is a link into a folder of his, with words of his own where the day belongs.
@@ -1230,7 +1231,7 @@ def editing(url):
     old = "".join(f"fn step_{n}() {{}}\n" for n in range(1, 31))
     open(file, "w").write(old)
     t = Window(h, desk=False)
-    ok("a role that only reads says so", t.until("Ask something about this folder") and "you choose that with /role" in t.flat(), t.screen())
+    ok("a role that only reads says so", t.until("Ask something about this folder") and re.search(r"you choose\s+(that\s+)?[▀▄█ ]*(that\s+)?with /role", t.screen()), t.screen())
     t.type("/role edit")
     t.key("Enter", wait=0.4)
     ok("one that may change files says that instead", t.until("Its files can be changed, except") and "not changed unless" not in t.flat(), t.screen())

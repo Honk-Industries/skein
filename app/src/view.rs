@@ -5,24 +5,13 @@ use crate::cited::{follow, Seen, Stands};
 use crate::code::Ref;
 use crate::event::{Ask, Ms, Sent};
 use crate::model::{Agent, Entry, Model, Spend, State};
-use crate::text::{clean, cut, one_line, pad, prose, prose_and_code, row_width, spread, width, wrap_row, Row, S};
+use crate::text::{clean, cut, one_line, pad, prose, row_width, spread, width, wrap_row, Row, S};
 
-// How wide things are in a window is decided here and nowhere else. Code, tables, changes and what
-// commands print take all there is.
+// Everything takes the width the window has. How a page is laid out may depend on it.
 
 /// From here on a window has room to spare: a row of a list has its words in the middle and its facts
 /// at the right, and source says beside a line who spoke of it.
 pub const WIDE: usize = 140;
-
-/// Prose. A longer line is hard to follow back to the left.
-pub fn measure(w: usize) -> usize {
-    w.min(if w < WIDE { 84 } else { 96 })
-}
-
-/// Lists and what stands above and below them. Further apart, a name and its facts are not one row.
-pub fn breadth(w: usize) -> usize {
-    w.min(160)
-}
 
 /// What a row leads to.
 #[derive(Clone, Debug, PartialEq)]
@@ -281,7 +270,7 @@ fn tool_rows(
     ms: Ms,
     cut_bytes: u64,
     detail: Option<usize>,
-    (w, most): (usize, usize),
+    w: usize,
 ) -> Vec<Row> {
     let mut right: Row = Vec::new();
     let mut long = None;
@@ -307,9 +296,6 @@ fn tool_rows(
     // He types at a `%`, and the model at a `$`.
     let style = if is_change(verb) { S::Plain } else { S::Dim };
     let (verb, col) = if verb == "ran" { ("$", 2) } else { (verb, 9) };
-    // A long one goes past the measure of the text, as code does, before anything of it is cut.
-    let prose_w = w;
-    let w = w.max(most.min(col + width(&arg) + 2 + row_width(&right)));
     let room = w.saturating_sub(col + 2 + row_width(&right));
     let mut out = if width(&arg) <= room || w < 60 {
         let mut lines = wrap_row(&vec![p(S::Plain, arg)], w.saturating_sub(col));
@@ -332,7 +318,7 @@ fn tool_rows(
         spread(vec![p(style, pad(verb, col)), p(S::Plain, cut(&arg, room))], right, w)
     };
     if let Some(e) = long {
-        out.extend(prose(&e, S::Bad, col, prose_w));
+        out.extend(prose(&e, S::Bad, col, w));
     }
     if cut_bytes > 0 {
         let t = format!("{} of the output were left out for the model. It has not seen them.", bytes(cut_bytes));
@@ -394,13 +380,11 @@ pub fn rows_between(a: &Agent, from: usize, to: usize, w: usize) -> Vec<Row> {
 
 /// A reply that is still being written, as it will stand there when it is an entry.
 pub fn written(t: &str, w: usize) -> Vec<Row> {
-    [vec![Row::new()], prose_and_code(t, S::Plain, 2, measure(w), w)].concat()
+    [vec![Row::new()], prose(t, S::Plain, 2, w)].concat()
 }
 
 /// One entry as it goes into the scrollback, with the empty line that belongs before it.
 pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
-    let full = w;
-    let w = measure(w);
     let (_, entry) = &a.entries[idx];
     let after_tool = idx > 0 && matches!(a.entries[idx - 1].1, Entry::Tool { .. });
     let mut out: Vec<Row> = Vec::new();
@@ -437,7 +421,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                 .collect();
             steps.extend(headed("read", S::Dim, &names.join("   "), sw));
         }
-        Entry::Prose(t) => out.extend(prose_and_code(t, S::Plain, 2, w, full)),
+        Entry::Prose(t) => out.extend(prose(t, S::Plain, 2, w)),
         Entry::Tool { verb, arg, end, out: o, cut, ms, sent, .. } => {
             // That it went well shows in what came of it.
             let came = if o.is_empty() { "no output".into() } else { plural(o.len(), "line") };
@@ -447,9 +431,9 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                 () if *ok && e == "exit 0" => (came.as_str(), true),
                 () => (e.as_str(), *ok),
             });
-            steps.extend(tool_rows(verb, arg, end_ref, *ms, *cut, detail_no(a, idx), (sw, full.saturating_sub(2))));
+            steps.extend(tool_rows(verb, arg, end_ref, *ms, *cut, detail_no(a, idx), sw));
             if is_change(verb) {
-                steps.extend(small_change(o, full.saturating_sub(11)).into_iter().map(|r| {
+                steps.extend(small_change(o, w.saturating_sub(11)).into_iter().map(|r| {
                     let mut row = vec![p(S::Plain, " ".repeat(9))];
                     row.extend(r);
                     row
@@ -465,8 +449,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                 let col = if verb == "ran" { 2 } else { 9 };
                 let tail = o.iter().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>();
                 for l in &tail[tail.len().saturating_sub(4)..] {
-                    steps
-                        .push(vec![p(S::Plain, " ".repeat(col)), p(S::Dim, cut_line(l, full.saturating_sub(col + 2)))]);
+                    steps.push(vec![p(S::Plain, " ".repeat(col)), p(S::Dim, cut_line(l, w.saturating_sub(col + 2)))]);
                 }
             }
         }
@@ -657,7 +640,6 @@ fn spindle(a: &Agent) -> (S, String) {
 /// What is happening right now, for the lines above the input.
 /// `most`: how many rows there are for its helpers.
 pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<Row>>) -> Vec<Row> {
-    let w = measure(w);
     let mut out: Vec<Row> = Vec::new();
     let helpers = at_work(m, a, w, most);
     if !helpers.is_empty() {
@@ -900,7 +882,7 @@ fn above(m: &Model, h: usize) -> Vec<Row> {
 
 /// How many rows at the top of the desk always stay in sight.
 pub fn pinned(m: &Model, w: usize, h: usize) -> usize {
-    above(m, h).iter().map(|r| wrap_row(r, breadth(w)).len()).sum::<usize>() + 1
+    above(m, h).iter().map(|r| wrap_row(r, w).len()).sum::<usize>() + 1
 }
 
 /// The first rows of a text. That there is more shows at the end of the last.
@@ -924,7 +906,7 @@ fn last_said(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     let Some(text) = answer else {
         return at_most(if s == S::Need { S::Plain } else { s }, &g, w, most);
     };
-    let mut rows = prose(text, S::Dim, 0, measure(w).saturating_sub(2));
+    let mut rows = prose(text, S::Dim, 0, w.saturating_sub(2));
     rows.retain(|r| row_width(r) > 0);
     if rows.len() > most {
         rows.truncate(most);
@@ -1054,7 +1036,7 @@ fn in_brief(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row>
     let answered = !words.is_empty() && words != one_line(&a.title);
     if w >= WIDE && answered {
         // Both stand side by side, for every one of them.
-        let to = name_w + 6 + 60;
+        let to = name_w + 6 + (w / 3).max(60);
         row.push(p(S::Plain, cut(&title, to.saturating_sub(row_width(&row) + 2))));
         row.push(p(S::Plain, " ".repeat(to.saturating_sub(row_width(&row)))));
         let room = w.saturating_sub(to + width(&time) + 2);
@@ -1122,7 +1104,7 @@ fn piles<'a>(m: &'a Model, unfolded: &[String]) -> Vec<Pile<'a>> {
 /// `unfolded`: the folders of which he wants to see every thread. `sel`: where he is.
 /// The higher the window, the more of what was said.
 pub fn desk(m: &Model, w: usize, h: usize, goose: bool, unfolded: &[String], sel: Option<&Target>) -> Page {
-    let of = |most| desk_with(m, breadth(w), h, goose, unfolded, sel, most);
+    let of = |most| desk_with(m, w, h, goose, unfolded, sel, most);
     [6, 4, 2].into_iter().map(of).find(|page| page.len() + 6 <= h).unwrap_or_else(|| of(1))
 }
 
@@ -1210,7 +1192,6 @@ fn desk_with(
 /// Whoever a thread has sent: what each was told, what it does or says, and what it costs. Each
 /// opens as the conversation it is.
 pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
-    let w = breadth(w);
     let mut all = m.helpers(&a.who);
     // As they were sent, and not as news of them came.
     let order: Vec<&str> = steps_of(a).map(|s| s.name.as_str()).collect();
@@ -1373,7 +1354,7 @@ pub fn question(a: &Agent, w: usize) -> Page {
     put(&mut page, vec![vec![mark(a), p(S::YarnBold(a.yarn), format!(" {}", a.name)), p(S::Need, "  needs you")]]);
     gap(&mut page);
     match &a.ask {
-        Some(q) => put(&mut page, ask_rows(q, measure(w))),
+        Some(q) => put(&mut page, ask_rows(q, w)),
         None => put(&mut page, vec![vec![p(S::Dim, "This question is closed.")]]),
     }
     page
@@ -1391,7 +1372,6 @@ pub fn all(m: &Model, a: &Agent, w: usize) -> Page {
 
 /// Whose conversation this is and what it may do. Printed above it.
 pub fn head(m: &Model, a: &Agent, route: &str, w: usize) -> Vec<Row> {
-    let w = measure(w);
     let began = clock(a.began, m.now);
     let line = "─".repeat(w.saturating_sub(width(&a.name) + width(&began) + 5));
     let mut out = vec![vec![
@@ -1476,7 +1456,7 @@ pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
                     ),
                     S::Dim,
                     2,
-                    measure(w),
+                    w,
                 ),
             );
         }
@@ -1725,7 +1705,7 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
     for l in about {
         // Whether it still stands is what he comes for.
         let style = if l.starts_with("for ") { S::Dim } else { S::Plain };
-        put(&mut page, prose(l, style, 0, measure(w)));
+        put(&mut page, prose(l, style, 0, w));
     }
     for (name, how, lines) in &files {
         gap(&mut page);
@@ -1783,13 +1763,12 @@ pub fn costs(text: &str, w: usize) -> Page {
     let what = "THROUGH is who was asked. SETTLED is what providers reported. UNKNOWN counts requests whose cost nobody reported. PLAN counts requests on your plan. /cost and a name shows one thread.";
     let brief = "The sums are what providers reported. Unknown are requests whose cost nobody reported. /cost and a name shows one thread.";
     let what = if narrow { brief } else { what };
-    put(&mut page, prose(what, S::Dim, 0, measure(w)));
+    put(&mut page, prose(what, S::Dim, 0, w));
     page
 }
 
 /// What a role can do comes first, then what the model is told in it.
 pub fn role(name: &str, (facts, told): &(Vec<(String, String)>, String), w: usize) -> Page {
-    let w = measure(w);
     let mut page = Page::new();
     put(&mut page, vec![vec![p(S::Bold, format!("The role {name}"))]]);
     gap(&mut page);
@@ -1806,7 +1785,6 @@ pub fn role(name: &str, (facts, told): &(Vec<(String, String)>, String), w: usiz
 }
 
 pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
-    let w = measure(w);
     let s = m.total(&a.who);
     let mut page = Page::new();
     put(&mut page, vec![vec![p(S::Bold, format!("What {} has used", a.name))]]);
@@ -1941,7 +1919,7 @@ pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
 pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Page {
     // Side by side, where both can be read: the keys, and the commands.
     let two = w >= WIDE;
-    let w = if two { (breadth(w) - 4) / 2 } else { measure(w) };
+    let w = if two { (w - 4) / 2 } else { w };
     let mut page = Page::new();
     let first = "Typing is always talking. The line under it says what Enter will do.";
     let mut rows = wrap_row(&vec![p(S::Bold, first)], w);
@@ -2140,7 +2118,7 @@ pub fn cite_words(c: &Cite, now: Ms) -> Vec<String> {
 
 pub fn cite_rows(c: &Cite, now: Ms, w: usize) -> Vec<Row> {
     let style = if matches!(c.stands, Stands::Here(_)) && c.unseen + c.vague == 0 { S::Dim } else { S::Bold };
-    cite_words(c, now).iter().flat_map(|t| prose(t, style, 2, measure(w))).collect()
+    cite_words(c, now).iter().flat_map(|t| prose(t, style, 2, w)).collect()
 }
 
 /// What Enter does with a place that a text names.
@@ -2215,7 +2193,7 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
                     &if words.is_empty() { "The same text stands there.".into() } else { words.join(" ") },
                     if holds { S::Dim } else { S::Plain },
                     2,
-                    measure(w),
+                    w,
                 ),
             );
         }
@@ -2225,7 +2203,7 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
         never.dedup();
         let words =
             format!("No output here is certain to show these, so there is nothing to compare: {}.", never.join(", "));
-        put(&mut page, prose(&words, S::Plain, 0, measure(w)));
+        put(&mut page, prose(&words, S::Plain, 0, w));
     }
     if n == 0 && all {
         put(
@@ -2237,7 +2215,7 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
         );
     } else if !sound && !a.timed {
         gap(&mut page);
-        put(&mut page, prose("A recorded thread does not say which folder it read. Start this where it was, or files of the same name are compared.", S::Dim, 0, measure(w)));
+        put(&mut page, prose("A recorded thread does not say which folder it read. Start this where it was, or files of the same name are compared.", S::Dim, 0, w));
     }
     (page, sound)
 }
@@ -2308,18 +2286,18 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
     loose.retain(|t| once.insert(t.clone()));
     let n = found.len() + wrong.len() + loose.len();
     for (what, words, to) in found.into_iter().filter(|_| all) {
-        link(page, wrap_row(&vec![p(S::Bold, what)], measure(w)), to);
-        put(page, prose(&words, S::Dim, 2, measure(w)));
+        link(page, wrap_row(&vec![p(S::Bold, what)], w), to);
+        put(page, prose(&words, S::Dim, 2, w));
     }
     for (name, t) in steps_of(a).filter(|_| all).flat_map(|s| s.wrong.iter().map(|t| (&s.name, t))) {
-        put(page, prose(&format!("{name} names {t}."), S::Bad, 0, measure(w)));
+        put(page, prose(&format!("{name} names {t}."), S::Bad, 0, w));
     }
     for t in wrong.iter().filter(|_| all) {
-        put(page, prose(t, S::Bad, 0, measure(w)));
+        put(page, prose(t, S::Bad, 0, w));
     }
     // That may still be a good one: his own, or one that a helper cites by its address.
     for t in loose.iter().filter(|_| all) {
-        put(page, prose(t, S::Plain, 0, measure(w)));
+        put(page, prose(t, S::Plain, 0, w));
     }
     n
 }
@@ -2376,7 +2354,7 @@ pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w
                 p(S::Bold, format!("{path}:{}", if end > line { format!("{line}-{end}") } else { line.to_string() })),
             ],
             vec![p(S::Dim, "what the model was shown")],
-            breadth(w),
+            w,
         ),
     );
     put(&mut page, cite_rows(&c, now, w));
@@ -2387,7 +2365,7 @@ pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w
                 "A recorded thread does not say which folder it read. This may be another file of that name.",
                 S::Dim,
                 2,
-                measure(w),
+                w,
             ),
         );
     }
@@ -2597,15 +2575,15 @@ impl Bare {
 pub fn read_page(r: &Read, w: usize) -> (Page, usize) {
     let mut page = Page::new();
     for (i, t) in r.what.iter().enumerate() {
-        put(&mut page, prose(t, if i == 0 { S::Bold } else { S::Dim }, 2, measure(w)));
+        put(&mut page, prose(t, if i == 0 { S::Bold } else { S::Dim }, 2, w));
     }
     if r.at.0 > r.lines.len() {
         let t = format!("There is no line {} here: it ends with line {}.", r.at.0, r.lines.len());
-        put(&mut page, prose(&t, S::Bad, 2, measure(w)));
+        put(&mut page, prose(&t, S::Bad, 2, w));
     }
     if r.quoted {
         let t = format!("Words like those that the answer quotes stand at line {}.", r.at.0);
-        put(&mut page, prose(&t, S::Plain, 2, measure(w)));
+        put(&mut page, prose(&t, S::Plain, 2, w));
     }
     gap(&mut page);
     let (digits, mut at) = (r.lines.len().max(1).to_string().len(), 0);
@@ -2615,7 +2593,7 @@ pub fn read_page(r: &Read, w: usize) -> (Page, usize) {
             at = page.len();
         }
         let style = if is { S::Bold } else { S::Plain };
-        for (k, row) in wrap_row(&vec![p(style, t)], measure(w).saturating_sub(digits + 5)).into_iter().enumerate() {
+        for (k, row) in wrap_row(&vec![p(style, t)], w.saturating_sub(digits + 5)).into_iter().enumerate() {
             let bar = if is { p(S::Yarn(r.yarn), "│") } else { p(S::Plain, " ") };
             let n = if k == 0 { format!(" {:>digits$}  ", i + 1) } else { " ".repeat(digits + 3) };
             put(&mut page, vec![[vec![p(S::Plain, " "), bar, p(S::Dim, n)], row].concat()]);
@@ -2910,7 +2888,7 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
         spread(
             vec![p(S::Plain, "  "), p(S::Bold, path.to_string())],
             vec![p(S::Dim, format!("{} · as it is now", plural(n, "line")))],
-            breadth(w),
+            w,
         ),
     );
     if let Some(c) = cited {
@@ -2953,7 +2931,7 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
                 let at = row_width(&row).max(digits + 104) + 2;
                 if w >= at + 24 {
                     row.push(p(S::Plain, " ".repeat(at - row_width(&row))));
-                    row.push(p(S::Dim, cut(&words, (w - at).min(84))));
+                    row.push(p(S::Dim, cut(&words, w - at)));
                 }
             }
             page.push(Line { row, to: Some(Target::Line(no)), tail: !first, links });
@@ -2965,7 +2943,6 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
 
 /// The way back through a long conversation: his own words, never a summary.
 pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page {
-    let w = breadth(w);
     let mut page = Page::new();
     let starts = a.turns();
     let about = only.map(|(path, line)| about_line(a, path, line));
@@ -3065,7 +3042,7 @@ pub fn one_turn(a: &Agent, from: usize, w: usize) -> Page {
     let near = |i: usize, word: &str| -> (Vec<Row>, Target) {
         let text = if let Entry::You { text, .. } = &a.entries[turns[i]].1 { one_line(text) } else { String::new() };
         (
-            vec![vec![p(S::Dim, format!("  {word}  ")), p(S::Plain, cut(&text, measure(w).saturating_sub(12)))]],
+            vec![vec![p(S::Dim, format!("  {word}  ")), p(S::Plain, cut(&text, w.saturating_sub(12)))]],
             Target::Turn(turns[i]),
         )
     };
@@ -3122,7 +3099,6 @@ const NOTHING: &str = "Nothing needs you.";
 /// `lacks`: why nothing could be asked yet. `role`: the one he chose, of which more is said below the line.
 /// `writes`: whether a new thread may change files.
 pub fn welcome(m: &Model, lacks: Option<&str>, role: Option<&str>, writes: bool, w: usize) -> Vec<Row> {
-    let w = measure(w);
     let mut all = glance(m);
     if lacks.is_some() {
         // It would be true of the threads, and no help.

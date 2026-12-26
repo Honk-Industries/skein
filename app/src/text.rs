@@ -456,11 +456,6 @@ pub fn inline(text: &str, base: S) -> Row {
 
 /// Prose with light Markdown: headings, lists, quotes, code blocks and tables stay readable.
 pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
-    prose_and_code(text, base, indent, max, max)
-}
-
-/// The same, with more room for code and tables, which suffer from being wrapped.
-pub fn prose_and_code(text: &str, base: S, indent: usize, max: usize, code_max: usize) -> Vec<Row> {
     let mut out = Vec::new();
     let mut code = false;
     let (mut diff, mut hash) = (false, false);
@@ -474,7 +469,7 @@ pub fn prose_and_code(text: &str, base: S, indent: usize, max: usize, code_max: 
             while let Some(l) = lines.next_if(|l| l.trim_start().starts_with('|')) {
                 t.push(cells(l.trim_start()));
             }
-            for r in table(t, base, code_max.saturating_sub(indent).max(room)) {
+            for r in table(t, base, room) {
                 let mut line = vec![(S::Plain, " ".repeat(indent))];
                 line.extend(r);
                 out.push(line);
@@ -497,7 +492,7 @@ pub fn prose_and_code(text: &str, base: S, indent: usize, max: usize, code_max: 
                 _ if trimmed.starts_with("//") || (hash && trimmed.starts_with('#')) => S::Dim,
                 _ => S::Plain,
             };
-            let room = code_max.saturating_sub(indent + 2).max(8);
+            let room = max.saturating_sub(indent + 2).max(8);
             // What does not fit goes on under its own beginning.
             let lead = lead.min(room / 2);
             let hang = if lead + width(trimmed) > room { 2 } else { 0 };

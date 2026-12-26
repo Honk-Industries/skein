@@ -12,7 +12,7 @@ use crate::picture;
 use crate::skein::UNPINNED;
 use crate::term::{Key, Term, Wake};
 use crate::text::{clean, clusters, cut, row_width, spread, width, wrap_row, Row, S};
-use crate::view::{self, measure, Page, Target};
+use crate::view::{self, Page, Target};
 use crate::{Verb, VERBS};
 use std::collections::{HashMap, HashSet};
 
@@ -1409,7 +1409,7 @@ impl App {
     fn unread(&self) -> bool {
         let Place::Question(w) = self.place() else { return false };
         let Some(q) = self.m.get(w).and_then(|a| a.ask.as_ref()) else { return false };
-        let end = 2 + view::ask_rows(q, measure(self.term.w)).len();
+        let end = 2 + view::ask_rows(q, self.term.w).len();
         self.read.get(&format!("{q:?}")).is_none_or(|&seen| seen < end)
     }
 
@@ -2560,7 +2560,7 @@ impl App {
             Place::Code(_, path) => Some(path.as_str()),
             _ => None,
         };
-        view::jump(&self.m, self.place().who(), file, query, view::breadth(self.term.w))
+        view::jump(&self.m, self.place().who(), file, query, self.term.w)
     }
 
     /// A file being typed: where its name begins, what there is of it, and the files it can be. It
@@ -2616,10 +2616,7 @@ impl App {
                 // Whole, however narrow it is: who is sent the thread and who pays decide.
                 let about =
                     vec![(if r.trouble.is_some() { S::Bad } else { S::Dim }, clean(&r.about).replace('\n', " "))];
-                for l in wrap_row(&about, view::breadth(self.term.w).saturating_sub(5))
-                    .into_iter()
-                    .filter(|_| !r.about.is_empty())
-                {
+                for l in wrap_row(&about, self.term.w.saturating_sub(5)).into_iter().filter(|_| !r.about.is_empty()) {
                     rows.push([vec![(S::Plain, "    ".to_string())], l].concat());
                 }
                 all.push(rows);
@@ -2704,18 +2701,9 @@ impl App {
         out
     }
 
-    /// As wide as what stands above it.
-    fn breadth(&self) -> usize {
-        if self.talks() {
-            measure(self.term.w)
-        } else {
-            view::breadth(self.term.w)
-        }
-    }
-
     /// How wide a row under the line may be.
     fn room(&self) -> usize {
-        self.breadth().saturating_sub(2)
+        self.term.w.saturating_sub(2)
     }
 
     /// The commands that fit, the line, and what Enter will do. The cursor is relative to them.
@@ -2762,7 +2750,7 @@ impl App {
     /// How far he is on a page, or how full the context of the thread is.
     fn seam(&self) -> Row {
         let a = self.model_of().filter(|_| self.winds());
-        view::seam(a, &self.more, if self.talks() { self.breadth() } else { self.term.w })
+        view::seam(a, &self.more, self.term.w)
     }
 
     /// From the cursor to there, whichever comes first.
@@ -2989,7 +2977,7 @@ impl App {
             self.world.lacks().as_deref(),
             self.world.role().as_deref(),
             self.world.changes(),
-            if room { measure(w) - goose::WIDE - 3 } else { w },
+            if room { w - goose::WIDE - 3 } else { w },
         );
         if let Some(mut dogs) = company {
             dogs.push(Row::new());
@@ -3107,7 +3095,7 @@ impl App {
                 }
             };
             lines.push(Row::new());
-            lines.extend(view::marked("!", S::Need, &t, measure(w)));
+            lines.extend(view::marked("!", S::Need, &t, w));
         }
         self.printed.insert(who.to_string(), from);
         let mut live: Vec<Row> = Vec::new();

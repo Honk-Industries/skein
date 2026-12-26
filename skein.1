@@ -1099,8 +1099,11 @@ is
 .Pp
 A terminal that does not wrap its lines anew when its window changes, such as
 xterm, keeps what was printed as wide as it was.
+One that does breaks it wherever the new edge is, also inside a word;
+.Cm /show
+lays the thread out anew.
 In tmux, a line about the work can stay behind above when a window with little
-in it becomes much narrower.
+in it becomes narrower.
 .Pp
 In a shell loop that reads standard input,
 .Cm ask

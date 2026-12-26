@@ -576,7 +576,9 @@ def following():
     t.key("Left", "Down", "Enter")
     ok("unchanged: nothing is said", "as it is now" in flat() and "This was" not in flat() and "tell" not in flat(), t.screen())
     t.key("Left", "Down")
+    t.size(84, 31)
     ok("a second range, here in the next row, is a link of its own", "Enter opens lib/b.rs at 9" in flat() and re.search(r"3-5,\n +9-12", t.screen()), t.screen())
+    t.size(100, 31)
     t.key("Enter")
     ok("and opens there", re.search(r"(?m)^› +9 .*step_09", t.screen()), t.screen())
     os.remove(folder + "/lib/b.rs")
@@ -788,7 +790,34 @@ def sizes():
     t.key("PageDown", "PageDown", "PageDown", wait=0.2)
     ok("and the end of what it covers can be scrolled to", covered and " above" in t.screen() and " below" not in t.screen(), t.screen())
     t.close()
-    ok("prose keeps a width that can be read", max(len(l.rstrip()) for l in used[420].split("\n") if "─" not in l) <= 160, used[420])
+
+
+def filling():
+    """Nothing stops short of the window's edge, however wide it is."""
+    def short(at):
+        w, h, args = at
+        t = T(w, h, args)
+        if args.startswith("open"):
+            t.type("/show")
+            t.key("Enter", wait=0.4)
+        s = t.screen()
+        t.close()
+        lines = s.split("\n")
+        rule = [len(l) for l in lines if l.endswith("───")]
+        words = max((len(l.rstrip()) for l in lines if "──" not in l), default=0)
+        # The first screen has little to say. The others have words or a time that reach the edge.
+        return [] if rule[-1:] == [w] and (not args or words >= w - 15) else [(args, rule, words, s)]
+
+    sizes = [(84, 30), (130, 40), (200, 58), (420, 100)]
+    with ThreadPoolExecutor(4) as pool:
+        found = {size: [pool.submit(short, (*size, args)) for args in ("", "open exec-limit", "desk")] for size in sizes}
+        for (w, h), each in found.items():
+            bad = [b for f in each for b in f.result()]
+            ok(f"{w}x{h}: everything takes the width of the window", not bad, bad[:1])
+    # Prose too, in a conversation as it is printed: this sentence has 139 letters.
+    t = T(200, 58, "open exec-limit")
+    ok("a sentence that fits the window stands in one row", re.search(r"(?m)^  - What available_parallelism\(\) .* though much later than now\.$", t.screen()), t.screen())
+    t.close()
 
 
 def moving():
@@ -993,7 +1022,7 @@ if __name__ == "__main__":
     files()
     # Each has terminals of its own, and mostly waits.
     with ThreadPoolExecutor(4) as pool:
-        for done in [pool.submit(part) for part in (goose, reading, following, dismissing, sizes, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, helpers)]:
+        for done in [pool.submit(part) for part in (goose, reading, following, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, helpers)]:
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)
