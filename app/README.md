@@ -1,24 +1,29 @@
-# The application
+# The terminal application
 
-What `skein` without a word opens, and what prints a thread as text for `skein show`. Its rules are in [`DESIGN.md`](../DESIGN.md).
+`skein` without arguments opens this application. `skein show` also uses it to print a thread as text. Its design rules are in [`DESIGN.md`](../DESIGN.md).
 
-| Part | |
+| Source | Purpose |
 |---|---|
-| `src/skein.rs` | The real world: runs `skein` beside it, and nothing else. It opens no file of a thread. Keeps unsent drafts |
-| `src/real.rs` | From the event lines of a thread to what the pages need |
-| `src/event.rs` | What can happen and what can be done. The `World` everything above it talks to |
-| `src/model.rs` | From what happened to how things stand |
-| `src/view.rs`, `src/cited.rs`, `src/code.rs` | Pages, for the screen and the shell alike. References that are followed by their text |
-| `src/app.rs`, `src/term.rs`, `src/text.rs` | Keys, terminal, characters |
+| `src/skein.rs` | The production backend. Runs `skein` as a subprocess, stores unsent drafts, and never opens a thread's files |
+| `src/real.rs` | Converts a thread's event stream into the data the pages need |
+| `src/event.rs` | Events, actions, and the `World` trait that separates the interface from its backend |
+| `src/model.rs` | Derives the current state from events |
+| `src/view.rs`, `src/cited.rs`, `src/code.rs` | Render pages for the application and the shell, including citations and source files |
+| `src/app.rs`, `src/term.rs`, `src/text.rs` | Input handling, terminal control and text layout |
 | `src/goose.rs`, `src/dogs.rs` | Gossamer, Frank and Wayne |
-| `pretend/` | A pretend world with questions and workers, which Skein does not deliver yet. Only the checks build it |
+| `pretend/` | A simulated backend with features that Skein doesn't provide yet, such as questions from the model. Built only for tests |
 
-It asks, goes on, stops, and follows the open conversation. The interface can already do more than Skein: steer, answer questions, show a swarm. Those parts were reviewed and are kept working by the checks. In the real world they cannot be reached, and their words say that they come later.
+The interface supports more than the engine does: steering, answering questions from the model, and displaying a swarm. These parts are reviewed and tested, but can't be reached with the production backend, and their text says that they are not available yet.
 
-## Checked
+## Tests
 
-`tests/check.py` drives the interface with the pretend world in a private tmux server. `tests/real.py` goes from a question to the screen, with the real programs and a model on this computer that says what it is told to, and runs every example of `skein.1`. The gate runs both. `tests/measure.py` reads the system's counters.
+`tests/check.py` drives the interface with the simulated backend in a private tmux server. `tests/real.py` runs the real programs end to end with a scripted local model, and also runs every example in `skein.1`. The gate runs both. `tests/measure.py` reads the system's performance counters.
 
-A real conversation can be given to the first as well: `skein show -j NAME > one`, then `check.py one` plays it live and requires that no line changes once printed.
+`check.py` can also replay a real conversation: run `skein show -j NAME > one`, then `check.py one`. It fails if any line changes after it was printed.
 
-**Known limits.** The desk is as it was when it was looked at; only the open conversation is followed. Every visit to the desk reads all threads: 2.6 seconds for 1,000 of them on the development Mac, each whole in memory while it is read. Threads from before 2026-12-24 record neither their folder nor the time of each step, so neither is claimed for them. Not looked at by eye in Terminal.app, Ghostty or on a phone. Never compiled on Linux.
+## Known limitations
+
+- The thread list is a snapshot from when it was opened. Only the open conversation is updated continuously.
+- Opening the thread list reads every thread completely into memory, one at a time. This takes 2.6 seconds for 1,000 threads on the development Mac.
+- Threads created before 2026-12-24 contain neither their directory nor the time of each step, so these are not shown.
+- The interface has not been inspected visually in Terminal.app or on a phone.

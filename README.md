@@ -4,162 +4,167 @@ A small agent runtime that tells you the truth about what it did.
 
 *Skein: a length of thread, or a flock of geese in flight. From Honk Industries, naturally.*
 
-You ask about a folder. A model you chose looks through it with shell commands and answers. They can change nothing, unless you pick a role that may. In your home folder, where nobody may look around, you just talk. Skein writes down what it is about to do, does it once, records what happened, and stops. When it doesn't know something, it says so.
+Skein lets you ask a language model of your choice about the files in a directory. The model examines them with shell commands and answers. Those commands can't change anything unless you choose a role that allows it. In your home directory, Skein doesn't expose any files, and you simply have a conversation. Skein records each action before performing it, performs it once, records the result, and stops. When it doesn't know something, it says so.
 
 ![The greeting: nothing needs you, and a goose](art/screens/greeting.webp)
 
-- **A cost is billed or unknown.** Never an estimate dressed as a fact.
-- **Nothing runs behind your back.** No generated titles, no quiet switch to another model. When there is no work, there is no process.
-- **Nothing happens twice by accident.** If a reply is lost, the outcome is unknown, and Skein doesn't try again and hope.
-- **If it can't enforce a rule, it refuses.**
+- **Costs are reported or unknown.** An estimate is never presented as a fact.
+- **Nothing runs behind your back.** No generated titles and no silent switch to another model. When there is no work, there is no process.
+- **Nothing happens twice by accident.** If a response is lost, the outcome is unknown, and Skein doesn't just try again and hope for the best.
+- **If Skein can't enforce a rule, it refuses to proceed.**
 
 ## What it looks like
 
-An answer, with what was run for it and what it cost:
+An answer, the command that was run for it, and the cost:
 
 ![A question, the command that was run, the answer with the lines it names, and the cost](art/screens/answer.webp)
 
-What you read is printed, so it belongs to your terminal: scroll it, search it, copy it. To look closer, press →. Then ↑↓ choose a file or an output, Enter opens it, and ← comes back. There the keys are those of a pager: `j`, `k`, `/`, `n`, `q`.
+Conversations are printed to your terminal, so you can scroll, search and copy them as usual. To take a closer look, press →, select a file or command output with ↑ and ↓, and open it with Enter. ← goes back. All pages support the usual pager keys: `j`, `k`, `/`, `n`, `q`.
 
-A file opens at the line that was meant, and says so if that line has moved or changed since:
+Source files open at the cited line. If that line has moved or changed since, Skein says so:
 
-![Source code, open at the line the answer named](art/screens/line.webp)
+![Source code, open at the line cited in the answer](art/screens/line.webp)
 
 <details>
-<summary>More: choosing a model, changing a role, helpers, the list, work under way, help, a mistyped command, a narrow window, the dogs</summary>
+<summary>More: models, roles, helpers, the thread list, work in progress, help, a mistyped command, a narrow window, the dogs</summary>
 
-![Models: those you keep, those used lately, and those the role may not use yet, with what each costs](art/screens/model.webp)
-![A role, and what a change would let it do, written out before it holds](art/screens/role.webp)
-![Three helpers, what each cost, and the answer made of theirs](art/screens/helpers.webp)
-![Every thread and how it stands](art/screens/list.webp)
+![Favorite models, recently used models, and models the role doesn't allow yet, with their prices](art/screens/model.webp)
+![A role, with a description of what a change would allow, before it takes effect](art/screens/role.webp)
+![Three helpers, the cost of each, and the answer based on their results](art/screens/helpers.webp)
+![The thread list, with the state of each thread](art/screens/list.webp)
 ![An answer while it is being written](art/screens/working.webp)
-![Help, beginning with what matters here](art/screens/help.webp)
+![Help, starting with the keys for the current page](art/screens/help.webp)
 ![/modle: there is no such command, did you mean /model?](art/screens/meant.webp)
 ![The same answer in a narrow window](art/screens/narrow.webp)
 ![Frank and Wayne, the dogs](art/screens/dogs.webp)
 
 </details>
 
-The application is real; a script stood in for the model.
+The screenshots show the real application, with a script in place of the model.
 
-## Where it is
+## Status
 
-Early, on macOS (arm64), in the shell and as an application. Helpers are new. With Claude leading and DeepSeek reading, two real questions about this repository were answered in about two minutes each, for a cent and some of the plan. On the other routes they have only been tried with models that follow a script.
+Skein is at an early stage. It runs on macOS (arm64), as a command-line tool and as a terminal application. Helpers are new: with Claude as the lead and DeepSeek reading, two real questions about this repository were answered in about two minutes each, for one cent plus some of the Claude subscription's allowance. With other providers, helpers have only been tested with scripted models.
 
-- Ask, follow up, interrupt, change your mind. Close the window, and the work goes on.
-- Use a ChatGPT plan, a Claude plan, a model on your own computer, or one paid by use through OpenRouter. Change it in the middle of a thread.
-- See what a thread cost and how full it is, and make room in it.
+With Skein, you can:
+
+- Ask, follow up, interrupt, change your mind. If you close the window, the work continues.
+- Use a ChatGPT or Claude subscription, a model on your own computer, or metered models through OpenRouter, and switch between them within a thread.
+- See what a thread cost and how much of the context it uses, and free up context.
 - Drag a screenshot into the window and ask about it.
-- Have files changed, see each change where it happened, and take a whole turn back.
-- Let the model send helpers, side by side: small models that read a lot, or a strong one for a second opinion. Or send them yourself. You see what each does and costs, and can open, stop or question any of them.
-- Have helpers read public pages, from an address you give, or find them through a search service you have an account with. Those see none of your files, so there is little they could give away. What an answer cites opens as it was read, where the words it quotes seem to stand. Reading has been tried with a real model, searching only against a service that is a script.
+- Let the model change files, review each change in place, and undo a whole turn.
+- Let the model start helpers that work in parallel: small models to read a lot of material, or a more capable one for a second opinion. You can also start them yourself. You can see what each helper does and costs, and open, stop or question any of them.
+- Let helpers read public web pages, starting from an address you provide or found through a search service with which you have an account. These helpers have no access to your files, so there is little they could disclose. Cited pages open as they were retrieved, at the text that appears to match the quotation. Reading pages has been tested with a real model; search has only been tested with a simulated service.
 
-Commands get neither the network nor your home folder, so what needs those can't be built or tested. The Claude plan is new: nobody has yet seen it renew a sign-in, reach its end, or meet extra usage.
+Commands have no access to the network or to your home directory as a whole, so projects that need either can't be built or tested. Support for Claude subscriptions is new: renewing a sign-in, reaching the usage limit and encountering extra usage have not been observed in practice yet.
 
-**Check the answers.** Skein is careful about what it did, not about whether the model is right.
+**Check the answers.** Skein is careful about recording what it did. It doesn't verify that the model is right.
 
-## Try it
+## Installation
 
-Commands run on macOS only so far, and helpers reach the web only there. On Linux and FreeBSD Skein just talks, and says so.
+Commands and web access currently require macOS. On Linux and FreeBSD, Skein supports conversation only.
 
-There is nothing to download yet, so you need Rust.
+There are no prebuilt releases yet, so you need Rust:
 
 ```sh
 cargo build --release --locked
 install -m 755 target/release/skein target/release/skein-app login/skein-login ~/.local/bin/
 install -d ~/.local/share/man/man1 && install -m 644 skein.1 ~/.local/share/man/man1/
-install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # Tab in zsh, or any folder of its fpath
+install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion; any directory in fpath works
 ```
 
-To install it somewhere without Rust, make an archive there is nothing to do with but unpack:
+To install Skein on a computer without Rust, build an archive and unpack it there:
 
 ```sh
-scripts/release.py out                              # from the last commit, with its SHA-256 beside it
+scripts/release.py out                              # built from the last commit, with a SHA-256 checksum
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 
-The same line upgrades it. If `~/.local/bin` is a link, the `tar` of macOS refuses, and wants a `-P` as well. To remove it, delete those files: your settings and threads are in `~/.config/skein` and `~/.local/state/skein`, and nothing here touches them.
+The same `tar` command upgrades an existing installation. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
+
+## Usage
+
+Set up Skein and sign in:
 
 ```sh
-skein                 # the first time, it offers to write its settings
+skein                 # offers to create the settings on first use
 skein login chatgpt   # or claude, or openrouter
-skein config          # says what is ready, and asks what is missing
+skein config          # checks the configuration and asks for missing information
 ```
 
-Then, in the folder you want to ask about:
+Then, in the directory you want to ask about:
 
 ```sh
 skein ask "Where are timeouts handled?"
-skein add opus                  # another model of your plan
-skein add google/gemini-helium  # who serves one at OpenRouter, and for how much
+skein add opus                  # another model included in your subscription
+skein add google/gemini-helium  # lists its providers at OpenRouter, with prices
 ```
 
-To have something changed, use the role that may:
+To let the model change files, use the `edit` role:
 
 ```sh
 skein ask -r edit -n names "Rename step to stage in lib"
-skein diff names      # what the last turn changed
-skein undo names      # and back to what was there, or it says why not
+skein diff names      # shows what the last turn changed
+skein undo names      # restores the previous state, or explains why it can't
 ```
 
-To talk without files, start `skein` in your home folder, or name the role `talk` anywhere. It may look things up on the web once you say so, and still sees no files. `skein fork -r look NAME`, in a project, goes on from there with files.
+For a conversation without file access, start `skein` in your home directory or use the role `talk` anywhere. You can allow it to look things up on the web, which still doesn't give it access to files. To continue such a thread with access to a project, run `skein fork -r look NAME` in the project's directory.
 
 ```sh
 skein role -s web=on talk
 ```
 
-Some roles only say what to do: `review`, `audit`, `plan` and `research` come with Skein too. A Markdown file makes one of your own, or of your project, in `.skein/roles`. Only your own settings say what a role may touch, who sees it and what it may spend.
+Skein also includes the roles `review`, `audit`, `plan` and `research`, which differ only in their prompts. To define a role, add a Markdown file to your own roles or to `.skein/roles` in a project. Only your own settings determine which files a role can access, which providers receive them and how much it can spend.
 
 ```sh
-skein role review     # all it can do, before you use it
+skein role review     # shows its prompt and permissions
 skein ask -r review "What is wrong with this change?"
-skein role -e docs    # write your own
+skein role -e docs    # creates or edits your own role
 ```
 
-To have parts of it done side by side, say so, or let the model decide:
+To have parts of the work done in parallel, ask for helpers or let the model decide:
 
 ```sh
 skein ask -n audit "Have a small model check each folder of src for unhandled errors. Then judge what they found."
-skein list audit             # its helpers: what each does
+skein list audit             # lists its helpers
 skein reply audit/net "Which of these can a user cause?"
-skein ask -w luna -w claude "Is this lock needed?"   # you choose who; /with luna,claude in the application
+skein ask -w luna -w claude "Is this lock needed?"   # starts these helpers; in the application, use /with luna,claude
 ```
 
-What has worked best is a strong model that leads and a cheap one that reads:
+So far, the best results have come from a capable model as the lead and an inexpensive one for reading:
 
 ```sh
 skein add -n deepseek -r look deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8:high
 ```
 
-A strong model that may choose tends to send its own kind, so name the helper. With `web` on, helpers may also read public pages:
+Capable models tend to choose helpers of their own kind, so specify which route helpers should use. With `web` enabled, helpers can also read public web pages:
 
 ```sh
 skein role -s helpers=deepseek -s web=on look
 ```
 
-
 ```sh
 skein ask "Have a helper read https://sqlite.org/limits.html. How many columns can a table have?"
 ```
 
-`skein` alone opens the application, where `?` helps. `/model` finds a model by a part of its name, and `/role` shows what a role may do and changes it there. What reaches further or costs more is said first.
+Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models, and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.
 
-The settings are small files in `~/.config/skein`. A **route** is one way to reach one model, and says who pays. A **role** says what the model is told, what it may read or change, and which routes may see it. `man skein` has every setting, and the rest.
+Settings are small files in `~/.config/skein`. A **route** defines how to reach a model and how it is billed. A **role** defines the prompt, which files can be read or changed, and which routes may receive them. The complete reference is in `man skein`.
 
-## Before you point it at something
+## Security and privacy
 
-**Whatever the model reads, the provider sees.** Some files stay closed because their names usually mean secrets: `.env*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and its kind, and the folders `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes` and `Keychains`. The list is partial. A key in any other file can be sent, and so can one that was ever committed.
+**Whatever the model reads is sent to the provider.** Files whose names usually indicate secrets are not accessible: `.env*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and similar keys, and the directories `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes` and `Keychains`. The list is not complete. A key in any other file can be sent, and so can one that was ever committed to the repository.
 
-**A file can try to mislead the model.** Its commands have no network, which limits what comes of that and does not rule it out. Look at `skein diff` before you run what a turn has changed.
+**Files can contain prompt injections.** Commands have no network access, which limits the consequences but doesn't eliminate them. Review the output of `skein diff` before running anything that a turn has changed.
 
-**On a Claude plan, some things are only observed.** Skein stops everything there once extra usage is reported. What exactly is sent, and who pays in the end, is up to Claude Code and Anthropic.
+**With a Claude subscription, Skein doesn't control everything.** It stops using the subscription once extra usage is reported. Exactly what is sent and what is ultimately billed depend on Claude Code and Anthropic.
 
-**On a paid route** a thread warns at $1 and stops at $5, by estimate. Only a limit on the provider's own key is a real cap.
+**On metered routes,** a thread warns at $1 and stops at $5 by default, based on an estimate. Only a spending limit on the provider's API key is a real cap.
 
 A goose may be asleep on your desk. `/goose` sends her away, and she stays away. Her portrait, and the dogs', are in [`art/`](art).
 
 ## More
 
-[`DESIGN.md`](DESIGN.md) has the rules and the decisions, [`AGENTS.md`](AGENTS.md) how to work here. Mostly written by language models, supervised by one person.
+[`DESIGN.md`](DESIGN.md) documents the rules and design decisions, and [`AGENTS.md`](AGENTS.md) the development process. Skein is mostly written by language models, supervised by one person.
 
 Apache-2.0.

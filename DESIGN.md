@@ -1,138 +1,154 @@
-# Skein: the design
+# Skein design
 
-The authority on what Skein is. A decision changes a sentence here, and the commit message says why. How to use a thing stands in `skein.1`; why it came to be, in the history and under the tag `docs-archive-2026-12`.
+This document defines Skein's rules, design decisions and goals. When a decision changes, update this document and explain the reason in the commit message. Usage is documented in `skein.1`. The history behind earlier decisions is in the commit log and under the tag `docs-archive-2026-12`.
 
-## What it is
+## Overview
 
-An agent you can leave alone. Skein sends one person's questions to a language model he chose, lets the model run commands within a reach he gave, and records what was intended, what happened and what it cost. It is a personal Unix application: one user, one computer, a working operating system.
+Skein is an agent runtime that can be left to work unattended. It sends one user's questions to a language model of their choice, lets the model run commands within the access the user has granted, and records what was attempted, what happened and what it cost. It is a personal Unix application: it assumes one user, one computer and a functioning operating system.
 
-Correct work is the condition and is never traded. After it come three measures: correct work per dollar, per joule and per second. They are never made into one number. No comparison on real tasks has been run yet, so nothing is claimed.
+Correct results are a requirement and are never traded for anything else. Beyond that, Skein is meant to be judged by three measures: correct work per dollar, per joule and per second. They are never combined into a single score. No comparison on real tasks has been run yet, so Skein makes no claims about any of them.
 
-- **Journal:** the append-only record of a thread, the only authority for what happened and what it cost.
-- **View:** the folders a command can reach, enforced by the operating system.
-- **Loop:** reads the journal and picks the next step.
-- **Route:** one pinned way to reach one model.
-- **Role:** files that name a purpose, a prompt, a view, limits, and the routes that may see the data.
-- **Helper:** a thread that a model, its lead, sends to do a part of the work.
+### Terms
 
-It isn't an assistant platform, a chat gateway, a plugin marketplace or a resident service.
+- **Thread:** a conversation, including its commands, changes and costs.
+- **Turn:** one message from the user and all the work that follows, up to the answer.
+- **Journal:** the append-only record of a thread. It is the only authority on what happened and what it cost.
+- **Engine:** the process that works on a thread. It reads the journal to determine the next step.
+- **View:** the directories that commands can access, enforced by the operating system.
+- **Route:** a pinned configuration for reaching one model: provider, model, service tier and billing.
+- **Role:** a purpose, a prompt, permissions, limits, and the routes that may receive the data.
+- **Helper:** a thread started by another thread, its **lead**, to do part of the work.
+
+Skein is not an assistant platform, a chat gateway, a plugin marketplace or a resident service.
 
 ## Rules
 
-Each is held by the tests named with its section. What nothing holds is a goal.
+The tests listed in each section enforce its rules. Anything that isn't enforced by a test is a goal, not a rule.
 
 ### Requests
 
 `tests/route.rs`, `tests/ask.rs`, `tests/attended.rs`, `tests/subscription.rs`, `tests/b3_b5_invariants.rs`
 
-- One step sends one request: no redirect, no proxy, no hidden second call. A lost answer is never asked for again. Only OpenRouter or a model on this computer is, if it says it is busy: three times at most, each on record.
-- A reply from another model or provider than the route names is refused, and its cost kept.
-- What is unknown or missing is refused before anything is sent: settings, options, protection, an effort the model does not take. Nothing is quietly turned into something else.
-- A role works only with the routes it names, and a provider that has not seen a thread is named before it is sent one.
-- The same request sent twice by accident counts once.
+- Each step sends one request. Skein follows no redirects, uses no proxy and makes no hidden second call.
+- If a response is lost, the request is not repeated automatically. The one exception is a provider that reports being busy: OpenRouter and local models are retried up to three times, and every attempt is recorded.
+- A response from a different model or provider than the route specifies is rejected. Its cost is still recorded.
+- Unknown settings, unsupported options, unavailable sandboxing and unsupported effort levels are rejected before anything is sent. Skein never silently substitutes something else.
+- A role can use only the routes it names. Before a thread is sent to a provider that hasn't received it before, Skein names that provider.
+- A request submitted twice by accident is counted once.
 
-### Money
+### Costs
 
 `tests/ask.rs`, `tests/edit.rs`, `tests/add.rs`, `tests/b3_b5_invariants.rs`
 
-- A cost is what the provider reported, a zero with a reason, "not metered" on a plan, or unknown. Unknown is never shown as zero, and no cost is worked out from a price.
-- A paid thread warns at $1 and stops at $5 unless its role says otherwise. That goes by an estimate and is never called a cap: only the limit on the provider's own key is one.
-- What is settled, unknown and on a plan are never added up. A copied request counts once.
-- How full the context is, what came from the provider's cache and what was charged are three figures.
+- A cost is one of four things: the amount the provider reported, zero for a stated reason, "not metered" for a subscription, or unknown. An unknown cost is never shown as zero, and no cost is calculated from a price list.
+- A thread on a metered route warns at $1 and stops at $5 unless its role sets other thresholds. The thresholds are checked against an estimate, so they are never described as a cap. Only a limit on the provider's API key is a cap.
+- Settled costs, unknown costs and subscription usage are never added together. A request copied by a fork is counted once.
+- Context usage, cached tokens and the amount charged are reported as separate figures.
 
-### The record
+### The journal
 
 `tests/journal_v2.rs`, `tests/b3_b5_invariants.rs`, `tests/ask.rs`, `tests/view.rs`
 
-- What Skein is about to do is written down before it is done, and the result afterwards. A missing result means "outcome unknown", and the action is never repeated by itself.
-- One process writes a thread at a time. Killing Skein at any step loses no finished record and invents none. Nothing is claimed about power loss.
-- An old or second copy of a thread is refused, within one home folder; `skein fork` goes on with it. Looking at threads asks no model and changes nothing, except that `diff` completes the record of a command that was killed.
-- Nothing is left out of what is sent unless he says so. Only helpers make room by themselves, as nobody is there to do it. What goes is pictures and what commands printed, all of it stays in the thread, and the model is told. No model writes a summary in the place of what happened.
-- What a command used is on record as the system counted it. What isn't known isn't a zero, and energy isn't worked out from it.
-- The owner's words, text from a pipe and pictures are recorded as what they are. A picture goes along only if he names it.
+- Skein records each action before performing it and records the result afterwards. If the result is missing, the outcome is unknown and the action is never repeated automatically.
+- Only one process writes to a thread at a time. If Skein is killed at any point, no completed record is lost and none is invented. Skein makes no guarantee about power loss.
+- Within one home directory, Skein refuses to continue an outdated or duplicate copy of a thread; `skein fork` creates one that can continue. Viewing threads sends nothing to a model and changes nothing, with one exception: `diff` completes the record of a command that was killed.
+- Nothing is omitted from a request unless the user asks for it. Helpers are the exception, because no user is present to free up context for them. Only images and command output are omitted. They remain in the thread, and the model is told that they were omitted. Skein never replaces the history with a model-written summary.
+- Resource usage of commands is recorded as reported by the operating system. Unavailable figures are shown as unavailable, not as zero, and no energy figure is derived from them.
+- The user's messages, piped input and images are recorded as distinct kinds of content. An image is sent only if the user names it.
 
-### Commands and keys
+### Commands and changes
 
 `tests/view.rs`, `tests/edit.rs`, `tests/desk.rs`
 
-- A command reads the named folders and the system's programs, and has no network. It writes to a temporary folder and, only if its role says so, to the files of a folder.
-- What other programs obey unasked stays closed even there: `.git`, and the settings of hooks, editors and agents.
-- What a command changed is on record before its result. A turn is undone as a whole, or not at all if a file was changed since. What undo can't bring back it names. Threads in one folder take turns.
-- Whatever a command started ends with it, or the result says that it didn't. Only a Skein that is killed outright can leave something behind, still confined.
-- No view holds the whole home folder, or where Skein keeps keys and threads. A key comes from a private file, and no command can read it.
-- Text from a model or a file can't steer the terminal or pass for Skein's own words. When output is cut, model and owner are told.
+- A command can read the directories in its view and the system's programs. It has no network access. It can write to a temporary directory and, only if the role allows it, to the files in the view's writable directories.
+- Files that other programs execute or trust automatically stay protected even in a writable directory: `.git`, and the configuration of hooks, editors and agents.
+- The changes a command made are recorded before its result. A turn is undone as a whole, or not at all if one of its files has been modified since. Undo names whatever it can't restore. Threads that write to the same directory take turns.
+- All processes started by a command end with it, or the result says that they didn't. Processes can be left behind only if Skein itself is killed with `SIGKILL`, and they remain sandboxed.
+- No view can include the entire home directory, or the directories where Skein stores keys and threads. API keys are read from private files that no command can access.
+- Text from a model or a file can't control the terminal or imitate Skein's own messages. When output is truncated, both the model and the user are told.
 
 ### Helpers
 
 `tests/helpers.rs`
 
-- A helper reaches no more than its lead. It only reads, unless it is sent alone to change files, and that is undone with the lead's turn. It sends no helpers. One on the web reaches something else, and nothing of the lead's.
-- It knows its task and what the lead gives it, to the letter. Only its last message comes back.
-- A thread and its helpers have one stop line and one time, and all helpers together one count of requests. On a route paid by use the lead sends one only where that costs him no more than he agreed to: by that route itself, or one the role names for helpers.
-- He can send them himself, and stop one or all. They end with their lead.
+- A helper's access never exceeds its lead's. Helpers are read-only, except that a helper sent on its own may be allowed to change files; those changes are undone with the lead's turn. Helpers can't start helpers. A web helper has access to public pages instead, and to none of the lead's files.
+- A helper receives its task and exactly the material the lead passes to it. Only its final message is returned.
+- A thread and its helpers share one spending threshold and one time limit, and all helpers together share one request limit. On metered routes, the lead can start a helper only on its own route or on one that the role names for helpers, so it never uses a paid route the user hasn't agreed to.
+- The user can start helpers directly, and can stop one or all of them. Helpers end when their lead does.
 
-### The web
+### Web access
 
 `tests/web.rs`, `tests/page.rs`
 
-- Reading isn't sending. Who reads the web holds nothing of the owner's, and who holds something of his does not reach it. Only a helper does, and only if his own role says `web`.
-- It gets no folder, none of the role's words, nothing piped, no picture, and no answer of a helper that read files. Its commands see its pages, have no network, and are a few programs that search text.
-- It picks an address by number and can write none. The numbers come from his words and from links on pages it opened. No page can write one.
-- An address is `https` and leads to public numbers only: the one checked is the one called. Another site is never followed to.
-- A task that copies what stands only in private material is refused. This catches carelessness, not intent: a lead can say it in other words, and which links are picked tells a site a little.
-- A page is kept with its address and time. What was cut off, can't be read or seems to be made by scripts is said. What an answer calls it, name or address, opens it as it was read; nothing is fetched. Where words like the quoted ones stand is shown. Whether they are the same, a reader compares. A cited page nobody opened is shown as that.
-- Helpers of one turn share what they fetch and what failed. Trouble at one site holds nobody up for longer than 45 seconds a page.
+- Reading public pages and sending out private data are separate concerns. A thread that reads the web has no access to the user's material, and a thread with access to that material can't reach the web. Only helpers read the web, and only if one of the user's own roles enables `web`.
+- A web helper receives no directory, no text from the role's prompt, no piped input, no images, and no answers from helpers that read files. Its commands can access only the pages it has opened, have no network access, and are limited to a few text-processing programs.
+- A web helper selects addresses by number and can't write one itself. The numbered addresses come from the user's messages and from links on pages it has opened.
+- Addresses must use HTTPS and resolve only to public IP addresses. The address that was checked is the address that is connected to. Redirects to another site are not followed.
+- A task that copies text found only in private material is rejected. This guards against carelessness, not intent: a lead can paraphrase private information, and the choice of links reveals a little to the sites visited.
+- Pages are stored with their address and retrieval time. Skein reports when a page was truncated, couldn't be read or appears to be generated by scripts. A page cited in an answer opens as it was retrieved, without fetching it again. Skein shows where text similar to a quotation appears, but doesn't verify that the quotation is accurate. A cited page that no helper opened is marked as such.
+- Helpers in the same turn share pages and failures. An unresponsive site delays a helper by at most 45 seconds per page.
 
-### Searching
+### Search
 
 `tests/search.rs`
 
-- Searching is sending, so it is a permission of its own: his own role names the service, and each helper is sent with it or without.
-- What counts is what the writer knows, not how the words look. A lead writes a searcher's task only while it has seen no file, output, pipe, picture or answer made of these; after that it can only pass on his words, to the letter. The role's words and the folders' names it always knows, and only the look for copied words holds those back.
-- One search is one request to one address, on record before it goes. Skein never repeats it, and what one helper asked no other asks again in that turn.
-- All helpers share one count of searches. Services report no price, so searches stand beside the cost and never in it; only the stop line goes by the price in his settings.
-- An address a search brings gets a number like a link. An answer that cites a search and not a page is said to.
+- A search query sends data out, so search is a separate permission. One of the user's own roles must name the search service, and the lead decides for each helper whether it may search.
+- The restriction depends on what the lead has seen, not on how the text looks. A lead can write the task for a search helper only until it has seen a file, command output, piped input, an image, or an answer derived from any of these. After that, it can only pass on the user's own words verbatim. The lead always knows the role's prompt and, if it can read files, the names of its directories. Those are protected only by the check for copied text.
+- Each search is one request to one service, recorded before it is sent. Skein never repeats a search, and helpers in the same turn don't send the same query twice.
+- All helpers share one search limit. Search services don't report a price, so searches are counted separately and never included in the cost. The price in the user's settings counts only towards the spending threshold.
+- Addresses found by a search are numbered in the same way as links. An answer that cites a search result rather than a page is marked as such.
 
-### Behaviour
+### User interaction
 
 `app/tests/real.py`, `app/tests/check.py`, `tests/attended.rs`
 
-- Closing the window stops no work, stopping is prompt, and leaving loses none of his words. What he says meanwhile is read before the next step.
-- Waiting costs nothing, and an idle screen is still. Nothing looks again and again, except a command that waits for its folder. Work he left in an open window says once, at the edge, that it has ended. The end of a helper is shown by the thread that sent it. Only that one failed is also said on the start screen and above the list, quietly, until that thread goes on: it may do well without. Where a thread's row has room, it keeps the count.
-- After a failure, Skein names a command that goes on from there.
-- A conversation is printed and not changed afterwards, and typing there is talking. Every other page has the keyboard itself, with the keys of a pager, so that no letter typed there reaches a model; ↑↓, Enter and ← do the same on all of them. Esc closes the nearest thing and never leaves a conversation. A name is a link only where it is certain what it leads to.
-- Everything takes the width of the window, prose too: how long a line gets is his choice of window. Another size loses no text and no place. No panels. It works without colour and in ASCII.
-- Skein shows sources and does not edit them. A goose that was sent away stays away.
+- Closing the window doesn't stop work, stopping takes effect promptly, and unsent text is never lost. Messages sent while the model is working are read before its next step.
+- Skein uses no resources while waiting for the user, and an idle screen doesn't redraw. It doesn't poll, except when a command is waiting for exclusive access to its directory.
+- When work in another open thread finishes, the application shows it once, at the edge of the screen. The end of a helper is shown only in its lead's thread. If a helper fails, the start screen and the thread list also say so until the lead continues, because the lead may be able to finish without it. A thread's row shows the number of failures where there is room.
+- After a failure, Skein names a command that continues from that point.
+- Conversations are printed to the terminal and don't change afterwards; typing there writes a message. All other pages use pager keys, so nothing typed on them is sent to a model. ↑, ↓, Enter and ← work the same way on every page. Esc closes the innermost element and never leaves a conversation. A name becomes a link only if its target is certain.
+- Text uses the full width of the window, including prose. Resizing loses neither text nor position. There are no side panels. The interface works without color and in ASCII.
+- Skein displays source files and doesn't edit them. A goose that has been sent away stays away.
 
-### Through Claude Code
+### Claude Code as a transport
 
 `tests/claude_code.rs`
 
-Claude Code sends the requests and is a replaceable transport; the journal, commands and limits stay Skein's. Enforced: it is told nothing unless it reports a Claude plan and no key; it has no tool but Skein's, each call on record first; the system lets it start and open next to nothing; once it reports extra usage, every route through it is shut until the owner has looked. A reply that is under way when Skein is killed is still finished, and used up. Only observed: what exactly is sent, how often after a refusal, and who pays in the end.
+Claude Code sends the requests for Claude subscriptions. It is a replaceable transport: the journal, commands and limits remain Skein's.
+
+Skein enforces the following:
+
+- Nothing is sent unless Claude Code reports a Claude subscription and no API key.
+- Claude Code has no tools except Skein's, and every call is recorded before it runs.
+- The operating system restricts which programs Claude Code can start and which files it can open.
+- If Claude Code reports extra usage, every route through it is disabled until the user has checked their account.
+
+If Skein is killed during a response, that response still completes and counts against the subscription. Skein can only observe, not control, exactly what Claude Code sends, how often it retries after a refusal, and what is ultimately billed.
 
 ## Decisions
 
-- **A program in Rust** with few dependencies, each on a list with a licence that is permissive, and no async runtime. The application is a second program that runs `skein` and reads its events, so it can do nothing a script can't.
-- **No service.** The engine runs until the thread waits for the owner, and exits. Work is a process that holds a lock; locks and files of the system do what a daemon would.
-- **One mechanism for each job.** What is replaced is deleted in the same change; old data stays readable. MCP servers and domain tools stay outside, as programs a command can call.
-- **Files are the interface.** A thread is a hash-chained log in a folder, and deleting the folder deletes what it held, except day, model and cost. An older Skein refuses what it does not know, so what is new is only written where it is used.
-- **The view is the permission.** The text of a command isn't judged, because that can't be done reliably. No tool does what the system can't confine and the record can't show. Permission to change files is a role; nothing asks each time, and each change can be undone.
-- **Misleading text is expected.** No marking of it is reliable, so its consequences are limited: no network for commands, no files for who reads the web. A role that writes can still produce code the owner runs later. Closing secrets by name is partial, and a command can see the arguments of other programs.
-- **Only his own roles grant anything** (`tests/role.rs`). A project's role is *like* one of his and brings words and lower limits. A thread keeps its role; more reach is a copy in another one. A role is changed in the application or by `skein role -s` as well as in its file, and in the application whatever gives it more is written out and confirmed. No model picks a role. Files, public pages and searching are three permissions, and none needs another: a role without a view gets no command, and sends helpers only to the web, if it says so.
-- **Where he names no role, a thread looks at its folder. Where nobody may look, as in his whole home, it is a conversation.** `talk` comes with Skein, sees no files and never comes from a project. A role he names is not swapped for another. A thread that saw no files needs no folder: it goes on when that is gone, and its copy in another role works where he stands.
-- **A route is chosen whole**: model, provider, tier and who pays. None falls back to another. One that the role may not use yet is offered as that. What he chose, what is known about it and what happened are three things. A search service is one too, of a kind of its own; another is another file like `parallel.rs`. Its results stay in their thread, as services forbid collecting them.
-- **A turn ends by itself**: after ten minutes, or up to eight hours if his role says so. Its last request is for the answer, and so is the last fifth of its time, at most three minutes.
-- **A helper is an ordinary thread** with a process of its own and begins empty. There is no scheduler: the lead waits for all it sent.
-- **The whole conversation is sent each time.** Reasoning goes back only to the model that wrote it, and not where that refuses it. Caches are asked for where they pay.
-- **Signing in is a separate program.** An expired token is renewed before the request that needs it, and never again if the outcome is unknown. That a plan can cost nothing more is the owner's word, as Skein can't check it.
-- **A page is taken apart by `html5gum`, and its text is made by Skein.** That kept more in fewer tokens than ready-made converters, and parsers that build a tree needed over twenty seconds for a hostile page. Another reader can take its place.
-- **macOS on Apple silicon is where all of it works.** Elsewhere Skein talks, and neither runs commands nor sends helpers to the web, because nothing yet keeps commands to their folders. A release is one archive, built from a commit, and twice the same.
+- **Rust, with few dependencies.** Dependencies are on an allowlist, must have permissive licenses, and don't include an async runtime. The application is a separate program that runs `skein` and reads its event stream, so it can do nothing that a script couldn't.
+- **No daemon.** The engine runs until the thread is waiting for the user, then exits. A working thread is a process that holds a lock; file locks and the filesystem do what a daemon would otherwise do.
+- **One mechanism per task.** A replaced mechanism is removed in the same change, and existing data stays readable. MCP servers and domain-specific tools remain outside Skein, as programs that a command can run.
+- **Files are the interface.** A thread is a hash-chained log in a directory. Deleting the directory deletes everything except the date, model and cost of each request. Older versions of Skein reject record types they don't recognize, so new types are written only when they are needed.
+- **The view is the permission.** Skein doesn't try to judge commands by their text, because that can't be done reliably. No tool does anything that the operating system can't confine and the journal can't show. Permission to change files is granted by the role; there are no per-command prompts, and every turn's changes can be undone.
+- **Prompt injection is expected.** No way of marking untrusted text is reliable, so Skein limits the consequences instead: commands have no network access, and threads that read the web have no access to files. A role with write access can still produce malicious code that the user later runs. Protecting secrets by filename is only partial, and commands can see the arguments of other processes.
+- **Only the user's own roles grant permissions** (`tests/role.rs`). A project's role inherits from one of the user's roles, and can add a prompt and lower the limits. A thread keeps its role; to grant more access, fork it into another role. Roles can be changed in the application, with `skein role -s` or by editing their files. The application lists every increase in permissions and asks for confirmation. A model never selects a role.
+- **File access, web access and search are independent permissions.** A role without a view runs no commands. It can still send helpers to the web if it enables `web` or `search`.
+- **The default role depends on the directory.** If no role is named, a new thread uses `look`, which reads the current directory. Where the directory can't be exposed, such as the home directory, it uses `talk`, a built-in role without file access. A project can't override either role. A role the user has named is never replaced by another. A thread without file access isn't tied to a directory: it continues if the directory is removed, and a fork uses the current directory.
+- **A route is selected as a whole:** model, provider, service tier and billing. Routes never fall back to one another. A route that the role doesn't allow yet is shown as such. Skein keeps the user's choice, the published information about it and the observed behavior separate. A search service is a separate kind of route; supporting another one means adding a module like `parallel.rs`. Search results stay in their thread, because the services' terms prohibit collecting them.
+- **Turns are limited in time.** The default limit is ten minutes, and a role can raise it to eight hours. The last request is reserved for the answer, as is the last fifth of the time, up to three minutes.
+- **A helper is an ordinary thread** with its own process and an empty history. There is no scheduler; the lead waits for all the helpers it started.
+- **The entire conversation is sent with each request.** Reasoning is returned only to the model that produced it, unless that model rejects it. Prompt caching is requested where it saves money.
+- **Signing in is handled by a separate program.** An expired token is renewed before the request that needs it. If the outcome of a renewal is unknown, it isn't repeated. Skein can't verify that a subscription has no additional charges, so it relies on the user's confirmation.
+- **HTML is parsed by `html5gum`, and Skein extracts the text itself.** This retained more content in fewer tokens than existing converters, and parsers that build a tree took more than 20 seconds on a hostile page. The parser can be replaced.
+- **Full functionality requires macOS on Apple silicon.** On other systems, Skein supports conversation only. It doesn't run commands or send helpers to the web, because sandboxing isn't implemented there. A release is a single archive built reproducibly from a commit.
 
 ## Goals
 
-- **Proof first:** a comparison on real tasks, by all three measures. Until then more features are guesses.
-- **Use:** a step is done when he has used it for something real. By that word Change, Delegate and the web are built and not done.
-- **Energy:** what the work used on this computer, measured, with what the measuring leaves out.
-- **Steer:** be asked, without the work being stopped; also for a wider reach.
-- **Delegate:** answers from copies of one source count as one.
-- What can be done in the application can be done in the shell. Skein calls once, and only when it needs him. Nothing moves under his hand.
+- **Evidence first:** compare Skein with alternatives on real tasks, using all three measures. Until then, the value of further features is a guess.
+- **Actual use:** a feature is complete when the user has relied on it for real work. By that standard, changing files, helpers and web access are implemented but not complete.
+- **Energy:** measure the energy that work uses on this computer, and state what the measurement leaves out.
+- **Steering:** let the model ask the user a question, including a request for more access, without stopping the work.
+- **Independent evidence:** count answers from helpers that rely on the same source as one.
+- **Parity and calm:** everything the application can do is also available in the shell. Skein notifies the user once, and only when it needs them. Nothing on the screen moves while the user is working with it.

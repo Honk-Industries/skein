@@ -1,9 +1,9 @@
-.Dd December 25, 2026
+.Dd December 26, 2026
 .Dt SKEIN 1
 .Os
 .Sh NAME
 .Nm skein
-.Nd ask a language model about a folder
+.Nd ask a language model about a directory
 .Sh SYNOPSIS
 .Nm
 .Op Fl hV
@@ -119,19 +119,19 @@
 The
 .Nm
 utility sends a question to a language model and prints the answer.
-The model can run commands that read the current folder.
-They cannot use the network, and they can change files only in a role that says
-so.
-Public pages are read by helpers that see no files, and only in a role that says
-that.
-In your home folder, which no command may read as a whole, a new thread is a
-conversation: it sees no files at all.
+The model can run commands that read the current directory.
+Commands have no network access, and can change files only if the role allows
+it.
+Public web pages are read by helpers that have no access to files, and only if
+the role allows it.
+In the home directory, which can't be exposed to commands as a whole, a new
+thread is a conversation without file access.
 .Pp
-Each question begins a
+Each question starts a
 .Ar thread ,
-which is kept.
-A thread is given by its name, by a beginning of the name that fits no other,
-or by a path that contains a slash.
+which is stored on disk.
+A thread is identified by its name, by an unambiguous prefix of its name, or by
+a path that contains a slash.
 .Pp
 Closing the terminal does not stop the work.
 Interrupting
@@ -145,308 +145,328 @@ does not.
 .Pp
 Without a command,
 .Nm
-opens an application that shows the same threads; see
+opens an interactive application that shows the same threads; see
 .Sx The application .
 .Pp
 The commands are as follows:
 .Bl -tag -width put-away
 .It Cm add
-Write a route to a
+Create a route to a
 .Ar model .
-One of a plan is given by its short name, such as
+A model included in a subscription is identified by its short name, such as
 .Sq opus
 or
 .Sq sol ,
-and goes the way of the route you have on that plan.
-One at OpenRouter is given by its name there, with who may answer, and with the
+and uses the connection settings of the existing route for that subscription.
+A model at OpenRouter is identified by its name there, the
+.Ar provider
+that may serve it and, optionally, the
 .Ar effort
-that is asked for.
+to request.
 Without a
 .Ar provider ,
-those that serve it are listed with their prices, and nothing is written.
+the providers that serve the model are listed with their prices, and nothing is
+written.
 With
 .Fl l ,
 .Ar model
-is a part of a name, and all models at OpenRouter that have it are listed.
-The price, the efforts and how much text it takes come from OpenRouter's public
-list, which is asked without your key.
-The route asks OpenRouter to pass over providers that may store what they are
-sent; see
+is part of a name, and all matching models at OpenRouter are listed.
+Prices, supported efforts and context sizes come from OpenRouter's public model
+list, which is requested without the API key.
+The route asks OpenRouter to exclude providers that may store the data they
+receive; see
 .Cm request .
 With
 .Fl r ,
-that
+the
 .Ar role
-may use the route from now on, also one you have already.
-Without it, no role gets it.
-No file that exists is replaced.
+is allowed to use the route, which may already exist.
+Without it, no role is allowed to use the route.
+Existing files are never replaced.
 .It Cm ask
-Begin a thread.
+Start a thread.
 Standard input is sent along with the
 .Ar question ,
-or is the question if that is
+or is the question if
+.Ar question
+is
 .Sq - .
 .It Cm config
-Write the first settings where there are none, and print for each role and route
-whether it can be used, or why not.
-On a terminal it also asks whether a plan can cost anything beyond itself.
-Only a yes puts the day into the file of that route, if none is there.
-Nothing else in a file that exists is changed.
+Create the initial settings if there are none, and print for each role and route
+whether it can be used and, if not, why.
+On a terminal, it also asks whether a subscription can incur additional charges.
+Only if you confirm that it can't is the date recorded in the file of that
+route, unless a date is already there.
+Nothing else in an existing file is changed.
 .It Cm cost
-Print what all threads have used, by day, model and who was asked:
-what the providers charged, the number of requests whose cost is unknown, and
-the number of requests on a plan.
-Requests of an older version are
+Print the usage of all threads by day, model and provider:
+the amount the providers charged, the number of requests whose cost is unknown,
+and the number of requests covered by a subscription.
+Requests recorded by older versions are listed as
 .Sq undated ,
-or do not say who was asked.
-A copied request counts once.
+or without a provider.
+A request copied by
+.Cm fork
+is counted once.
 .It Cm diff
-Print what the last turn of a
+Print the changes made by the last turn of a
 .Ar thread
-changed, as a patch, and beside it whether that is still in place.
-It is what
+as a patch, and whether they are still in place.
+These are the changes that
 .Cm undo
-would take back, or if nothing is left for that, what it took back last.
+would revert.
+If there is nothing left to undo, print the changes that were reverted last.
 .It Cm effort
-Print the efforts the model of a
-.Ar thread
-takes, or that of a new one, with a
+Print the reasoning efforts supported by the model of a
+.Ar thread ,
+or of a new thread, with a
 .Sq *
-at the one that counts.
+next to the current one.
 With an
 .Ar effort ,
 pin the thread to it.
-It stays pinned, also with another model, until this is changed;
+The thread stays pinned, even if its model changes, until another effort is set;
 .Sq default
-goes by the route again.
+restores the effort set in the route.
 Nothing is sent.
 .It Cm fork
-Copy a thread and print the name of the copy.
+Copy a thread, including its helpers, and print the name of the copy.
 With
+.Fl r ,
+the copy continues in another role, for example one that can change files.
+This is refused if that role names a route that the original role does not.
+A copy made with
 .Fl r
-the copy goes on in another role, for example one that may change files.
-This is refused if that role names a route which the thread's own does not.
-The copy of a thread that saw no files works in the current folder.
-Its helpers are copied with it.
-A thread that was moved or restored continues only as a copy.
+of a thread without file access uses the current directory.
+A thread that was moved or restored from a backup can be continued only as a
+copy.
 .It Cm list
-List the threads, one per line: name, state, time and question.
-Helpers are listed below the thread that sent them while they work; with a
+List the threads, one per line, with name, state, time and question.
+Helpers are listed below their thread while they are working.
+With a
 .Ar thread ,
-all that it sent.
+list all of its helpers.
 .It Cm login
-Sign in to a plan, or save an OpenRouter key.
+Sign in to a subscription, or store an OpenRouter API key.
 For
 .Cm claude ,
-Claude Code signs in and keeps the sign-in to itself.
+Claude Code performs the sign-in and keeps the credentials.
 For
 .Cm chatgpt ,
 .Pa skein-login
 does.
 The key for
 .Cm openrouter
-is not shown when it is typed, and can come through a pipe.
+is not echoed when typed, and can also be read from a pipe.
 .Nm
-then writes a route for it, if there is none that uses OpenRouter.
-It names one provider, and nobody else may answer.
+then creates a route for OpenRouter if there is none.
+That route names one provider, and no other provider can serve its requests.
 .It Cm model
-Print the routes a
-.Ar thread
-can use, or those of a new one, with a
+Print the routes that a
+.Ar thread ,
+or a new thread, can use, with a
 .Sq *
-at the one it uses.
+next to the current one.
 With a
 .Ar route ,
-use that from now on.
+use it from now on.
 Nothing is sent.
 With
 .Fl a ,
-the routes that the role may not use yet are listed too, with a
+routes that the role does not allow yet are also listed, marked with a
 .Sq - .
 .It Cm name
-Give a thread another name.
+Rename a thread.
 .It Cm put-away
-Take a thread off the list until something is said in it.
+Hide a thread from the list until the next message is sent in it.
 .It Cm refresh
-Look up again what the model of a
-.Ar route
-over OpenRouter costs and how much text it takes, or those of all.
-What changed is printed, and only that is written.
-If the provider or the effort you chose is not offered any more, that is said
-and nothing is changed.
+Update the price and context size of the model of an OpenRouter
+.Ar route ,
+or of all OpenRouter routes.
+Changes are printed, and nothing else in the file is modified.
+If the selected provider or effort is no longer available, this is reported and
+the file is left unchanged.
 .It Cm reply
-Continue a thread in the folder it began in.
-Standard input is treated as by
+Continue a thread in the directory in which it was started.
+Standard input is handled as in
 .Cm ask .
-If something works on the thread, the words are read before its next step, and
-the rest of the work is printed.
-If the work stops before that they are kept, and go along with the next
+If the thread is already working, the message is read before its next step, and
+the remaining output is printed.
+If the work ends before the message is read, the message is kept and sent with
+the next
 .Cm reply
 or
 .Cm retry .
-A record cut short by a crash is removed.
+An incomplete record left by a crash is removed.
 .It Cm retry
-Finish a thread that failed or was stopped.
-The last request is sent again if it has no answer.
-A record cut short by a crash is removed.
+Continue a thread that failed or was stopped.
+If the last request has no response, it is sent again.
+An incomplete record left by a crash is removed.
 .It Cm role
-List the roles: what each is for, what it may read, and the routes that may see
-that.
-With a name, show all that a thread in this role could do in this folder, and
-what its model is told.
+List the roles with their purpose, the files they can read, and the routes that
+may receive that data.
+With a name, show everything that a thread in this role can do in the current
+directory, and its prompt.
 .Fl e
-opens it in your editor.
-One that is not yours yet, because it is new, belongs to the project or comes
-with Skein, is written to your own roles first, like the role that
-.Fl r
-names, or
+opens the prompt in your editor.
+If the role is new, belongs to the project or is built in, a copy is first added
+to your own roles.
+A new role inherits from the role given with
+.Fl r ,
+or from
 .Cm look .
 With
 .Fl s ,
-change one setting of a role without opening its file, or more if the option is
-given more than once:
-.Cm files
-to
+change a setting of a role without editing its file.
+The option can be repeated.
+The settings are:
+.Pp
+.Bl -tag -width "routes, helpers" -compact
+.It Cm files
 .Li none , read
 or
-.Li change ;
-.Cm web
-to
+.Li change
+.It Cm web
 .Li on
 or
-.Li off ;
-.Cm search
-to a service or
-.Li off ;
-.Cm routes
-and
-.Cm helpers
-to names with commas between;
-.Cm default
-to the route used first;
-.Cm effort ;
-.Cm minutes , requests
-and
-.Cm commands
-to the most of a turn;
-.Cm warn
-and
-.Cm stop
-to dollars; and
-.Cm about
-to what it is for.
-Nothing is written unless the role can be used afterwards.
-If there is no such role,
-.Fl r
-names the one that a new one is like.
-What belongs to a project is not changed.
-A thread keeps the role it began in; a copy can have another one, see
+.Li off
+.It Cm search
+The name of a search service, or
+.Li off
+.It Cm routes , helpers
+Route names, separated by commas
+.It Cm default
+The route used first
+.It Cm effort
+The preferred reasoning effort
+.It Cm minutes , requests , commands
+The limits for one turn
+.It Cm warn , stop
+The spending thresholds in US dollars
+.It Cm about
+A description of the role
+.El
+.Pp
+Nothing is written unless the resulting role is usable.
+If the role does not exist, it is created and inherits from the role given with
+.Fl r .
+Files that belong to a project are never changed.
+A thread keeps the role in which it was started; to continue in another role,
+see
 .Cm fork .
 .It Cm rm
-Delete a thread for good, with its draft.
-Its name has to be written out.
-The day, model and cost of each of its requests are kept, so that
+Permanently delete a thread, its helpers and its unsent draft.
+The name must be given in full.
+The date, model and cost of each request are kept, so that
 .Cm cost
-still counts them.
-A request whose end is not on record counts as unknown.
-A fork of the thread has a copy of its text, which stays.
-Its helpers are deleted with it, and none of them alone.
+still includes them.
+A request without a recorded result is counted as unknown.
+Forks of the thread have their own copy of its text and are not deleted.
+Helpers can't be deleted individually.
 .It Cm search
 Print the lines of all threads that contain
 .Ar string ,
-in upper or lower case.
+ignoring case.
 .It Cm shorten
-Make room when the context of a thread is nearly full: from now on, pictures and
-what its commands have printed so far are not sent to the model any more.
-It is also the way on if a model takes no pictures.
-It is told so, and can read files again.
-What you and the model said stays, and so do the commands and how they ended.
-The thread itself keeps all of it, and
+Free up context in a thread that is nearly full: from now on, images and the
+output of earlier commands are not sent to the model.
+This also allows a thread that contains images to continue with a model that
+does not accept them.
+The model is told about the omission and can read files again.
+Your messages, the model's messages, the commands and their exit statuses are
+still sent.
+The thread itself keeps everything, and
 .Cm show
 still prints it.
-The provider's cache holds only up to the first output left out, so the next
-request sends the rest anew.
-A request that failed because the thread was too long goes on with
+Because the provider's cache is valid only up to the first omitted output, the
+rest of the conversation is sent uncached in the next request.
+If a request failed because the thread was too long, continue with
 .Cm retry
 afterwards.
 .It Cm show
-Print a thread and what the provider charged, or
+Print a thread and the amount charged by the provider, or
 .Sq unknown .
-Lines of files that an answer names are listed if they are not there any more.
-With the name an answer has for a
+Source lines cited in an answer are listed if they no longer exist.
+With a
 .Ar page
-of the web, such as
-.Ql 2.txt:14 ,
-or for what a search showed,
-.Ql s1.txt ,
-print that text as it was read, from the line named.
-Nothing is fetched for it.
+as cited in an answer, such as
+.Ql 2.txt:14
+for a web page or
+.Ql s1.txt
+for search results, print that text as it was retrieved, starting at the given
+line.
+Nothing is fetched again.
 .It Cm stop
-Stop the work on a thread, and on its helpers.
+Stop the work on a thread and its helpers.
 .It Cm undo
-Bring back the files that the last turn of a
+Restore the files changed by the last turn of a
 .Ar thread
-changed, as they were before it.
-Used again, it goes one turn further back.
-It touches none of them, and says why, if one was changed by somebody else since
-or between two commands of that turn, or if Skein was killed during a command
-and cannot tell what was changed after that.
-Then
+to their previous state.
+Repeating the command undoes the turn before that.
+If any of the files was modified by something else, either since the turn or
+between two of its commands, nothing is restored and the reason is given.
+The same applies if Skein was killed during a command and can't determine what
+was changed afterwards.
+In that case,
 .Cm diff
-gives the patch, which
-.Dq git apply -R
-takes back by hand, apart from permissions and files that are not text.
-It leaves what git ignores, and names it.
-A turn of which only that is known, or nothing for certain, is passed over, and
-undo says so.
-If it can bring back only a part, it names both parts and can be used again.
-For this, the files are copied before the first command of each turn that may
-change them, which takes a second or two with twenty thousand files, and no room
-on APFS.
+prints the patch, which can be reverted manually with
+.Dq git apply -R ,
+except for permissions and binary files.
+Files ignored by Git are not restored, and are named.
+Turns that changed only such files, or whose changes can't be determined, are
+skipped with a message.
+If only some of the changes can be restored,
+.Cm undo
+names both groups and can be run again.
+To make this possible, files are copied before the first command of each turn
+that can change them.
+This takes one or two seconds for 20,000 files, and no additional space on APFS.
 .It Cm unsend
-Take back the last words that nobody has read yet, and print them with what was
-piped along.
+Withdraw the last message that has not been read yet, and print it together with
+its piped input.
 .El
 .Pp
 The options are as follows:
 .Bl -tag -width "-m route"
 .It Fl -accept-unknown-cost
-Continue although an earlier cost is unknown and cannot be estimated.
-The default is to refuse.
+Continue even though the cost of an earlier request is unknown and can't be
+estimated.
+By default, this is refused.
 .It Fl -later
-If something works on the thread, have the words read when it is done, as a
-question of their own.
-Its limits begin anew, and it goes by the settings of that time.
+If the thread is working, deliver the message after the current turn, as a turn
+of its own with new limits and the settings in effect at that time.
 .It Fl a
-List also the threads that were put away or, with
+Include threads that were put away or, with
 .Cm model ,
-the routes that the role may not use yet.
+routes that the role does not allow yet.
 .It Fl C Ar dir
-Continue in
+Continue in the directory
 .Ar dir ,
-with the role as it is now.
-The default is the folder and the role the thread began with.
+using the current settings of the role.
+The default is the directory and the role settings with which the thread was
+started.
 .It Fl d
-Print the name of the thread and leave the work running.
+Print the name of the thread and leave it working in the background.
 .It Fl e Ar effort
 Pin the thread to
 .Ar effort ,
-as
+as with the
 .Cm effort
-does.
-The default is what the thread is pinned to, or else what the route says.
+command.
+The default is the pinned effort or, if there is none, the effort set in the
+route.
 .It Fl f
-Keep printing until the work on the thread ends.
+Follow the output until the thread stops working.
 .It Fl h
-Print the usage.
-Each command has this option.
+Print a usage message.
+Every command supports this option.
 .It Fl j
 Print JSON.
 .Cm show
 prints one event per line.
 .It Fl l
 Print only the last answer.
-If the work failed, print nothing on standard output and exit 1.
+If the work failed, print nothing to standard output and exit with status 1.
 With
 .Fl f ,
 wait for the answer.
@@ -454,496 +474,522 @@ wait for the answer.
 Use
 .Ar route
 from now on.
-The default is the first one the role names, or the one the thread used last.
+The default is the route the thread used last or, for a new thread, the first
+one named by the role.
 .It Fl n Ar name
-Name the thread.
-The default is made of words of the question, and of a number if that name is
-taken.
+Set the name of the thread.
+By default, the name is derived from the question, with a number added if it is
+already in use.
 .It Fl p Ar picture
-Send a PNG, JPEG, GIF or WebP file of up to 5 MB along.
-The option can be given more than once.
-The thread keeps a copy, which is sent with every later request, too.
-In the application, the whole path of a picture does the same; dragging the file
-into the window writes it.
+Attach a PNG, JPEG, GIF or WebP file of up to 5 MB.
+The option can be repeated.
+The thread keeps a copy, which is included in every subsequent request.
+In the application, enter the full path of the image or drag the file into the
+window.
 .It Fl r Ar role
-Begin the thread in
+Start the thread in
 .Ar role ,
-or print what a new one in it could use.
+or print what a new thread in that role could use.
 The default is
-.Sq look ,
-or
-.Sq talk
-where nobody may look at files, as in your home folder.
+.Sq look
+or, where the current directory can't be exposed to commands, such as the home
+directory,
+.Sq talk .
 .It Fl s Ar setting Ns = Ns Ar value
 Change a setting of a role; see
 .Cm role .
 .It Fl t Ar tier
-Have OpenRouter ask for the tier
+Request the OpenRouter service tier
 .Li flex ,
 which is slower and cheaper, or
 .Li priority .
 .It Fl V
 Print the version.
 .It Fl w Ar helper
-Send this helper before the model is asked.
+Start this helper before the model is asked.
 .Ar helper
-is a route of the role, or a route, a colon and a task of its own; without a
-task it gets the question and what was piped along.
-It can be given up to eight times.
-The model then answers with what they found.
-It cannot leave them out, and if none can be sent it is not asked:
+is a route allowed by the role, optionally followed by a colon and a task.
+Without a task, the helper receives the question and any piped input.
+The option can be given up to eight times.
+The model answers after the helpers have finished, and receives their results.
+The model can't skip them, and is not asked if no helper can be started; use
 .Cm retry
-tries to send them again.
-A helper gets no pictures, so with
+to try again.
+Helpers don't receive images, so with
 .Fl p
-each needs a task of its own.
-A route that is paid by use needs no other permission than this.
-It goes by the effort of its route; one model can have a route for each.
+each helper needs a task of its own.
+Naming a metered route here is sufficient permission to use it.
+A helper uses the effort set in its route; to use one model with different
+efforts, create a route for each.
 .El
 .Pp
-An argument that begins with a dash is an option unless it follows
+An argument that begins with a dash is treated as an option unless it follows
 .Sq -- .
-An unknown option is refused and nothing is sent.
+Unknown options are rejected and nothing is sent.
 .Ss The application
-There are two kinds of place.
-In a conversation you type, and
+The application has two kinds of pages.
+In a conversation, typing writes a message and
 .Aq Enter
-sends.
-Every other page has the keyboard itself, as in a pager: letters are keys, and
-none of them is on its way to a model.
-The bottom row says what
+sends it.
+All other pages use the keys of a pager, so nothing typed there is sent to a
+model.
+The bottom row shows what
 .Aq Enter
 does, and
 .Ql \&?
-shows all keys.
+lists all keys.
 .Pp
 On a page,
-.Ql j
-and
+.Ql j ,
 .Ql k
-or the arrows move,
+and the arrow keys move the selection,
 .Aq Enter
 or
 .Ql l
-opens what is chosen, and
+opens the selected item, and
 .Ql h ,
 .Ql q
 or
 .Aq Esc
 goes back.
 .Ql /
-finds, and
+searches, and
 .Ql n
 and
 .Ql N
-go from one to the next.
+move to the next and previous match.
 .Ql \&:
-begins a command, and
+starts a command, and
 .Ql i
-goes to the line, to write about what is chosen.
-In the list,
+moves to the input line to write about the selected item.
+In the thread list,
 .Ql n
-begins a thread and
+starts a thread and
 .Ql q
-leaves.
-Work goes on.
+quits the application.
+Threads that are working continue.
 .Pp
 In a conversation,
 .Aq Up
-brings back what you said before, and
+recalls earlier messages and
 .Ic Ctrl-R
-searches it.
-On an empty line,
+searches them.
+On an empty input line,
 .Aq Left
-goes back, and
+goes back.
 .Ic Ctrl-C
-offers to stop the work or, twice where nothing works, leaves.
+offers to stop the work or, if the thread is idle, quits when pressed twice.
 .Pp
 .Ic /model
-shows your favorites, which
+lists favorite models, recently used models, the routes of the role, and routes
+that the role does not allow yet.
 .Aq Tab
-keeps, what you used lately, the routes of the role, and those it may not use
-yet.
-While the thread works you can look at them, and change it once it is done.
+adds a model to the favorites or removes it.
+The list can be viewed while the thread is working, but the model can be changed
+only when it is done.
 .Ic /role
-shows the roles;
+lists the roles.
 .Aq Right
-opens one with all it can do, and each setting can be changed there.
-What gives a role more than it has is written out first, and needs a second
+shows everything a role can do, and each setting can be changed there.
+A change that extends the permissions of a role is described first and requires
+a second
 .Aq Enter .
 .Ss Helpers
-In a role that reads files, the model can send up to eight helpers at a time:
-other models, or itself once more, which work side by side on parts of the
-question.
-In one that sees none it can send them only to the web, if the role allows that.
-Ask for it, or leave it to the model.
-Those named with
-.Fl w
-or, in the application, with
+In a role with file access, the model can start up to eight helpers at a time.
+Helpers use the same model or another one, and work on parts of the question in
+parallel.
+In a role without file access, helpers can only be sent to the web, if the role
+allows it.
+You can ask for helpers explicitly or leave the decision to the model.
+Helpers named with
+.Fl w ,
+or with
 .Cm /with
-are sent whatever the model would do.
+in the application, are always started.
 .Pp
-A helper is a thread, called
+A helper is a thread named
 .Ar thread Ns / Ns Ar helper .
 .Cm show ,
 .Cm stop ,
 .Cm reply
 and
 .Cm model
-take it as they take any thread.
-It knows its task and what it was given with it, and nothing else of the
-conversation.
-Its last message goes back to the model that sent it, up to 24 KiB.
-It reads what that model may read, and sends no helpers itself.
-Only one that is sent alone can change files, and only in a role that may:
+accept it like any other thread.
+A helper receives its task and any material passed along with it, but not the
+rest of the conversation.
+Its last message, up to 24 KiB, is returned to the model that started it.
+A helper can read the same files as that model, and can't start helpers itself.
+A helper can change files only if it is the only one started and the role allows
+changes.
+Such changes are included in
 .Cm diff
 and
 .Cm undo
-of the thread that sent it count these changes as its own.
-What a helper changes because you asked it to is undone there.
+of the thread that started the helper.
+Changes that a helper makes in response to your own message are undone in the
+helper's thread.
 .Pp
 In a role with
 .Cm web ,
-a helper can read public pages instead of files, starting from an address that
-you wrote.
-From there it goes on by the links of the pages it opens.
-It sees none of your files, and is not told what the role says or what you
-piped along.
-A task for it is refused if it copies names, numbers or phrases that the model
-found only in files or in the output of commands, and you are told which: write
-them yourself if they may go out.
-Common words pass, and so does what the model says in words of its own.
-Its commands are a few that search text, such as
+a helper can read public web pages instead of files.
+It starts from an address in one of your messages and can follow links on the
+pages it opens.
+It has no access to your files, and does not receive the role's prompt or piped
+input.
+A task for such a helper is rejected if it copies names, numbers or phrases that
+the model found only in files or command output.
+The rejected text is shown; to allow it, include it in a message of your own.
+Common words, and information the model has paraphrased, are not detected.
+The helper's commands are limited to a few text-processing programs, such as
 .Ic grep
 and
 .Ic sed .
-The answer says which address and which day each page it cites is from.
-Only text is read, up to 4 MB.
-No script of a page is run: such a page comes back empty or, as a large folder
-on GitHub, without its end, and the helper is told.
+The answer gives the address and retrieval date of each page it cites.
+Only text is read, up to 4 MB per page.
+Scripts are not executed, so a page that depends on them may be empty or, like
+large directories on GitHub, incomplete.
+The helper is told when this appears to be the case.
 .Pp
 In a role with
 .Cm search ,
-a helper can also find pages by itself, so you need no address.
-It writes the queries, several times over as it learns the words of the matter,
-and they go to the company named there.
-So this is a permission of its own, and what counts is what the writer knows:
-such a helper has none of your files, and the model that sends it may only
-describe the task as long as it has seen none either.
-Once it has seen a file, the output of a command, a picture, something piped in,
-or the answer of a helper that read files, it can only pass on words of yours,
-to the letter.
-What you write in such a role can therefore go out.
-The words of the role, and the names of its folders if it reads any, are looked
-for in the task,
-as above, which is no guarantee.
+a helper can also find pages itself, without an address from you.
+It writes search queries, usually several as it learns more about the subject,
+and these are sent to the configured search service.
+Search is therefore a separate permission.
+The helper has no access to your files, and the model can write its task freely
+only until the model has seen private material: a file, command output, an
+image,
+piped input, or the answer of a helper that read files.
+After that, it can only pass on text from your messages verbatim.
+Anything you write in such a role can therefore be sent to the search service.
+Tasks are also checked for text copied from the role's prompt and, if the role
+can read files, for the names of its directories.
+As described above, this check is not a guarantee.
 .Pp
-The same search is sent once in a turn, whichever helper asks it, and one that
-failed is not repeated by Skein.
-The exact queries, who got them and what came back stay in the thread, and
-.Nm Cm show
-tells them.
-The service reports no price, so searches are counted and stand beside the cost,
-in
-.Nm Cm cost
-too; only the stop line goes by the price in its settings.
+Within one turn, the same query is sent only once, regardless of which helper
+requests it, and a failed search is not repeated.
+The exact queries, the service that received them and the results are stored in
+the thread and printed by
+.Nm Cm show .
+Search services do not report a price, so searches are counted separately from
+the cost, including in
+.Nm Cm cost .
+The price in the settings counts only towards the spending threshold.
 .Pp
-When the work on a thread is stopped, or ends otherwise, so does that of its
-helpers.
-A helper answers whoever sent it and then ends: what you say to it during its
-last request waits until
+When a thread stops working for any reason, its helpers stop too.
+A helper ends after answering the thread that started it.
+A message sent to a helper during its last request is not read until
 .Cm retry .
 .Sh ENVIRONMENT
 .Bl -tag -width "EDITOR, VISUAL" -compact
 .It Ev EDITOR , VISUAL
-What Ctrl-G opens in the application, for a file or for what you are writing.
+The editor that Ctrl-G opens in the application, for a file or for the message
+being written.
 .Ev VISUAL
-goes first;
-without either it is
+takes precedence.
+The default is
 .Cm vi .
 .It Ev NO_COLOR
-If set, do not use colour.
+If set, disable color.
 .It Ev SKEIN_ASCII
-If set, the application's own marks are ASCII characters.
+If set, use only ASCII characters for the application's own symbols.
 .It Ev SKEIN_BELL
-If
+If set to
 .Sq 0 ,
-the application does not ring when it needs you.
+do not ring the terminal bell when the application needs your attention.
 .It Ev SKEIN_GOOSE
-If
+If set to
 .Sq 0 ,
-the application starts without its goose.
+start the application without its goose.
 .El
 .Sh FILES
 .Bl -tag -width "~/.local/state/skein/threads" -compact
 .It Pa ~/.config/skein/roles
-What the model is told, what it may read and when to stop spending.
+Roles: prompts, permissions, limits and spending thresholds.
 .It Pa ~/.config/skein/routes
-How to reach each model, the efforts and how much text it takes, and its price.
+Routes: how to reach each model, its supported efforts, context size and price.
 .It Pa ~/.config/skein/search
-How to reach a search service.
+Search services.
 .It Pa ~/.local/state/skein/claude-extra-usage
-There once extra usage was found on.
-Nothing is sent through Claude Code until you delete it.
+Created when Claude Code reports extra usage.
+Nothing is sent through Claude Code until you delete this file.
 .It Pa ~/.local/state/skein/drafts
-What was typed in the application and not sent.
+Unsent messages from the application.
 .It Pa ~/.local/state/skein/spent
-What the deleted threads cost.
+The costs of deleted threads.
 .It Pa ~/.local/state/skein/threads
-The threads.
+Threads.
 .El
 .Sh SETTINGS
 Settings are JSON files.
-A name that is not known is an error, and nothing is sent.
+An unknown setting is an error, and nothing is sent.
 .Cm config
-writes a route for each plan you have, and two roles:
+creates a route for each of your subscriptions, and two roles:
 .Cm look ,
-which reads the folder you are in, and
+which can read the current directory, and
 .Cm edit ,
-which may change it.
-.Pp
-A route is one way to reach one model:
+which can also change files in it.
+.Ss Routes
+A route defines one way to reach one model:
 .Pp
 .Bl -tag -width Ds -compact
 .It Cm base_url
-Where requests go.
-It has to begin with
+The base URL of the API.
+It must begin with
 .Li https:// ,
-except on this computer.
+except for a server on this computer.
 .It Cm model
-The name the provider has for the model.
+The provider's name for the model.
 .It Cm billing
-.Li subscription
-for a plan,
+.Li subscription ,
 .Li metered
-if each request is paid for, or
+for usage-based billing, or
 .Li local
 for a model on this computer.
 .It Cm credential_file
-The absolute path of the file that holds the key or the sign-in.
-Only you may be able to read it.
+The absolute path of the file that contains the API key or sign-in token.
+The file must be readable only by you.
 .It Cm claude_code
-The absolute path of Claude Code, for a Claude plan.
+The absolute path of the Claude Code executable, for a Claude subscription.
 .It Cm credits_blocked_on
-For a plan: the day you made sure that nothing beyond it can be paid, as
-YYYY-MM-DD.
+For a subscription: the date, as YYYY-MM-DD, on which you confirmed that it
+can't incur additional charges.
 .Nm
-cannot check that itself.
+can't verify this.
 .It Cm context_tokens
-How much text the model takes, so that you are warned before a thread is full.
+The context size of the model.
+It is used to warn you before a thread is full.
 .It Cm shorten_at
-From how many tokens on older output of commands is left out by itself, as
-.Cm shorten
-does, but for the newest.
-If it is not given, that happens only to helpers, near 80 percent of
+The context usage, in tokens, above which command output is omitted
+automatically, as with
+.Cm shorten ,
+except for the most recent output.
+If this is not set, only helpers do so, at about 80 percent of
 .Cm context_tokens .
 .It Cm good_for
-What this model is good for, in your words.
-A model that sends helpers chooses by it.
+A description of what the model is suited for.
+Models use it to choose helpers.
 .It Cm efforts , reasoning_effort
-The efforts that a thread may be pinned to, and the one that is asked for
-otherwise.
-Outside OpenRouter and the plans, a server that does not know this setting may
-ignore it without a word.
+The reasoning efforts to which a thread can be pinned, and the default effort.
+With a provider other than OpenRouter or a subscription, a server that does not
+support this setting may silently ignore it.
 .It Cm max_tokens
-The longest answer that is asked for.
+The maximum length of an answer to request.
 .It Cm stream
-Whether the answer comes as it is written.
+Whether to receive the answer as it is generated.
 .It Cm timeout_seconds
-The limit for one request, 90 if it is not given.
+The timeout for one request.
+The default is 90.
 .It Cm price
-What the provider asks for a million tokens:
+The provider's prices per million tokens:
 .Cm input_usd ,
 .Cm cache_write_usd ,
 .Cm cached_input_usd
 and
 .Cm output_usd ,
-and in
-.Cm checked_on
-the day you looked.
+with the date they were checked in
+.Cm checked_on .
 .Cm also
-says in words when it asks for something else, such as for a long conversation.
-It is shown, kept with each request, and never used to work out a cost.
-If it changes, that is said before the next request.
+describes any other charges, such as higher prices for long conversations.
+Prices are displayed and recorded with each request, but never used to calculate
+a cost.
+If a price changes, this is reported before the next request.
 .It Cm provider_only , expected_response_provider
-For OpenRouter: who may answer, and the name that the answer must give.
+For OpenRouter: the providers that may serve the request, and the provider name
+required in the response.
 .Cm service_tier
 and
 .Cm prompt_cache
-need the first.
-No other provider or model is ever tried instead.
+require
+.Cm provider_only .
+No other provider or model is ever used instead.
 .It Cm expected_response_model
-The name of the model that the answer must give, if it is another.
-From OpenRouter, the same name with a date behind it is accepted too.
+The model name required in the response, if it differs from
+.Cm model .
+For OpenRouter, the same name followed by a date is also accepted.
 .It Cm service_tier
 .Li default ,
 .Li flex
 or
 .Li priority .
-Each has a price of its own.
+Each has its own price.
 .It Cm prompt_cache
-Whether the provider is asked to keep the conversation at hand.
-That makes a single request dearer and a long thread cheaper.
+Whether to request prompt caching.
+This makes a single request more expensive and a long thread cheaper.
 .It Cm disable_provider_cache
-Whether OpenRouter is told not to answer from its own cache.
+Whether to prevent OpenRouter from answering from its own response cache.
 .It Cm request
-What else is sent with each request, as it stands here, such as
+Additional fields to include unchanged in each request, such as
 .Li {"provider": {"data_collection": "deny", "quantizations": ["fp8"]}} .
-It is not for a plan.
-Names that are known to replace what
-.Nm
-sets itself, to let another model or provider answer, or to have the provider
-run tools are refused.
-A provider may know others, and some make a request dearer.
-It is kept in the thread, so never put a key into it.
+This is not available for subscriptions.
+Fields known to override settings made by
+.Nm ,
+to allow another model or provider, or to run tools at the provider are
+rejected.
+Providers may support other such fields, and some fields increase the price of a
+request.
+The fields are stored in the thread, so never include a key.
 .El
+.Ss Roles
+A role defines the purpose of a thread and its permissions.
 .Pp
-A role says what a model is for, and what it may do.
-.Pp
-What it is told can stand in a file of its own beside the settings, such as
+The prompt can be stored in a separate file next to the settings, such as
 .Pa roles/review.md .
 If its first line begins with
 .Sq # ,
-that says what the role is for, and the model is not told.
-Such a file alone is a role like
+that line is the description of the role and is not sent to the model.
+A role that consists only of such a file inherits its settings from
 .Cm look .
 .Pp
-A project can bring roles in
+A project can define roles in
 .Pa .skein/roles ,
-at the top of its repository or in a folder of it.
-Some come with Skein:
+at the top of its repository or in one of its directories.
+The built-in roles are
 .Cm audit ,
 .Cm plan ,
 .Cm research ,
 .Cm review
 and
 .Cm talk .
-Yours go before those of the project, and these before those of Skein.
+If several roles have the same name, your own takes precedence over the
+project's, and the project's over the built-in one.
 .Pp
 .Cm talk
-is for conversation: it uses the routes of
-.Cm look
-and sees no files, and what the model is told in
-.Cm look
-does not come along.
-A thread for which you name no role begins in
+is intended for conversation.
+It uses the routes of
 .Cm look ,
-and in
-.Cm talk
-where nobody may look, as in your home folder.
-A project cannot bring either of the two.
-What
+but has no file access and does not inherit the prompt of
+.Cm look .
+If no role is named, a new thread uses
 .Cm look
-says of
+or, where the current directory can't be exposed to commands, such as the home
+directory,
+.Cm talk .
+A project can't override either of these two roles.
+.Cm talk
+also inherits the
 .Cm web
 and
 .Cm search
-holds for
+settings of
+.Cm look .
+To enable web access for
 .Cm talk
-too; for
-.Cm talk
-alone, use
+only, use
 .Ic skein role -s web=on talk .
-A thread in it needs no folder, and goes on if that is moved or deleted.
+A thread in this role is not tied to a directory, and continues if the directory
+in which it was started is moved or deleted.
 .Pp
-Roles that are not yours are always like one of yours.
-They say what to do, and can lower its limits, wish for an effort, or take its
-view away with
+Project roles and built-in roles always inherit from one of your own roles.
+They can define a prompt, lower the limits, suggest an effort, or remove file
+access by setting
+.Cm view
+to
 .Li null .
-Who sees the files, what may be changed and what may be spent stands only in
-your own.
+Only your own roles determine which providers receive your files, what can be
+changed and how much can be spent.
 .Pp
 .Bl -tag -width Ds -compact
 .It Cm like
-One of your roles that has
+The role to inherit from.
+It must be one of your own roles and define
 .Cm routes .
-What is not said here is as it is there, limit by limit, and what the model is
-told there comes first.
+Settings that are not specified are inherited, including each limit
+individually, and the inherited prompt precedes the role's own.
 .It Cm about
-What the role is for, if no heading says it.
+A description of the role, if the prompt file has no heading.
 .It Cm effort
-How hard the model is to think, where it takes that effort.
-An effort you choose yourself goes before it.
+The preferred reasoning effort, if the model supports it.
+An effort that you select yourself takes precedence.
 .It Cm routes
-The names of the routes that may see what this role reads.
-The first is used unless you choose another.
+The names of the routes that may receive the data this role reads.
+The first one is used unless you select another.
 .It Cm helpers
-Those of them on which the model may send helpers.
-If it is not given, that is the one the thread uses, and all that are not paid
-by use.
-A strong model tends to send its own kind, also to read.
-Name only small ones here, and it leads and judges while they do the reading.
+The routes the model may use for helpers.
+The default is the thread's own route and all routes of the role that are not
+metered.
+Capable models tend to select a helper of their own kind, even for simple
+reading.
+To have a capable model lead while smaller ones read, name only the smaller ones
+here.
 With
-.Li []
-it sends none.
+.Li [] ,
+the model can't start helpers.
 .It Cm web
-With
+If
 .Li true ,
-helpers may read public pages.
-Only your own roles can say it.
+helpers may read public web pages.
+Only your own roles can set this.
 .It Cm search
 The name of a search service that helpers may use.
-Only your own roles can say it.
-It works without
-.Cm web
-too: such a helper sees a few passages of each page and opens none.
+Only your own roles can set this.
+It does not require
+.Cm web .
+Without
+.Cm web ,
+a helper sees a few passages from each page found, and can't open the pages.
 .It Cm system_prompt
-What the model is told before your words.
+The prompt, which precedes your messages.
 .It Cm view
-What commands may touch.
-Without it the model sees no files, runs no commands, and sends helpers only
-where
+What commands can access.
+Without a view, the model has no access to files and can't run commands.
+It can then start helpers only for the web, if
 .Cm web
 or
 .Cm search
-lets them go, which needs macOS as commands do.
+is set.
+Web helpers require macOS, as commands do.
+.Pp
 .Cm read
-lists the folders, and
+lists the directories that can be read.
 .Li \&.
-is the one you start in.
-The others are absolute paths, such as those where a tool keeps its parts.
-A folder of your
+is the directory in which the thread is started; all others are absolute paths,
+such as the installation directory of a toolchain.
+If a directory in your
 .Ev PATH
-that is in one of them is searched for programs, and
-.Nm cargo
-finds its registry if
+is inside one of them, it is searched for programs.
+If
 .Pa .cargo/registry
-is one.
+is one of them,
+.Nm cargo
+uses that registry.
 .Cm write
-lists those of them whose files may be changed as well.
+lists those of the directories in which files can also be changed.
 .Cm timeout_seconds
-limits one command, 60 if it is not given, and
+is the timeout for one command, 60 by default, and
 .Cm max_output_bytes
-what is kept of its output, 16384.
+the amount of its output that is kept, 16384 by default.
 .It Cm limits
-When one turn ends:
+The limits for one turn:
 .Cm max_requests ,
-20 if it is not given;
+20 by default;
 .Cm max_tool_calls ,
-40;
+40 by default;
 .Cm max_wall_seconds ,
-600, and at most 28800, which is eight hours;
+600 by default and at most 28800 (eight hours);
 .Cm max_helper_requests ,
-100 for all helpers together, each of which also keeps to the other limits and
-has to be done before the time of its lead is up; and
+100 by default for all helpers together; and
 .Cm max_searches ,
-40, also for all together and in equal shares.
-The last request of a turn is for the answer, and so is the last fifth of its
-time, at most three minutes: the model is told to answer with what it has, and
-runs nothing more.
-If more than two requests are allowed, one is kept to tell it again in case it
-asks for a command all the same.
+40 by default, divided equally among the helpers.
+Each helper is also subject to the other limits, and must finish within the time
+limit of the thread that started it.
+.Pp
+The last request of a turn is reserved for the answer, as is the last fifth of
+its time, up to three minutes.
+The model is then told to answer with what it has, and no more commands are run.
+If more than two requests are allowed, one is held back to repeat this
+instruction in case the model requests a command anyway.
 .It Cm stop
-For routes that are paid by use:
+The spending thresholds for metered routes:
 .Cm warn_usd ,
-1.00 if it is not given, and
+1.00 by default, and
 .Cm stop_usd ,
-5.00.
-Both go by an estimate for the whole thread and its helpers together.
-Only a limit on the provider's own key is a real cap.
+5.00 by default.
+Both are compared with an estimate for the thread and all its helpers.
+Only a limit on the provider's API key is a real cap.
 .El
 .Pp
-A route that is paid by use, in
+Example of a metered route, in
 .Pa ~/.config/skein/routes/sonnet.json :
 .Bd -literal -offset indent
 {
@@ -958,7 +1004,7 @@ A route that is paid by use, in
 }
 .Ed
 .Pp
-A role that reads the folder you are in, in
+Example of a role that reads the current directory, in
 .Pa ~/.config/skein/roles/look.json :
 .Bd -literal -offset indent
 {
@@ -969,10 +1015,10 @@ A role that reads the folder you are in, in
              "max_wall_seconds": 600}
 }
 .Ed
-.Pp
-A search service, in
+.Ss Search services
+Example of a search service, in
 .Pa ~/.config/skein/search/parallel.json ,
-which a role names with
+which a role enables with
 .Li \(dqsearch\(dq: \(dqparallel\(dq :
 .Bd -literal -offset indent
 {
@@ -985,17 +1031,21 @@ which a role names with
 }
 .Ed
 .Pp
-Parallel is the only one so far, and needs an account of yours.
-By its terms of that day this address keeps neither queries nor results, while
+Parallel is currently the only supported service, and requires an account.
+According to its terms on the date above, this address stores neither queries
+nor
+results, while
 .Li https://api.parallel.ai/v1/search
-may keep them and train on them.
+may store them and use them for training.
 The modes are
 .Cm fast ,
 .Cm turbo ,
 .Cm basic
-and, not in the EU,
+and, outside the EU,
 .Cm advanced .
-The price is yours to look up; Skein can't check it.
+Enter the current price yourself;
+.Nm
+can't verify it.
 .Sh EXIT STATUS
 .Ex -std
 In particular:
@@ -1003,160 +1053,184 @@ In particular:
 .Bl -tag -width 130 -compact
 .It 1
 The work failed or reached a limit, nothing was found or running, or not every
-thread could be counted.
+thread could be included in a total.
 .It 2
-The command was refused and nothing was sent.
+The command was rejected and nothing was sent.
 .It 130
 The work was stopped.
 .El
 .Sh EXAMPLES
-See whether everything is ready:
+Check the configuration:
 .Pp
 .Dl $ skein config
 .Pp
-Ask a question and a second one:
+Ask a question and a follow-up question:
 .Pp
 .Dl $ skein ask -n timeouts \(dqWhere are timeouts handled?\(dq
 .Dl $ skein reply timeouts \(dqAnd who calls that?\(dq
 .Pp
-Ask about a change and save the answer:
+Ask about a change and save the answer to a file:
 .Pp
 .Dl $ git diff | skein ask \(dqWhat could break?\(dq > answer.md
 .Pp
-Have what is not committed looked through, and write a role of your own:
+Review uncommitted changes, and create a role that inherits from
+.Cm edit :
 .Pp
 .Dl $ skein ask -r review \(dqWhat is wrong with this change?\(dq
 .Dl $ skein role -e -r edit docs
 .Pp
-Make one that takes longer, and let it use a cheap model that you look for:
+Create a role with a longer time limit, find an inexpensive model and allow the
+role to use it:
 .Pp
 .Dl $ skein role -r edit -s minutes=60 patient
 .Dl $ skein add -l deepseek
 .Dl $ skein add -r patient deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8
 .Pp
-Ask about a picture:
+Ask about an image:
 .Pp
 .Dl $ skein ask -p window.png \(dqWhy is the button cut off?\(dq
 .Pp
-Use another name and see who can answer, and what all of it cost:
+Rename a thread, list the models it can use, and print the costs of all threads:
 .Pp
 .Dl $ skein name timeouts handling
 .Dl $ skein model handling
 .Dl $ skein cost
 .Pp
-See how hard a model can think, and go by what the route says:
+List the efforts supported by the model, and restore the default of the route:
 .Pp
 .Dl $ skein effort handling
 .Dl $ skein effort handling default
 .Pp
-Leave the work running, stop it, finish it and save the answer:
+Start a thread in the background, stop it, continue it and save the answer:
 .Pp
 .Dl $ skein ask -d -n review \(dqReview the error handling.\(dq
 .Dl $ skein stop review
 .Dl $ skein retry -d review
 .Dl $ skein show -fl review > review.md
 .Pp
-Say something while it works, and something for when it is done:
+Send a message to a working thread, and another to be read after the current
+turn:
 .Pp
 .Dl $ skein reply -d review \(dqLeave out the tests.\(dq
 .Dl $ skein reply -d \-\-later review \(dqWhich one is the worst?\(dq
 .Pp
-Find a thread again and read all of it:
+Find a thread and print it:
 .Pp
 .Dl $ skein search timeout
 .Dl $ skein show handling
 .Pp
-Have something changed, look at it, and take it back:
+Change files, review the changes and undo them:
 .Pp
 .Dl $ skein ask -r edit -n names \(dqRename step to stage in lib\(dq
 .Dl $ skein diff names
 .Dl $ skein undo names
 .Pp
-Have parts of it done side by side, look at one of them, and ask it something:
+Use a helper, list the helpers of the thread, and ask one a question:
 .Pp
 .Dl $ skein ask -n audit \(dqHave a helper look at lib, then sum up.\(dq
 .Dl $ skein list audit
 .Dl $ skein show audit/lib
 .Dl $ skein reply audit/lib \(dqWhich one matters most?\(dq
 .Pp
-Ask two models the same, and have a third one judge:
+Ask the same question in two threads, and compare the answers in a third:
 .Pp
 .Dl $ skein ask -d -n one \(dqWhat could time out here?\(dq
 .Dl $ skein ask -d -n two \(dqWhat could time out here?\(dq
 .Dl $ (skein show -fl one; skein show -fl two) | skein ask \(dqWho is right?\(dq
 .Pp
-Ask about something that looks like an option:
+Ask a question that begins with a dash:
 .Pp
 .Dl $ skein ask \-\- \(dq-h\(dq
 .Sh CAVEATS
-The provider receives the whole thread and everything the commands read.
-With
+.Ss Data sent to providers
+The provider receives the entire thread, including everything that commands have
+read.
+Changing the model with
 .Fl m
 or
-.Cm model ,
-another provider may receive all of it.
-It is named before that.
+.Cm model
+can send all of it to another provider, which is named first.
 .Pp
-After a change of the folder or of what commands may print, Claude is not sent
-its earlier reasoning, which it would refuse.
-Nothing else is left out unless you say so, and the requests of a thread that
-has become too long fail.
-From 80 percent on there is a warning.
-Text that no provider has counted yet is estimated.
-.Pp
-An effort the model does not take is refused, and never turned into another:
-OpenRouter would take the nearest one without saying so.
-What it takes is what the route file says.
-If the provider reports another effort or tier than it was asked for, that is
-printed.
-Not every provider reports it, and it can be wrong.
-.Pp
-On a Claude plan the requests are made by Claude Code.
-.Nm
-enforces that it is signed in to a plan, that it has no other tool than the
-commands
-.Nm
-runs, and that once it reports extra usage, nothing more is sent to it from any
-thread.
-That lasts until you have turned extra usage off and deleted
-.Pa ~/.local/state/skein/claude-extra-usage .
-What exactly it sends, how often after a refusal, and who pays in the end can
-only be observed.
-After a reply that was stopped, the count of its tokens is too low.
-.Pp
-A file can hold text meant to mislead the model.
-That commands only read and have no network limits what this can lead to.
-A page can mislead a helper too, which then has nothing of yours to give away;
-but its answer can be wrong, and which links it follows tells a site a little.
-It does not prevent disclosure: whatever the model has read goes to the
-provider, and can turn up in an answer or a later command.
-.Pp
-A price is what the route file says, from the day it was checked, and no cost is
-worked out from it.
-.Pp
-Files that usually hold secrets, such as
+Files that usually contain secrets, such as
 .Pa .env
 and
 .Pa id_rsa ,
-are closed to the commands by name only.
-The list is partial: a secret in any other file is sent.
+are hidden from commands by name only.
+The list is not complete, and a secret in any other file can be sent.
 .Pp
-A command can see the arguments and the environment of your other programs, and
-no rule of the sandbox prevents it: do not put a secret there.
+Commands can see the arguments and environment of your other processes, which
+the sandbox can't prevent.
+Do not put secrets there.
 .Pp
-That an old or a second copy of a thread is refused holds within one home folder
-only.
+Files and web pages can contain text intended to manipulate the model.
+Read-only access and the lack of network access limit the consequences for
+commands.
+A web helper has none of your files to disclose, but its answer can be wrong,
+and
+the links it follows reveal a little to the sites it visits.
+None of this prevents disclosure to the provider: whatever the model has read is
+sent there, and can appear in an answer or a later command.
+.Pp
+OpenRouter receives the application name Skein with each request, but no
+information about you.
+It may publish usage statistics for Skein.
 .Pp
 .Nm
-trusts the certificate authorities compiled into it, not those of the system: a
-server with a certificate of your own making is refused.
+uses its own compiled-in certificate authorities, not those of the system, so a
+server with a self-signed certificate is rejected.
+.Ss Context and effort
+When the directory or the permitted command output changes, Claude's earlier
+reasoning is omitted, because Claude would reject it.
+Nothing else is omitted unless you request it, and requests fail once a thread
+has become too long.
+A warning is shown from 80 percent of the context size.
+Text that no provider has counted yet is estimated.
 .Pp
-OpenRouter is told the name Skein with each request, and nothing about you.
-It may count how much Skein is used, in public.
+An effort that the model does not support is rejected, because OpenRouter would
+silently substitute the nearest one.
+The supported efforts are those listed in the route file.
+If the provider reports a different effort or service tier than requested, this
+is printed.
+Not all providers report it, and the report can be wrong.
+.Ss Billing
+A cost is what the provider reported, or
+.Sq unknown .
+Prices come from the route file, are as old as the date recorded there, and are
+never used to calculate a cost.
 .Pp
-In a role whose view has
+A request that failed or was stopped may still be billed, and
+.Cm retry
+may be billed again.
+The exception is a model on this computer whose earlier responses in the thread
+were all free of charge.
+OpenRouter states that it does not charge for requests it rejects, so these
+count as $0.
+.Pp
+If OpenRouter or a model on this computer reports that it is busy,
+.Nm
+retries up to three times in a row, after the delay requested by the provider or
+after 2, 5 and 15 seconds.
+Each attempt counts towards
+.Cm max_requests .
+If the provider requests a delay of more than a minute, the turn ends.
+A request whose response was lost is never repeated without your instruction.
+.Ss Claude subscriptions
+With a Claude subscription, requests are made by Claude Code.
+.Nm
+enforces that Claude Code is signed in to a subscription, that it has no tools
+other than those provided by
+.Nm ,
+and that nothing more is sent from any thread once it reports extra usage.
+To continue, turn off extra usage and delete
+.Pa ~/.local/state/skein/claude-extra-usage .
+Exactly what Claude Code sends, how often it retries after a refusal, and what
+is
+ultimately billed can only be observed.
+The token count of a response that was stopped is too low.
+.Ss Changing files
+In a role whose view includes
 .Cm write ,
-the files of that folder can be changed, but not
+commands can change all files in those directories, except for
 .Pa .git ,
 .Pa *.git ,
 .Pa HEAD ,
@@ -1173,117 +1247,109 @@ the files of that folder can be changed, but not
 .Pa .idea ,
 .Pa .zed ,
 .Pa .devcontainer ,
-the folder
+.Pa .docker
+and the directory
 .Pa .cargo
-itself and
-.Pa .docker ,
-because other programs obey what is in them, or because of a secret there.
-A repository without files of its own that is not called
-.Pa *.git
-is not recognized: apart from
-.Pa HEAD ,
-it can be changed.
-So
+itself.
+These are protected because other programs act on their contents automatically,
+or because they can contain secrets.
+A bare repository whose name does not end in
+.Pa .git
+is not recognized, and can be changed apart from its
+.Pa HEAD .
+As a consequence,
 .Dq git init
-fails, also in the temporary folder.
+fails, even in the temporary directory.
 .Pp
-What is built in the folder stays there, also after
+Review the changes before running anything.
+Commands can change files that you run yourself later, such as scripts and
+makefiles, and files that agents follow, such as
+.Pa AGENTS.md .
+.Pp
+Build output remains in the directory, even after
 .Cm undo ,
-and a later build may take it for current.
-Build from clean, as with
-.Dq cargo clean ,
-before you trust it.
-Tools work as far as they need no network, not even to this computer: nothing
-can be downloaded, and tests that open a port fail.
+and a later build may treat it as up to date.
+Before relying on it, do a clean build, for example with
+.Dq cargo clean .
+Tools that need a network connection do not work, even for connections to this
+computer: nothing can be downloaded, and tests that open a port fail.
 .Pp
-Everything else in the folder can be, also what you run yourself later, such as
-a script or a makefile, or what an agent obeys, such as
-.Pa AGENTS.md :
-look at the changes first.
 .Cm undo
-knows the files that git knows or would add, or all of them where there is no
-repository, except in folders that hold a
+covers the files that Git tracks or would add or, outside a repository, all
+files, except in directories that contain a
 .Pa CACHEDIR.TAG .
-It does not know those whose names say that they are secret, nor empty folders.
-Of those that git ignores, and of such folders, it names what is new and what is
-gone, which it cannot bring back, and does not see what is different.
-In a folder that a command moved, they stay where they were moved to.
-Commands of two threads take turns in a folder, and in one below it.
-What anybody else changes while a command runs counts as the command's.
+It does not cover empty directories or files whose names mark them as secret.
+For ignored files and cache directories, it reports files that were created or
+deleted, which it can't restore, but does not detect modifications.
+If a command moved a directory, such files remain in the new location.
 .Pp
-What a command used is recorded when it ends, by the system's count: its
-processor time, and the most memory that one of its processes held.
-From a second of processor time on, the shell prints it while the work is
-followed.
-In the application the page of a command has it, and
-.Cm /cost
-with a thread adds it up;
-.Cm show Fl j
-has all of it.
-The processes it waited for are in it, and so are those that had to be ended
-with it, but then the memory is not known.
-More may have been used: a process that left the command and ended before it is
-missing, and so is what a script had waited for before it became another program
-with
-.Ic exec .
-What was read from the disk, and the energy, are not recorded: for the processes
-of a command, macOS does not tell them reliably.
-.Pp
-Whatever a command started ends with it, or when the work is stopped.
-If a process cannot be ended, the result of the command says so.
+Threads take turns running commands that change files in the same directory or
+in
+one of its subdirectories.
+Changes made by other programs while a command is running are attributed to the
+command.
+.Ss Processes and resource usage
+When a command ends or is stopped, all processes it started are terminated.
+If a process can't be terminated, the result of the command says so.
 If
 .Nm
-itself is killed outright, a process that has left the group of its command can
-go on, and it stays confined.
+itself is killed with
+.Dv SIGKILL ,
+a process that has left the process group of its command can continue to run,
+but
+remains sandboxed.
 .Pp
-Except with a model on this computer that has answered in the thread for
-nothing,
-a request that failed or was stopped may still be billed, and
-.Cm retry
-may be billed again.
-A cost is what the provider reported, or
-.Sq unknown .
-OpenRouter says that it charges nothing for a request it refused, so that one
-counts as $0.
-.Pp
-OpenRouter, or a model on this computer, can say that it is busy.
-Then
-.Nm
-asks again by itself, up to three times in a row, after as long as it was told
-to wait or after 2, 5 and 15 seconds.
-Each of these counts towards
-.Cm max_requests .
-Whoever wants more than a minute ends the turn.
-An answer that was lost is never asked for again without your word.
+The CPU time of each command and the peak memory of its largest process are
+recorded as reported by the system.
+CPU time of one second or more is printed while following the work.
+In the application, both are shown on the page of the command, and
+.Cm /cost
+shows totals for a thread;
+.Nm Cm show Fl j
+prints all values.
+The figures include child processes that the command waited for, and processes
+that had to be terminated with it, although peak memory is then unavailable.
+They can be too low: they do not include processes that detached from the
+command
+and ended before it, or child processes of a script that later replaced itself
+using
+.Ic exec .
+Disk reads and energy are not recorded, because macOS does not report them
+reliably for the processes of a command.
+.Ss Other limitations
+Outdated and duplicate copies of a thread are detected only within one home
+directory.
 .Pp
 If the reader of a pipe exits before there is an answer,
 .Cm ask ,
 .Cm reply
 and
 .Cm retry
-exit 1 and the work goes on.
+exit with status 1 and the work continues.
+Use
 .Cm show
-prints the answer later.
-.Pp
-On Linux and
-.Fx
-there is no sandbox yet that would keep commands to their folders, so none run
-there, and neither does Claude Code: a role talks if its
-.Cm view
-is
-.Li null .
-.Pp
-A terminal that does not wrap its lines anew when its window changes, such as
-xterm, keeps what was printed as wide as it was.
-One that does breaks it wherever the new edge is, also inside a word;
-.Cm /show
-lays the thread out anew.
-In tmux, a line about the work can stay behind above when a window with little
-in it becomes narrower.
+to print the answer later.
 .Pp
 In a shell loop that reads standard input,
 .Cm ask
 and
 .Cm reply
-consume the rest of it unless they are given
+consume the remaining input unless it is redirected from
 .Pa /dev/null .
+.Pp
+On Linux and
+.Fx ,
+sandboxing is not implemented, so commands and Claude Code are not available.
+Only roles whose
+.Cm view
+is
+.Li null
+can be used.
+.Pp
+Terminals that do not rewrap lines when the window is resized, such as xterm,
+leave printed text at its original width.
+Terminals that do may break lines within words;
+.Cm /show
+prints the thread again for the current width.
+In tmux, a line showing the progress of the work can remain visible above the
+current one when a mostly empty window becomes narrower.
