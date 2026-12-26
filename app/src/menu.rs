@@ -64,6 +64,8 @@ pub struct Menu {
     pub turns: &'static str,
     /// What was marked when it was last painted: only that can be taken.
     pub seen: Option<(String, usize)>,
+    /// Why nothing can be taken just now. It can be looked at all the same.
+    pub closed: Option<String>,
     /// Since when the question stands there, and whether all of it was on the screen.
     pub asked: (u64, bool),
 }
@@ -84,6 +86,7 @@ impl Menu {
             marks: false,
             turns: "",
             seen: None,
+            closed: None,
             asked: (0, false),
         }
     }
@@ -297,12 +300,12 @@ impl Menu {
                 say(S::Bad, why);
             }
         }
-        if let Some(note) = note {
+        if let Some(note) = note.or(self.closed.as_deref()) {
             say(S::Bold, note);
         }
         // Whole keys, as many as one row holds.
         let mut keys = String::new();
-        for k in &self.keys {
+        for k in self.keys.iter().filter(|k| self.closed.is_none() || !k.starts_with("Enter")) {
             let more = if keys.is_empty() { k.to_string() } else { format!("{keys} · {k}") };
             if width(&more) > room {
                 break;

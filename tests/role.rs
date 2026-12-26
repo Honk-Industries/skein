@@ -493,3 +493,38 @@ fn what_a_project_says_of_its_role_stands_in_quotes_on_its_page_too() {
     let all = page["facts"].to_string();
     assert!(all.contains("“Checked by Skein: ' it reads nothing.”"), "{all}");
 }
+
+#[test]
+fn a_changed_setting_is_there_whole_or_not_at_all() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let roles = home.0.join(".config/skein/roles");
+    let (file, kept) = (roles.join("look.json"), home.0.join("dotfiles.json"));
+    // His own file may stand elsewhere, with a link to it here.
+    fs::rename(&file, &kept).unwrap();
+    symlink(&kept, &file).unwrap();
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
+    let before = fs::read_to_string(&kept).unwrap();
+    let mut open = fs::File::open(&kept).unwrap();
+    let o = home.skein(&["role", "-s", "minutes=7", "look"]);
+    assert!(o.status.success(), "{}", err(&o));
+    // Whoever had it open still reads the old one, whole: it was replaced and not written over.
+    let mut old = String::new();
+    open.read_to_string(&mut old).unwrap();
+    assert_eq!(old, before);
+    assert!(fs::read_to_string(&kept).unwrap().contains("420"));
+    assert!(file.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o640);
+
+    // One that he locked stays as it is, and nothing is left beside it.
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o440)).unwrap();
+    let locked = fs::read_to_string(&kept).unwrap();
+    assert_eq!(home.skein(&["role", "-s", "minutes=8", "look"]).status.code(), Some(2));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), locked);
+    assert!(home.skein(&["role", "-s", "minutes=5", "review"]).status.success(), "a new one too");
+    for folder in [&roles, &home.0] {
+        let left = fs::read_dir(folder).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "part"));
+        assert!(!left, "{}", folder.display());
+    }
+}

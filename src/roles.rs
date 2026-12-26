@@ -2,7 +2,7 @@
 //! write one.
 
 use crate::ask::{home, Fail};
-use crate::setup::{find_files, first_trouble, private_folder};
+use crate::setup::{find_files, first_trouble, private_folder, save};
 use crate::voice::{self, note, one_line, say};
 use crate::Given;
 use serde_json::{json, Value};
@@ -10,9 +10,7 @@ use skein::config::{SkeinConfig, EFFORTS};
 use skein::role::{self, check_name, reach, short, From, Role, PLAIN};
 use skein::terms::Route;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub fn roles(g: &Given) -> Result<i32, Fail> {
@@ -481,11 +479,11 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
     }
     private_folder(&folder)?;
     if let Some(words) = words.filter(|_| new_words) {
-        write(&md, &words)?;
+        save(&md, &words, None)?;
     }
     match old {
         Some(old) => crate::add::change(&json, &old, Some(text), "change it")?,
-        None => write(&json, &text)?,
+        None => save(&json, &text, None)?,
     }
     check(config, name, here)
 }
@@ -614,11 +612,11 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     }
     private_folder(&folder)?;
     let begin = role::words(config, name, here).unwrap_or(BLANK.into());
-    write(&md, &begin)?;
+    save(&md, &begin, None)?;
     let reach = format!("{{\n  \"like\": {}\n}}\n", json!(like));
     let made = if like == PLAIN { None } else { Some(&json) };
     if let Some(json) = made {
-        write(json, &reach)?;
+        save(json, &reach, None)?;
     }
     let opened = open(&md);
     // Nobody wants a role that says what the blank one says.
@@ -635,11 +633,6 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     // What he wrote stays, however his editor ended.
     opened?;
     check(config, name, here)
-}
-
-fn write(file: &PathBuf, text: &str) -> Result<(), Fail> {
-    let made = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file);
-    made.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("{}: {e}", short(file)).into())
 }
 
 /// As git finds it. The words can hold options, so a shell reads them.

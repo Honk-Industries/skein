@@ -32,15 +32,6 @@ impl App {
     fn menu(&mut self, what: &What) -> Result<Menu, String> {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         let whose = self.model_of().map_or("the next new thread".to_string(), |a| a.name.clone());
-        // Before he has chosen, and not after.
-        let act = match what {
-            What::Model => Some(Act::Route { who: who.clone(), route: String::new(), effort: None }),
-            What::Effort => Some(Act::Effort { who: who.clone(), level: String::new() }),
-            _ => None,
-        };
-        if let Some(why) = act.and_then(|a| self.world.refuses(&a)) {
-            return Err(why);
-        }
         match what {
             What::Model => {
                 self.world.need_routes(&who)?;
@@ -147,6 +138,18 @@ impl App {
                 m.keys = vec!["Enter puts it on the line", "Esc closes"];
                 Ok(m)
             }
+        }
+    }
+
+    /// Why nothing of the open menu can be taken now, as while the thread works. To look changes nothing, so it opens.
+    pub(super) fn closed(&self) -> Option<String> {
+        let who = self.model_of().map_or(String::new(), |a| a.who.clone());
+        match self.menus.last()?.what {
+            What::Model | What::Providers(_) => {
+                self.world.refuses(&Act::Route { who, route: String::new(), effort: None })
+            }
+            What::Effort => self.world.refuses(&Act::Effort { who, level: String::new() }),
+            _ => None,
         }
     }
 
@@ -435,6 +438,7 @@ impl App {
     /// Enter on the marked one.
     fn take(&mut self) -> Result<bool, String> {
         let burst = self.term.burst;
+        let closed = self.closed();
         let Some(m) = self.menus.last_mut() else { return Ok(false) };
         let (what, text) = (m.what.clone(), m.text.trim().to_string());
         let Some(i) = m.marked().cloned() else { return Ok(false) };
@@ -446,6 +450,12 @@ impl App {
         }
         if burst || m.seen.as_ref() != Some(&(i.id.clone(), i.level)) {
             self.note = Some("Look at the one that is marked, then press Enter again.".into());
+            return Ok(false);
+        }
+        // Before a question is asked or a role lets anybody in. It may have begun to work since the menu opened.
+        // Why, the menu says itself, as long as it is so.
+        if closed.is_some() && i.id != MORE {
+            m.sure = None;
             return Ok(false);
         }
         if i.trouble.is_some() {
@@ -542,6 +552,13 @@ impl App {
     fn go_by(&mut self, who: String, route: String, effort: Option<String>, add: Option<String>, tier: Option<String>) {
         let mut name = route;
         if let Some(add) = add {
+            // What is said in another shell is not known here by itself. The role would have it, and the thread not.
+            if !who.is_empty() {
+                self.look(Some(&who));
+                if self.closed().is_some() {
+                    return;
+                }
+            }
             let names = |app: &Self| app.world.routes(&who).into_iter().map(|c| c.name).collect::<Vec<_>>();
             let before = names(self);
             self.say_first(&format!("Letting role {} use {add}…", self.grants));

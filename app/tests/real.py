@@ -680,6 +680,20 @@ def picking(url):
     ok("another one's reach and price are said before anything changes", "Role look may not use far yet. Let it?" in t.flat() and "paid per request" in t.flat() and "far" not in allowed()["routes"], t.screen())
     t.key("Escape", wait=0.2)
     ok("Esc takes only the question away", "Let it?" not in t.flat() and "Model for" in t.flat(), t.screen())
+    # Meanwhile another shell sends the thread on.
+    Model.hold.clear()
+    Model.replies[:] = [("Slow", "ly.")]
+    other = h.run("reply", "first", "More", wait=False)
+    end = time.time() + 10
+    while Model.asked == n + 1 and time.time() < end:
+        time.sleep(0.1)
+    t.key("Enter", wait=0.7)
+    t.key("Enter", wait=1)
+    ok("where the thread has begun to work, the role gets nothing either", "far" not in allowed()["routes"] and "first is at work" in t.flat() and "Let it?" not in t.flat(), t.screen())
+    Model.hold.set()
+    other.communicate(timeout=20)
+    n += 1
+    ok("and it says so no longer than that is true", t.until("Enter takes it") and "is at work" not in t.flat(), t.screen())
     t.key("Enter", "Enter", wait=0.1)
     ok("Enter that is held down is no answer", "Let it?" in t.flat() and "far" not in allowed()["routes"], t.screen())
     time.sleep(0.6)
@@ -1630,6 +1644,7 @@ def choosing(url):
     drafts = lambda: sorted(os.listdir(h.state + "/drafts")) if os.path.isdir(h.state + "/drafts") else []
 
     t = Window(h, desk=False)
+    t.until("What shall we do")
     ok("before the first word it says where, and who will answer", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
     Model.replies[:] = ["Here."]
     n = Model.asked
@@ -1779,9 +1794,14 @@ def choosing(url):
     t.key("Enter", wait=0)
     t.until("Slow")
     t.type("/model dear", wait=0.3)
-    ok("work under way keeps its model", "is at work. This can be changed once it is done." in t.flat(), t.screen())
+    allowed = open(conf + "roles/look.json").read()
+    ok("while it works he can look at the models", "Model for take-long" in t.flat() and "is at work. This can be changed once it is done." in t.flat() and "Enter takes it" not in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("and Enter changes nothing", "Model for take-long" in t.flat() and "* mock" in h.run("model", "take-long")[1] and open(conf + "roles/look.json").read() == allowed, t.screen())
     Model.hold.set()
-    ok("(it ends)", t.until("Slowly."), t.screen())
+    ok("once it is done the same menu takes one", t.until("Enter takes it") and "is at work" not in t.flat(), t.screen())
+    t.key("Enter", wait=0.6)
+    ok("(it does)", "* dear" in h.run("model", "take-long")[1], t.screen())
     t.close()
     pinning(h, conf, url)
     # Nothing to choose from: it says why.

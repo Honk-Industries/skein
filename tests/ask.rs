@@ -1518,6 +1518,16 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
         let o = home.skein(words);
         assert_eq!((o.status.code(), advice(&o)), (Some(2), vec!["config".to_string()]), "{o:?}");
     }
+    // Started twice at once, neither trips over what the other has just written.
+    let twice = || {
+        let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
+        config.arg("config").env("HOME", &home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        config.spawn().unwrap()
+    };
+    for child in [twice(), twice(), twice()] {
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.code() == Some(1) && text(&o.stderr).is_empty(), "{o:?}");
+    }
     let o = home.skein(&["config"]);
     let said = text(&o.stdout);
     assert_eq!(o.status.code(), Some(1), "nothing can be used yet: {said}");

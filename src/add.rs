@@ -5,7 +5,7 @@
 
 use crate::ask::{home, Fail};
 use crate::desk::when;
-use crate::setup::{names, plan_route, private_folder, read_route, write_new};
+use crate::setup::{names, plan_route, private_folder, read_route, save, write_new};
 use crate::voice::{one_line, say};
 use crate::Given;
 use serde_json::value::RawValue;
@@ -229,14 +229,10 @@ fn account(config: &Path) -> (String, Value) {
     })
 }
 
-/// A file of his is written in place: it may be a link, and its permissions are his too.
+/// Change a file of his, if it still is what it was.
 pub fn change(file: &Path, before: &str, after: Option<String>, by_hand: &str) -> Result<(), Fail> {
     let after = after.ok_or_else(|| format!("{by_hand} yourself: {}", short(file)))?;
-    let bad = |e: std::io::Error| Fail::from(format!("{}: {e}", short(file)));
-    if fs::read_to_string(file).map_err(bad)? != before {
-        return Err(format!("{} was changed just now, so nothing was written; try again", short(file)).into());
-    }
-    fs::write(file, after).map_err(bad)
+    save(file, &after, Some(before))
 }
 
 /// Let a role use a route. It comes last, so what the role takes by itself stays the same. One that has its models from

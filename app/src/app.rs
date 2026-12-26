@@ -2969,6 +2969,13 @@ impl App {
         }
         self.settle_hint();
         self.goose.next = None;
+        let closed = self.closed();
+        if let Some(m) = self.menus.last_mut() {
+            if closed.is_some() {
+                m.sure = None;
+            }
+            m.closed = closed;
+        }
         if self.term.w < 16 || self.term.h < 6 {
             return self.term.draw(&[vec![(S::Plain, "Skein needs more room.".into())]], (1, 0));
         }

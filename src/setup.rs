@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use skein::claude_code;
 use skein::config::{day, Billing, SkeinConfig};
 use skein::credential::save_key;
+use skein::durability::random_hex;
 use skein::exec;
 use skein::models::ON_PLANS;
 use skein::role::{self, short};
@@ -34,14 +35,46 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// A settings file is there whole or not at all, whatever happens meanwhile: it is written beside its place and moved
+/// there. `before`: what stood there when the change was thought out, or nothing for a new one, which replaces no file.
+pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
+    let bad = |e: std::io::Error| Fail::from(format!("{}: {e}", short(file)));
+    // A link of his stays one: what it leads to is replaced, and keeps its permissions. Where he may not write, nor does this.
+    let to = if before.is_some() { file.canonicalize().map_err(bad)? } else { file.to_path_buf() };
+    let old = before.map(|_| fs::OpenOptions::new().write(true).open(&to).and_then(|f| f.metadata()));
+    let old = old.transpose().map_err(bad)?;
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let part = to.with_file_name(format!(".{name}.{}.part", random_hex()?));
+    let written = || {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+        if let Some(old) = &old {
+            f.set_permissions(old.permissions())?;
+        }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    };
+    let moved = || match before {
+        Some(before) if fs::read_to_string(&to).map_err(bad)? != before => {
+            Err(format!("{} was changed just now, so nothing was written; try again", short(file)).into())
+        }
+        Some(_) => fs::rename(&part, &to).map_err(bad),
+        // Unlike a move, this fails where there is one already.
+        None => fs::hard_link(&part, &to).map_err(bad),
+    };
+    let done = written().map_err(bad).and_then(|()| moved());
+    let _ = fs::remove_file(&part);
+    done
+}
+
 /// Never replaces a file.
 pub fn write_new(config: &Path, file: &str, content: &Value) -> Result<(), Fail> {
-    let bad = |e: std::io::Error| Fail::from(format!("{file}: {e}"));
     let text = serde_json::to_string_pretty(content).map_err(|e| e.to_string())?;
-    let opened = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(config.join(file));
-    match opened {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        opened => writeln!(opened.map_err(bad)?, "{text}").map_err(bad)?,
+    if config.join(file).symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    if let Err(e) = save(&config.join(file), &format!("{text}\n"), None) {
+        // Another one that runs at the same time may have been first.
+        return if config.join(file).symlink_metadata().is_ok() { Ok(()) } else { Err(e) };
     }
     say(&format!("new: {}\n", short(&config.join(file)))).map_err(Fail::from)
 }
