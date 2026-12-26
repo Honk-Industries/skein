@@ -812,3 +812,62 @@ fn only_his_own_role_sends_anybody_to_the_web() {
     let o = home.skein(&["ask", "-r", "own", "Hello"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("a project cannot say \"web\""), "{o:?}");
 }
+
+#[test]
+fn a_conversation_sends_helpers_to_the_web_and_reaches_no_files_and_no_commands() {
+    let (url, seen) = models();
+    let (at, web) = sites(|_, _| page("<p>here it is <a href=/more>more</a>"));
+    let home = Home::new(&url, &at, json!({}));
+    // `look` has files and not the web, and `talk` the web and not the files.
+    home.role(json!({}));
+    let said = home.skein(&["role", "-s", "web=on", "talk"]);
+    assert!(said.status.success(), "{said:?}");
+    let dir = |name: &str| home.0.join(".local/state/skein/threads/talk").join(name.replace('/', "/helpers/"));
+    let results = |name: &str| -> Vec<Value> {
+        let all = journal::read(&dir(name)).unwrap().0.records.into_iter().filter_map(|r| match r {
+            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
+            _ => None,
+        });
+        all.collect()
+    };
+    // In his whole home, where nobody may look at a file.
+    let ask = |words: &str| {
+        let begun = dir("t").exists();
+        let args = if begun { ["reply", "t", words].to_vec() } else { ["ask", "-n", "t", words].to_vec() };
+        let o = home.command(&args).current_dir(&home.0).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+    };
+    let task = "open 1; run cat 1.txt; run cat ../../work/a.txt; run cat {0}/work/a.txt; say it is here (1.txt:1)"
+        .replace("{0}", home.0.to_str().unwrap());
+    ask(&go("https://a.example/", json!([{"name": "w", "task": task, "web": true}])));
+    let back = results("t").remove(0);
+    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert!(text(&back["helpers"][0]["sources"][0]).contains("https://a.example/"), "{back}");
+    let its = results("t/w");
+    assert!(text(&its[1]["output"]).contains("here it is"), "{its:?}");
+    assert!(!json!(its[2..]).to_string().contains("Zanzibarium") && its[3]["exit_code"] != 0, "{its:?}");
+    assert_eq!(asked(&web), ["a.example/"]);
+    // One that reads files would have none to read, and is not sent.
+    ask(&go("", json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}])));
+    assert!(text(&results("t")[1]["error"]).contains("there are no files here"), "{:?}", results("t"));
+    assert!(!dir("t/f").exists());
+    // The lead has one tool, and is told nothing of files or commands that it does not have.
+    for b in seen.lock().unwrap().iter().filter(|b| b.to_string().contains("GO0")) {
+        let tools = b["tools"].as_array().unwrap();
+        assert!(tools.len() == 1 && tools[0]["function"]["name"] == "delegate", "{tools:?}");
+        let told = tools[0].to_string();
+        assert!(told.contains("personal") && !told.contains("files here") && !told.contains("commands"), "{told}");
+    }
+    // A copy that works in a project, in a role found only there, has the helper and what it cost.
+    fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
+    home.role(json!({"web": true}));
+    fs::write(home.0.join("work/.skein/roles/proj.json"), "{\"like\": \"look\"}").unwrap();
+    let o = home.skein(&["fork", "-r", "proj", "t"]);
+    assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("stays behind"), "{o:?}");
+    assert!(home.0.join(".local/state/skein/threads/proj/t-2/helpers/w").exists());
+    // Without his yes it has no tool at all, and one answer.
+    assert!(home.skein(&["role", "-s", "web=off", "talk"]).status.success());
+    seen.lock().unwrap().clear();
+    ask("say hello");
+    assert!(seen.lock().unwrap().last().unwrap().get("tools").is_none());
+}

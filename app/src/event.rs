@@ -430,6 +430,10 @@ pub trait World {
     fn changes(&self) -> bool {
         false
     }
+    /// For a new thread that sees no files: whether it may have things looked up on the web.
+    fn blind(&self) -> Option<bool> {
+        None
+    }
     /// A page as a helper read it: what it is, and its text.
     fn page(&self, _who: &str, _file: &str) -> Result<(String, String), String> {
         Err("There are no pages here.".into())

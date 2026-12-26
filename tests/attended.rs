@@ -514,9 +514,13 @@ fn no_command_reads_what_skein_keeps() {
     assert!(!m.body(3)["messages"].to_string().contains("sk-other"));
     // And nobody can make them the subject.
     h.role("Be brief.", &["."]);
-    let o = h.skein(".config/skein/routes", &["ask", "RUN cat mock.json"]);
+    let o = h.skein(".config/skein/routes", &["ask", "-r", "look", "RUN cat mock.json"]);
     assert!(!o.status.success() && text(&o.stderr).contains("where Skein keeps"), "{o:?}");
     assert_eq!(m.asked(), 4);
+    // Without a role, the thread is a conversation: no command is offered, and none is run.
+    let o = h.skein(".config/skein/routes", &["ask", "RUN cat mock.json"]);
+    assert!(text(&o.stderr).contains("asks for tools that were not offered"), "{o:?}");
+    assert!(m.asked() == 5 && m.body(4).get("tools").is_none() && !m.body(4).to_string().contains("base_url"));
 }
 
 // ---- a command among others ----

@@ -703,7 +703,7 @@ pub fn execute(
                             .may_go_on(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
                             .map_err(limit)?;
                     }
-                    // Without a view one answer is all there can be, however often it is asked for.
+                    // Without a tool one answer is all there can be, however often it is asked for.
                     if requests >= max_requests && (with_tools || busy == 0) {
                         return Err(limit(format!(
                             "request_limit_exceeded: the role allows {} for one turn (max_requests in its file)",
@@ -835,8 +835,8 @@ pub fn execute(
                                 j.append(page)?;
                             }
                             done
-                        } else if let (Some(view), Some(dir), helpers::NAME, false) =
-                            (&view, thread_dir, call.function.name.as_str(), cfg.helpers.is_empty() && !his)
+                        } else if let (Some(dir), helpers::NAME, false) =
+                            (thread_dir, call.function.name.as_str(), cfg.helpers.is_empty() && !his)
                         {
                             let lead = helpers::Lead {
                                 cfg,
@@ -864,10 +864,9 @@ pub fn execute(
                                         (done, None)
                                     };
                                     // What one changes is on record here too, as what a command does.
-                                    let done = if errands.iter().any(|e| e.changes) {
-                                        changes::around(&mut before, view, &mut j, &id, wall, run)
-                                    } else {
-                                        Ok(run())
+                                    let done = match view.as_ref().filter(|_| errands.iter().any(|e| e.changes)) {
+                                        Some(view) => changes::around(&mut before, view, &mut j, &id, wall, run),
+                                        None => Ok(run()),
                                     };
                                     match done {
                                         Err(e) => refuse(format!("not_run: {e}")),

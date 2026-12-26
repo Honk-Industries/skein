@@ -322,8 +322,6 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
                 "system_prompt": "You cannot see any files. Go by what is in the question, and say what you would have to see."});
         }
         write_new(&config, "roles/look.json", &role)?;
-        let role = json!({"routes": role["routes"], "system_prompt": "Be brief. Say so when you are not sure."});
-        write_new(&config, "roles/talk.json", &role)?;
     }
 
     if exec::POSSIBLE && !may_change(&config) {

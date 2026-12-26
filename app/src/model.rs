@@ -245,6 +245,11 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// Whether it saw no files, so that its folder means nothing.
+    pub fn is_blind(&self) -> bool {
+        self.reach.ends_with("sees no files")
+    }
+
     pub fn evidence(&self) -> &Evidence {
         self.evidence.get_or_init(|| Evidence::of(&self.entries))
     }

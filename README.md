@@ -4,7 +4,7 @@ A small agent runtime that tells you the truth about what it did.
 
 *Skein: a length of thread, or a flock of geese in flight. From Honk Industries, naturally.*
 
-You ask about a folder. A model you chose looks through it with shell commands and answers. They can change nothing, unless you pick a role that may. Skein writes down what it is about to do, does it once, records what happened, and stops. When it doesn't know something, it says so.
+You ask about a folder. A model you chose looks through it with shell commands and answers. They can change nothing, unless you pick a role that may. In your home folder, where nobody may look around, you just talk. Skein writes down what it is about to do, does it once, records what happened, and stops. When it doesn't know something, it says so.
 
 ![The greeting: nothing needs you, and a goose](art/screens/greeting.webp)
 
@@ -60,7 +60,7 @@ Commands get neither the network nor your home folder, so what needs those can't
 
 ## Try it
 
-Commands run on macOS only so far. On Linux and FreeBSD Skein just talks, and says so.
+Commands run on macOS only so far, and helpers reach the web only there. On Linux and FreeBSD Skein just talks, and says so.
 
 There is nothing to download yet, so you need Rust.
 
@@ -102,7 +102,13 @@ skein diff names      # what the last turn changed
 skein undo names      # and back to what was there, or it says why not
 ```
 
-Some roles only say what to do: `review`, `audit`, `plan` and `research` come with Skein. A Markdown file makes one of your own, or of your project, in `.skein/roles`. Only your own settings say what a role may touch, who sees it and what it may spend.
+To talk without files, start `skein` in your home folder, or name the role `talk` anywhere. It may look things up on the web once you say so, and still sees no files. `skein fork -r look NAME`, in a project, goes on from there with files.
+
+```sh
+skein role -s web=on talk
+```
+
+Some roles only say what to do: `review`, `audit`, `plan` and `research` come with Skein too. A Markdown file makes one of your own, or of your project, in `.skein/roles`. Only your own settings say what a role may touch, who sees it and what it may spend.
 
 ```sh
 skein role review     # all it can do, before you use it

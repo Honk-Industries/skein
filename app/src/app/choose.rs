@@ -238,6 +238,8 @@ impl App {
 
     fn role_items(&self, text: &str) -> Vec<Item> {
         let of = self.model_of().map(|a| a.name.clone());
+        let there = self.model_of().filter(|a| a.is_blind()).and_then(|_| self.world.folder());
+        let there = there.map_or(String::new(), |f| format!(" The copy works in {f}."));
         let all = self.world.roles();
         let own = self.model_of().and_then(|a| self.world.role_of(&a.who));
         let mut out: Vec<Item> = all
@@ -246,12 +248,15 @@ impl App {
                 let now = own.as_ref().map_or(r.goes_by, |own| r.name == *own);
                 let what = match &of {
                     Some(name) if !now => {
-                        format!("Enter goes on in a copy of {name} in this role. {name} itself stays as it is.")
+                        let there = if r.reach.starts_with("no files") { "" } else { &there };
+                        format!("Enter goes on in a copy of {name} in this role. {name} itself stays as it is.{there}")
                     }
                     _ => String::new(),
                 };
+                // One that cannot be read at all has no reach either.
+                let reach = if r.trouble.is_some() && !r.reach.is_empty() { "not here" } else { &r.reach };
                 Item {
-                    cols: vec![r.reach.clone(), r.purpose.clone()],
+                    cols: vec![reach.into(), r.purpose.clone()],
                     group: if r.project { "Of this project".into() } else { String::new() },
                     now,
                     about: vec![

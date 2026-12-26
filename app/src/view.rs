@@ -3210,8 +3210,16 @@ pub fn last_talk_of(m: &Model, fits: impl Fn(&Agent) -> bool) -> Option<&Agent> 
 const NOTHING: &str = "Nothing needs you.";
 
 /// `lacks`: why nothing could be asked yet. `role`: the one he chose, of which more is said below the line.
-/// `writes`: whether a new thread may change files.
-pub fn welcome(m: &Model, lacks: Option<&str>, role: Option<&str>, writes: bool, w: usize) -> Vec<Row> {
+/// `writes`: whether a new thread may change files. `blind`: it sees none, and whether it
+/// reaches the web.
+pub fn welcome(
+    m: &Model,
+    lacks: Option<&str>,
+    role: Option<&str>,
+    writes: bool,
+    blind: Option<bool>,
+    w: usize,
+) -> Vec<Row> {
     let mut all = glance(m);
     if lacks.is_some() {
         // It would be true of the threads, and no help.
@@ -3239,6 +3247,13 @@ pub fn welcome(m: &Model, lacks: Option<&str>, role: Option<&str>, writes: bool,
                 0,
                 w,
             ));
+        } else if let Some(web) = blind {
+            let words = if web {
+                "Say or ask anything. It sees no files, and can have things looked up on the web."
+            } else {
+                "Say or ask anything. It sees no files. With /role you can let it have things looked up on the web."
+            };
+            out.extend(prose(words, S::Dim, 0, w));
         } else if role.is_none() {
             let words =
                 "Ask something about this folder. It is read, and not changed unless you choose that with /role.";

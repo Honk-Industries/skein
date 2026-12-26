@@ -7,6 +7,7 @@ use crate::voice::{self, note, one_line, say};
 use crate::Given;
 use serde_json::{json, Value};
 use skein::config::{SkeinConfig, EFFORTS};
+use skein::exec::POSSIBLE;
 use skein::role::{self, check_name, reach, short, From, Role, PLAIN};
 use skein::terms::Route;
 use std::fs;
@@ -48,10 +49,12 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
     }
     let all: Vec<_> = role::all(&config, &here).into_iter().map(|n| (role::open(&config, &n, &here), n)).collect();
     if g.has("-j") {
+        let usual = role::usual(&config, &here);
         let one = |(role, name): &(Result<Role, String>, String)| {
             let ok = role.as_ref().ok();
             json!({"name": one_line(name), "about": ok.map(|r| one_line(&r.line(&config, &here))), "trouble": role.as_ref().err().map(|e| one_line(e)),
                 "project": ok.is_some_and(|r| r.from == From::Project), "for": ok.and_then(purpose),
+                "stuck": ok.and_then(|r| r.stuck(&config, &here)).map(|e| one_line(&e).to_string()), "usual": name == usual,
                 "reach": ok.map(|r| one_line(&brief_reach(r)))})
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
@@ -121,7 +124,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         turn += &format!(", {} commands", limits.max_tool_calls);
     }
     out.push(("a turn", format!("{turn} or {} minutes", limits.max_wall_seconds.div_ceil(60))));
-    if cfg.view.is_some() {
+    if role.sends() {
         // For the first model. With another one, it can be sent as well.
         let of_first = role::settings(config, name, None, here).map(|(c, _)| c.helpers).unwrap_or_default();
         let on = of_first.iter().map(|o| o.route.as_str()).collect::<Vec<_>>().join(", ");
@@ -132,29 +135,29 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 false => format!("on {on}, {} requests a turn for all together", limits.max_helper_requests),
             },
         ));
-        out.push((
-            "the web",
-            match cfg.web {
-                true => "helpers may read public pages: those you wrote the address of, and links from there. Such a one sees none of your files".into(),
-                false => "not reached".into(),
-            },
-        ));
-        out.push((
-            "search",
-            match &cfg.search {
-                Some(s) => format!(
-                    "helpers may search with {}, {} a turn for all together. What they write goes there, made of your words \
-                     and of what is public; it {}. The price is ${} each by your settings of {}, and it reports none",
-                    s.who(),
-                    skein::spend::searches(limits.max_searches),
-                    s.keeps(),
-                    s.price_usd,
-                    s.checked_on
-                ),
-                None => "none".into(),
-            },
-        ));
     }
+    out.push((
+        "the web",
+        match cfg.web {
+            true => "helpers may read public pages: those you wrote the address of, and links from there. Such a one sees none of your files".into(),
+            false => "not reached".into(),
+        },
+    ));
+    out.push((
+        "search",
+        match &cfg.search {
+            Some(s) => format!(
+                "helpers may search with {}, {} a turn for all together. What they write goes there, made of your words \
+                 and of what is public; it {}. The price is ${} each by your settings of {}, and it reports none",
+                s.who(),
+                skein::spend::searches(limits.max_searches),
+                s.keeps(),
+                s.price_usd,
+                s.checked_on
+            ),
+            None => "none".into(),
+        },
+    ));
     if spends || cfg.search.is_some() {
         let stop = cfg.stop.as_ref().map_or(("1.00", "5.00"), |s| (&s.warn_usd, &s.stop_usd));
         out.push(("money", format!("a thread warns at ${} and stops at ${}, by estimate", stop.0, stop.1)));
@@ -177,13 +180,14 @@ fn purpose(r: &Role) -> Option<String> {
 
 /// What it does with files, for a column.
 fn brief_reach(r: &Role) -> String {
-    match r.parts().0 {
+    let files = match r.parts().0 {
         None => "no files",
         Some(v) if v.write.iter().any(|f| f == ".") => "changes files",
         Some(v) if !v.write.is_empty() => "changes some files",
         Some(_) => "reads files",
-    }
-    .into()
+    };
+    let out = if r.goes_out() { ", the web" } else { "" };
+    format!("{files}{out}")
 }
 
 /// The names of the search services he has.
@@ -222,26 +226,24 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             ),
         ],
     );
-    if view.is_some() {
-        let yes = "helpers may read public pages, and then see none of your files";
-        row(
-            "What it may do",
-            "web",
-            "the web",
-            s(if role.web { yes } else { "not reached" }),
-            vec![(s("off"), s("nobody reaches it"), !role.web), (s("on"), s(yes), role.web)],
-        );
-        let has = services(config);
-        if !has.is_empty() || role.search.is_some() {
-            let mut all = vec![(s("off"), s("nobody searches"), role.search.is_none())];
-            all.extend(has.into_iter().map(|n| {
-                let on = role.search.as_ref() == Some(&n);
-                let who = role::search_file(config, &n).map_or(n.clone(), |x| x.who());
-                (n, format!("helpers may search with {who}. What they write goes there"), on)
-            }));
-            let is = role.search.as_ref().map_or("none".into(), |n| format!("helpers may search with {n}"));
-            row("What it may do", "search", "search", is, all);
-        }
+    let yes = "helpers may read public pages, and then see none of your files";
+    row(
+        "What it may do",
+        "web",
+        "the web",
+        s(if role.web { yes } else { "not reached" }),
+        vec![(s("off"), s("nobody reaches it"), !role.web), (s("on"), s(yes), role.web)],
+    );
+    let has = services(config);
+    if !has.is_empty() || role.search.is_some() {
+        let mut all = vec![(s("off"), s("nobody searches"), role.search.is_none())];
+        all.extend(has.into_iter().map(|n| {
+            let on = role.search.as_ref() == Some(&n);
+            let who = role::search_file(config, &n).map_or(n.clone(), |x| x.who());
+            (n, format!("helpers may search with {who}. What they write goes there"), on)
+        }));
+        let is = role.search.as_ref().map_or("none".into(), |n| format!("helpers may search with {n}"));
+        row("What it may do", "search", "search", is, all);
     }
     // Every route he has: those it names first, in their order.
     let words = |n: &String| match role::route_file(config, n) {
@@ -276,7 +278,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         role.effort.as_ref().map_or("what the route says".into(), |e| format!("{e}, where the model takes it")),
         efforts,
     );
-    if view.is_some() {
+    if role.sends() {
         let auto = "the one that answers, and all that are not paid by use";
         let mut all = vec![
             (s("auto"), s(auto), helpers.is_none()),
@@ -329,7 +331,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     }
     // Whoever chooses one of these gives the role more than it had: that is compared, and not guessed from the setting.
     let own = fs::read_to_string(config.join(format!("roles/{name}.json")));
-    let own = own.unwrap_or_else(|_| format!("{{\n  \"like\": {}\n}}\n", json!(PLAIN)));
+    let own = own.unwrap_or_else(|_| begins_as(name));
     for r in &mut out {
         let (key, many) = (r["key"].as_str().unwrap_or("").to_string(), r["many"] == true);
         for c in r["choices"].as_array_mut().into_iter().flatten() {
@@ -371,12 +373,10 @@ fn gains_of(config: &Path, old: &Role, new: &Role) -> Vec<String> {
     if !writes.is_empty() {
         out.push(format!("its commands may change {}", writes.join(", ")));
     }
-    if view.is_some() && new.web && !(had.is_some() && old.web) {
+    if new.web && !old.web {
         out.push("its helpers may read public pages, and then see none of your files".into());
     }
-    if let Some(n) =
-        new.search.as_ref().filter(|n| view.is_some() && !(had.is_some() && old.search.as_ref() == Some(n)))
-    {
+    if let Some(n) = new.search.as_ref().filter(|n| old.search.as_ref() != Some(n)) {
         let who = role::search_file(config, n).map_or(n.clone(), |x| x.who());
         out.push(format!("its helpers may search with {who}, and what they write goes there"));
     }
@@ -435,7 +435,7 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
     let mut new_words = false;
     let before = match (&old, is_there) {
         (Some(text), _) => text.clone(),
-        (None, _) if is_his => format!("{{\n  \"like\": {}\n}}\n", json!(PLAIN)),
+        (None, _) if is_his => begins_as(name),
         (None, Ok(From::Project)) => {
             return Err(Fail::from(format!("role {name} belongs to this project, and only its files change it"))
                 .hint(format!("skein role -r {PLAIN} NAME")))
@@ -443,7 +443,7 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
         (None, Ok(_)) if like.is_none() => {
             words = role::words(config, name, here);
             new_words = words.is_some();
-            format!("{{\n  \"like\": {}\n}}\n", json!(PLAIN))
+            begins_as(name)
         }
         (None, Ok(_)) => return Err(format!("there is a role {name} already; give the new one another name").into()),
         (None, Err(e)) => {
@@ -458,7 +458,7 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
                 new_words = words.is_some();
                 text
             } else {
-                format!("{{\n  \"like\": {}\n}}\n", json!(like))
+                like_only(like)
             }
         }
     };
@@ -563,6 +563,11 @@ fn with(config: &Path, name: &str, text: &str, key: &str, value: &str) -> Result
                 _ => json!(list(value)),
             },
         ),
+        "web" | "search" if !POSSIBLE && value != "off" => {
+            return Err("nobody can be sent to the web here: what helpers bring is looked through by commands, and \
+                        those run only on macOS"
+                .into())
+        }
         "web" => ("web".into(), json!(on()?)),
         "search" if value == "off" => ("search".into(), Value::Null),
         "search" => ("search".into(), json!(value)),
@@ -581,6 +586,16 @@ fn with(config: &Path, name: &str, text: &str, key: &str, value: &str) -> Result
     };
     crate::add::with_value(text, &field, &new)
         .ok_or(format!("its file has a form that only you can change: {name}.json"))
+}
+
+/// The settings of a role that says nothing else.
+fn like_only(like: &str) -> String {
+    format!("{{\n  \"like\": {}\n}}\n", json!(like))
+}
+
+/// Those that one has of itself, before he changes any.
+fn begins_as(name: &str) -> String {
+    role::base(name).map_or_else(|| like_only(PLAIN), str::to_string)
 }
 
 /// What a new one begins as.
@@ -613,7 +628,7 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     private_folder(&folder)?;
     let begin = role::words(config, name, here).unwrap_or(BLANK.into());
     save(&md, &begin, None)?;
-    let reach = format!("{{\n  \"like\": {}\n}}\n", json!(like));
+    let reach = like_only(like);
     let made = if like == PLAIN { None } else { Some(&json) };
     if let Some(json) = made {
         save(json, &reach, None)?;

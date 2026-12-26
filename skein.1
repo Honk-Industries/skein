@@ -124,6 +124,8 @@ They cannot use the network, and they can change files only in a role that says
 so.
 Public pages are read by helpers that see no files, and only in a role that says
 that.
+In your home folder, which no command may read as a whole, a new thread is a
+conversation: it sees no files at all.
 .Pp
 Each question begins a
 .Ar thread ,
@@ -224,6 +226,7 @@ With
 .Fl r
 the copy goes on in another role, for example one that may change files.
 This is refused if that role names a route which the thread's own does not.
+The copy of a thread that saw no files works in the current folder.
 Its helpers are copied with it.
 A thread that was moved or restored continues only as a copy.
 .It Cm list
@@ -467,7 +470,10 @@ Begin the thread in
 .Ar role ,
 or print what a new one in it could use.
 The default is
-.Sq look .
+.Sq look ,
+or
+.Sq talk
+where nobody may look at files, as in your home folder.
 .It Fl s Ar setting Ns = Ns Ar value
 Change a setting of a role; see
 .Cm role .
@@ -569,6 +575,7 @@ What gives a role more than it has is written out first, and needs a second
 In a role that reads files, the model can send up to eight helpers at a time:
 other models, or itself once more, which work side by side on parts of the
 question.
+In one that sees none it can send them only to the web, if the role allows that.
 Ask for it, or leave it to the model.
 Those named with
 .Fl w
@@ -627,7 +634,8 @@ Once it has seen a file, the output of a command, a picture, something piped in,
 or the answer of a helper that read files, it can only pass on words of yours,
 to the letter.
 What you write in such a role can therefore go out.
-The words of the role and the names of its folders are looked for in the task,
+The words of the role, and the names of its folders if it reads any, are looked
+for in the task,
 as above, which is no guarantee.
 .Pp
 The same search is sent once in a turn, whichever helper asks it, and one that
@@ -806,10 +814,38 @@ at the top of its repository or in a folder of it.
 Some come with Skein:
 .Cm audit ,
 .Cm plan ,
-.Cm research
+.Cm research ,
+.Cm review
 and
-.Cm review .
+.Cm talk .
 Yours go before those of the project, and these before those of Skein.
+.Pp
+.Cm talk
+is for conversation: it uses the routes of
+.Cm look
+and sees no files, and what the model is told in
+.Cm look
+does not come along.
+A thread for which you name no role begins in
+.Cm look ,
+and in
+.Cm talk
+where nobody may look, as in your home folder.
+A project cannot bring either of the two.
+What
+.Cm look
+says of
+.Cm web
+and
+.Cm search
+holds for
+.Cm talk
+too; for
+.Cm talk
+alone, use
+.Ic skein role -s web=on talk .
+A thread in it needs no folder, and goes on if that is moved or deleted.
+.Pp
 Roles that are not yours are always like one of yours.
 They say what to do, and can lower its limits, wish for an effort, or take its
 view away with
@@ -855,7 +891,12 @@ too: such a helper sees a few passages of each page and opens none.
 What the model is told before your words.
 .It Cm view
 What commands may touch.
-Without it the model sees no files.
+Without it the model sees no files, runs no commands, and sends helpers only
+where
+.Cm web
+or
+.Cm search
+lets them go, which needs macOS as commands do.
 .Cm read
 lists the folders, and
 .Li \&.

@@ -166,7 +166,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     let config = home()?.join(".config/skein");
     let say = order.say.as_deref().map(|text| (text, order.piped.as_deref(), order.pictures.as_slice()));
     let Some(name) = &order.thread else {
-        let role = order.role.as_deref().unwrap_or("look");
+        let role = order.role.as_deref().unwrap_or_else(|| role::usual(&config, &order.folder));
         no_role_yet(&config, role, &order.folder)?;
         let settled = Terms::first(&config, role, wish, &order.folder).map_err(|e| {
             // Another one may be ready. It may also cost money, so he is only told where to look.
@@ -267,9 +267,11 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &Settled) -> Resu
         return Err(format!("-w names more than {} helpers", helpers::MOST).into());
     }
     if settled.cfg.view.is_none() || settled.cfg.helper {
-        let who =
-            if settled.cfg.helper { "a helper".to_string() } else { format!("role {role:?}, which sees no files,") };
-        return Err(format!("{who} sends no helpers").into());
+        return Err(match settled.cfg.helper {
+            true => "a helper sends no helpers".to_string(),
+            false => format!("a helper sent with -w reads files, and role {role:?} sees none"),
+        }
+        .into());
     }
     let all = role::routes(config, role, Path::new(&settled.terms.folder))?;
     let named: Vec<_> = order.with.iter().map(|w| helpers::named(w)).collect();
@@ -1028,18 +1030,20 @@ fn begin(order: &Order) -> Result<i32, Fail> {
 }
 
 /// In another role it reaches no further than it did, nor than that role.
-fn fork_helper(from: &Path, to: &Path, role: Option<&str>) -> Result<(), String> {
+/// `moved`: where the copy of its lead works, if that is somewhere else.
+fn fork_helper(from: &Path, to: &Path, role: Option<&str>, moved: Option<&Path>) -> Result<(), String> {
     let new = match role {
         None => None,
         Some(role) => {
             let (t, _) = journal::read(from)?;
             let old = t.terms().ok_or("it does not say what it may read")?;
             let config = home()?.join(".config/skein");
-            let routes = role::routes(&config, role, Path::new(&old.folder))?;
+            let folder = moved.unwrap_or(Path::new(&old.folder));
+            let routes = role::routes(&config, role, folder)?;
             let route = if routes.contains(&old.route.name) { Some(&old.route.name) } else { routes.first() };
             let helper = Some(Helper::of(old));
             let wish = Wish { route: route.map(String::as_str), here: true, helper, ..Wish::default() };
-            Some((role, Terms::next(Some(old), &config, role, wish, Path::new(&old.folder))?.terms))
+            Some((role, Terms::next(Some(old), &config, role, wish, folder)?.terms))
         }
     };
     DirBuilder::new().recursive(true).mode(0o700).create(to).map_err(|e| e.to_string())?;
@@ -1059,6 +1063,7 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         ))
         .hint(format!("skein show {}", from.typed())));
     };
+    let mut moved = None;
     // In another role it is as if that one had begun in the same folder. The thread itself keeps its own.
     let other = match g.value("-r").filter(|r| *r != role) {
         Some(other) => {
@@ -1066,7 +1071,6 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             let old =
                 t.terms().ok_or("this thread is from before Skein recorded what it may read, so it keeps its role")?;
             let folder = Path::new(&old.folder);
-            no_role_yet(&config, other, folder)?;
             // What stops the thread itself, such as a folder that was moved, stops its copy.
             let stood = old.origin.as_ref().map_or(role, |o| o.like.as_str());
             let stands = match &old.origin {
@@ -1075,7 +1079,14 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
                 Some(_) => old.stands(&config, stood),
             };
             stands.map_err(|e| format!("{} itself cannot go on now: {e}", from.name))?;
-            let (routes, allowed) = (role::routes(&config, other, folder)?, role::routes(&config, stood, folder)?);
+            // One that saw no files was about no folder, so the copy works where he stands now.
+            let blind = old.reads.is_empty() && !old.outside();
+            if blind {
+                moved = Some(std::env::current_dir().map_err(|e| format!("this folder: {e}"))?);
+            }
+            let (old_folder, folder) = (folder, moved.as_deref().unwrap_or(folder));
+            no_role_yet(&config, other, folder)?;
+            let (routes, allowed) = (role::routes(&config, other, folder)?, role::routes(&config, stood, old_folder)?);
             // What was read under one role goes only to whoever that role lets see it.
             if let Some(r) = routes.iter().find(|r| !allowed.contains(r)) {
                 return Err(
@@ -1090,7 +1101,10 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             let wish = Wish { route: Some(on), here: true, helper, ..Wish::default() };
             let new = Terms::next(Some(old), &config, other, wish, folder)?;
             if let Some(view) = &new.cfg.view {
-                View::open(view, new.cfg.route.credential_file.as_deref())?;
+                View::open(view, new.cfg.route.credential_file.as_deref()).map_err(|e| match blind {
+                    true => Fail::from(e).hint(format!("cd FOLDER && skein fork -r {other} {}", from.typed())),
+                    false => e.into(),
+                })?;
             }
             if route.is_some() {
                 note(&format!(
@@ -1114,7 +1128,7 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
     // Its helpers go along: the copy speaks of them, and what they cost counts for its stop line.
     for dir in helpers::of(&from.dir).iter().filter(|d| d.join(journal::FILE).is_file()) {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        if let Err(e) = fork_helper(dir, &helpers::place(&to.dir, &name), new_role) {
+        if let Err(e) = fork_helper(dir, &helpers::place(&to.dir, &name), new_role, moved.as_deref()) {
             note(&format!("  helper {name} stays behind, and what it cost: {}", one_line(&e)));
         }
     }
@@ -1153,7 +1167,6 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
     if thread.is_some() && role.is_some() {
         return Err("a thread keeps its role; -r goes without a thread".into());
     }
-    let role = thread.map(|p| p.role.as_str()).or(role).unwrap_or("look");
     let t = thread.map(|p| journal::read(&p.dir)).transpose()?.map(|(t, _)| t);
     let terms = t.as_ref().and_then(Thread::terms);
     let effort = effort.or(terms.and_then(Terms::pinned)).filter(|e| *e != UNPINNED);
@@ -1161,6 +1174,7 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
         Some(t) => PathBuf::from(&t.folder),
         None => std::env::current_dir().map_err(|e| format!("this folder: {e}"))?,
     };
+    let role = thread.map(|p| p.role.as_str()).or(role).unwrap_or_else(|| role::usual(&config, &here));
     no_role_yet(&config, role, &here)?;
     let names = role::routes(&config, role, &here)?;
     let one = |(i, name): (usize, String)| {
@@ -1322,10 +1336,11 @@ pub fn model(g: &Given) -> Result<i32, Fail> {
     let (Some(place), Some(route)) = (&place, g.operands.get(1)) else {
         let all = choices(place.as_ref(), g.value("-r"), g.value("-e"), g.has("-a"))?;
         if g.has("-j") {
-            let role = place.as_ref().map(|p| p.role.as_str()).or(g.value("-r")).unwrap_or("look");
+            let config = home()?.join(".config/skein");
             let folder = place.as_ref().and_then(|p| journal::read(&p.dir).ok()?.0.terms().map(|t| t.folder.clone()));
             let here = folder.map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-            let grants = role::granted_by(&home()?.join(".config/skein"), role, &here);
+            let named = place.as_ref().map(|p| p.role.as_str()).or(g.value("-r"));
+            let grants = role::granted_by(&config, named.unwrap_or_else(|| role::usual(&config, &here)), &here);
             say(&format!("{}\n", json!({"skein_model": 1, "routes": all, "in": grants})))?;
             return Ok(0);
         }

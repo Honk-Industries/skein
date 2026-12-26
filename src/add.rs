@@ -378,7 +378,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             usual.truncate(40);
             let made = create(&config, name.unwrap_or(&usual), &route)?;
             if !served["supported_parameters"].as_array().is_some_and(|a| a.iter().any(|p| p == "tools")) {
-                say("It takes no commands, so only a role that sees no files can use it.\n")?;
+                say("It takes no commands, so only a role that sees no files and sends no helpers can use it.\n")?;
             }
             made
         }

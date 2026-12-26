@@ -731,7 +731,7 @@ fn nothing_is_asked_without_the_helpers_that_he_named() {
     home.role("blind", json!({"view": null}));
     for (args, why) in [
         (vec!["ask", "-w", "other", "x"], "may not use route \"other\""),
-        (vec!["ask", "-r", "blind", "-w", "small", "x"], "sends no helpers"),
+        (vec!["ask", "-r", "blind", "-w", "small", "x"], "sees none"),
         (
             vec![
                 "ask", "-w", "small", "-w", "small: ", "-w", "small", "-w", "small", "-w", "small", "-w", "small",

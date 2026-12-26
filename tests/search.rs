@@ -793,3 +793,47 @@ fn the_settings_of_a_service_are_checked_before_anything_is_sent() {
     assert!(text(&r["error"]).contains("searched with Parallel (eu.parallel.ai, fast), and now it would be"), "{r}");
     assert_eq!(queries(&web).len(), 1);
 }
+
+#[test]
+fn a_conversation_searches_without_reading_pages_and_after_a_pipe_only_in_his_words() {
+    let (url, seen) = models();
+    let (at, web) = world(|_, _| found(json!([one("https://a.example/", "words")])));
+    let home = Home::new(&url, &at);
+    home.role(json!({"web": false, "search": null}));
+    home.write("roles/talk.json", json!({"like": "look", "view": null, "search": "parallel"}), json!({}));
+    let threads = home.0.join(".local/state/skein/threads/talk");
+    let sent = |name: &str, words: &str, piped: bool| -> Value {
+        let mut c = home.command(&["ask", "-r", "talk", "-n", name, words]);
+        if piped {
+            c.stdin(Stdio::from(fs::File::open(home.0.join("work/a.txt")).unwrap()));
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let records = journal::read(&threads.join(name)).unwrap().0.records;
+        let back = records.into_iter().find_map(|r| match r {
+            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
+            _ => None,
+        });
+        back.unwrap()
+    };
+    let helper = |more: Value| {
+        let mut one = json!({"name": "w", "task": "search rye bread | rye; say done"});
+        one.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        vec![("delegate", json!({"helpers": [one]}))]
+    };
+    let back = sent("a", &go("How long does rye keep?", helper(json!({"search": true}))), false);
+    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(queries(&web).len(), 1);
+    let back = sent("b", &go("And this?", helper(json!({"search": false}))), false);
+    assert!(text(&back["error"]).contains("\"search\": true") && !text(&back["error"]).contains("\"web\""), "{back}");
+    // It has seen something that is not public now.
+    let back = sent("c", &go("What of it is true?", helper(json!({"search": true}))), true);
+    assert!(text(&back["error"]).contains("words of the user"), "{back}");
+    assert_eq!(queries(&web).len(), 1);
+    let bodies = seen.lock().unwrap();
+    let leads = bodies.iter().filter(|b| b.to_string().contains("GO0"));
+    assert!(leads.clone().count() > 2);
+    leads.for_each(|b| {
+        assert!(!b["tools"].to_string().contains("\"web\"") && b["tools"].as_array().unwrap().len() == 1)
+    });
+}

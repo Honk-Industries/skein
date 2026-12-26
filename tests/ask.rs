@@ -1532,11 +1532,11 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     let said = text(&o.stdout);
     assert_eq!(o.status.code(), Some(1), "nothing can be used yet: {said}");
     assert!(
-        said.contains("edit, look, talk with sonnet, opus, haiku, fable: cannot be used")
+        said.contains("edit, look with sonnet, opus, haiku, fable: cannot be used")
             && said.contains("extra usage is off"),
         "{said}"
     );
-    let plan = "edit, look, talk with sol, astra, terra, luna: cannot be used: sign in with: skein login chatgpt";
+    let plan = "edit, look with sol, astra, terra, luna: cannot be used: sign in with: skein login chatgpt";
     assert!(said.contains(plan), "{said}");
     // Without a terminal nobody is asked, and a yes from a pipe is not his.
     let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
@@ -1559,17 +1559,12 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     }
     let o = home.skein(&["config"]);
     let said = text(&o.stdout);
-    assert!(
-        o.status.success() && said.contains("edit, look, talk with sonnet: ready") && !said.contains("new:"),
-        "{said}"
-    );
+    assert!(o.status.success() && said.contains("edit, look with sonnet: ready") && !said.contains("new:"), "{said}");
     assert_eq!(fs::read_to_string(&file).unwrap(), route.to_string());
 
     // Whoever has settings gets the new route, and is told which line is his to write.
     fs::remove_file(&file).unwrap();
-    for role in ["roles/talk.json", "roles/edit.json"] {
-        fs::remove_file(home.config().join(role)).unwrap();
-    }
+    fs::remove_file(home.config().join("roles/edit.json")).unwrap();
     home.write("routes/mine.json", &json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}));
     home.write("roles/look.json", &json!({"routes": ["mine"]}));
     let said = text(&home.skein(&["config"]).stdout);
@@ -1581,7 +1576,7 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     fs::create_dir_all(home.config().join("routes")).unwrap();
     home.write("routes/opus.json", &route);
     let said = text(&home.skein(&["config"]).stdout);
-    assert!(said.contains("look, talk with opus: ready") && !said.contains("sonnet.json"), "{said}");
+    assert!(said.contains("look with opus: ready") && !said.contains("sonnet.json"), "{said}");
     let o = home.skein(&["login", "gemini"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
 
@@ -1596,7 +1591,7 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     assert!(said.contains("saved in ~/.config/skein/openrouter.key") && !said.contains("planted"), "{said}");
     assert_eq!(skein::credential::read_key(file.to_str().unwrap()).unwrap(), "sk-or-planted");
     // The route for it names one provider, and is paid by use. A plan would come first, and there is none.
-    assert!(said.contains("look, talk with openrouter: ready, and paid per request"), "{said}");
+    assert!(said.contains("look with openrouter: ready, and paid per request"), "{said}");
     let route: Value =
         serde_json::from_slice(&fs::read(home.config().join("routes/openrouter.json")).unwrap()).unwrap();
     assert_eq!((&route["billing"], &route["provider_only"]), (&json!("metered"), &json!(["anthropic"])));
@@ -1608,7 +1603,7 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     fs::remove_dir_all(home.config().join("roles")).unwrap();
     fs::rename(home.config().join("routes/openrouter.json"), home.config().join("routes/opus.json")).unwrap();
     let said = text(&home.skein(&["config"]).stdout);
-    assert!(said.contains("look, talk with opus: ready") && !said.contains("openrouter.json"), "{said}");
+    assert!(said.contains("look with opus: ready") && !said.contains("openrouter.json"), "{said}");
 }
 
 #[test]

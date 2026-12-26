@@ -80,7 +80,7 @@ pub struct Skein {
     role: Option<String>,
     roles: Vec<Choice>,
     /// What a new thread may read and is told, as he was last shown its beginning.
-    may: Option<String>,
+    may: Option<(String, Choice)>,
     /// Those of the thread for which he is choosing.
     routes: (String, Vec<Choice>),
 }
@@ -186,12 +186,15 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
     let list = v["roles"].as_array().filter(|_| v["skein_role"] == 1).ok_or(OTHER_VERSION)?;
     let some = |v: &Value| v.as_str().map(str::to_string);
     let one = |r: &Value| {
-        let (trouble, about) = (some(&r["trouble"]), some(&r["about"]));
+        // One that can be read and not used in this folder.
+        let stuck = some(&r["stuck"]).map(|why| format!("Not here: {why}."));
+        let (trouble, about) = (some(&r["trouble"]).or(stuck), some(&r["about"]));
         Some(Choice {
             name: some(&r["name"])?,
             about: about.or(trouble.clone())?,
             trouble,
             project: r["project"] == true,
+            goes_by: r["usual"] == true,
             purpose: some(&r["for"]).unwrap_or_default(),
             reach: some(&r["reach"]).unwrap_or_default(),
             ..Choice::default()
@@ -239,9 +242,17 @@ impl Skein {
         choices(&self.program, "", self.role.as_deref(), self.pinned.as_deref())
     }
 
-    fn may(&self) -> Option<String> {
-        let role = self.role.as_deref().unwrap_or(ROLE);
-        roles(&self.program, None).ok()?.into_iter().find(|r| r.name == role).map(|r| r.about)
+    /// The role that a new thread begins in here if he chooses none, and the one it does begin in.
+    fn may(&self) -> Option<(String, Choice)> {
+        let all = roles(&self.program, None).ok()?;
+        let usual = all.iter().find(|r| r.goes_by).map_or(ROLE, |r| &r.name).to_string();
+        let role = self.role.as_ref().unwrap_or(&usual);
+        let role = all.iter().find(|r| r.name == *role)?.clone();
+        Some((usual, role))
+    }
+
+    fn usual(&self) -> &str {
+        self.may.as_ref().map_or(ROLE, |m| &m.0)
     }
 
     fn missing(&self) -> Vec<String> {
@@ -796,7 +807,7 @@ impl World for Skein {
                         );
                     }
                 }
-                let along = along(text);
+                let (along, role) = (along(text), self.role());
                 // The same words as above the line. `skein ask` would name what it meets first.
                 if let Some(why) = self.lacks() {
                     return Err(why);
@@ -804,7 +815,7 @@ impl World for Skein {
                 // By name, so that it is the one he was shown.
                 let shown = self.routes("").into_iter().find(|c| c.goes_by).map(|c| c.name);
                 let effort = self.pinned.iter().flat_map(|e| ["-e", e]);
-                let role = self.role.iter().flat_map(|r| ["-r", r]);
+                let role = role.iter().flat_map(|r| ["-r", r]);
                 let model = shown.iter().flat_map(|m| ["-m", m]).chain(effort).chain(role);
                 let args = ["ask", "-d", "--typed", "--after", "0", "-n", name]
                     .into_iter()
@@ -842,7 +853,7 @@ impl World for Skein {
                 return Ok(Did { at: now(), id: String::new(), act });
             }
             Act::Role { role } => {
-                self.role = (role != ROLE).then(|| role.clone());
+                self.role = (role != self.usual()).then(|| role.clone());
                 // One of a project means something else, or nothing, wherever he starts next.
                 let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
@@ -1144,7 +1155,12 @@ impl World for Skein {
             Err(why) => return Some(why.clone()),
             Ok(_) => self.routes(""),
         };
-        let why = all.iter().find(|c| c.goes_by)?.trouble.clone()?;
+        let Some(why) = all.iter().find(|c| c.goes_by)?.trouble.clone() else {
+            // The model could answer, and the role can do nothing here. Which one he wants instead is his to say.
+            let (_, role) = self.may.as_ref()?;
+            let why = role.trouble.as_ref()?.trim_start_matches("Not here: ").trim_end_matches('.');
+            return Some(format!("role {} cannot work here: {why}. For a conversation: /role talk", role.name));
+        };
         // He has another one, and perhaps wants that.
         Some(match all.iter().find(|c| c.trouble.is_none()) {
             Some(c) => format!("{why}. Or choose another: /model {}", c.name),
@@ -1170,7 +1186,7 @@ impl World for Skein {
     fn roles(&self) -> Vec<Choice> {
         let mut all = self.roles.clone();
         for r in &mut all {
-            r.goes_by = r.name == self.role.as_deref().unwrap_or(ROLE);
+            r.goes_by = r.name == self.role.as_deref().unwrap_or(self.usual());
             r.current = r.goes_by && r.trouble.is_none();
         }
         all
@@ -1181,7 +1197,7 @@ impl World for Skein {
     }
 
     fn role(&self) -> Option<String> {
-        self.role.clone()
+        self.role.clone().or(Some(self.usual()).filter(|r| *r != ROLE).map(str::to_string))
     }
 
     fn need_roles(&mut self, folder: Option<&str>) -> Result<(), String> {
@@ -1323,7 +1339,13 @@ impl World for Skein {
     }
 
     fn changes(&self) -> bool {
-        self.may.as_ref().is_some_and(|m| m.contains("can change "))
+        self.may.as_ref().is_some_and(|m| m.1.reach.starts_with("changes"))
+    }
+
+    fn blind(&self) -> Option<bool> {
+        // As Skein has it. The words about a role can be anybody's.
+        let reach = &self.may.as_ref()?.1.reach;
+        reach.starts_with("no files").then(|| reach.contains("the web"))
     }
 
     fn page(&self, who: &str, file: &str) -> Result<(String, String), String> {

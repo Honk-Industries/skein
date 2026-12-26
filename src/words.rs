@@ -124,9 +124,10 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 }
                 piped.iter().for_each(|p| hide(p));
             }
-            // The model is told these too.
+            // The model is told these too, but not of a folder where it sees no files.
             Record::Terms(t) => {
-                [&t.folder].into_iter().chain(&t.system).chain(&t.reads).chain(&t.writes).for_each(|w| hide(w));
+                let folder = (!t.reads.is_empty()).then_some(&t.folder);
+                folder.into_iter().chain(&t.system).chain(&t.reads).chain(&t.writes).for_each(|w| hide(w));
             }
             Record::Receipt { outcome: Outcome::Tool(result), .. } => match helpers::backs(&result.content) {
                 all if all.is_empty() => {

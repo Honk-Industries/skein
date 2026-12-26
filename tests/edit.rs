@@ -797,9 +797,30 @@ fn a_copy_that_could_never_run_a_command_is_not_made() {
     fs::write(home.0.join(".config/skein/roles/talk.json"), talk).unwrap();
     let ask = home.command(&["ask", "-r", "talk", "-n", "x", "q"]).current_dir(&home.0).output().unwrap();
     assert!(ask.status.success(), "{ask:?}");
-    let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(code != 0 && out.is_empty() && err.contains("would expose the whole home folder"), "{err}");
+    let copy = home.command(&["fork", "-r", "edit", "x"]).current_dir(&home.0).output().unwrap();
+    let err = String::from_utf8_lossy(&copy.stderr);
+    assert!(!copy.status.success() && err.contains("would expose the whole home folder"), "{err}");
     assert!(!home.skein(&["list"]).1.contains("x-2"));
+    // A thread that is about a folder can be copied from one that is gone.
+    assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "f", "q"]).0, 0);
+    let gone = home.0.join("gone");
+    fs::create_dir(&gone).unwrap();
+    let skein = env!("CARGO_BIN_EXE_skein");
+    let copy = Command::new("/bin/sh")
+        .args(["-c", &format!("cd '{0}' && rmdir '{0}' && exec '{skein}' fork -r edit f", gone.display())])
+        .env("HOME", &home.0)
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{copy:?}");
+    // It saw no files, so it was about no folder: the copy works where he stands.
+    let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
+    assert!(code == 0 && out == "x-2\n", "{err}");
+    let list: Value = serde_json::from_str(&home.skein(&["list", "-aj"]).1).unwrap();
+    let of = |name: &str| {
+        let all = list["threads"].as_array().unwrap();
+        all.iter().find(|t| t["name"] == name).unwrap()["folder"].clone()
+    };
+    assert_eq!((of("x"), of("x-2")), (json!(home.0), json!(home.0.join("work"))));
 }
 
 #[test]

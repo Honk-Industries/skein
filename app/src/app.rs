@@ -780,8 +780,9 @@ impl App {
         place.who().is_none_or(|w| self.m.get(w).is_some())
     }
 
+    /// `None`: the one he stands in, also for a thread that saw no files, as a copy of it works there.
     fn folder_of(&self, who: Option<&str>) -> Option<String> {
-        self.m.get(who?)?.folder.clone()
+        self.m.get(who?).filter(|a| !a.is_blind())?.folder.clone()
     }
 
     fn need_roles(&mut self) -> Result<(), String> {
@@ -2869,6 +2870,9 @@ impl App {
 
     /// What helps, if nothing can be asked: only what does.
     fn way_out(&self, why: &str) -> String {
+        if why.ends_with("/role talk") {
+            return "/role chooses another, /role talk a conversation".into();
+        }
         if self.world.routes("").iter().any(|r| r.trouble.is_none()) {
             return "/model chooses another".into();
         }
@@ -3090,6 +3094,7 @@ impl App {
             self.world.lacks().as_deref(),
             self.world.role().as_deref(),
             self.world.changes(),
+            self.world.blind(),
             if room { w - goose::WIDE - 3 } else { w },
         );
         if let Some(mut dogs) = company {

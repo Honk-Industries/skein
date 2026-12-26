@@ -8,7 +8,7 @@
 use crate::claude_code;
 use crate::config::{Billing, RouteConfig, SkeinConfig, ViewConfig};
 use crate::exec::plain_path;
-use crate::role::{settings, Origin};
+use crate::role::{keys, settings, From, Origin};
 use crate::search::Service;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -202,7 +202,11 @@ fn settled(
                 if search && cfg.search.is_none() {
                     return Err(format!("role {role:?} sends no helpers to search (\"search\" in its file)"));
                 }
-                cfg.pages = cfg.view.take().map(|v| ViewConfig { read: Vec::new(), ..v });
+                // The limits of its commands are those of the role, if that has any.
+                cfg.pages = Some(match cfg.view.take() {
+                    Some(v) => ViewConfig { read: Vec::new(), ..v },
+                    None => ViewConfig { keys: keys(config)?, ..ViewConfig::default() },
+                });
                 // Not the words of the role either. They are written for whoever sees his files.
                 cfg.system_prompt = None;
                 let who = cfg.search.as_ref().filter(|_| search).map(|s| SEARCH.replace("{}", &s.who()));
@@ -235,6 +239,12 @@ impl Terms {
         self.web || self.search.is_some()
     }
 
+    /// Whether it can go on when its folder was moved or deleted: it saw none of the files there, and its role is
+    /// not one that is found there.
+    fn needs_no_folder(&self) -> bool {
+        self.reads.is_empty() && !self.origin.as_ref().is_some_and(|o| o.from == From::Project)
+    }
+
     fn of(cfg: &SkeinConfig, folder: String, route: String) -> Self {
         Self {
             folder,
@@ -250,7 +260,11 @@ impl Terms {
 
     /// For a thread that begins in `here`.
     pub fn first(config: &Path, role: &str, wish: Wish, here: &Path) -> Result<Settled, String> {
-        let folder = resolved(here)?;
+        let folder = match wish.helper {
+            // It is told nothing of the folder of whoever sent it.
+            Some(Helper::Outside { .. }) => resolved(here).or_else(|_| plain_path(here))?,
+            _ => resolved(here)?,
+        };
         let (mut cfg, route) = settled(config, role, wish.route, &folder, wish.helper)?;
         let effort = wish.effort.filter(|e| *e != UNPINNED);
         pin(&mut cfg, &route, effort)?;
@@ -262,7 +276,7 @@ impl Terms {
     /// Whether its folder and its route are what they were, whatever has become of its role. `like`: a
     /// role of his that allows the route.
     pub fn stands(&self, config: &Path, like: &str) -> Result<(), String> {
-        let folder = resolved(Path::new(&self.folder))?;
+        let folder = if self.needs_no_folder() { self.folder.clone() } else { resolved(Path::new(&self.folder))? };
         if folder != self.folder {
             return Err(format!("{} now leads to {folder}", self.folder));
         }
@@ -311,7 +325,8 @@ impl Terms {
                 "this thread is from before Skein recorded folders: name the one it is about with -C".to_string()
             );
         };
-        let now = resolved(Path::new(&old.folder))
+        let now = if old.needs_no_folder() { Ok(old.folder.clone()) } else { resolved(Path::new(&old.folder)) };
+        let now = now
             .map_err(|e| format!("this thread is about a folder that cannot be used now: {e}: name another with -C"))?;
         if now != old.folder {
             return Err(format!(
@@ -321,7 +336,9 @@ impl Terms {
         }
         let route = wish.route.unwrap_or(&old.route.name);
         let (mut cfg, route) = settled(config, role, Some(route), &old.folder, wish.helper)?;
-        if cfg.origin != old.origin {
+        // One of Skein's that he has made his own is still the one he knows. What it reaches is compared below.
+        let made_his = cfg.origin.is_none() && old.origin.as_ref().is_some_and(|o| o.from == From::Skein);
+        if cfg.origin != old.origin && !made_his {
             return Err(format!(
                 "role {role:?} is another one now: it is {}, and this thread began with {}: accept that with -C {}",
                 Origin::words(cfg.origin.as_ref()),

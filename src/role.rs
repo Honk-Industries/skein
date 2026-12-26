@@ -13,7 +13,7 @@ use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig, SkeinConfig,
     StopConfig, ViewConfig,
 };
-use crate::exec::View;
+use crate::exec::{is_shut, View, POSSIBLE};
 use crate::models::on_plan;
 use crate::search::Service;
 use serde::de::DeserializeOwned;
@@ -115,13 +115,19 @@ pub struct Role {
     stop: Option<StopConfig>,
 }
 
-/// The specialists that come with Skein. A role of his by the same name goes before.
-const SKEINS: [(&str, &str); 4] = [
-    ("audit", include_str!("roles/audit.md")),
-    ("plan", include_str!("roles/plan.md")),
-    ("research", include_str!("roles/research.md")),
-    ("review", include_str!("roles/review.md")),
+/// Those that come with Skein, each with its settings, if it has any, and its words. A role of his by the same
+/// name goes before.
+const SKEINS: [(&str, Option<&str>, &str); 5] = [
+    ("audit", None, include_str!("roles/audit.md")),
+    ("plan", None, include_str!("roles/plan.md")),
+    ("research", None, include_str!("roles/research.md")),
+    ("review", None, include_str!("roles/review.md")),
+    (TALK, Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"), include_str!("roles/talk.md")),
 ];
+/// For conversation. It sees no files, so it works in any folder.
+pub const TALK: &str = "talk";
+/// Those that a thread can begin in where he names none. They are his or Skein's, and never a project's.
+const UNNAMED: [&str; 2] = [PLAIN, TALK];
 /// What a role is like that is only words.
 pub const PLAIN: &str = "look";
 const MOST_WORDS: u64 = 64 * 1024;
@@ -202,7 +208,7 @@ fn alike(a: &str, b: &str) -> usize {
 
 /// The key files of all routes and search services, wherever they are. One that cannot be read could name
 /// one, so that is an error and not left out.
-fn keys(config: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
     let mut all = keys_in(&config.join("routes"))?;
     let search = config.join("search");
     if search.exists() {
@@ -295,8 +301,7 @@ fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String>
     if let Some(files) = files(&his, name, From::Him).map_err(failed)? {
         return Ok((From::Him, files));
     }
-    // The role a thread begins in where he names none is his, or there is none.
-    if let Some(folder) = project(here).filter(|_| name != PLAIN) {
+    if let Some(folder) = project(here).filter(|_| !UNNAMED.contains(&name)) {
         if let Some(files) = files(&folder, name, From::Project).map_err(failed)? {
             return Ok((From::Project, files));
         }
@@ -306,7 +311,7 @@ fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String>
         let file = short(&his.join(format!("{name}.json")));
         format!("there is no role {name:?}: no file {file}")
     })?;
-    Ok((From::Skein, (None, Some(ours.1.to_string()), Vec::new())))
+    Ok((From::Skein, (ours.1.map(str::to_string), Some(ours.2.to_string()), Vec::new())))
 }
 
 /// The first line of the words is what the role is for, if it is a heading. The model is told the rest.
@@ -383,6 +388,8 @@ pub fn try_out(config: &Path, name: &str, settings: &str, words: Option<String>,
 /// `instead`: what the one that it is like says, if that is not what stands in its file.
 fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) -> Result<Role, String> {
     let (from, (settings, words, mut files)) = found;
+    // Other words alone do not let it see files.
+    let settings = settings.or_else(|| base(name).filter(|_| from != From::Project).map(str::to_string));
     let bad = |e: String| match files.first() {
         Some(file) => format!("role {name:?}: {}: {e}", short(file)),
         None => format!("role {name:?}: {e}"),
@@ -441,7 +448,13 @@ fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) 
             max_searches: own.max_searches.min(most.max_searches),
         });
     }
+    // What one is told that looks at files is no use in a conversation.
+    let blind = name == TALK
+        && from != From::Project
+        && file.view.as_ref().is_none_or(Option::is_none)
+        && there.view.is_some_and(|v| v.is_some());
     let first = words_there.map(|w| heading(&w).1).filter(|w| !w.is_empty()).or(there.system_prompt);
+    let first = first.filter(|_| !blind);
     let told = [first, told].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     files.extend(files_there);
     Ok(whole(file, Some(told).filter(|t| !t.is_empty()), about, from, Some(like), files))
@@ -477,6 +490,23 @@ pub fn words(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
+/// The settings that Skein has for a role of this name, which hold as long as no file of his says others.
+pub fn base(name: &str) -> Option<&'static str> {
+    SKEINS.iter().find(|s| s.0 == name)?.1
+}
+
+/// The role a thread begins in where he names none: the one that looks at the folder, and where nobody may look,
+/// as in his whole home, the one for conversation.
+pub fn usual(config: &Path, here: &Path) -> &'static str {
+    let view = |name| open(config, name, here).and_then(|r| r.view(here));
+    let shut = view(PLAIN).ok().flatten().is_some_and(|v| v.read.iter().any(|f| is_shut(Path::new(f))));
+    if shut && view(TALK).is_ok_and(|v| v.is_none()) {
+        TALK
+    } else {
+        PLAIN
+    }
+}
+
 /// The names of his roles.
 pub fn his(config: &Path) -> Vec<String> {
     named(&config.join("roles"))
@@ -497,7 +527,7 @@ pub fn all(config: &Path, here: &Path) -> Vec<String> {
     let ours = SKEINS.iter().filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
     let mut theirs = project(here).map_or(Vec::new(), |p| named(&p));
     // One that nobody could use by its name is not worth a line, and the name is not his.
-    theirs.retain(|n| n != PLAIN && check_name("role", n).is_ok());
+    theirs.retain(|n| !UNNAMED.contains(&n.as_str()) && check_name("role", n).is_ok());
     for name in theirs.into_iter().chain(ours.map(|s| s.0.to_string())) {
         if !all.contains(&name) {
             all.push(name);
@@ -534,13 +564,25 @@ impl Role {
         Ok(view)
     }
 
+    /// Whether its model may send helpers for anything: to read what it reads itself, or out to the web.
+    pub fn sends(&self) -> bool {
+        self.view.is_some() || self.goes_out()
+    }
+
+    /// Whether helpers may go to the web or search it. What they bring is looked through by commands, so nobody goes
+    /// where none can run.
+    pub fn goes_out(&self) -> bool {
+        POSSIBLE && (self.web || self.search.is_some())
+    }
+
     /// Why its commands cannot run in this folder.
     pub fn stuck(&self, config: &Path, here: &Path) -> Option<String> {
         let open = |mut v: ViewConfig| {
             v.keys = keys(config)?;
             View::open(&v, None)
         };
-        self.view(here).and_then(|v| v.map(open).transpose()).err()
+        let why = self.view(here).and_then(|v| v.map(open).transpose()).err()?;
+        Some(why.replace(&format!("view folder {:?}", here.display().to_string()), "this folder"))
     }
 
     /// What it says itself, for whoever changes it: its view, its limits, its stop line and who its helpers are.
@@ -551,7 +593,7 @@ impl Role {
 
     /// The routes that helpers may be sent on where `own` answers, and that are paid by use.
     pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
-        let all = if self.view.is_some() { offers(config, self, own) } else { Vec::new() };
+        let all = if self.sends() { offers(config, self, own) } else { Vec::new() };
         let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
         all.into_iter().map(|o| o.route).filter(paid).collect()
     }
@@ -577,7 +619,14 @@ impl Role {
             Some(why) => format!("{}, but not here: {why}", self.reach()),
             None => self.reach(),
         };
-        let parts = [about, Some(reach), Some(self.routes.join(", ")), Some(self.origin()), told];
+        let out = match (self.web, &self.search) {
+            _ if !self.goes_out() => None,
+            (false, None) => None,
+            (true, None) => Some("helpers may read public pages".to_string()),
+            (false, Some(who)) => Some(format!("helpers may search with {who}")),
+            (true, Some(who)) => Some(format!("helpers may search with {who} and read public pages")),
+        };
+        let parts = [about, Some(reach), out, Some(self.routes.join(", ")), Some(self.origin()), told];
         parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 }
@@ -701,8 +750,8 @@ fn settings_of(
     let route_name = route_name.to_string();
     let mut route = load_route(folder, &route_name)?;
     think(&mut route, file.effort.as_deref());
-    // Without a view there is one answer and no tool.
-    let helpers = if file.view.is_some() { offers(folder, &file, &route_name) } else { Vec::new() };
+    // With no view and nobody to send there is one answer and no tool.
+    let helpers = if file.sends() { offers(folder, &file, &route_name) } else { Vec::new() };
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
     }

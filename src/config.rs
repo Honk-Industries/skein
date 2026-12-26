@@ -130,6 +130,21 @@ fn default_command_timeout_s() -> u64 {
     60
 }
 
+impl Default for ViewConfig {
+    fn default() -> Self {
+        Self {
+            read: Vec::new(),
+            write: Vec::new(),
+            timeout_seconds: default_command_timeout_s(),
+            max_output_bytes: default_max_output_bytes(),
+            resolved: false,
+            keys: Vec::new(),
+            held: false,
+            pages: false,
+        }
+    }
+}
+
 impl ViewConfig {
     fn validate(&self) -> Result<(), String> {
         if self.read.is_empty() || self.read.iter().any(|f| !Path::new(f).is_absolute()) {

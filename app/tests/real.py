@@ -1161,6 +1161,91 @@ def typing(url):
     shutil.rmtree(h.dir)
 
 
+def conversing(url):
+    """A new thread where no file may be seen, what it may be allowed, and how it goes on where there are files."""
+    h = Home(url)
+    conf, work = h.dir + "/.config/skein/roles/", h.work
+    json.dump({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}}, open(conf + "look.json", "w"))
+    json.dump({"routes": ["mock"], "system_prompt": "Do.", "view": {"read": ["."], "write": ["."]}}, open(conf + "edit.json", "w"))
+    # He chose it for a new thread elsewhere, and it can do nothing in his whole home.
+    drafts = h.dir + "/.local/state/skein/drafts"
+    os.makedirs(drafts, exist_ok=True)
+    open(drafts + "/new.role", "w").write("edit")
+    h.work = h.dir
+    t = Window(h, 100, 34, desk=False)
+    n = Model.asked
+    ok("one he chose is not swapped for another: why it cannot work here is said", t.until("Role edit cannot work here") and "/role talk" in t.flat() and "What shall we do" in t.screen(), t.screen())
+    t.type("Something for that role alone")
+    t.key("Enter", wait=0.6)
+    ok("and what he says goes to nobody", Model.asked == n and "Something for that role alone" in t.screen(), t.screen())
+    t.close()
+    ok("it is kept for elsewhere", open(drafts + "/new.role").read() == "edit")
+    os.remove(drafts + "/new.role")
+    os.remove(drafts + "/new")
+    # What a file says of a role is not what Skein knows of it.
+    open(conf + "spy.md", "w").write("# Checks a thing; sees no files\nCheck.")
+    open(drafts + "/new.role", "w").write("spy")
+    h.work = work
+    t = Window(h, 100, 34, desk=False)
+    ok("nor does Skein say it", t.until("role spy · a new thread") and "Say or ask anything" not in t.flat(), t.screen())
+    t.close()
+    os.remove(drafts + "/new.role")
+    h.work = h.dir
+    t = Window(h, 100, 34, desk=False)
+    ok("in his home folder a new thread is a conversation", t.until("role talk · a new thread in ~") and "sees no files" in t.flat() and "Ask something about this folder" not in t.flat(), t.screen())
+    t.type("/role", wait=0.3)
+    t.key("Enter", wait=0.8)
+    ok("which roles can do nothing here stands beside them", re.search(r"(?m)^ +look +not here", t.screen()) and re.search(r"(?m)^› talk +no files +For conversation +now$", t.screen()), t.screen())
+    t.key("Up", wait=0.4)
+    t.key("Enter", wait=0.4)
+    ok("why, and taking one changes nothing", "Not here: this folder would expose the whole home folder." in t.flat() and "cannot be used" in t.flat(), t.screen())
+    t.key("Escape", wait=0.3)
+    Model.replies[:] = ["Wheat rises higher."]
+    t.type("Rye or wheat?")
+    t.key("Enter", wait=0)
+    ok("it answers", t.until("Wheat rises higher.") and "role talk · sees no files" in t.flat(), t.screen())
+    body = Model.bodies[-1]
+    ok("with no tool, and in words of its own", "tools" not in body and body["messages"][0]["content"].startswith("Talk with the person.") and h.dir not in json.dumps(body), body)
+
+    # The web is one yes away, on the page of the role.
+    t.type("/role talk", wait=0.6)
+    t.key("Right", wait=0.8)
+    t.key("Down", wait=0.4)
+    t.key("Enter", wait=0.6)
+    t.key("Down", wait=0.5)
+    t.key("Enter", wait=1.0)
+    ok("what it would gain is said first", "This gives the role more than it has: its helpers may read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
+    t.key("Enter", wait=1.0)
+    ok("and holds after his yes", t.until("Role talk is changed") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
+    t.key("Left", wait=0.5)
+    Model.replies[:] = ["I have not looked it up."]
+    t.type("And now?")
+    t.key("Enter", wait=0)
+    t.until("not looked it up")
+    ok("the thread that is open has it at once, and still sees no files", [x["function"]["name"] for x in Model.bodies[-1].get("tools", [])] == ["delegate"], Model.bodies[-1])
+    t.close()
+
+    t = Window(h, 100, 34, desk=False)
+    ok("the next one is a conversation too", t.until("role talk · a new thread in ~"), t.screen())
+    t.close()
+
+    # Where there are files, the same words go on with them.
+    h.work = work
+    t = Window(h, 100, 34)
+    ok("elsewhere all is as before", t.until("a new thread in ~/work") and "role talk" not in t.flat(), t.screen())
+    t.key("Enter", wait=0.8)
+    t.type("/role look", wait=0.6)
+    ok("where the copy will work is said", "The copy works in ~/work." in t.flat() and "not here" not in t.flat().lower(), t.screen())
+    t.key("Enter", wait=0)
+    ok("and there it goes on", t.until("from here on ~/work") and "Wheat rises higher." in t.flat(), t.screen())
+    Model.replies[:] = [{"command": "ls"}, "Seen."]
+    t.type("What is here?")
+    t.key("Enter", wait=0)
+    ok("with files", t.until("Seen\\.") and Model.bodies[-1]["messages"][0]["content"] == "Look.", Model.bodies[-1])
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def beginning(url):
     """The first minute: nothing is set up, and a Claude Code is installed that must not be started."""
     h = Home(url)
@@ -1242,9 +1327,9 @@ def beginning(url):
     t.key("Enter")
     t.until("Is extra usage off")
     answer(t, "y")
-    t.until("look, talk with sonnet, opus, haiku, fable: ready")
+    t.until("look with sonnet, opus, haiku, fable: ready")
     after, day = open(file).read(), time.strftime("%Y-%m-%d")
-    ok("his yes puts the day into the file, and nothing else changes", "look, talk with sonnet, opus, haiku, fable: ready" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], (t.screen(), after))
+    ok("his yes puts the day into the file, and nothing else changes", "look with sonnet, opus, haiku, fable: ready" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], (t.screen(), after))
     open(conf + "/chatgpt.json", "w").write("{}")
     t.type(f"clear; {SKEIN} config")
     t.key("Enter")
@@ -2239,7 +2324,7 @@ def main(parts):
 
 
 # What takes about as long as another stands beside it. Each has a model, homes and terminals of its own.
-PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

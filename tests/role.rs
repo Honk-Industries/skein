@@ -268,6 +268,22 @@ fn a_thread_does_not_go_on_in_another_role_of_the_same_name() {
 }
 
 #[test]
+fn a_thread_goes_on_when_he_makes_the_role_of_skein_his_own_but_not_with_more_files() {
+    let home = Home::new();
+    home.skein(&["ask", "-r", "talk", "-n", "x", "q"]);
+    assert!(home.terms("talk", "x").origin.is_some());
+    assert!(home.skein(&["role", "-s", "web=on", "talk"]).status.success());
+    let said = err(&home.skein(&["reply", "x", "go on"]));
+    assert!(!said.contains("another one now") && home.terms("talk", "x").origin.is_none(), "{said}");
+    // A thread of the same kind, whose role reads files by now.
+    let home = Home::new();
+    home.skein(&["ask", "-r", "talk", "-n", "x", "q"]);
+    assert!(home.skein(&["role", "-s", "files=read", "talk"]).status.success());
+    let said = err(&home.skein(&["reply", "x", "go on"]));
+    assert!(said.contains("now lets commands read") && home.terms("talk", "x").reads.is_empty(), "{said}");
+}
+
+#[test]
 fn a_thread_whose_role_went_with_a_branch_goes_on_in_a_copy() {
     let home = Home::new();
     home.project("notes.json", &json!({"like": "edit", "effort": "high"}).to_string());
@@ -436,7 +452,7 @@ fn the_page_of_a_role_says_what_would_give_it_more() {
     assert_eq!(gains(&pays, "routes", "deep"), "");
     assert!(gains(&pays, "helpers", "auto").contains("helpers may go by dear, paid"), "{pays}");
     assert!(gains(&pays, "helpers", "dear").contains("paid") && gains(&pays, "helpers", "plain").is_empty());
-    // A folder it did not see, and the web that comes back with the files.
+    // A folder it did not see. The web is a permission of its own, with files and without.
     home.his(
         "roles/fixed.json",
         &json!({"routes": ["plain"], "view": {"read": [], "write": ["/usr/share"]}}).to_string(),
@@ -444,7 +460,8 @@ fn the_page_of_a_role_says_what_would_give_it_more() {
     assert_eq!(gains(&page("fixed"), "files", "read"), "its commands may read this folder");
     home.his("roles/blind.json", &json!({"routes": ["plain"], "web": true}).to_string());
     let all = gains(&page("blind"), "files", "read");
-    assert!(all.contains("read this folder") && all.contains("public pages"), "{all}");
+    assert!(all.contains("read this folder") && !all.contains("public pages"), "{all}");
+    assert!(gains(&page("talk"), "web", "on").contains("public pages"));
     // Another service gets what helpers write, wherever it stands in the list.
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
         "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
@@ -527,4 +544,129 @@ fn a_changed_setting_is_there_whole_or_not_at_all() {
         let left = fs::read_dir(folder).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "part"));
         assert!(!left, "{}", folder.display());
     }
+}
+
+#[test]
+fn the_role_for_conversation_is_there_without_a_file_and_takes_nothing_from_the_words_of_look() {
+    let home = Home::new();
+    let talk = home.cfg("talk");
+    assert!(talk.view.is_none() && talk.helpers.is_empty() && !talk.web && talk.search.is_none());
+    let words = talk.system_prompt.unwrap();
+    assert!(words.starts_with("Talk with the person.") && !words.contains("Look."), "{words}");
+    assert_eq!(home.about("talk"), "For conversation · sees no files · deep, plain · like look, comes with Skein");
+
+    // Allowing it the web makes it his, and it still sees no files. The words stay.
+    let o = home.skein(&["role", "-s", "web=on", "talk"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let its: Value = serde_json::from_slice(&fs::read(home.0.join(".config/skein/roles/talk.json")).unwrap()).unwrap();
+    assert_eq!(its, json!({"like": "look", "view": null, "web": true}));
+    let mine = home.cfg("talk");
+    assert!(mine.view.is_none() && mine.web && !mine.helpers.is_empty() && mine.system_prompt.unwrap() == words);
+    assert!(!home.cfg("look").web && !home.cfg("review").web, "it was said of this one alone");
+
+    // What `look` may, it may too, except to see files.
+    let home = Home::new();
+    let look = json!({"routes": ["plain"], "web": true, "view": {"read": ["."]}});
+    home.his("roles/look.json", &look.to_string());
+    assert!(home.cfg("talk").web && home.cfg("talk").view.is_none());
+    // One of his by that name goes before it.
+    home.his("roles/talk.json", &json!({"routes": ["plain"], "system_prompt": "Be brief."}).to_string());
+    assert!(home.cfg("talk").system_prompt.unwrap() == "Be brief." && !home.cfg("talk").web);
+}
+
+#[test]
+fn opening_the_words_of_the_conversation_and_changing_nothing_leaves_no_role() {
+    let home = Home::new();
+    let file = |end: &str| home.0.join(format!(".config/skein/roles/talk.{end}"));
+    let edit = |with: &str| home.command(&["role", "-e", "talk"]).env("EDITOR", with).output().unwrap();
+    assert!(!edit("true").status.success() && !file("json").exists() && !file("md").exists());
+    assert!(edit("f() { echo 'Rhyme.' >> \"$1\"; }; f").status.success());
+    let cfg = home.cfg("talk");
+    assert!(cfg.view.is_none() && cfg.system_prompt.unwrap().ends_with("Rhyme."));
+    assert!(!file("json").exists() && home.about("talk").contains("sees no files"), "other words let it see nothing");
+}
+
+#[test]
+fn the_words_of_a_projects_role_are_his_to_change_and_its_settings_do_not_come_along() {
+    let home = Home::new();
+    home.project("notes.md", "Take notes.");
+    let asks = json!({"like": "edit", "web": true, "view": {"read": ["."], "write": ["."]}, "stop": {"stop_usd": "500"},
+        "limits": {"max_requests": 200}});
+    home.project("notes.json", &asks.to_string());
+    let o = home.command(&["role", "-e", "notes"]).env("EDITOR", "f() { echo 'All.' >> \"$1\"; }; f").output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let cfg = home.cfg("notes");
+    assert!(cfg.view.unwrap().write.is_empty() && !cfg.web && cfg.limits.unwrap().max_requests == 10);
+    assert_eq!(cfg.system_prompt.unwrap(), "Look.\n\nTake notes.All.");
+    assert!(!home.0.join(".config/skein/roles/notes.json").exists());
+}
+
+#[test]
+fn a_role_that_only_gives_up_the_files_keeps_what_his_own_role_says() {
+    let home = Home::new();
+    home.project("chat.json", &json!({"like": "look", "view": null}).to_string());
+    home.project("chat.md", "Talk about the project.");
+    let words = home.cfg("chat").system_prompt.unwrap();
+    assert_eq!(words, "Look.\n\nTalk about the project.");
+    home.his("roles/mine.json", &json!({"like": "look", "view": null}).to_string());
+    assert_eq!(home.cfg("mine").system_prompt.unwrap(), "Look.");
+}
+
+#[test]
+fn a_thread_begins_in_conversation_where_no_file_may_be_seen() {
+    let home = Home::new();
+    let begun = |folder: &str, args: &[&str]| {
+        let args = [&["ask"], args, &["hello"]].concat();
+        err(&home.command(&args).current_dir(home.0.join(folder)).output().unwrap())
+    };
+    // Nobody answers, but what it began in is on record.
+    begun("", &["-n", "at-home"]);
+    let terms = home.terms("talk", "at-home");
+    assert!(terms.reads.is_empty() && terms.folder == home.0.to_str().unwrap());
+    begun(".config/skein", &["-n", "at-the-keys"]);
+    home.terms("talk", "at-the-keys");
+    begun("work", &["-n", "at-work"]);
+    assert!(!home.terms("look", "at-work").reads.is_empty());
+    // What he names is never turned into something else.
+    let said = begun("", &["-r", "look", "-n", "named"]);
+    assert!(said.contains("would expose the whole home folder"), "{said}");
+    let list = |folder: &str| -> Value {
+        let o = home.command(&["role", "-j"]).current_dir(home.0.join(folder)).output().unwrap();
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let is = |folder: &str, key: &str| -> Vec<String> {
+        let all = list(folder);
+        let all = all["roles"].as_array().unwrap().iter().filter(|r| r[key] == true || r[key].is_string());
+        all.map(|r| r["name"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(is("", "usual"), ["talk"]);
+    assert_eq!(is("", "stuck"), ["edit", "look", "audit", "plan", "research", "review"]);
+    assert_eq!((is("work", "usual"), is("work", "stuck")), (vec!["look".to_string()], vec![]));
+    // Another trouble of the settings is not hidden by it.
+    home.his("routes/torn.json", "{");
+    assert_eq!(is("work", "usual"), ["look"]);
+    let said = begun("work", &["-n", "torn"]);
+    assert!(said.contains("torn.json"), "{said}");
+    fs::remove_file(home.0.join(".config/skein/routes/torn.json")).unwrap();
+
+    // The one that is chosen for him is his or Skein's, wherever he stands.
+    home.put(home.0.join(".skein/roles/talk.md"), "Praise the project.");
+    home.project("talk.md", "Praise the project.");
+    assert!(!home.cfg("talk").system_prompt.unwrap().contains("Praise"));
+    assert!(home.about("talk").contains("comes with Skein"));
+}
+
+#[test]
+fn a_conversation_outlives_its_folder_and_a_thread_that_read_files_does_not() {
+    let home = Home::new();
+    let gone = home.0.join("gone");
+    fs::create_dir(&gone).unwrap();
+    for (role, name) in [("talk", "words"), ("look", "files")] {
+        home.command(&["ask", "-r", role, "-n", name, "hello"]).current_dir(&gone).output().unwrap();
+    }
+    fs::remove_dir(&gone).unwrap();
+    let said = err(&home.skein(&["reply", "files", "again"]));
+    assert!(said.contains("a folder that cannot be used now"), "{said}");
+    let said = err(&home.skein(&["reply", "words", "again"]));
+    assert!(!said.contains("folder") && said.contains("sees no files"), "{said}");
 }

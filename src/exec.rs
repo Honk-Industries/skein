@@ -106,14 +106,34 @@ impl Output {
     }
 }
 
+/// Skein's own places, which no command can read.
+fn own_places(homes: &[PathBuf]) -> Result<Vec<String>, String> {
+    let all = homes.iter().flat_map(|h| OWN.map(|o| h.join(o)));
+    all.map(|o| plain_path(&o.canonicalize().unwrap_or(o))).collect()
+}
+
+/// Why no view may hold this folder, whatever a role says.
+fn shut(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'static str> {
+    if homes.iter().any(|h| h.starts_with(real)) {
+        return Some("would expose the whole home folder");
+    }
+    own.iter().any(|o| real.starts_with(o)).then_some("is where Skein keeps keys and other threads")
+}
+
+/// Whether that is so of this folder.
+pub fn is_shut(folder: &Path) -> bool {
+    let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
+    let own = own_places(&homes).unwrap_or_default();
+    folder.canonicalize().is_ok_and(|real| shut(&real, &homes, &own).is_some())
+}
+
 impl View {
     pub fn open(cfg: &ViewConfig, credential_file: Option<&str>) -> Result<Self, String> {
         if !POSSIBLE {
             return Err(NOT_HERE.to_string());
         }
         let homes = homes(std::env::var_os("HOME").as_deref())?;
-        let own = homes.iter().flat_map(|h| OWN.map(|o| h.join(o))).map(|o| plain_path(&o.canonicalize().unwrap_or(o)));
-        let own = own.collect::<Result<Vec<_>, _>>()?;
+        let own = own_places(&homes)?;
         let mut folders = Vec::new();
         for folder in &cfg.read {
             let real = real_path("view folder", folder)?;
@@ -126,11 +146,8 @@ impl View {
                     real.display()
                 ));
             }
-            if homes.iter().any(|h| h.starts_with(&real)) {
-                return Err(format!("view folder {folder:?} would expose the whole home folder"));
-            }
-            if own.iter().any(|o| real.starts_with(o)) {
-                return Err(format!("view folder {folder:?} is where Skein keeps keys and other threads"));
+            if let Some(why) = shut(&real, &homes, &own) {
+                return Err(format!("view folder {folder:?} {why}"));
             }
             folders.push(plain_path(&real)?);
         }
