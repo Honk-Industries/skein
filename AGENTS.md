@@ -32,28 +32,37 @@ Run these checks manually, and only with the owner's approval, because they use 
 
 ## Writing
 
-This applies to documentation, comments, identifiers, test names, commit messages and everything the program prints.
+This applies to documentation, comments, identifiers, test names, commit messages and everything the program prints. A reader must be able to understand Skein without first learning a dialect.
 
-### Technical language
+**Write natural, contemporary, idiomatic technical English.** Use the terms that a competent engineer in the field expects, and prefer a precise noun to an indirect description: "the current directory" and not "the one he stands in", "permissions" and not "what it may do", `REQUEST_TIMEOUT` and not `PATIENCE`.
 
-Use contemporary, precise technical English. In technical documentation (`DESIGN.md`, `docs/` and the manual), also follow the clarity principles of ASD-STE100 and the normative terminology of IETF BCP 14 (RFC 2119 and RFC 8174). Don't impose ASD-STE100 on other kinds of writing, such as interface copy, commit messages and essays.
+**Existing prose is not authoritative.** Don't imitate wording that is unclear, archaic, literary or idiosyncratic because it appears elsewhere in the repository. Old commits, generated documents and the output of earlier agents, including summaries of a session, are not examples of the intended voice. See ["A register that spread"](docs/design/lessons.md#a-register-that-spread).
 
-Use established engineering terminology. Name entities explicitly. Avoid ambiguous pronouns, literary constructions, unnecessary synonyms, euphemisms, and artificial vocabulary restrictions. Brevity must not come at the expense of precision.
+- **Name the entity** when you introduce it. Use a pronoun only if its referent is immediately clear, and name the actor: the user, the caller, the provider, the process.
+- **Describe behavior directly.** Avoid personification, allegory, euphemisms, aphorisms and philosophical descriptions of routine operations.
+- **Use one conventional term per concept.** `DESIGN.md` defines Skein's own terms. Don't add synonyms, and don't restrict the vocabulary artificially: "plain" means clear, not free of technical terms.
+- **Clarity and accuracy take precedence over brevity.** Keep qualifications, limitations and uncertainty. If a claim is ambiguous, check the code or ask; don't guess.
+- **Identifiers** name a domain concept, a behavior or a state. If a comment only explains a name, rename the identifier and delete the comment.
+- **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it.
+- **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_helper_costs`.
+- **Error messages** say what failed and why, then what to do about it.
 
-Use normative keywords for architectural requirements, security boundaries, protocol guarantees, and invariants. Use ordinary technical prose elsewhere.
+Before you submit new prose, read each sentence without its surroundings: is the entity named, is the statement accurate, and would an engineer put it this way? `python3 scripts/check_language.py` lists passages to reread. It is advisory and recognizes only a few known patterns.
 
-Human-readable text must not serve as a machine-readable interface. Represent behavior, permissions, errors, prices, and state using structured data.
+Match the register to the layer:
 
-Gossamer, Frank, and Wayne retain their established voices.
+| Layer | Register |
+|---|---|
+| Security, permissions, billing | Explicit, precise and testable |
+| Identifiers, comments, tests, protocols | Conventional terms, plain statements |
+| Errors | Direct and actionable |
+| README, everyday interface copy | Personable, occasionally dry |
+| Essays | The author's voice |
+| Gossamer, Frank and Wayne | Their own voices, also in their code, as long as it can be understood |
 
-### In practice
+In technical documentation (`DESIGN.md`, `docs/` and the manual), follow the clarity principles of ASD-STE100, without its restricted vocabulary and without claiming compliance. Use the key words of BCP 14 (RFC 2119, RFC 8174) for architectural requirements, security boundaries, protocol guarantees and invariants, and ordinary prose elsewhere. Neither applies to interface copy, essays or commit messages.
 
-- `DESIGN.md` defines Skein's own terms. Don't add synonyms for them.
-- Match the register to the layer. An essay can have a voice, and the interface can be dry or playful where nothing is at stake. Identifiers, comments, tests, errors, permissions and costs are plain. Don't imitate surrounding text that breaks these rules.
-- Keep qualifications and limitations. If a claim is ambiguous, check the code or ask; don't guess.
-- Comments explain intent, invariants, constraints and non-obvious decisions. They don't narrate the code.
-- Test names state the behavior under test, so that a failure says what broke: `fork_preserves_helper_costs`.
-- Error messages say what failed and why, then what to do about it.
+Human-readable text must not serve as a machine-readable interface. Represent behavior, permissions, errors, prices and state as structured data.
 
 ## Commits
 

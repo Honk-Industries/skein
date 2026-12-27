@@ -83,9 +83,20 @@ A test now runs the application against an engine whose descriptions, reasons an
 
 ## A register that spread
 
-Until 2026-12-26, identifiers, comments, test names and error messages were written in an increasingly literary style, for example `From::Him` for a role that belongs to the user. It had started in a prototype of the interface and spread because new code imitated the surrounding code. No test or review examined it, and no guideline mentioned it.
+Until 2026-12-26, identifiers, comments, test names and error messages were written in an increasingly literary style, for example `From::Him` for a role that belongs to the user, or "How far back he is in what he typed before" for a position in the input history. A reader had to learn a dialect before the code.
 
-*A codebase is the strongest style guide it has. If its style is wrong, a rule must say so explicitly.*
+What the Git history shows:
+
+- Until 01:06 on December 23, the repository contained about 79,000 words of conventional documentation. The words "he", "his" and "him" did not occur in it.
+- The style appeared in new code on that morning and in the prototype of the interface, which was added that evening. By December 26, a set of patterns derived from it matched 35 percent of all comments and test names.
+- `AGENTS.md` contained no rule about style until that day. It limited the number of words in documents, and a commit message described the goal for comments as "plain words". Both came after the style had appeared, so they can have intensified it but not caused it.
+- Tests and reviews concentrated on behavior.
+
+New code imitated the code around it, which explains the growth but not the origin, because the text that existed before was conventional. The origin is unknown. The first sessions were not preserved, and there is no comparison with other models.
+
+The first cleanup replaced words. It left about 400 identifiers that could be understood only with their comment, such as `MOST` with six different meanings, and comments that depended on the comment before them. Two comments turned out to be factually wrong once they were stated plainly.
+
+*Existing code is the strongest style guide, so a rule must say that it is not authoritative. Editing words is not enough: names and sentence structure carry a style too.*
 
 ## Limitations stated as facts
 
