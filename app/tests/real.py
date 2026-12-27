@@ -134,7 +134,7 @@ class Window(check.T):
     def close(self):
         self.tmux("kill-server")
 
-    def murder(self):
+    def kill_application(self):
         """The application process in this window only."""
         tty = self.tmux("display", "-p", "-t", "t", "#{pane_tty}").strip().removeprefix("/dev/")
         subprocess.run(["pkill", "-9", "-t", tty, "skein-app"])
@@ -630,7 +630,7 @@ def one_thread(url):
     t.key("C-l", wait=0.4)
     ok("an older refresh does not replace or repeat a newer one", t.history().count("NEWER") == 1, t.history())
     t.close()
-    # The same, but the older read failed.
+    # The older of two concurrent refreshes fails.
     os.rmdir(alone + "/once")
     open(alone + "/skein", "w").write(f"#!/bin/sh\ncd {alone}\n[ $1 = list ] && exec cat desk\n[ $1 = model -o $1 = role ] && exit 1\nmkdir once 2>/dev/null && {{ sleep 1.5; exit 1; }}\nexec cat new\n")
     t = Window(h, shell=True)
@@ -914,7 +914,7 @@ def elsewhere(url):
     t.key("Enter", wait=1)
     Model.hold.set()
     ok("a command for another thread does not interrupt following the open one", t.until("Two end.") and "Ctrl-N" not in t.screen(), t.screen())
-    # Also if the change fails.
+    # A failed command for another thread doesn't interrupt following the open one either.
     Model.hold.clear()
     Model.replies[:] = [("Kept", " end.")]
     t.type("Go on once more")
@@ -1870,13 +1870,13 @@ def choosing(url):
     t.size(100, 34)
     # The application is killed with unsent text in two places.
     t.type("Half a thou")
-    t.murder()
+    t.kill_application()
     t.close()
     ok("a stored draft is readable only by the user", len(drafts()) == 1 and os.stat(f"{h.state}/drafts/{drafts()[0]}").st_mode & 0o77 == 0, drafts())
     t = Window(h, desk=False)
     ok("a thread's draft does not appear in a new thread", "Half a thou" not in t.screen(), t.screen())
     t.type("A new idea")
-    t.murder()
+    t.kill_application()
     t.close()
     t = Window(h, desk=False)
     ok("an unsent question is restored after a restart", re.search("(?m)^% A new idea", t.screen()), t.screen())
@@ -2316,7 +2316,7 @@ def acting(h):
             t.key("C-d", wait=0.4)
             ok("quitting says that work continues", "1 continues without you" in t.screen() and "EXIT 0" in t.screen(), t.screen())
         elif how == "the application is killed":
-            t.murder()
+            t.kill_application()
         t.close()
         time.sleep(0.3)
         ok(f"{how}: no follower process remains", not subprocess.run(["pgrep", "-f", "skein show -fj five"], capture_output=True).stdout)

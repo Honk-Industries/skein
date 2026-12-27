@@ -330,7 +330,7 @@ fn metered(url: &str) -> Value {
     json!({"route": {"base_url": url, "model": "mock-model", "billing": "metered", "timeout_seconds": 10}})
 }
 
-/// The same, with a directory that commands can read.
+/// Settings for a metered route and a directory that commands can read.
 fn with_commands(url: &str, folder: &Path) -> Value {
     let mut v = metered(url);
     v["view"] = json!({"read": [folder.canonicalize().unwrap()]});

@@ -56,7 +56,8 @@ pub struct Ask {
     pub facts: Vec<(String, String)>,
     /// The name of each choice and its effect.
     pub choices: Vec<(String, String)>,
-    /// What is blocked by this question, and what isn't.
+    /// A description of the work that is blocked until this question is answered, and of the work that
+    /// continues.
     pub waits: String,
 }
 
@@ -291,7 +292,7 @@ pub enum Act {
 }
 
 #[derive(Clone, Debug)]
-pub struct Did {
+pub struct PerformedAct {
     pub at: Ms,
     /// Assigned by the client. An action with the same ID is never performed twice.
     pub id: String,
@@ -410,7 +411,7 @@ pub enum Remedy {
 
 /// Why a new thread can't be started.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Lack {
+pub struct StartProblem {
     pub why: String,
     pub remedy: Option<Remedy>,
 }
@@ -430,7 +431,7 @@ pub struct Diff {
 pub struct Costs {
     pub rows: Vec<CostRow>,
     pub total: Sum,
-    /// What could not be included.
+    /// The threads and records that could not be included.
     pub missing: Vec<String>,
 }
 
@@ -459,33 +460,32 @@ pub struct Setting {
     pub group: String,
     pub key: String,
     pub label: String,
-    /// The current value as text.
-    pub is: String,
-    pub choices: Vec<Pick>,
+    pub current_value: String,
+    pub choices: Vec<SettingChoice>,
     /// Whether several values can be selected independently.
     pub many: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pick {
+pub struct SettingChoice {
     pub value: String,
-    pub means: String,
+    pub description: String,
     pub on: bool,
-    /// Why this value would give the role additional permissions or a higher limit.
-    pub grows: Option<String>,
+    /// The additional permissions or the higher limit that this value would give the role, if any.
+    pub extends: Option<String>,
 }
 
 /// All information about a role.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RolePage {
     pub facts: Vec<(String, String)>,
-    pub told: String,
+    pub prompt: String,
     pub settings: Vec<Setting>,
     /// The roles that inherit from it and change with it.
     pub followers: Vec<String>,
     /// Whether it is defined in one of the user's own files. Otherwise, changing it creates such a file,
     /// except for project roles, which can't be changed.
-    pub his: bool,
+    pub is_user_role: bool,
     pub project: bool,
 }
 
@@ -493,9 +493,9 @@ pub struct RolePage {
 pub trait World {
     /// All known events in chronological order.
     fn events(&self) -> Vec<Event>;
-    fn act(&mut self, act: Act) -> Result<Did, String>;
+    fn act(&mut self, act: Act) -> Result<PerformedAct, String>;
 
-    fn did(&self) -> &[Did] {
+    fn actions(&self) -> &[PerformedAct] {
         &[]
     }
     fn fact(&self, _who: &str) -> Option<&Fact> {
@@ -511,11 +511,11 @@ pub trait World {
         Ok(false)
     }
     /// Refresh the state of all threads, if they aren't updated automatically.
-    fn look(&mut self) -> Result<(), String> {
+    fn refresh_threads(&mut self) -> Result<(), String> {
         Ok(())
     }
     /// The time of the last refresh. `None` if updates are automatic.
-    fn looked(&self) -> Option<Ms> {
+    fn refreshed_at(&self) -> Option<Ms> {
         None
     }
     /// Load a conversation before it is displayed. `anew`: load it again.
@@ -586,8 +586,7 @@ pub trait World {
     fn need_roles(&mut self, _folder: Option<&str>) -> Result<(), String> {
         Ok(())
     }
-    /// Why a new thread can't be started.
-    fn lacks(&self) -> Option<Lack> {
+    fn start_problem(&self) -> Option<StartProblem> {
         None
     }
     /// Load the routes before they are displayed.

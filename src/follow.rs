@@ -9,7 +9,7 @@
 
 use crate::credential::begun;
 use crate::durability::{hold, holder, own_file, plain_file};
-use crate::events::{Event, Teller};
+use crate::events::{Event, EventBuilder};
 use crate::frame::Tail;
 use crate::http_client::Api;
 use crate::interrupt::is_cancelled;
@@ -25,8 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LIVE: &str = "live";
-/// The minimum interval between text updates.
-const GAP: Duration = Duration::from_millis(40);
+const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 
 // ---- the response being received ----
 
@@ -96,8 +95,7 @@ impl Live {
         Arc::clone(&self.text)
     }
 
-    /// Process one line of the stream.
-    pub fn hear(&mut self, line: &[u8]) {
+    pub fn process_line(&mut self, line: &[u8]) {
         let Some(data) = std::str::from_utf8(line).ok().and_then(|l| l.trim().strip_prefix("data:")) else { return };
         let wanted = match self.api {
             Api::Chat => data.contains("\"content\""),
@@ -155,7 +153,7 @@ struct Partial {
 impl Partial {
     /// New text, if it belongs to a request that is still open. The file is always read from the beginning,
     /// because it is small and may contain a different response by now.
-    fn more(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
+    fn new_text(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
         let mut raw = vec![0; live.metadata().ok()?.len() as usize];
         let n = live.read_at(&mut raw, 0).ok()?;
         raw.truncate(n);
@@ -187,32 +185,32 @@ pub enum News<'a> {
 }
 
 pub trait Listener {
-    fn hear(&mut self, thread: &Thread, news: News) -> Result<(), String>;
+    fn receive(&mut self, thread: &Thread, news: News) -> Result<(), String>;
     /// Called before each wait. Return `false` to stop following.
-    fn stay(&mut self) -> bool {
+    fn before_wait(&mut self) -> bool {
         true
     }
 }
 
 /// Report everything after record `after`. With `on`, continue until the thread is idle.
-pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Result<(), String> {
+pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> Result<(), String> {
     let mut waiter = if on { Some(Waiter::new(dir)?) } else { None };
-    let (mut reader, mut teller, mut partial) = (Reader::new(dir), Teller::default(), Partial::default());
+    let (mut reader, mut teller, mut partial) = (Reader::new(dir), EventBuilder::default(), Partial::default());
     let (mut told, mut stated) = (0, false);
     loop {
         // The order ensures that nothing is missed: later changes wake the waiter, and if no process holds
         // the thread now, everything it wrote is read below.
         if let Some(w) = &mut waiter {
-            w.arm(dir)?;
+            w.update_watches(dir)?;
         }
         let working = at_work(dir);
         let tail = reader.more();
         let t = &reader.thread;
         for (i, r) in t.records.iter().enumerate().skip(told) {
             let seq = i as u64 + 1;
-            for event in teller.tell(r) {
+            for event in teller.events_of(r) {
                 if seq > after {
-                    ear.hear(t, News::Event { seq: Some(seq), at: t.times[i], event })?;
+                    listener.receive(t, News::Event { seq: Some(seq), at: t.times[i], event })?;
                 }
             }
         }
@@ -222,27 +220,27 @@ pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Resul
             // Reporting can take a long time if the reader is slow, so work may have started in the meantime.
             continue;
         }
-        let sound = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
-        let some = match waiter.as_ref().and_then(|w| w.live.as_ref()).filter(|_| working == Ok(true) && sound) {
-            Some(live) => partial.more(live, |id| teller.is_open(id)),
+        let is_readable = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
+        let some = match waiter.as_ref().and_then(|w| w.live.as_ref()).filter(|_| working == Ok(true) && is_readable) {
+            Some(live) => partial.new_text(live, |id| teller.is_open(id)),
             None => None,
         };
         if let Some((id, text)) = &some {
-            ear.hear(t, News::Partial { id, text })?;
+            listener.receive(t, News::Partial { id, text })?;
         }
-        let Some(w) = waiter.as_mut().filter(|_| working == Ok(true) && sound) else {
+        let Some(w) = waiter.as_mut().filter(|_| working == Ok(true) && is_readable) else {
             if working == Ok(false) {
                 for event in teller.rest() {
-                    ear.hear(t, News::Event { seq: None, at: None, event })?;
+                    listener.receive(t, News::Event { seq: None, at: None, event })?;
                 }
             }
-            return ear.hear(t, News::State { working, tail });
+            return listener.receive(t, News::State { working, tail });
         };
         if !stated {
-            ear.hear(t, News::State { working, tail })?;
+            listener.receive(t, News::State { working, tail })?;
             stated = true;
         }
-        if !ear.stay() {
+        if !listener.before_wait() {
             return Ok(());
         }
         let began = Instant::now();
@@ -250,7 +248,7 @@ pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Resul
             return Ok(());
         }
         if some.is_some() {
-            std::thread::sleep(GAP.saturating_sub(began.elapsed()));
+            std::thread::sleep(MIN_UPDATE_INTERVAL.saturating_sub(began.elapsed()));
         }
     }
 }
@@ -299,11 +297,11 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     }
 }
 
-static LEFT_ALONE: AtomicBool = AtomicBool::new(false);
+static LEAD_EXITED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the helper was stopped because its lead exited, and not by the user.
-pub fn is_orphaned() -> bool {
-    LEFT_ALONE.load(Ordering::SeqCst)
+pub fn was_lead_lost() -> bool {
+    LEAD_EXITED.load(Ordering::SeqCst)
 }
 
 /// Stop this process, as if requested by the user, when its parent process `parent` exits.
@@ -316,7 +314,7 @@ pub fn end_with(parent: u32) -> Result<(), String> {
     }
     std::thread::spawn(move || {
         while !queue.wait(None).is_ok_and(|got| got.contains(&WakeReason::Ended)) {}
-        LEFT_ALONE.store(true, Ordering::SeqCst);
+        LEAD_EXITED.store(true, Ordering::SeqCst);
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
     Ok(())
@@ -352,7 +350,7 @@ impl Waiter {
     }
 
     /// Watch files and processes that appeared since the last call.
-    fn arm(&mut self, dir: &Path) -> Result<(), String> {
+    fn update_watches(&mut self, dir: &Path) -> Result<(), String> {
         if self.live.is_none() {
             self.live = own_file(&dir.join(LIVE), OpenOptions::new().read(true)).ok();
             if let Some(f) = &self.live {

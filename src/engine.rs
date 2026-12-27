@@ -15,7 +15,7 @@ use crate::exec::{plain_path, End, PrivateFolder, View};
 use crate::follow::{attend, Live};
 use crate::helpers;
 use crate::http_client::{dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER};
-use crate::interrupt::{self, is_cancelled, send_and_heed};
+use crate::interrupt::{self, is_cancelled, send_cancellable};
 use crate::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker, ToolResult, Watch, Why};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::notes;
@@ -165,7 +165,7 @@ fn record_next_message(j: &mut Journal, beside: Option<&Path>, done: bool) -> Re
         }
         notes::forget(dir, &n.id);
     };
-    let offers = web::offers(j.thread(), n.by, &n.text, &[]);
+    let offers = web::new_user_addresses(j.thread(), n.by, &n.text, &[]);
     j.append(Record::Say {
         text: n.text,
         by: n.by,
@@ -210,8 +210,7 @@ const MAX_RETRY_DELAY: u64 = 60;
 /// The time in seconds that must remain after the delay, or the route's timeout if that is shorter.
 const MIN_TIME_AFTER_DELAY: u64 = 30;
 
-/// Wait before retrying a busy provider.
-fn pause(seconds: u64) -> Result<(), Ended> {
+fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if is_cancelled() {
@@ -287,9 +286,9 @@ fn call_model(
     let mut reply = if let Some(program) = &cfg.route.claude_code {
         claude_code::step(claude, program, &body, &results, timeout, &mut text)
     } else if prompt_stop {
-        send_and_heed(cfg, api_key, session, body, sane, timeout, text)
+        send_cancellable(cfg, api_key, session, body, sane, timeout, text)
     } else {
-        dispatch(&cfg.route, api_key, session, &body, sane, timeout, &mut |l| text.hear(l))
+        dispatch(&cfg.route, api_key, session, &body, sane, timeout, &mut |l| text.process_line(l))
     };
     if crash_step == CrashStep::AfterDispatchBeforeReceipt {
         trigger_sigkill();
@@ -331,7 +330,7 @@ fn call_model(
         }
     }
 
-    if reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty() && is_call_in_words(&reply.text) {
+    if reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty() && is_untranslated_call(&reply.text) {
         reply.status = ReplyStatus::Failed;
         reply.error = Some("the model wrote a command as text instead of requesting it, so it was not run".into());
     }
@@ -593,7 +592,7 @@ pub fn execute(
     if let Some(after) = after {
         let words = if let Go::Say(text) = go { Some((text, piped.as_deref(), pictures.as_slice())) } else { None };
         if j.thread().has_taken(after, words)? {
-            return Err(TAKEN_ALREADY.to_string());
+            return Err(ALREADY_ACCEPTED.to_string());
         }
     }
     if let Some((_, seen)) = &terms {
@@ -625,7 +624,7 @@ pub fn execute(
             let words = (text, piped.as_deref(), pictures.as_slice());
             if !with.is_empty() || !after.is_some_and(|a| j.thread().has_said(a, words)) {
                 let by = by.or(Some(Speaker::Owner));
-                let offers = web::offers(j.thread(), by, text, &offers);
+                let offers = web::new_user_addresses(j.thread(), by, text, &offers);
                 j.append(Record::Say { text: text.to_string(), by, piped, pictures, note: None, with, offers, after })?
             }
         }
@@ -709,7 +708,7 @@ pub fn execute(
                     if cfg.spends_money() {
                         thread_dir
                             .map_or_else(|| Spend::of(j.thread()), |dir| Spend::of_all(j.thread(), dir))?
-                            .may_go_on(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
+                            .may_send_request(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
                             .map_err(limit)?;
                     }
                     // Without tools, the only possible result is an answer, so retries don't count.
@@ -725,7 +724,7 @@ pub fn execute(
                         // conversation has to be sent again.
                         claude = None;
                     }
-                    if let Some(kept) = to_leave_out(cfg, &j) {
+                    if let Some(kept) = output_to_omit(cfg, &j) {
                         j.append(Record::Shortened { kept: Some(kept) })?;
                         claude = None;
                     }
@@ -765,7 +764,7 @@ pub fn execute(
                     };
                     if let Some(seconds) = step.reply.again_in {
                         busy += 1;
-                        pause(seconds)?;
+                        wait_before_retry(seconds)?;
                         continue;
                     }
                     busy = 0;
@@ -825,7 +824,7 @@ pub fn execute(
                             let may = |j: &Journal| {
                                 let all = thread_dir
                                     .map_or_else(|| Spend::of(j.thread()), |d| Spend::of_all(j.thread(), d))?;
-                                all.may_go_on(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
+                                all.may_send_request(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
                             };
                             let (done, found, sent) = search::run(&context, &call, &id, &mut j, may)?;
                             took = began.elapsed();
@@ -861,15 +860,15 @@ pub fn execute(
                             };
                             match lead.prepare(&call.function.arguments) {
                                 Err(e) => refuse(format!("not_sent: {e}")),
-                                Ok(errands) => {
-                                    if page_cache.is_none() && errands.iter().any(|e| e.web || e.search) {
+                                Ok(jobs) => {
+                                    if page_cache.is_none() && jobs.iter().any(|e| e.web || e.search) {
                                         // Kept until the end of the turn, so that later helpers can reuse the
                                         // pages.
                                         page_cache = Some(Arc::new(PageCache::open(dir)?));
                                     }
                                     let mut run = || {
                                         let began = Instant::now();
-                                        let (done, requests, sent) = helpers::send(&errands);
+                                        let (done, requests, sent) = helpers::send(&jobs);
                                         took = began.elapsed();
                                         of_helpers += requests;
                                         searches += sent;
@@ -877,7 +876,7 @@ pub fn execute(
                                     };
                                     // Changes made by a helper are recorded here as well, like those of a
                                     // command.
-                                    let done = match view.as_ref().filter(|_| errands.iter().any(|e| e.changes)) {
+                                    let done = match view.as_ref().filter(|_| jobs.iter().any(|e| e.changes)) {
                                         Some(view) => changes::around(&mut before, view, &mut j, &id, wall, run),
                                         None => Ok(run()),
                                     };
@@ -930,7 +929,7 @@ pub fn execute(
             );
         if attended && !said {
             let detail = match why {
-                Why::Stopped if crate::follow::is_orphaned() => "its lead is no longer running".to_string(),
+                Why::Stopped if crate::follow::was_lead_lost() => "its lead is no longer running".to_string(),
                 Why::Stopped => "stopped_by_owner: you stopped it".to_string(),
                 _ => error.clone(),
             };
@@ -954,7 +953,7 @@ fn with_note(result: &str) -> String {
 
 /// DeepSeek requests tools in a format of its own, which the provider has to translate. If the provider
 /// doesn't, the request appears as text and would be mistaken for an answer.
-fn is_call_in_words(text: &str) -> bool {
+fn is_untranslated_call(text: &str) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("");
     text.lines().any(|l| l.starts_with("<｜DSML｜")) && last.contains("</｜DSML｜") && last.ends_with("calls>")
 }
@@ -962,7 +961,7 @@ fn is_call_in_words(text: &str) -> bool {
 /// Whether older command output should be omitted now, and which output to keep. For the user's threads, only
 /// if the route is configured for it; helpers always do it, because no user is present to free up context.
 /// Done in few large steps, because each one invalidates part of the provider's cache.
-fn to_leave_out(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
+fn output_to_omit(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
     let own = || cfg.route.context_tokens.filter(|_| cfg.helper).map(|all| all / 100 * WARN);
     let at = cfg.route.shorten_at.or_else(own)?;
     let context = Context::of(j.thread());
@@ -975,4 +974,4 @@ fn to_leave_out(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
 pub const NOTHING: &str = "nothing to retry: this thread is waiting for a question";
 
 /// The application sent the same request twice.
-pub const TAKEN_ALREADY: &str = "this request was already accepted and was not repeated";
+pub const ALREADY_ACCEPTED: &str = "this request was already accepted and was not repeated";

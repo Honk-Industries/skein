@@ -88,7 +88,7 @@ pub(crate) fn sleep(longest: Duration) -> Result<(), String> {
 
 /// Run a function in a separate thread, and wait for it until the time limit is reached or the user cancels.
 /// In that case, it continues to run and its result is discarded.
-pub(crate) fn beside<T: Send + 'static>(
+pub(crate) fn run_cancellable<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     longest: Duration,
 ) -> Result<T, String> {
@@ -116,7 +116,7 @@ pub(crate) fn beside<T: Send + 'static>(
 
 /// Send a request and wait for the response. If the user cancels, the rest of the response isn't awaited: the
 /// part received so far is kept, and the request counts as sent.
-pub(crate) fn send_and_heed(
+pub(crate) fn send_cancellable(
     cfg: &SkeinConfig,
     api_key: Option<&str>,
     session: &str,
@@ -136,7 +136,8 @@ pub(crate) fn send_and_heed(
     let (tx, rx) = std::sync::mpsc::channel();
     let (route, key, session) = (cfg.route.clone(), api_key.map(str::to_string), session.to_string());
     std::thread::spawn(move || {
-        let _ = tx.send(dispatch(&route, key.as_deref(), &session, &body, sane, timeout, &mut |l| live.hear(l)));
+        let _ =
+            tx.send(dispatch(&route, key.as_deref(), &session, &body, sane, timeout, &mut |l| live.process_line(l)));
         wake();
     });
     loop {
@@ -162,8 +163,8 @@ pub(crate) fn send_and_heed(
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
                 // The response may have been interrupted in the middle of the key.
-                let sound = if reply.text.contains(key) { 0 } else { reply.text.len() - begun(&reply.text, key) };
-                reply.text.truncate(sound);
+                let safe_length = if reply.text.contains(key) { 0 } else { reply.text.len() - begun(&reply.text, key) };
+                reply.text.truncate(safe_length);
             }
             return reply;
         }

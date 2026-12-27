@@ -109,8 +109,8 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lost: Vec<String>,
     },
-    /// A web page, available to the model from here on as `NUMBER.txt`. Written before the receipt.
-    /// A web page. Its links are numbered consecutively after the addresses already known.
+    /// A web page, available to the model from here on as `NUMBER.txt`. Its links are numbered consecutively
+    /// after the addresses already known. Written before the receipt.
     Page {
         id: String,
         number: u64,
@@ -272,10 +272,10 @@ pub enum Effect {
 }
 
 /// Checks whether an outcome has the right type for an action.
-type Fits = fn(&Outcome) -> bool;
+type OutcomeCheck = fn(&Outcome) -> bool;
 
 impl Effect {
-    fn fitting_outcome(&self) -> Fits {
+    fn fitting_outcome(&self) -> OutcomeCheck {
         match self {
             Self::Model(_) => |o| matches!(o, Outcome::Model(_)),
             Self::Tool(_) => |o| matches!(o, Outcome::Tool(_)),
@@ -388,12 +388,12 @@ pub struct Thread {
     /// The time each record was written, if known.
     pub times: Vec<Option<u64>>,
     /// Maps each action ID to its outcome type and whether it has a receipt.
-    effects: HashMap<String, (Fits, bool)>,
+    effects: HashMap<String, (OutcomeCheck, bool)>,
 }
 
 impl Thread {
     /// Add a record, if it is consistent with the preceding ones.
-    fn admit(&mut self, r: Record) -> Result<(), String> {
+    fn add_checked(&mut self, r: Record) -> Result<(), String> {
         match &r {
             Record::Open { renderer, thread, .. } if self.records.is_empty() => {
                 // The ID is used as a file name outside the thread's directory, so only the format generated
@@ -639,8 +639,8 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
 }
 
 /// A tool result without the command's output, or `None` if this would save little. The exit status is kept.
-/// `by_him`: requested by the user rather than done automatically.
-pub fn shortened(content: &str, by_him: bool) -> Option<String> {
+/// `by_user`: requested by the user and not done automatically.
+pub fn shortened(content: &str, by_user: bool) -> Option<String> {
     let mut v: Value = serde_json::from_str(content).ok()?;
     let output = v["output"].as_str().filter(|o| o.len() > 300)?;
     let more = v["omitted_bytes"].as_u64().map_or(String::new(), |n| format!(", and {n} bytes you never saw"));
@@ -648,7 +648,7 @@ pub fn shortened(content: &str, by_him: bool) -> Option<String> {
         "[from Skein: {} lines, {} bytes{more}. {} left them out to make room. Read again what you need]",
         output.lines().count(),
         output.len(),
-        if by_him { "The user has" } else { "Skein has" }
+        if by_user { "The user has" } else { "Skein has" }
     ));
     // It refers to an omission within the output that is now removed.
     v.as_object_mut()?.remove("omitted_bytes");
@@ -716,7 +716,7 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                     None => {}
                 }
                 if !offers.is_empty() {
-                    words.to_mut().push_str(&format!("\n\n{}", crate::web::offer_text(offers, numbers)));
+                    words.to_mut().push_str(&format!("\n\n{}", crate::web::describe_addresses(offers, numbers)));
                     numbers += offers.len();
                 }
                 if i < short && !pictures.is_empty() {
@@ -731,7 +731,7 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                 // request.
                 if let Some((c, back)) = first_sent(&records[i + 1..]) {
                     let back = back.map_or_else(unknown, |t| t.content.clone());
-                    words.to_mut().push_str(&format!("\n\n{}", crate::helpers::brought(c, &back, text)));
+                    words.to_mut().push_str(&format!("\n\n{}", crate::helpers::results_with_question(c, &back, text)));
                 }
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
             }
@@ -813,7 +813,7 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
     let bound = params["model"].as_str().is_some_and(|m| m.contains("claude"));
     // The DeepSeek API rejects a history with tool calls if this field is missing from any response,
     // including responses from other models.
-    let owed = host(base_url) == "api.deepseek.com";
+    let requires_reasoning = host(base_url) == "api.deepseek.com";
     let changed = turns.iter().rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
     let short =
         last_shortened(records).filter(|_| bound).and_then(|s| self::turns(&records[..s.0]).len().checked_sub(1));
@@ -835,7 +835,7 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
                 let thought = m.items.iter().find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
                 message.reasoning_content = thought.and_then(|v| v["text"].as_str()).map(Into::into);
             }
-            if owed {
+            if requires_reasoning {
                 message.reasoning_content.get_or_insert_default();
             }
             message
@@ -858,9 +858,9 @@ pub fn request(
     match api {
         Api::Chat => request_body(&wire, "messages", json!(render(base_url, system, params, records))),
         Api::ClaudeCode => {
-            let mut handed = wire;
-            handed["system"] = json!(system.unwrap_or_default());
-            request_body(&handed, "content", claude_code::content(&sent(records, params), params))
+            let mut conversation = wire;
+            conversation["system"] = json!(system.unwrap_or_default());
+            request_body(&conversation, "content", claude_code::content(&sent(records, params), params))
         }
         Api::Responses => {
             let input = responses::input(system, &params["model"], &sent(records, params));
@@ -923,7 +923,7 @@ impl Reader {
                 Err(_) => f.payload,
             };
             let s: Stored = serde_json::from_slice(bytes).map_err(|e| bad(e.to_string()))?;
-            t.admit(s.record).map_err(bad)?;
+            t.add_checked(s.record).map_err(bad)?;
             t.times.push(s.at);
             t.shas.push(f.sha.to_string());
         }
@@ -1159,11 +1159,11 @@ impl Journal {
                 }
             }
         }
-        new.in_one_go(true);
+        new.set_defer_sync(true);
         // Keep the original times, if known.
         t.records.into_iter().zip(t.times).skip(1).try_for_each(|(r, at)| new.put(r, at))?;
         terms.map_or(Ok(()), |terms| new.append(Record::Terms(terms)))?;
-        new.in_one_go(false);
+        new.set_defer_sync(false);
         let blobs = to.join("blobs");
         if blobs.is_dir() {
             durable_sync_dir(&blobs).map_err(|e| format!("sync blobs: {e}"))?;
@@ -1171,9 +1171,9 @@ impl Journal {
         new.store.as_ref().map_or(Ok(()), |(_, log, _)| log.sync())
     }
 
-    fn in_one_go(&mut self, yes: bool) {
+    fn set_defer_sync(&mut self, yes: bool) {
         if let Some((_, log, _)) = &mut self.store {
-            log.in_one_go = yes;
+            log.defer_sync = yes;
         }
     }
 
@@ -1184,7 +1184,7 @@ impl Journal {
 
     fn put(&mut self, r: Record, at: Option<u64>) -> Result<(), String> {
         let bytes = serde_json::to_vec(&Stamped { at, record: &r }).map_err(|e| format!("encode record: {e}"))?;
-        self.thread.admit(r)?;
+        self.thread.add_checked(r)?;
         self.thread.times.push(at);
         let Some((dir, log, _)) = &mut self.store else {
             self.thread.shas.push(sha256_hex(&bytes));
@@ -1192,7 +1192,7 @@ impl Journal {
             return Ok(());
         };
         let sha = if bytes.len() >= BLOB_THRESHOLD {
-            let store = if log.in_one_go { stage_blob } else { publish_blob };
+            let store = if log.defer_sync { stage_blob } else { publish_blob };
             let (blob, len) = store(dir, &bytes).map_err(|e| format!("store blob: {e}"))?;
             let reference = serde_json::to_vec(&BlobRef { blob, len }).map_err(|e| e.to_string())?;
             log.append(&reference)?

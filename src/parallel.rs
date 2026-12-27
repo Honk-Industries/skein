@@ -9,36 +9,34 @@ use serde_json::{json, Value};
 
 /// The maximum number of wordings per request, which is billed as one search. The service ignores any after
 /// the fifth.
-pub const WORDINGS: usize = 3;
+pub const MAX_WORDINGS: usize = 3;
 pub const KEY: &str = "x-api-key";
-/// The only addresses to which the key is sent, with their data retention policy according to the terms on
-/// that date.
-const PLACES: [(&str, &str); 2] = [
+/// The only addresses to which the key is sent, with their data retention policy as published on 2026-12-26.
+const ENDPOINTS: [(&str, &str); 2] = [
     ("https://eu.parallel.ai/v1/search", "states that it stores neither queries nor results"),
     ("https://api.parallel.ai/v1/search", "may store queries and results and use them for training"),
 ];
 const MODES: [&str; 4] = ["fast", "turbo", "basic", "advanced"];
 /// Requesting more than ten results costs extra.
-const MOST: usize = 10;
-/// The maximum length of all excerpts together, in characters.
-const EXCERPTS: usize = 12_000;
+const MAX_RESULTS: usize = 10;
+const MAX_EXCERPT_CHARS: usize = 12_000;
 
 pub fn check(s: &Service) -> Result<(), String> {
-    if !PLACES.iter().any(|p| p.0 == s.url) {
-        return Err(format!("\"url\" must be {} or {}", PLACES[0].0, PLACES[1].0));
+    if !ENDPOINTS.iter().any(|p| p.0 == s.url) {
+        return Err(format!("\"url\" must be {} or {}", ENDPOINTS[0].0, ENDPOINTS[1].0));
     }
     if !MODES.contains(&s.mode.as_str()) {
         return Err(format!("unknown mode {:?}; use one of: {}", s.mode, MODES.join(", ")));
     }
     // The service would reject every request.
-    if s.mode == "advanced" && s.url == PLACES[0].0 {
+    if s.mode == "advanced" && s.url == ENDPOINTS[0].0 {
         return Err("mode \"advanced\" is not available at the EU address".into());
     }
     Ok(())
 }
 
-pub fn keeps(s: &Service) -> &'static str {
-    PLACES.iter().find(|p| p.0 == s.url).map_or("", |p| p.1)
+pub fn retention_policy(s: &Service) -> &'static str {
+    ENDPOINTS.iter().find(|p| p.0 == s.url).map_or("", |p| p.1)
 }
 
 pub fn body(s: &Service, q: &Question) -> Value {
@@ -46,8 +44,8 @@ pub fn body(s: &Service, q: &Question) -> Value {
     let mut body = json!({
         "search_queries": q.queries,
         "mode": s.mode,
-        "max_chars_total": EXCERPTS,
-        "advanced_settings": {"max_results": MOST},
+        "max_chars_total": MAX_EXCERPT_CHARS,
+        "advanced_settings": {"max_results": MAX_RESULTS},
     });
     if let Some(goal) = &q.goal {
         body["objective"] = json!(goal);
@@ -57,16 +55,16 @@ pub fn body(s: &Service, q: &Question) -> Value {
 
 pub fn read(raw: &[u8]) -> Result<Reply, String> {
     #[derive(Deserialize)]
-    struct Whole {
+    struct Response {
         search_id: String,
-        results: Vec<One>,
+        results: Vec<SearchResult>,
         #[serde(default)]
         warnings: Option<Vec<Warning>>,
         #[serde(default)]
         usage: Option<Value>,
     }
     #[derive(Deserialize)]
-    struct One {
+    struct SearchResult {
         url: String,
         #[serde(default)]
         title: Option<String>,
@@ -78,11 +76,12 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
     struct Warning {
         message: String,
     }
-    let all: Whole = serde_json::from_slice(raw).map_err(|e| {
+    let all: Response = serde_json::from_slice(raw).map_err(|e| {
         // Don't include the JSON parser's message, which would quote the response.
         format!("its reply cannot be read, from line {}, column {}", e.line(), e.column())
     })?;
-    let one = |r: One| Found { url: r.url, title: r.title, dated: r.publish_date, words: r.excerpts.join("\n\n") };
+    let one =
+        |r: SearchResult| Found { url: r.url, title: r.title, dated: r.publish_date, words: r.excerpts.join("\n\n") };
     Ok(Reply {
         id: all.search_id,
         counted: all.usage,

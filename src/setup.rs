@@ -12,7 +12,7 @@ use skein::credential::save_key;
 use skein::durability::random_hex;
 use skein::events::{self, plain};
 use skein::exec;
-use skein::models::ON_PLANS;
+use skein::models::SUBSCRIPTION_MODELS;
 use skein::role::{self, short};
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
@@ -121,7 +121,7 @@ fn signed_in(route: &Value) -> bool {
 }
 
 /// Why a route can't be used, for display next to its name. A missing sign-in is reported first.
-pub fn first_trouble(routes: &Path, route: &str, why: String) -> String {
+pub fn route_problem(routes: &Path, route: &str, why: String) -> String {
     if signed_in(&read_route(routes, route)) {
         // The row in which this is displayed already names the route.
         events::reworded(&why, |w| w.strip_prefix(&format!("route {route:?}: ")).unwrap_or(w).to_string())
@@ -132,7 +132,7 @@ pub fn first_trouble(routes: &Path, route: &str, why: String) -> String {
 
 /// Ask for confirmation. Only an explicit yes counts, and input typed before the question was shown is
 /// discarded. Without a terminal, the answer is no.
-fn agrees(question: &str) -> Result<bool, Fail> {
+fn ask_to_confirm(question: &str) -> Result<bool, Fail> {
     if !is_for_a_person() {
         return Ok(false);
     }
@@ -150,8 +150,8 @@ fn sign_in(route: &Value) -> Option<&str> {
 }
 
 /// The sort order for routes: the default model of each subscription first, other routes last.
-fn place(route: &Value) -> usize {
-    ON_PLANS.iter().position(|m| route["model"] == m.1).unwrap_or(ON_PLANS.len())
+fn route_order(route: &Value) -> usize {
+    SUBSCRIPTION_MODELS.iter().position(|m| route["model"] == m.1).unwrap_or(SUBSCRIPTION_MODELS.len())
 }
 
 /// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing route for that
@@ -187,7 +187,7 @@ pub fn plan_route(config: &Path, model: &str, context: u64, reuse_settings: bool
 fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     let mut asked: Vec<(String, Vec<String>)> = Vec::new();
     let mut all = names(routes);
-    all.sort_by_key(|r| place(&read_route(routes, r)));
+    all.sort_by_key(|r| route_order(&read_route(routes, r)));
     for name in all {
         let route = read_route(routes, &name);
         // The user has to sign in first.
@@ -219,7 +219,7 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
              Are all three so?"
         };
         let all = its.join(", ");
-        if !agrees(&format!("\n{all}: {question}"))? {
+        if !ask_to_confirm(&format!("\n{all}: {question}"))? {
             say(&format!(
                 "{all} {} disabled until you confirm this. To be asked again, run skein config.\n",
                 if its.len() > 1 { "stay" } else { "stays" }
@@ -243,7 +243,7 @@ pub fn begin(g: &Given) -> Result<(), Fail> {
         return Ok(());
     }
     say("There are no settings yet. Skein stores them as a few small files in ~/.config/skein.\n")?;
-    if agrees("Create them now? Nothing is sent to anyone.")? {
+    if ask_to_confirm("Create them now? Nothing is sent to anyone.")? {
         if let Err(e) = config(g) {
             eprintln!("{e}");
         }
@@ -274,11 +274,13 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     let chatgpt = config.join("chatgpt.json");
     // All subscription models that don't have a route yet.
     for (is_claude, sign, wanted) in [
-        (true, "\"claude_code\"", installed_claude().is_some() && exec::POSSIBLE),
+        (true, "\"claude_code\"", installed_claude().is_some() && exec::SANDBOX_AVAILABLE),
         (false, "chatgpt.json", first || chatgpt.is_file()),
     ] {
         if wanted && !names(&routes).iter().any(|r| text(r).contains(sign)) {
-            for (name, model, context, _) in ON_PLANS.iter().filter(|m| m.1.starts_with("claude-") == is_claude) {
+            for (name, model, context, _) in
+                SUBSCRIPTION_MODELS.iter().filter(|m| m.1.starts_with("claude-") == is_claude)
+            {
                 write_new(&config, &format!("routes/{name}.json"), &plan_route(&config, model, *context, false)?)?;
             }
         }
@@ -307,7 +309,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
                 let r = read_route(&routes, r);
                 sign_in(&r).is_some() && r["claude_code"].is_string() == is_claude
             });
-            its.sort_by_key(|r| place(&read_route(&routes, r)));
+            its.sort_by_key(|r| route_order(&read_route(&routes, r)));
             its
         };
         let (mut all, plan) = (on(true), on(false));
@@ -320,7 +322,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         let mut role = json!({"routes": all, "view": {"read": ["."]},
             "system_prompt": "Answer from the files, and name the file and line for each claim. If the folder has an AGENTS.md, read it first.",
             "limits": {"max_requests": 20, "max_tool_calls": 40, "max_wall_seconds": 600}});
-        if !exec::POSSIBLE {
+        if !exec::SANDBOX_AVAILABLE {
             say(
                 "On this system, Skein currently supports conversation only, because sandboxing is not implemented.\n",
             )?;
@@ -330,7 +332,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         write_new(&config, "roles/look.json", &role)?;
     }
 
-    if exec::POSSIBLE && !may_change(&config) {
+    if exec::SANDBOX_AVAILABLE && !may_change(&config) {
         // The only default role that can change files. It is used only if the user names it.
         if let Ok(routes) = role::routes(&config, "look", Path::new("/")) {
             // The directories in the home directory in which build tools store dependencies.
@@ -371,7 +373,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             };
             let trouble = settings.and_then(|(cfg, _)| find_files(&cfg)).err();
             usable |= trouble.is_none();
-            let trouble = trouble.map(|e| one_line(plain(&first_trouble(&routes, &route, e))).to_string());
+            let trouble = trouble.map(|e| one_line(plain(&route_problem(&routes, &route, e))).to_string());
             let state = trouble.map_or(ready.to_string(), |e| format!("not usable: {e}"));
             match found.iter_mut().find(|f| (&f.0, &f.1) == (&route, &state)) {
                 Some(f) => f.2.push(role.clone()),
@@ -400,7 +402,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         let existing: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
         let its = existing.iter().filter(|r| sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
         let its: Vec<&Value> = its.collect();
-        let more = ON_PLANS.iter().filter(|m| m.1.starts_with("claude-") == is_claude);
+        let more = SUBSCRIPTION_MODELS.iter().filter(|m| m.1.starts_with("claude-") == is_claude);
         let more: Vec<&str> = more.filter(|m| !its.iter().any(|r| r["model"] == m.1)).map(|m| m.0).collect();
         if let Some(one) = more.first().filter(|_| !its.is_empty()) {
             say(&format!(
@@ -442,8 +444,8 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
     Ok(text.to_str().map_err(|_| "this is not a valid key")?.trim().to_string())
 }
 
-/// The same for systems without `readpassphrase`. Ctrl-C ends the input like Enter, and other signals are
-/// blocked until echo has been restored.
+/// Read a line from the terminal without echo, on systems that lack `readpassphrase`. Ctrl-C ends the input
+/// like Enter, and other signals are blocked until echo has been restored.
 #[cfg(target_os = "linux")]
 fn hidden(prompt: &str) -> Result<String, Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("read the key: {e}"));

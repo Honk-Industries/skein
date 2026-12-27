@@ -517,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
     args = ap.parse_args(argv)
 
-    # Also removes anything left behind by a killed Skein process.
+    # A temporary directory for all tests, so that files left behind by a killed Skein process are removed as well.
     with tempfile.TemporaryDirectory(prefix="skein-gate-", ignore_cleanup_errors=True) as room:
         os.environ["TMPDIR"] = room
         return gate(args)

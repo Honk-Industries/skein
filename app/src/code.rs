@@ -30,7 +30,7 @@ static ROOTS: Mutex<Vec<Arc<Root>>> = Mutex::new(Vec::new());
 
 /// Resolve paths relative to this directory from now on, which is that of the open conversation. If it isn't
 /// known, use the repository in which the application was started, or that directory itself.
-pub fn stand_in(folder: Option<&str>) {
+pub fn set_base_folder(folder: Option<&str>) {
     let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
     // The last entry is the current one.
     if let Some(i) = roots.iter().position(|r| r.of.as_deref() == folder) {
@@ -51,7 +51,7 @@ fn root() -> Arc<Root> {
     if let Some(r) = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).last() {
         return Arc::clone(r);
     }
-    stand_in(None);
+    set_base_folder(None);
     root()
 }
 
@@ -209,7 +209,7 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
     out
 }
 
-const MOST_FILES: usize = 4_000;
+const MAX_FILES: usize = 4_000;
 
 struct Folder {
     names: Arc<Vec<String>>,
@@ -223,7 +223,7 @@ pub fn begin() {
     if r.files.get().is_none() {
         std::thread::spawn(move || {
             r.files.get_or_init(|| load(&r));
-            crate::term::nudge();
+            crate::term::request_wake();
         });
     }
 }
@@ -260,7 +260,7 @@ fn load(root: &Root) -> Folder {
             if kind.as_ref().is_ok_and(|k| k.is_dir()) {
                 todo.push(path);
             } else if kind.is_ok_and(|k| k.is_file()) {
-                if names.len() == MOST_FILES {
+                if names.len() == MAX_FILES {
                     named = false;
                 } else if let Some(p) = path.strip_prefix(&root.path).ok().and_then(Path::to_str) {
                     names.push(p.to_string());

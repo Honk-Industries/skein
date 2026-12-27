@@ -14,7 +14,7 @@ use crate::config::{
     StopConfig, ViewConfig,
 };
 use crate::events::{self, reworded};
-use crate::exec::{is_shut, View, POSSIBLE};
+use crate::exec::{is_excluded, View, SANDBOX_AVAILABLE};
 use crate::models::on_plan;
 use crate::search::Service;
 use serde::de::DeserializeOwned;
@@ -182,7 +182,7 @@ pub fn plain(e: &serde_json::Error) -> String {
     let what = match names.split_first() {
         Some((wrong, known)) if said.starts_with("unknown ") => {
             // The number of letters that differ.
-            let off = |k: &str| wrong.len().max(k.len()) - alike(wrong, k);
+            let off = |k: &str| wrong.len().max(k.len()) - common_affix_length(wrong, k);
             let near = known.iter().min_by_key(|k| off(k)).filter(|k| off(k) <= 2 && off(k) * 2 <= k.len());
             let way = match near {
                 Some(k) => format!("did you mean {k:?}?"),
@@ -204,7 +204,7 @@ pub fn plain(e: &serde_json::Error) -> String {
 }
 
 /// The combined length of the common prefix and suffix of two names.
-fn alike(a: &str, b: &str) -> usize {
+fn common_affix_length(a: &str, b: &str) -> usize {
     let same = |n: usize, (x, y): (u8, u8)| if x == y { Ok(n + 1) } else { Err(n) };
     let start = a.bytes().zip(b.bytes()).try_fold(0, same).unwrap_or_else(|n| n);
     let most = a.len().min(b.len()) - start;
@@ -252,7 +252,7 @@ fn project(here: &Path) -> Option<PathBuf> {
 fn text(file: &Path, from: From) -> Result<Option<String>, String> {
     let bad = |e: String| format!("{}: {e}", short(file));
     let opened = match from {
-        From::Project => step_by_step(file),
+        From::Project => open_without_symlinks(file),
         // Avoid blocking if the path is a FIFO.
         _ => OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file),
     };
@@ -276,7 +276,7 @@ fn text(file: &Path, from: From) -> Result<Option<String>, String> {
 
 /// Open `.skein/roles/NAME` below a directory, rejecting symlinks at each of the three steps. Checking the
 /// path before opening it would allow a symlink to be inserted in between.
-fn step_by_step(file: &Path) -> io::Result<File> {
+fn open_without_symlinks(file: &Path) -> io::Result<File> {
     let steps: Vec<_> = file.iter().collect();
     let (above, steps) = steps.split_at(steps.len() - 3);
     let mut at = File::open(above.iter().collect::<PathBuf>())?;
@@ -332,7 +332,7 @@ fn heading(words: &str) -> (Option<String>, String) {
 }
 
 /// Merge a role's own settings with the inherited ones. Limits are merged individually.
-fn over(like: &str, own: &str) -> Result<RoleFile, String> {
+fn merge_settings(like: &str, own: &str) -> Result<RoleFile, String> {
     let object = |raw: &str| serde_json::from_str::<Value>(raw).map_err(|e| plain(&e));
     let (mut all, own) = (object(like)?, object(own)?);
     for (key, new) in own.as_object().into_iter().flatten() {
@@ -347,7 +347,7 @@ fn over(like: &str, own: &str) -> Result<RoleFile, String> {
 }
 
 /// The user role that determines which routes this role can use, and in which another route can be allowed.
-pub fn granted_by(config: &Path, name: &str, here: &Path) -> String {
+pub fn permission_source(config: &Path, name: &str, here: &Path) -> String {
     let own = fs::read_to_string(config.join(format!("roles/{name}.json"))).unwrap_or_default();
     let own: Value = serde_json::from_str(&own).unwrap_or_default();
     let like = || open(config, name, here).ok().and_then(|r| r.like);
@@ -371,7 +371,7 @@ pub fn open(config: &Path, name: &str, here: &Path) -> Result<Role, String> {
 }
 
 /// A user role as it would be with the given settings and prompt.
-pub fn would_be(config: &Path, name: &str, settings: &str, words: Option<String>) -> Result<Role, String> {
+pub fn preview(config: &Path, name: &str, settings: &str, words: Option<String>) -> Result<Role, String> {
     check_name("role", name)?;
     let files = (Some(settings.to_string()), words, vec![config.join(format!("roles/{name}.json"))]);
     build(config, name, (From::User, files), None)
@@ -380,7 +380,7 @@ pub fn would_be(config: &Path, name: &str, settings: &str, words: Option<String>
 /// The first user role that inherits from this one, works now and would stop working with the given settings,
 /// together with the reason. Project roles are not considered, so that a project can't prevent the user from
 /// changing a role.
-pub fn breaks(config: &Path, name: &str, settings: &str, here: &Path) -> Option<(String, String)> {
+pub fn role_broken_by(config: &Path, name: &str, settings: &str, here: &Path) -> Option<(String, String)> {
     let works = |f: &str, with| {
         let role = find(config, f, here).and_then(|found| build(config, f, found, with))?;
         Ok(role.from == From::User && settings_of(config, f, role, None, here).map(|_| true)?)
@@ -391,7 +391,7 @@ pub fn breaks(config: &Path, name: &str, settings: &str, here: &Path) -> Option<
 
 /// Check whether a role would be usable with the given settings and prompt.
 pub fn try_out(config: &Path, name: &str, settings: &str, words: Option<String>, here: &Path) -> Result<(), String> {
-    settings_of(config, name, would_be(config, name, settings, words)?, None, here).map(|_| ())
+    settings_of(config, name, preview(config, name, settings, words)?, None, here).map(|_| ())
 }
 
 /// `instead` replaces the settings of the role that this one inherits from.
@@ -446,7 +446,7 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
             "it inherits from {like:?}, which itself inherits; name a role that defines \"routes\""
         )));
     }
-    let mut file = over(&base, settings.as_deref().unwrap_or("{}")).map_err(bad)?;
+    let mut file = merge_settings(&base, settings.as_deref().unwrap_or("{}")).map_err(bad)?;
     if from != From::User {
         let (own, most) = (file.limits.take().unwrap_or_default(), there.limits.unwrap_or_default());
         file.limits = Some(RunLimitsConfig {
@@ -495,7 +495,7 @@ fn whole(
 }
 
 /// The prompt of a role as stored in its file, for use as a template.
-pub fn words(config: &Path, name: &str, here: &Path) -> Option<String> {
+pub fn prompt_of(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
@@ -505,9 +505,9 @@ pub fn base(name: &str) -> Option<&'static str> {
 }
 
 /// The role used when the user names none: `look`, or `talk` if the directory can't be exposed to commands.
-pub fn usual(config: &Path, here: &Path) -> &'static str {
+pub fn default_role(config: &Path, here: &Path) -> &'static str {
     let view = |name| open(config, name, here).and_then(|r| r.view(here));
-    let shut = view(PLAIN).ok().flatten().is_some_and(|v| v.read.iter().any(|f| is_shut(Path::new(f))));
+    let shut = view(PLAIN).ok().flatten().is_some_and(|v| v.read.iter().any(|f| is_excluded(Path::new(f))));
     if shut && view(TALK).is_ok_and(|v| v.is_none()) {
         TALK
     } else {
@@ -573,18 +573,18 @@ impl Role {
     }
 
     /// Whether the model can start helpers of any kind.
-    pub fn sends(&self) -> bool {
-        self.view.is_some() || self.goes_out()
+    pub fn can_start_helpers(&self) -> bool {
+        self.view.is_some() || self.helpers_can_go_online()
     }
 
     /// Whether helpers can use the web or search. Downloaded pages are examined with sandboxed commands, so
     /// this requires a system where sandboxing is available.
-    pub fn goes_out(&self) -> bool {
-        POSSIBLE && (self.web || self.search.is_some())
+    pub fn helpers_can_go_online(&self) -> bool {
+        SANDBOX_AVAILABLE && (self.web || self.search.is_some())
     }
 
     /// Why commands in this role can't run in the current directory, if so.
-    pub fn stuck(&self, config: &Path, here: &Path) -> Option<String> {
+    pub fn blocked_reason(&self, config: &Path, here: &Path) -> Option<String> {
         let open = |mut v: ViewConfig| {
             v.keys = keys(config)?;
             View::open(&v, None)
@@ -601,7 +601,7 @@ impl Role {
 
     /// The metered routes that helpers could use if the thread itself uses `own`.
     pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
-        let all = if self.sends() { offers(config, self, own) } else { Vec::new() };
+        let all = if self.can_start_helpers() { offers(config, self, own) } else { Vec::new() };
         let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
         all.into_iter().map(|o| o.route).filter(paid).collect()
     }
@@ -616,18 +616,18 @@ impl Role {
 
     /// A one-line summary: purpose, file access and routes. If the role has no description, its prompt is
     /// included. Text from a project role is quoted, so that it can't be mistaken for information from Skein.
-    pub fn line(&self, config: &Path, here: &Path) -> String {
+    pub fn summary(&self, config: &Path, here: &Path) -> String {
         let told = self.system_prompt.clone().filter(|_| self.about.is_none());
         let (mut about, mut told) = (self.about.clone(), told);
         if self.from == From::Project {
             told = about.take().or(told).map(|t| format!("“{}”", t.replace(['“', '”'], "'")));
         }
-        let reach = match self.stuck(config, here) {
+        let reach = match self.blocked_reason(config, here) {
             Some(why) => format!("{}, but not here: {why}", self.reach()),
             None => self.reach(),
         };
         let out = match (self.web, &self.search) {
-            _ if !self.goes_out() => None,
+            _ if !self.helpers_can_go_online() => None,
             (false, None) => None,
             (true, None) => Some("helpers can read public pages".to_string()),
             (false, Some(who)) => Some(format!("helpers can search with {who}")),
@@ -690,12 +690,12 @@ pub fn route_in(folder: &Path, route: &str, role: &str, here: &Path) -> Option<R
     let mut file = route_file(folder, route)?;
     // If the role can't be loaded, the result would be misleading, for example by reporting a change that
     // didn't happen.
-    think(&mut file, open(folder, role, here).ok()?.effort.as_deref());
+    apply_preferred_effort(&mut file, open(folder, role, here).ok()?.effort.as_deref());
     Some(file)
 }
 
 /// Apply the preferred effort of a role if the model supports it. Otherwise it is ignored.
-fn think(route: &mut RouteConfig, effort: Option<&str>) {
+fn apply_preferred_effort(route: &mut RouteConfig, effort: Option<&str>) {
     if let Some(effort) = effort.filter(|e| route.levels().iter().any(|l| l == e)) {
         route.reasoning_effort = Some(effort.to_string());
     }
@@ -760,9 +760,9 @@ fn settings_of(
     }
     let route_name = route_name.to_string();
     let mut route = load_route(folder, &route_name)?;
-    think(&mut route, file.effort.as_deref());
+    apply_preferred_effort(&mut route, file.effort.as_deref());
     // Without a view and without helpers, the model has no tools and can only answer.
-    let helpers = if file.sends() { offers(folder, &file, &route_name) } else { Vec::new() };
+    let helpers = if file.can_start_helpers() { offers(folder, &file, &route_name) } else { Vec::new() };
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
     }

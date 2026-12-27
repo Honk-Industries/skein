@@ -313,7 +313,7 @@ fn helpers_at_different_providers_are_isolated() {
         assert!(said.contains(line), "{said}");
     }
 
-    // The same from the shell, regardless of what the lead would do.
+    // Helpers requested by the user in the shell start regardless of what the lead would do.
     at_a.lock().unwrap().clear();
     at_b.lock().unwrap().clear();
     let o = home.skein(&["ask", "-n", "u", "-w", "acme:MEET 1", "-w", "beta:Look at b.", "So?"]);
@@ -664,7 +664,8 @@ fn time_is_reserved_for_the_answer() {
     let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
     assert!(!mad.status.success() && text(&mad.stderr).contains("max_wall_seconds"), "{mad:?}");
     assert_eq!(seen.lock().unwrap()[before..].iter().filter(|b| b["tool_choice"] == "none").count(), 1);
-    // Nor if there is so little time left that the answer would be interrupted but billed.
+    // The final answer isn't requested if there is so little time left that it would be interrupted but
+    // billed.
     let before = seen.lock().unwrap().len();
     let tardy = home.skein(&["ask", "-n", "tardy", "TARDY"]);
     assert!(text(&tardy.stderr).contains("max_wall_seconds"), "{tardy:?}");
@@ -735,7 +736,7 @@ fn helpers_named_by_the_user_always_start() {
     assert!(last[1]["content"] == asked && last[3]["content"].as_str().unwrap().starts_with("And now?\n\n["), "{last}");
     assert_eq!(home.records("t/small").iter().filter(|r| matches!(r, Record::Say { .. })).count(), 2);
 
-    // Piped input is sent to whoever receives the user's question.
+    // Piped input is sent to every recipient of the user's question.
     let mut c = home.command(&["ask", "-n", "p", "-w", "small", "Sum up"]);
     let mut c = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(b"the minutes").unwrap();
@@ -1159,11 +1160,11 @@ fn helper_does_not_start_without_its_lead() {
     let home = Home::new(&url);
     assert!(home.skein(&["ask", "-n", "t", "hello"]).status.success());
     // As if the lead had crashed immediately after writing this.
-    let errand = json!({"lead": home.dir("t"), "pid": 1, "role": "look", "name": "one", "task": "first",
+    let job = json!({"lead": home.dir("t"), "pid": 1, "role": "look", "name": "one", "task": "first",
         "given": null, "route": "small", "effort": null, "changes": false, "web": false, "offers": [], "requests": 5, "seconds": 60,
         "accept_unknown_cost": false});
     let mut child = home.command(&["--helper"]).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(errand.to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(job.to_string().as_bytes()).unwrap();
     let o = child.wait_with_output().unwrap();
     assert!(text(&o.stderr).contains("the lead of this helper is no longer running"), "{o:?}");
     assert!(of_helper(&seen, "first").is_empty() && !home.dir("t/one").exists());

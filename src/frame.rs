@@ -20,7 +20,7 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 
 pub struct Layout {
     pub magic: &'static str,
-    /// One check per metadata token. The flag is true for a token cut off by a torn header.
+    /// A check for each metadata field. The flag is true if the field was truncated together with the header.
     pub meta: &'static [fn(&str, bool) -> bool],
 }
 
@@ -136,8 +136,8 @@ pub fn parse<'a>(layout: &Layout, raw: &'a [u8]) -> (Vec<Frame<'a>>, Tail) {
     (frames, tail)
 }
 
-/// The same for what follows frame number `seq` with hash `sha`. Also says how many bytes the
-/// intact frames take. Offsets in a tail count from the start of `raw`.
+/// Like `parse`, for the data that follows frame number `seq` with hash `sha`. Also returns the total length
+/// of the intact frames. Offsets in the tail are relative to the start of `raw`.
 pub fn parse_after<'a>(layout: &Layout, raw: &'a [u8], seq: u64, sha: &str) -> (Vec<Frame<'a>>, usize, Tail) {
     let mut frames: Vec<Frame<'a>> = Vec::new();
     let mut at = 0;
@@ -161,8 +161,9 @@ pub struct Log {
     seq: u64,
     sha: String,
     failed: bool,
-    /// For a copy, which can be made again: nothing is safe before the next `sync`.
-    pub in_one_go: bool,
+    /// Don't synchronize after each record. Used only while copying a thread, because an incomplete copy can
+    /// be created again. Records are not durable until `sync` is called.
+    pub defer_sync: bool,
 }
 
 impl Log {
@@ -178,11 +179,11 @@ impl Log {
             }
         }
         let (seq, sha) = last.unwrap_or((0, GENESIS.to_string()));
-        Ok(Self { file, layout, seq, sha, failed: false, in_one_go: false })
+        Ok(Self { file, layout, seq, sha, failed: false, defer_sync: false })
     }
 
-    /// Append one frame and sync it, unless that waits. Returns its hash. After a failure the tail is unknown,
-    /// so this handle refuses further appends.
+    /// Append one frame, synchronize it unless `defer_sync` is set, and return its hash. After a failure, the
+    /// end of the log is in an unknown state, so all further calls return an error.
     pub fn append(&mut self, payload: &[u8]) -> Result<&str, String> {
         if self.failed {
             return Err("log refuses appends after a failed write".to_string());
@@ -197,7 +198,7 @@ impl Log {
         frame.extend_from_slice(trailer.as_bytes());
         self.failed = true;
         self.file.write_all(&frame).map_err(|e| format!("write record: {e}"))?;
-        if !self.in_one_go {
+        if !self.defer_sync {
             self.sync()?;
         }
         self.failed = false;

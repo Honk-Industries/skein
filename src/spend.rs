@@ -147,7 +147,7 @@ impl Spend {
     }
 
     /// Whether another request can be sent. `consent`: the user accepts unknown costs for this run.
-    pub fn may_go_on(&self, stop: &StopConfig, consent: bool) -> Result<(), String> {
+    pub fn may_send_request(&self, stop: &StopConfig, consent: bool) -> Result<(), String> {
         let (_, line) = stop.amounts()?;
         match self.estimate()? {
             None if consent => Ok(()),

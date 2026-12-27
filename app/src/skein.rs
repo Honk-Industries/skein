@@ -6,8 +6,8 @@
 //! the conversation or this program is closed.
 
 use crate::event::{
-    now, Act, Choice, CostRow, Costs, Did, Diff, Ev, Event, Fact, Files, Lack, Ms, Pick, Remedy, RolePage, Setting,
-    Sum, World,
+    now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy, RolePage, Setting,
+    SettingChoice, StartProblem, Sum, World,
 };
 use crate::picture;
 use crate::real::{self, Story};
@@ -46,9 +46,9 @@ struct Assignment {
 struct Follower {
     name: String,
     child: Child,
-    heard: Receiver<Result<Value, String>>,
-    /// The events of a helper whose history is still being read.
-    told: Option<Vec<Value>>,
+    received: Receiver<Result<Value, String>>,
+    /// The events received so far while the history of a helper is still being read.
+    initial_events: Option<Vec<Value>>,
 }
 
 impl Drop for Follower {
@@ -59,8 +59,8 @@ impl Drop for Follower {
     }
 }
 
-/// The name of a thread, its state when it was requested, and the result.
-type Coming = (String, Fact, Result<Assignment, String>);
+/// The name of a loaded thread, its state at the time of the request, and its content.
+type LoadedThread = (String, Fact, Result<Assignment, String>);
 
 pub struct Skein {
     program: PathBuf,
@@ -69,7 +69,7 @@ pub struct Skein {
     follower: Option<Follower>,
     /// The processes that follow its working helpers.
     helpers: Vec<Follower>,
-    coming: Option<Receiver<Coming>>,
+    loading: Option<Receiver<LoadedThread>>,
     /// Threads that were still working when the user left them, with their last known state.
     away: Vec<(Follower, String)>,
     /// The threads among them that have ended since, with their result, until the user views them.
@@ -77,13 +77,13 @@ pub struct Skein {
     /// Threads that could not be read for a search, with the reason.
     unread: HashMap<String, String>,
     /// The models available for a new thread, and the one selected.
-    fresh: Result<Vec<Choice>, Failure>,
+    new_thread_models: Result<Vec<Choice>, Failure>,
     chosen: Option<String>,
     pinned: Option<String>,
     role: Option<String>,
     roles: Vec<Choice>,
     /// The role of a new thread, as last displayed to the user.
-    may: Option<(String, Choice)>,
+    new_role_shown: Option<(String, Choice)>,
     /// The routes of the thread for which the model menu is open.
     routes: (String, Vec<Choice>),
 }
@@ -230,7 +230,7 @@ impl Skein {
         if s.role.is_some() && roles(&s.program, None)?.iter().any(|r| r.project && Some(&r.name) == s.role.as_ref()) {
             s.role = None;
         }
-        s.look()?;
+        s.refresh_threads()?;
         Ok(s)
     }
 
@@ -246,14 +246,14 @@ impl Skein {
             helpers: Vec::new(),
             away: Vec::new(),
             ended: Vec::new(),
-            coming: None,
+            loading: None,
             unread: HashMap::new(),
-            fresh: Ok(Vec::new()),
+            new_thread_models: Ok(Vec::new()),
             chosen: Some(read_draft(NEW_MODEL)).filter(|m| !m.is_empty()),
             pinned: Some(read_draft(NEW_EFFORT)).filter(|m| !m.is_empty()),
             role: Some(read_draft(NEW_ROLE)).filter(|m| !m.is_empty()),
             roles: Vec::new(),
-            may: None,
+            new_role_shown: None,
             routes: Default::default(),
         })
     }
@@ -273,7 +273,7 @@ impl Skein {
     }
 
     fn usual(&self) -> &str {
-        self.may.as_ref().map_or(ROLE, |m| &m.0)
+        self.new_role_shown.as_ref().map_or(ROLE, |m| &m.0)
     }
 
     fn missing(&self) -> Vec<String> {
@@ -315,14 +315,14 @@ impl Skein {
     /// Wait for more events of the followed thread. When its work ends, returns the exit status.
     pub fn wait_for_more(&mut self) -> Result<Option<i32>, String> {
         let Some(f) = &self.follower else { return Ok(Some(0)) };
-        let (name, first) = (f.name.clone(), f.heard.recv());
+        let (name, first) = (f.name.clone(), f.received.recv());
         let Ok(first) = first else {
             let end = self.follower.take().map(|mut f| f.child.wait());
             return Ok(Some(end.and_then(Result::ok).and_then(|s| s.code()).unwrap_or(1)));
         };
-        self.hear(&name, &first?)?;
-        while let Some(Ok(more)) = self.follower.as_ref().map(|f| f.heard.try_recv()) {
-            self.hear(&name, &more?)?;
+        self.process_event(&name, &first?)?;
+        while let Some(Ok(more)) = self.follower.as_ref().map(|f| f.received.try_recv()) {
+            self.process_event(&name, &more?)?;
         }
         Ok(None)
     }
@@ -346,17 +346,17 @@ impl Skein {
                     if tx.send(line).is_err() {
                         return;
                     }
-                    term::nudge();
+                    term::request_wake();
                 }
                 let mut why = String::new();
                 if err.read_to_string(&mut why).is_ok() && !why.trim().is_empty() {
                     let _ = tx.send(Err(Failure::of(why.as_bytes()).error));
                 }
                 drop(tx);
-                term::nudge();
+                term::request_wake();
             });
         }
-        Ok(Follower { name: who.to_string(), child, heard, told: None })
+        Ok(Follower { name: who.to_string(), child, received: heard, initial_events: None })
     }
 
     /// The conversation so far, and the process that follows it.
@@ -366,7 +366,7 @@ impl Skein {
         let mut told = Vec::new();
         loop {
             let v = f
-                .heard
+                .received
                 .recv()
                 .map_err(|_| format!("`skein show {who}` ended before returning the state of the thread"))??;
             let last = v["event"] == "state";
@@ -396,7 +396,7 @@ impl Skein {
 
     /// Resume following the thread on screen after an action on a different one. A renamed thread is already
     /// being followed.
-    fn go_on_with(&mut self, open: Option<&str>) {
+    fn resume_following(&mut self, open: Option<&str>) {
         if let Some(open) = open.filter(|o| self.get(o).is_some()) {
             let _ = self.follow(open);
         }
@@ -420,7 +420,7 @@ impl Skein {
         Ok(())
     }
 
-    /// The same for a single thread in the shell. Returns whether it has helpers.
+    /// Load the helpers of a single thread, for printing it in the shell. Returns whether it has any.
     pub fn with_helpers(&mut self, who: &str) -> Result<bool, String> {
         // A helper has no helpers, and a thread given by its path isn't in the list.
         if who.contains('/') {
@@ -448,20 +448,20 @@ impl Skein {
             let who = format!("{lead}/{name}");
             self.helpers.retain(|f| f.name != who);
             if let Ok(mut f) = self.start_follower(&who) {
-                f.told = Some(Vec::new());
+                f.initial_events = Some(Vec::new());
                 self.helpers.push(f);
             }
         }
     }
 
-    /// Process the events received from helpers. `patience`: how long to wait for pending ones.
-    fn hear_helpers(&mut self, patience: Duration) {
-        let until = std::time::Instant::now() + patience;
+    /// Process the events received from helpers. `timeout`: the maximum time to wait for further ones.
+    fn process_helper_events(&mut self, timeout: Duration) {
+        let until = std::time::Instant::now() + timeout;
         for mut f in std::mem::take(&mut self.helpers) {
             let gone = loop {
                 let left = until.saturating_duration_since(std::time::Instant::now());
-                let v = match f.heard.try_recv() {
-                    Err(TryRecvError::Empty) if !left.is_zero() => match f.heard.recv_timeout(left) {
+                let v = match f.received.try_recv() {
+                    Err(TryRecvError::Empty) if !left.is_zero() => match f.received.recv_timeout(left) {
                         Err(_) => break false,
                         Ok(got) => got,
                     },
@@ -469,8 +469,8 @@ impl Skein {
                     Ok(got) => got,
                 };
                 let Ok(v) = v else { break true };
-                let done = match f.told.take() {
-                    None => self.hear(&f.name, &v),
+                let done = match f.initial_events.take() {
+                    None => self.process_event(&f.name, &v),
                     Some(mut told) => {
                         let whole = v["event"] == "state";
                         told.push(v);
@@ -480,7 +480,7 @@ impl Skein {
                                 self.put(a);
                             })
                         } else {
-                            f.told = Some(told);
+                            f.initial_events = Some(told);
                             Ok(())
                         }
                     }
@@ -496,7 +496,7 @@ impl Skein {
     }
 
     /// Process one event line of the followed conversation.
-    fn hear(&mut self, who: &str, v: &Value) -> Result<(), String> {
+    fn process_event(&mut self, who: &str, v: &Value) -> Result<(), String> {
         let Some(old) = self.all.iter_mut().find(|a| a.name == who) else { return Ok(()) };
         if v["event"] == "reply" {
             old.fact.context = real::context(v)?;
@@ -512,32 +512,32 @@ impl Skein {
         let mut new = assignment(v)?;
         new.all = old.all.take();
         if let Some(story) = &mut new.all {
-            remark(story, &new.fact);
+            add_state_notice(story, &new.fact);
         }
         *old = new;
         Ok(())
     }
 
-    /// `patience`: how long to wait for each line. `None`: process only lines that are already available.
-    fn listen(&mut self, patience: Option<Duration>) -> Result<(), String> {
-        self.hear_helpers(Duration::ZERO);
+    /// `line_timeout`: how long to wait for each line. `None`: process only lines that are already available.
+    fn listen(&mut self, line_timeout: Option<Duration>) -> Result<(), String> {
+        self.process_helper_events(Duration::ZERO);
         while let Some(f) = &self.follower {
             let name = f.name.clone();
-            let line = match patience {
-                Some(p) => f.heard.recv_timeout(p).ok(),
-                None => match f.heard.try_recv() {
+            let line = match line_timeout {
+                Some(p) => f.received.recv_timeout(p).ok(),
+                None => match f.received.try_recv() {
                     Err(TryRecvError::Empty) => return Ok(()),
                     other => other.ok(),
                 },
             };
             let done = match line {
-                Some(line) => line.and_then(|v| self.hear(&name, &v)).map(|()| false),
+                Some(line) => line.and_then(|v| self.process_event(&name, &v)).map(|()| false),
                 None => Ok(true),
             };
             self.follow_helpers();
             if done != Ok(false) {
                 // The helpers ended before their lead, and their last events are still pending.
-                self.hear_helpers(Duration::from_millis(300));
+                self.process_helper_events(Duration::from_millis(300));
                 self.leave();
                 return done.map(|_| ());
             }
@@ -546,10 +546,10 @@ impl Skein {
     }
 
     /// Check whether a thread that the user left has ended. Its process reports the state and exits.
-    fn listen_away(&mut self) {
+    fn check_left_threads(&mut self) {
         let ended = &mut self.ended;
         self.away.retain_mut(|(f, state)| loop {
-            match f.heard.try_recv() {
+            match f.received.try_recv() {
                 Ok(Ok(v)) => {
                     if let Some(s) = v["state"].as_str().filter(|_| v["event"] == "state") {
                         s.clone_into(state);
@@ -568,7 +568,7 @@ impl Skein {
     }
 
     /// The provider and price displayed to the user, which the engine compares with the current ones.
-    fn told_arguments<'a>(&'a self, who: &str) -> impl Iterator<Item = &'a str> {
+    fn notice_arguments<'a>(&'a self, who: &str) -> impl Iterator<Item = &'a str> {
         let shown = self.fact(who).into_iter().flat_map(|f| [f.new_provider.as_deref(), f.new_price.as_deref()]);
         shown.flatten().flat_map(|what| ["--told", what])
     }
@@ -584,7 +584,7 @@ impl Skein {
 
     /// Run a command with text and return the current name of the thread. The text is sent through a pipe, so
     /// that it doesn't appear in the process list.
-    fn tell(&self, args: &[&str], words: &str) -> Result<String, Failure> {
+    fn run_with_input(&self, args: &[&str], words: &str) -> Result<String, Failure> {
         let mut child = command(&self.program)
             .args(args)
             .stdin(if words.is_empty() { Stdio::null() } else { Stdio::piped() })
@@ -717,14 +717,14 @@ fn conversation(mut told: Vec<Value>) -> Result<Assignment, String> {
     if a.asked.is_empty() {
         story.events = a.known();
     }
-    remark(&mut story, &a.fact);
+    add_state_notice(&mut story, &a.fact);
     a.all = Some(story);
     Ok(a)
 }
 
 /// Add information from the state that isn't part of any event.
-fn remark(story: &mut Story, fact: &Fact) {
-    story.settle();
+fn add_state_notice(story: &mut Story, fact: &Fact) {
+    story.add_pending_failure();
     story.seq = fact.records;
     let (why, way) = match fact.state.as_str() {
         "damaged" => (format!("The thread is damaged: {}", fact.detail), "The part shown above is still readable."),
@@ -865,7 +865,7 @@ impl World for Skein {
         self.all.iter().flat_map(|a| told(a).into_iter().chain(a.waits())).collect()
     }
 
-    fn act(&mut self, act: Act) -> Result<Did, String> {
+    fn act(&mut self, act: Act) -> Result<PerformedAct, String> {
         if let Some(why) = self.refuses(&act) {
             return Err(why);
         }
@@ -874,9 +874,9 @@ impl World for Skein {
             Act::Start { name, text, with } => {
                 // The settings files may have changed since they were displayed.
                 let (fresh, may) = (self.begins(), self.may());
-                if (&fresh, &may) != (&self.fresh, &self.may) {
-                    (self.fresh, self.may) = (fresh, may);
-                    if self.lacks().is_none() {
+                if (&fresh, &may) != (&self.new_thread_models, &self.new_role_shown) {
+                    (self.new_thread_models, self.new_role_shown) = (fresh, may);
+                    if self.start_problem().is_none() {
                         return Err(
                             "Your settings have changed. The current ones are shown below. Press Enter again to send."
                                 .into(),
@@ -886,7 +886,7 @@ impl World for Skein {
                 let (along, role) = (along(text), self.role());
                 // Use the message displayed above the input line. `skein ask` might report a different
                 // problem first.
-                if let Some(lack) = self.lacks() {
+                if let Some(lack) = self.start_problem() {
                     return Err(lack.why);
                 }
                 // Specify the route by name, so that it is the one displayed to the user.
@@ -899,11 +899,11 @@ impl World for Skein {
                     .chain(model)
                     .chain(helpers(with))
                     .chain(pictures(&along));
-                (self.tell(&args.chain(["-"]).collect::<Vec<_>>(), text), name)
+                (self.run_with_input(&args.chain(["-"]).collect::<Vec<_>>(), text), name)
             }
             Act::Tell { who, text, after, with } => {
                 let along = along(text);
-                let (seen, told) = (seen(self, who), self.told_arguments(who));
+                let (seen, told) = (seen(self, who), self.notice_arguments(who));
                 let later = after.then_some("--later");
                 let args = ["reply", "-d", "--typed", "--after", &seen]
                     .into_iter()
@@ -911,23 +911,23 @@ impl World for Skein {
                     .chain(told)
                     .chain(helpers(with))
                     .chain(pictures(&along));
-                (self.tell(&args.chain([who, "-"]).collect::<Vec<_>>(), text), who)
+                (self.run_with_input(&args.chain([who, "-"]).collect::<Vec<_>>(), text), who)
             }
             Act::Again { who } => {
-                let (seen, told) = (seen(self, who), self.told_arguments(who));
+                let (seen, told) = (seen(self, who), self.notice_arguments(who));
                 let args = ["retry", "-d", "--after", &seen].into_iter().chain(told);
-                (self.tell(&args.chain([who.as_str()]).collect::<Vec<_>>(), ""), who)
+                (self.run_with_input(&args.chain([who.as_str()]).collect::<Vec<_>>(), ""), who)
             }
             Act::Route { who, route, effort } if who.is_empty() => {
-                let first = self.fresh.iter().flatten().next().is_some_and(|c| c.name == *route);
+                let first = self.new_thread_models.iter().flatten().next().is_some_and(|c| c.name == *route);
                 self.chosen = (!first).then(|| route.clone());
                 keep(NEW_MODEL, self.chosen.as_deref().unwrap_or(""))?;
                 if let Some(level) = effort {
                     self.pinned = (level != UNPINNED).then(|| level.clone());
                     keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
-                    (self.fresh, self.may) = (self.begins(), self.may());
+                    (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
                 }
-                return Ok(Did { at: now(), id: String::new(), act });
+                return Ok(PerformedAct { at: now(), id: String::new(), act });
             }
             Act::Role { role } => {
                 self.role = (role != self.usual()).then(|| role.clone());
@@ -935,23 +935,23 @@ impl World for Skein {
                 // saved.
                 let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
-                (self.fresh, self.may) = (self.begins(), self.may());
-                return Ok(Did { at: now(), id: String::new(), act });
+                (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
+                return Ok(PerformedAct { at: now(), id: String::new(), act });
             }
             Act::Effort { who, level } if who.is_empty() => {
                 self.pinned = (level != UNPINNED).then(|| level.clone());
                 keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
-                (self.fresh, self.may) = (self.begins(), self.may());
-                return Ok(Did { at: now(), id: String::new(), act });
+                (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
+                return Ok(PerformedAct { at: now(), id: String::new(), act });
             }
-            Act::Effort { who, level } => (self.tell(&["effort", who, level], "").map(|_| who.clone()), who),
+            Act::Effort { who, level } => (self.run_with_input(&["effort", who, level], "").map(|_| who.clone()), who),
             Act::Route { who, route, effort } => {
                 let effort = effort.iter().flat_map(|e| ["-e", e]);
                 let args: Vec<_> = ["model"].into_iter().chain(effort).chain([who.as_str(), route]).collect();
-                (self.tell(&args, "").map(|_| who.clone()), who)
+                (self.run_with_input(&args, "").map(|_| who.clone()), who)
             }
             Act::Name { who, name } => {
-                let done = self.tell(&["name", who, name], "").map(|_| name.clone());
+                let done = self.run_with_input(&["name", who, name], "").map(|_| name.clone());
                 if let (Ok(_), Some(a)) = (&done, self.all.iter_mut().find(|a| a.name == *who)) {
                     // Keep its position in the list.
                     a.name.clone_from(name);
@@ -975,51 +975,51 @@ impl World for Skein {
             Act::Fork { who, role, .. } => {
                 let role = role.iter().flat_map(|r| ["-r", r]);
                 let args: Vec<_> = ["fork"].into_iter().chain(role).chain([who.as_str()]).collect();
-                (self.tell(&args, ""), who)
+                (self.run_with_input(&args, ""), who)
             }
             Act::PutAway { who } => {
-                self.tell(&["put-away", who], "")?;
+                self.run_with_input(&["put-away", who], "")?;
                 if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
                     a.fact.away = true;
                 }
-                return Ok(Did { at: now(), id: String::new(), act });
+                return Ok(PerformedAct { at: now(), id: String::new(), act });
             }
             Act::Remove { who } => {
-                self.tell(&["rm", who], "")?;
+                self.run_with_input(&["rm", who], "")?;
                 self.leave();
                 let theirs = format!("{who}/");
                 self.away.retain(|(f, _)| f.name != *who && !f.name.starts_with(&theirs));
                 self.ended.retain(|e| e.0 != *who && !e.0.starts_with(&theirs));
                 self.all.retain(|a| a.name != *who && !a.name.starts_with(&theirs));
                 self.unread.remove(who);
-                return Ok(Did { at: now(), id: String::new(), act });
+                return Ok(PerformedAct { at: now(), id: String::new(), act });
             }
             Act::Untell { id } => {
                 let holds = |a: &&Assignment| a.fact.waiting.iter().any(|w| w.0 == *id);
                 let who = &self.all.iter().find(holds).ok_or("The message has already been read.")?.name.clone();
-                return match self.tell(&["unsend", "--note", id, who], "") {
+                return match self.run_with_input(&["unsend", "--note", id, who], "") {
                     Ok(_) => {
                         if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
                             a.fact.waiting.retain(|w| w.0 != *id);
                         }
-                        Ok(Did { at: now(), id: String::new(), act })
+                        Ok(PerformedAct { at: now(), id: String::new(), act })
                     }
                     Err(f) => self.need(who, true).and(Err(f.error)),
                 };
             }
-            Act::Undo { who } => (self.tell(&["undo", who], "").map(|_| who.clone()), who),
-            Act::Shorten { who } => (self.tell(&["shorten", who], "").map(|_| who.clone()), who),
+            Act::Undo { who } => (self.run_with_input(&["undo", who], "").map(|_| who.clone()), who),
+            Act::Shorten { who } => (self.run_with_input(&["shorten", who], "").map(|_| who.clone()), who),
             Act::Stop { who } => (ask(&self.program, &["stop", who]).map(|_| who.clone()), who),
-            _ => return Ok(Did { at: now(), id: String::new(), act }),
+            _ => return Ok(PerformedAct { at: now(), id: String::new(), act }),
         };
         let who = who.clone();
         let open = self.follower.as_ref().map(|f| f.name.clone());
         let name = done.map_err(|e| {
             // The error may be caused by a change that isn't displayed yet. Refresh, so that it can be
             // explained in terms of the current state.
-            let _ = self.look();
+            let _ = self.refresh_threads();
             let _ = self.need(&who, true);
-            self.go_on_with(open.as_deref().filter(|o| *o != who));
+            self.resume_following(open.as_deref().filter(|o| *o != who));
             let asks = matches!(act, Act::Tell { .. } | Act::Again { .. });
             self.refuses(&act)
                 .filter(|_| asks && self.fact(&who).is_some_and(|f| f.new_route.is_some()))
@@ -1030,14 +1030,14 @@ impl World for Skein {
             self.listen(Some(Duration::from_secs(1)))?;
         } else if matches!(act, Act::Stop { .. }) && self.helpers.iter().any(|f| f.name == who) {
             // A helper of the open conversation was stopped, while the conversation continues.
-            self.hear_helpers(Duration::from_millis(300));
+            self.process_helper_events(Duration::from_millis(300));
         } else {
             // The action has been recorded. If it can't be displayed now, the next refresh reports the
             // reason.
             let _ = self.follow(&name);
             // If the action doesn't open a different thread, continue to follow the one on screen.
             let goes = matches!(act, Act::Start { .. } | Act::Tell { .. } | Act::Again { .. } | Act::Fork { .. });
-            self.go_on_with(open.as_deref().filter(|o| !goes && *o != name));
+            self.resume_following(open.as_deref().filter(|o| !goes && *o != name));
         }
         let act = if let Act::Start { text, with, .. } = act {
             // The selection applied only to this thread.
@@ -1047,7 +1047,7 @@ impl World for Skein {
             let (pinned, role) = (self.pinned.take(), self.role.take());
             if pinned.is_some() || role.is_some() {
                 let _ = (keep(NEW_EFFORT, ""), keep(NEW_ROLE, ""));
-                (self.fresh, self.may) = (self.begins(), self.may());
+                (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
             }
             Act::Start { name, text, with }
         } else if let Act::Fork { role, .. } = act {
@@ -1055,7 +1055,7 @@ impl World for Skein {
         } else {
             act
         };
-        Ok(Did { at: now(), id: String::new(), act })
+        Ok(PerformedAct { at: now(), id: String::new(), act })
     }
 
     fn fact(&self, who: &str) -> Option<&Fact> {
@@ -1064,8 +1064,8 @@ impl World for Skein {
 
     fn wake(&mut self) -> Result<bool, String> {
         let mut other = false;
-        self.listen_away();
-        while let Some(coming) = &self.coming {
+        self.check_left_threads();
+        while let Some(coming) = &self.loading {
             match coming.try_recv() {
                 // The request was sent earlier, so newer information may be available.
                 Ok((name, asked_for, got)) => {
@@ -1081,14 +1081,14 @@ impl World for Skein {
                     other = true;
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => self.coming = None,
+                Err(TryRecvError::Disconnected) => self.loading = None,
             }
         }
         self.listen(None).map(|()| other)
     }
 
-    fn look(&mut self) -> Result<(), String> {
-        self.listen_away();
+    fn refresh_threads(&mut self) -> Result<(), String> {
+        self.check_left_threads();
         let all = ask(&self.program, &["list", "-aj"])?;
         let v = all.first().unwrap_or(&Value::Null);
         let list = v["threads"].as_array().filter(|_| v["skein_list"] == 1).ok_or(OTHER_VERSION)?;
@@ -1103,12 +1103,12 @@ impl World for Skein {
         // The list now shows these results.
         self.ended.clear();
         (self.all, self.asked_at) = (all, now());
-        (self.fresh, self.may) = (self.begins(), self.may());
+        (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
         self.unread.clear();
         Ok(())
     }
 
-    fn looked(&self) -> Option<Ms> {
+    fn refreshed_at(&self) -> Option<Ms> {
         Some(self.asked_at)
     }
 
@@ -1144,14 +1144,14 @@ impl World for Skein {
 
     fn need_all(&mut self) {
         let missing = self.missing();
-        if missing.is_empty() || self.coming.is_some() {
+        if missing.is_empty() || self.loading.is_some() {
             return;
         }
         let known: Vec<(String, Fact)> =
             self.all.iter().filter(|a| missing.contains(&a.name)).map(|a| (a.name.clone(), a.fact.clone())).collect();
         let (tx, rx) = channel();
         let program = self.program.clone();
-        self.coming = Some(rx);
+        self.loading = Some(rx);
         std::thread::spawn(move || {
             for (name, fact) in known {
                 let got = read(&program, &name);
@@ -1160,12 +1160,12 @@ impl World for Skein {
                 }
             }
             drop(tx);
-            term::nudge();
+            term::request_wake();
         });
     }
 
     fn is_reading(&self) -> bool {
-        self.coming.is_some()
+        self.loading.is_some()
     }
 
     fn unread(&self) -> usize {
@@ -1222,7 +1222,7 @@ impl World for Skein {
         if !who.is_empty() {
             return if self.routes.0 == who { self.routes.1.clone() } else { Vec::new() };
         }
-        let mut all = self.fresh.clone().unwrap_or_default();
+        let mut all = self.new_thread_models.clone().unwrap_or_default();
         // The selected model may not be available in a different role.
         if let Some(chosen) = self.chosen.as_ref().filter(|m| all.iter().any(|c| c.name == **m)) {
             for c in &mut all {
@@ -1233,37 +1233,40 @@ impl World for Skein {
         all
     }
 
-    fn lacks(&self) -> Option<Lack> {
-        let all = match &self.fresh {
-            Err(f) => return Some(Lack { why: f.error.clone(), remedy: remedy(f.kind.as_deref()) }),
+    fn start_problem(&self) -> Option<StartProblem> {
+        let all = match &self.new_thread_models {
+            Err(f) => return Some(StartProblem { why: f.error.clone(), remedy: remedy(f.kind.as_deref()) }),
             Ok(_) => self.routes(""),
         };
         let usual = all.iter().find(|c| c.goes_by)?;
         let Some(why) = usual.trouble.clone() else {
             // The model is available, but the role can't be used here. Selecting a different role is up to
             // the user.
-            let (_, role) = self.may.as_ref()?;
+            let (_, role) = self.new_role_shown.as_ref()?;
             let why = role.trouble.as_ref()?.trim_start_matches("Not here: ").trim_end_matches('.');
             let why = format!("role {} cannot work here: {why}. For a conversation: /role talk", role.name);
-            return Some(Lack { why, remedy: Some(Remedy::OtherRole) });
+            return Some(StartProblem { why, remedy: Some(Remedy::OtherRole) });
         };
         let remedy = usual.remedy;
         // Suggest a different model that is available.
         if let Some(c) = all.iter().find(|c| c.trouble.is_none()) {
-            return Some(Lack { why: format!("{why}. Or choose a different model: /model {}", c.name), remedy });
+            return Some(StartProblem {
+                why: format!("{why}. Or choose a different model: /model {}", c.name),
+                remedy,
+            });
         }
         // If there is none, a sign-in may also solve the problem.
         let sign_in = all.iter().find(|c| matches!(c.remedy, Some(Remedy::Run(_))) && c.remedy != remedy);
         Some(match sign_in.and_then(|c| c.trouble.as_ref()) {
-            Some(way) => Lack { why: format!("{why}. Or {way}"), remedy },
-            None => Lack { why, remedy },
+            Some(way) => StartProblem { why: format!("{why}. Or {way}"), remedy },
+            None => StartProblem { why, remedy },
         })
     }
 
     fn need_routes(&mut self, who: &str) -> Result<(), String> {
         if who.is_empty() {
-            (self.fresh, self.may) = (self.begins(), self.may());
-            return self.fresh.as_ref().map(|_| ()).map_err(|f| f.error.clone());
+            (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
+            return self.new_thread_models.as_ref().map(|_| ()).map_err(|f| f.error.clone());
         }
         self.routes = (who.to_string(), choices(&self.program, who, None, None)?);
         Ok(())
@@ -1299,11 +1302,11 @@ impl World for Skein {
         let facts = facts.iter().map(|f| Ok((some(&f[0])?, some(&f[1])?))).collect::<Result<_, String>>()?;
         let bad = || OTHER_VERSION.to_string();
         let pick = |c: &Value| {
-            Ok(Pick {
+            Ok(SettingChoice {
                 value: some(&c["value"])?,
-                means: some(&c["means"])?,
+                description: some(&c["means"])?,
                 on: c["on"].as_bool().ok_or_else(bad)?,
-                grows: c["grows"].as_str().map(str::to_string),
+                extends: c["grows"].as_str().map(str::to_string),
             })
         };
         let setting = |s: &Value| {
@@ -1311,7 +1314,7 @@ impl World for Skein {
                 group: some(&s["group"])?,
                 key: some(&s["key"])?,
                 label: some(&s["label"])?,
-                is: some(&s["is"])?,
+                current_value: some(&s["is"])?,
                 choices: s["choices"].as_array().ok_or_else(bad)?.iter().map(pick).collect::<Result<_, String>>()?,
                 many: s["many"] == true,
             })
@@ -1320,10 +1323,10 @@ impl World for Skein {
         let followers = v["followers"].as_array().ok_or_else(bad)?;
         Ok(RolePage {
             facts,
-            told: some(&v["told"])?,
+            prompt: some(&v["told"])?,
             settings: settings.iter().map(setting).collect::<Result<_, String>>()?,
             followers: followers.iter().map(some).collect::<Result<_, String>>()?,
-            his: v["his"] == true,
+            is_user_role: v["his"] == true,
             project: v["project"] == true,
         })
     }
@@ -1343,7 +1346,7 @@ impl World for Skein {
         if !out.status.success() {
             return Err(Failure::of(&out.stderr).error);
         }
-        (self.fresh, self.may) = (self.begins(), self.may());
+        (self.new_thread_models, self.new_role_shown) = (self.begins(), self.may());
         self.need_roles(folder)
     }
 
@@ -1355,9 +1358,9 @@ impl World for Skein {
     }
 
     fn allow(&mut self, role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
-        let paces = tier.iter().flat_map(|t| ["-t", t]);
-        let args: Vec<&str> = ["add", "-r", role].into_iter().chain(paces).collect();
-        let first = self.tell(&[args.as_slice(), &[model]].concat(), "");
+        let tier_arguments = tier.iter().flat_map(|t| ["-t", t]);
+        let args: Vec<&str> = ["add", "-r", role].into_iter().chain(tier_arguments).collect();
+        let first = self.run_with_input(&[args.as_slice(), &[model]].concat(), "");
         if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
             return first.map(|_| ()).map_err(String::from);
         }
@@ -1365,7 +1368,7 @@ impl World for Skein {
         // includes the provider.
         let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
         let name = route_name(what, whom, tier);
-        self.tell(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ()).map_err(String::from)
+        self.run_with_input(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ()).map_err(String::from)
     }
 
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
@@ -1435,11 +1438,11 @@ impl World for Skein {
     }
 
     fn changes(&self) -> bool {
-        self.may.as_ref().is_some_and(|m| m.1.files.is_some_and(Files::can_change))
+        self.new_role_shown.as_ref().is_some_and(|m| m.1.files.is_some_and(Files::can_change))
     }
 
     fn blind(&self) -> Option<bool> {
-        let role = &self.may.as_ref()?.1;
+        let role = &self.new_role_shown.as_ref()?.1;
         (role.files == Some(Files::None)).then_some(role.web)
     }
 

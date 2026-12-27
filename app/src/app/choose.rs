@@ -2,7 +2,7 @@
 //! through `skein`, so the same names can be used in the shell.
 
 use super::*;
-use crate::menu::{Item, Menu, What};
+use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
 const MORE: &str = "…more";
@@ -16,7 +16,7 @@ fn item(name: &str) -> Item {
 
 impl App {
     /// Open a menu with an initial filter.
-    pub(super) fn choose(&mut self, what: What, text: &str) {
+    pub(super) fn choose(&mut self, what: MenuKind, text: &str) {
         match self.menu(&what) {
             Ok(mut m) => {
                 if !text.trim().is_empty() {
@@ -29,26 +29,26 @@ impl App {
         }
     }
 
-    fn menu(&mut self, what: &What) -> Result<Menu, String> {
+    fn menu(&mut self, what: &MenuKind) -> Result<Menu, String> {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         let whose = self.model_of().map_or("the next new thread".to_string(), |a| a.name.clone());
         match what {
-            What::Model => {
+            MenuKind::Model => {
                 self.world.need_routes(&who)?;
                 if self.world.routes(&who).is_empty() {
-                    return Err(format!("No model is available: {}", self.way_out(None)));
+                    return Err(format!("No model is available: {}", self.describe_remedy(None)));
                 }
-                (self.others, self.grants) = self.world.others(&who)?;
-                let mut m = Menu::new(What::Model, format!("Model for {whose}"), self.models());
+                (self.disallowed_models, self.granting_role) = self.world.others(&who)?;
+                let mut m = Menu::new(MenuKind::Model, format!("Model for {whose}"), self.models());
                 m.keys = vec!["Enter selects", "Esc closes", "←→ effort", "Tab favorite", "Ctrl-O other providers"];
-                m.turns = "effort";
-                m.marks = true;
+                m.level_name = "effort";
+                m.can_mark_favorites = true;
                 Ok(m)
             }
-            What::Effort => {
+            MenuKind::Effort => {
                 self.world.need_routes(&who)?;
                 let route = self.routes("").into_iter().find(|r| r.goes_by);
-                let route = route.ok_or_else(|| format!("No model is available: {}", self.way_out(None)))?;
+                let route = route.ok_or_else(|| format!("No model is available: {}", self.describe_remedy(None)))?;
                 if route.levels.len() < 2 {
                     return Err(format!("Route {} doesn't list the efforts that its model supports.", route.name));
                 }
@@ -60,18 +60,18 @@ impl App {
                     Item { cols: vec![words], now: counts, ..item(&level) }
                 };
                 let title = format!("Reasoning effort of {} for {whose}", route.name);
-                Ok(Menu::new(What::Effort, title, route.levels.into_iter().map(one).collect()))
+                Ok(Menu::new(MenuKind::Effort, title, route.levels.into_iter().map(one).collect()))
             }
-            What::Role => {
+            MenuKind::Role => {
                 self.need_roles()?;
                 if self.world.roles().is_empty() {
-                    return Err(format!("No roles are available: {}", self.way_out(None)));
+                    return Err(format!("No roles are available: {}", self.describe_remedy(None)));
                 }
-                let mut m = Menu::new(What::Role, format!("Role for {whose}"), self.role_items(""));
+                let mut m = Menu::new(MenuKind::Role, format!("Role for {whose}"), self.role_items(""));
                 m.keys = vec!["Enter selects", "Esc closes", "→ view and change", "Ctrl-G edit prompt"];
                 Ok(m)
             }
-            What::Setting(key) => {
+            MenuKind::Setting(key) => {
                 let Place::Role(_, name) = self.place() else { return Err("Open a role first.".into()) };
                 if self.role.project {
                     return Err(format!("{name} is defined in this project and can only be changed in its files."));
@@ -81,14 +81,14 @@ impl App {
                 let mut m = Menu::new(what.clone(), format!("{name}: {}", s.label), self.picks(key, ""));
                 if s.many {
                     m.sign = "✓";
-                    m.marks = true;
+                    m.can_mark_favorites = true;
                     m.keys = vec!["Enter turns it on or off", "Esc closes"];
                 }
                 Ok(m)
             }
-            What::Catalogue => {
+            MenuKind::Catalogue => {
                 if self.catalogue.is_empty() {
-                    self.say_first("Requesting OpenRouter's public model list. Your key isn't sent…");
+                    self.show_progress("Requesting OpenRouter's public model list. Your key isn't sent…");
                     self.catalogue = self.world.catalogue()?;
                 }
                 let one = |(name, about): &(String, String)| Item {
@@ -101,9 +101,9 @@ impl App {
                 m.keys = vec!["Enter shows its providers", "Esc goes back", "prices per million tokens"];
                 Ok(m)
             }
-            What::Providers(model) => {
-                self.say_first(&format!("Requesting the providers of {model} from OpenRouter…"));
-                let role = self.grants.clone();
+            MenuKind::Providers(model) => {
+                self.show_progress(&format!("Requesting the providers of {model} from OpenRouter…"));
+                let role = self.granting_role.clone();
                 let one = |(tag, about): (String, String)| {
                     Item {
                     cols: vec![about.clone()],
@@ -112,7 +112,7 @@ impl App {
                         format!("{model} · {tag} at openrouter.ai · metered · usually {about}"),
                     )],
                     levels: ["usual", "flex", "priority"].map(String::from).to_vec(),
-                    grows: Some(format!(
+                    needs_consent: Some(format!(
                         "Role {role} can then send the contents of its threads to {tag}, and you pay per request: {about}."
                     )),
                     ..item(&tag)
@@ -121,12 +121,12 @@ impl App {
                 let all = self.world.providers(model)?.into_iter().map(one).collect();
                 let mut m = Menu::new(what.clone(), format!("Providers of {model}"), all);
                 m.keys = vec!["Enter adds it", "←→ tier", "Esc goes back", "prices per million tokens"];
-                m.turns = "tier";
+                m.level_name = "tier";
                 Ok(m)
             }
-            What::Past => {
+            MenuKind::Past => {
                 let all: Vec<Item> = self
-                    .past()
+                    .input_history()
                     .into_iter()
                     .rev()
                     .map(|t| {
@@ -137,7 +137,7 @@ impl App {
                 if all.is_empty() {
                     return Err("The input history is empty.".into());
                 }
-                let mut m = Menu::new(What::Past, "Input history", all);
+                let mut m = Menu::new(MenuKind::Past, "Input history", all);
                 m.keys = vec!["Enter inserts it", "Esc closes"];
                 Ok(m)
             }
@@ -149,16 +149,15 @@ impl App {
     pub(super) fn closed(&self) -> Option<String> {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         match self.menus.last()?.what {
-            What::Model | What::Providers(_) => {
+            MenuKind::Model | MenuKind::Providers(_) => {
                 self.world.refuses(&Act::Route { who, route: String::new(), effort: None })
             }
-            What::Effort => self.world.refuses(&Act::Effort { who, level: String::new() }),
+            MenuKind::Effort => self.world.refuses(&Act::Effort { who, level: String::new() }),
             _ => None,
         }
     }
 
-    /// Display a message before an action that may take some time.
-    fn say_first(&mut self, words: &str) {
+    fn show_progress(&mut self, words: &str) {
         self.note = Some(words.into());
         self.paint();
         self.note = None;
@@ -167,7 +166,7 @@ impl App {
     /// All models: favorites, recently used ones, those allowed by the role, and those it doesn't allow yet.
     fn models(&self) -> Vec<Item> {
         let (kept, recent) = (self.world.favorites(), self.world.recent());
-        let all: Vec<Choice> = self.routes("").into_iter().chain(self.others.iter().cloned()).collect();
+        let all: Vec<Choice> = self.routes("").into_iter().chain(self.disallowed_models.iter().cloned()).collect();
         let place = |c: &Choice| match () {
             () if kept.contains(&c.name) => (0, kept.iter().position(|n| *n == c.name)),
             () if recent.iter().take(3).any(|n| *n == c.name) => (1, recent.iter().position(|n| *n == c.name)),
@@ -193,7 +192,7 @@ impl App {
                 about = vec![(S::Plain, format!("{name}: {model} · {}", c.payer))];
                 about.push((S::Need, "It doesn't support the pinned effort, so the pin will be removed.".into()));
             }
-            about.extend(c.new_provider.as_deref().map(|p| (S::Need, unseen(p))));
+            about.extend(c.new_provider.as_deref().map(|p| (S::Need, new_provider_notice(p))));
             about.extend(
                 c.changed.map(|what| (S::Need, format!("Its settings have changed: {what}. Enter accepts this."))),
             );
@@ -201,7 +200,7 @@ impl App {
                 let paid = if c.metered { ", metered" } else { "" };
                 format!(
                     "Role {} doesn't allow {} yet. Allow it? Threads with this role, and with roles that inherit from it, can then use it{paid}.",
-                    self.grants, c.name
+                    self.granting_role, c.name
                 )
             });
             Item {
@@ -226,9 +225,9 @@ impl App {
                 levels: levels.into_iter().map(|l| l.0).collect(),
                 level,
                 trouble: c.trouble.filter(|_| !lost),
-                grows,
+                needs_consent: grows,
                 name: c.name,
-                leads: false,
+                opens_menu: false,
             }
         };
         let mut out: Vec<Item> = all.into_iter().map(one).collect();
@@ -237,7 +236,7 @@ impl App {
             name: "Other models…".into(),
             cols: vec!["any model at OpenRouter".into(), String::new()],
             about: vec![(S::Plain, "Enter requests OpenRouter's public model list. Your key isn't sent.".into())],
-            leads: true,
+            opens_menu: true,
             ..Item::default()
         });
         out
@@ -303,7 +302,7 @@ impl App {
                 name,
                 cols: vec![String::new(), if text.is_empty() { "type a name".into() } else { String::new() }],
                 about: vec![(S::Plain, about)],
-                leads: true,
+                opens_menu: true,
                 ..Item::default()
             });
         }
@@ -319,18 +318,18 @@ impl App {
         };
         let asks = |gains: &str| format!("This gives the role additional permissions: {gains}.{with}");
         let mut about = vec![(S::Dim, with.trim().to_string())];
-        if !self.role.his {
+        if !self.role.is_user_role {
             about.push((
                 S::Dim,
                 "This is a built-in role. Changing it creates your own copy, which Skein no longer updates.".into(),
             ));
         }
-        let one = |p: &crate::event::Pick| Item {
-            cols: vec![p.means.clone()],
+        let one = |p: &crate::event::SettingChoice| Item {
+            cols: vec![p.description.clone()],
             now: p.on && !s.many,
             mark: p.on && s.many,
-            about: [vec![(S::Plain, p.means.clone())], about.clone()].concat(),
-            grows: p.grows.as_deref().map(asks),
+            about: [vec![(S::Plain, p.description.clone())], about.clone()].concat(),
+            needs_consent: p.extends.as_deref().map(asks),
             ..item(&p.value)
         };
         let mut out: Vec<Item> = s.choices.iter().map(one).collect();
@@ -351,7 +350,13 @@ impl App {
                 _ => format!("a turn can use {means} instead of {now}"),
             };
             let grows = (n > now).then(|| asks(&gains));
-            out.push(Item { cols: vec![means], about: about.clone(), grows, leads: true, ..item(text.trim()) });
+            out.push(Item {
+                cols: vec![means],
+                about: about.clone(),
+                needs_consent: grows,
+                opens_menu: true,
+                ..item(text.trim())
+            });
         }
         out
     }
@@ -360,8 +365,8 @@ impl App {
     fn as_typed(&mut self) {
         let Some((what, text)) = self.menus.last().map(|m| (m.what.clone(), m.text.clone())) else { return };
         let items = match &what {
-            What::Role => self.role_items(&text),
-            What::Setting(key) => self.picks(key, &text),
+            MenuKind::Role => self.role_items(&text),
+            MenuKind::Setting(key) => self.picks(key, &text),
             _ => return,
         };
         if let Some(m) = self.menus.last_mut() {
@@ -404,35 +409,35 @@ impl App {
             Key::PageDown | Key::Ctrl('f') => m.go(page),
             Key::Home => m.go(isize::MIN / 2),
             Key::End => m.go(isize::MAX / 2),
-            Key::Right if what == What::Role => self.look_into_role(),
+            Key::Right if what == MenuKind::Role => self.show_selected_role(),
             Key::Left => m.turn(-1),
             Key::Right => m.turn(1),
             Key::Tab => match &what {
-                What::Model => {
-                    if let Some(i) = m.marked_mut().filter(|i| !i.leads) {
+                MenuKind::Model => {
+                    if let Some(i) = m.marked_mut().filter(|i| !i.opens_menu) {
                         i.mark = !i.mark;
                         let (name, on) = (i.id.clone(), i.mark);
                         self.note = self.world.favor(&name, on).err();
                     }
                 }
-                What::Setting(_) if m.sign == "✓" => return self.take(),
+                MenuKind::Setting(_) if m.sign == "✓" => return self.take(),
                 _ => {}
             },
             Key::Enter => return self.take(),
-            Key::Esc if m.sure.is_some() => m.sure = None,
+            Key::Esc if m.confirmation.is_some() => m.confirmation = None,
             Key::Esc => drop(self.menus.pop()),
             Key::Ctrl('c') => self.menus.clear(),
-            Key::Ctrl('o') if what == What::Role => self.look_into_role(),
-            Key::Ctrl('o') if what == What::Model => {
+            Key::Ctrl('o') if what == MenuKind::Role => self.show_selected_role(),
+            Key::Ctrl('o') if what == MenuKind::Model => {
                 let id = m.marked().map(|i| i.id.clone()).unwrap_or_default();
-                let all = self.routes("").into_iter().chain(self.others.iter().cloned());
+                let all = self.routes("").into_iter().chain(self.disallowed_models.iter().cloned());
                 match all.into_iter().find(|c| c.name == id).filter(|c| c.model.contains('/')) {
-                    Some(c) => self.choose(What::Providers(c.model), ""),
+                    Some(c) => self.choose(MenuKind::Providers(c.model), ""),
                     None => self.note = Some("Only models at OpenRouter have several providers.".into()),
                 }
             }
-            Key::Ctrl('g') if what == What::Role => {
-                let marked = m.marked().map(|i| if i.leads { m.text.trim().to_string() } else { i.id.clone() });
+            Key::Ctrl('g') if what == MenuKind::Role => {
+                let marked = m.marked().map(|i| if i.opens_menu { m.text.trim().to_string() } else { i.id.clone() });
                 if let Some(name) = marked.filter(|n| !n.is_empty()) {
                     self.menus.clear();
                     self.write_role(name);
@@ -444,8 +449,8 @@ impl App {
         Ok(false)
     }
 
-    fn look_into_role(&mut self) {
-        let Some(i) = self.menus.last().and_then(|m| m.marked()).filter(|i| !i.leads) else { return };
+    fn show_selected_role(&mut self) {
+        let Some(i) = self.menus.last().and_then(|m| m.marked()).filter(|i| !i.opens_menu) else { return };
         let (name, who) = (i.id.clone(), self.place().who().map(str::to_string));
         self.menus.clear();
         self.show_role(who, name);
@@ -460,8 +465,8 @@ impl App {
         let Some(i) = m.marked().cloned() else { return Ok(false) };
         // If letters and Enter arrive together, they were pasted and not deliberately typed. Enter also
         // doesn't count if the key is still held down or the confirmation isn't completely visible.
-        if m.sure.is_some() && (now() - m.asked.0 < 500 || !m.asked.1) {
-            m.asked.0 = now();
+        if m.confirmation.is_some() && (now() - m.confirmation_shown.0 < 500 || !m.confirmation_shown.1) {
+            m.confirmation_shown.0 = now();
             return Ok(false);
         }
         if burst || m.seen.as_ref() != Some(&(i.id.clone(), i.level)) {
@@ -471,31 +476,31 @@ impl App {
         // Check before asking for confirmation or adding a route. The thread may have started working since
         // the menu was opened. The menu displays the reason.
         if closed.is_some() && i.id != MORE {
-            m.sure = None;
+            m.confirmation = None;
             return Ok(false);
         }
         if i.trouble.is_some() {
             self.note = Some(format!("{} is not usable.", i.name));
             return Ok(false);
         }
-        if let Some(sure) = i.grows.as_ref().filter(|_| m.sure.is_none() && !i.now) {
-            m.sure = Some(match (&what, i.levels.get(i.level).filter(|_| i.level > 0)) {
+        if let Some(sure) = i.needs_consent.as_ref().filter(|_| m.confirmation.is_none() && !i.now) {
+            m.confirmation = Some(match (&what, i.levels.get(i.level).filter(|_| i.level > 0)) {
                 // The listed price doesn't apply to other tiers.
-                (What::Providers(_), Some(tier)) => format!(
+                (MenuKind::Providers(_), Some(tier)) => format!(
                     "Role {} may then send what its threads hold to {}, and you pay per request, at the tier {tier}. What \
                      that costs is not listed.",
-                    self.grants, i.name
+                    self.granting_role, i.name
                 ),
                 _ => sure.clone(),
             });
-            m.asked = (now(), false);
+            m.confirmation_shown = (now(), false);
             return Ok(false);
         }
-        m.sure = None;
+        m.confirmation = None;
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         match what {
-            What::Model if i.id == MORE => self.choose(What::Catalogue, ""),
-            What::Model => {
+            MenuKind::Model if i.id == MORE => self.choose(MenuKind::Catalogue, ""),
+            MenuKind::Model => {
                 let own = self.routes("").into_iter().find(|c| c.name == i.id);
                 let was = own.as_ref().and_then(|c| c.levels.iter().find(|l| l.2)).map(|l| l.0.clone());
                 let level = i.levels.get(i.level).cloned();
@@ -506,16 +511,16 @@ impl App {
                     self.menus.clear();
                     return Ok(false);
                 }
-                let add = self.others.iter().find(|c| c.name == i.id).and_then(|c| c.add.clone());
-                self.go_by(who, i.id, effort, add, None);
+                let add = self.disallowed_models.iter().find(|c| c.name == i.id).and_then(|c| c.add.clone());
+                self.select_model(who, i.id, effort, add, None);
             }
-            What::Catalogue => self.choose(What::Providers(i.id), ""),
-            What::Providers(model) => {
+            MenuKind::Catalogue => self.choose(MenuKind::Providers(i.id), ""),
+            MenuKind::Providers(model) => {
                 let tier = i.levels.get(i.level).filter(|_| i.level > 0).cloned();
-                self.go_by(who, String::new(), None, Some(format!("{model}@{}", i.id)), tier);
+                self.select_model(who, String::new(), None, Some(format!("{model}@{}", i.id)), tier);
             }
-            What::Effort if i.now => self.menus.clear(),
-            What::Effort => {
+            MenuKind::Effort if i.now => self.menus.clear(),
+            MenuKind::Effort => {
                 let told = match i.id.as_str() {
                     UNPINNED => "The pin was removed. The effort of the route is used.".into(),
                     level => format!("Effort {level} is pinned for all models until you change it."),
@@ -525,7 +530,7 @@ impl App {
                     self.note = Some(told);
                 }
             }
-            What::Role if i.id == NEW => {
+            MenuKind::Role if i.id == NEW => {
                 if text.is_empty() {
                     self.note = Some("Type a name first.".into());
                     return Ok(false);
@@ -541,22 +546,22 @@ impl App {
                     Err(e) => self.note = Some(e),
                 }
             }
-            What::Role if i.now => self.menus.clear(),
-            What::Role => {
+            MenuKind::Role if i.now => self.menus.clear(),
+            MenuKind::Role => {
                 if self.use_role(&i.id) {
                     self.menus.clear();
                 }
             }
-            What::Setting(key) => self.set(&key, &i),
-            What::Past => {
+            MenuKind::Setting(key) => self.set(&key, &i),
+            MenuKind::Past => {
                 self.menus.clear();
                 // Save the draft in the input history.
-                self.keep_aside();
+                self.save_replaced_text();
                 let old = std::mem::take(self.editor()).text;
                 if !old.trim().is_empty() && old != i.id && !picture::is_command(&old) {
                     self.history.push(old);
                 }
-                self.speak("");
+                self.focus_input("");
                 self.editor().set(&i.id);
             }
         }
@@ -564,7 +569,14 @@ impl App {
     }
 
     /// `add`: allow the role to use the route first, then use it under the resulting name.
-    fn go_by(&mut self, who: String, route: String, effort: Option<String>, add: Option<String>, tier: Option<String>) {
+    fn select_model(
+        &mut self,
+        who: String,
+        route: String,
+        effort: Option<String>,
+        add: Option<String>,
+        tier: Option<String>,
+    ) {
         let mut name = route;
         if let Some(add) = add {
             // Changes made in a different shell aren't detected automatically. Otherwise, the role would
@@ -577,8 +589,8 @@ impl App {
             }
             let names = |app: &Self| app.world.routes(&who).into_iter().map(|c| c.name).collect::<Vec<_>>();
             let before = names(self);
-            self.say_first(&format!("Adding {add} to role {}…", self.grants));
-            let done = self.world.allow(&self.grants.clone(), &add, tier.as_deref());
+            self.show_progress(&format!("Adding {add} to role {}…", self.granting_role));
+            let done = self.world.allow(&self.granting_role.clone(), &add, tier.as_deref());
             if let Err(e) = done.and_then(|()| self.world.need_routes(&who)) {
                 self.note = Some(e);
                 return;
@@ -668,7 +680,8 @@ impl App {
             }
         } else {
             self.menus.pop();
-            let is = self.role.settings.iter().find(|x| x.key == key).map_or(String::new(), |x| x.is.clone());
+            let is =
+                self.role.settings.iter().find(|x| x.key == key).map_or(String::new(), |x| x.current_value.clone());
             self.note =
                 Some(format!("Role {name} was changed. {}{}: {is}.", s.label[..1].to_uppercase(), &s.label[1..]));
         }

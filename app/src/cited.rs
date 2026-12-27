@@ -6,16 +6,16 @@ use crate::text::clean;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The number of adjacent lines to compare on each side, which is also their maximum distance.
-const NEAR: usize = 2;
+const CONTEXT_LINES: usize = 2;
 pub const REACH: usize = 6;
 /// Larger numbers aren't line numbers, because no file read here has more lines.
-pub const MOST_LINES: usize = 10_000_000;
+pub const MAX_LINE_NUMBER: usize = 10_000_000;
 
 /// Lines of a file by number, as shown to the model.
 pub type Seen = BTreeMap<usize, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Stands {
+pub enum CitationStatus {
     /// The same text was found, moved by this number of lines.
     Here(isize),
     /// The text no longer exists in the file.
@@ -35,9 +35,9 @@ pub enum Stands {
 pub struct Evidence {
     lines: HashMap<String, BTreeMap<usize, Vec<(usize, String)>>>,
     /// Lines adjacent to omitted output, which may be incomplete.
-    partly: HashMap<String, Vec<(usize, usize)>>,
+    incomplete: HashMap<String, Vec<(usize, usize)>>,
     /// Entries whose output may contain lines that can't be identified.
-    hazy: Vec<(usize, Hazy)>,
+    unidentified: Vec<(usize, Unidentified)>,
 }
 
 impl Evidence {
@@ -56,11 +56,11 @@ impl Evidence {
             for (path, n, text) in got.lines {
                 all.lines.entry(path).or_default().entry(n).or_default().push((i, text));
             }
-            for (path, n) in got.partly {
-                all.partly.entry(path).or_default().push((i, n));
+            for (path, n) in got.incomplete_lines {
+                all.incomplete.entry(path).or_default().push((i, n));
             }
-            if got.hazy != Hazy::Nothing {
-                all.hazy.push((i, got.hazy));
+            if got.unidentified_files != Unidentified::Nothing {
+                all.unidentified.push((i, got.unidentified_files));
             }
         }
         all
@@ -73,25 +73,34 @@ impl Evidence {
 
     /// Whether a file with this name was read, according to the available evidence.
     pub fn knows(&self, path: &str) -> bool {
-        self.lines.contains_key(path) || self.partly.contains_key(path) || self.hazy.iter().any(|h| h.1.names(path))
+        self.lines.contains_key(path)
+            || self.incomplete.contains_key(path)
+            || self.unidentified.iter().any(|h| h.1.names(path))
     }
 
     /// Whether lines `a` to `b` were or may have been read between two entries in a way that can't be
     /// compared.
     pub fn reread(&self, path: &str, (a, b): (usize, usize), after: usize, by: usize) -> bool {
         let between = |i: &usize| (after + 1..by).contains(i);
-        self.hazy.iter().any(|(i, h)| between(i) && h.names(path))
-            || self.partly.get(path).into_iter().flatten().any(|(i, n)| between(i) && (a..=b).contains(n))
+        self.unidentified.iter().any(|(i, h)| between(i) && h.names(path))
+            || self.incomplete.get(path).into_iter().flatten().any(|(i, n)| between(i) && (a..=b).contains(n))
     }
 
     /// The number of `missing` lines between `a` and `b`, not contained in `seen`, that may nevertheless have
     /// been shown before entry `by`.
-    pub fn vague(&self, path: &str, (a, b): (usize, usize), seen: &[usize], missing: usize, by: usize) -> usize {
-        if self.hazy.iter().any(|(i, h)| *i < by && (matches!(h, Hazy::Any(_)) || h.names(path))) {
+    pub fn possibly_shown(
+        &self,
+        path: &str,
+        (a, b): (usize, usize),
+        seen: &[usize],
+        missing: usize,
+        by: usize,
+    ) -> usize {
+        if self.unidentified.iter().any(|(i, h)| *i < by && (matches!(h, Unidentified::Any(_)) || h.names(path))) {
             return missing;
         }
         let lines = self
-            .partly
+            .incomplete
             .get(path)
             .into_iter()
             .flatten()
@@ -118,16 +127,16 @@ impl Evidence {
 }
 
 /// Find the current position of lines `a` to `b`.
-pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
-    if a == 0 || a > b || b > MOST_LINES {
-        return Stands::Unsure;
+pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> CitationStatus {
+    if a == 0 || a > b || b > MAX_LINE_NUMBER {
+        return CitationStatus::Unsure;
     }
-    let telling = |t: &str| t.trim().chars().count() > 8;
+    let is_distinctive = |t: &str| t.trim().chars().count() > 8;
     let want: Vec<(usize, &str)> = seen.range(a..=b).map(|(n, t)| (*n, t.as_str())).collect();
     // Start with the longest line, because it has the fewest matches.
-    let Some(&(n0, t0)) = want.iter().rev().max_by_key(|w| w.1.chars().count()) else { return Stands::Unseen };
+    let Some(&(n0, t0)) = want.iter().rev().max_by_key(|w| w.1.chars().count()) else { return CitationStatus::Unseen };
     if !want.iter().any(|w| w.1.contains(|c: char| c.is_alphanumeric() || c == '_')) {
-        return Stands::Unsure;
+        return CitationStatus::Unsure;
     }
     let at = |n: usize, by: isize| {
         n.checked_add_signed(by).and_then(|n| n.checked_sub(1)).and_then(|i| now.get(i)).map(|l| l.trim_end())
@@ -135,23 +144,24 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
     let places = now.iter().enumerate().filter(|(_, l)| l.trim_end() == t0).map(|(i, _)| i as isize + 1 - n0 as isize);
     let places: Vec<isize> = places.filter(|&by| want.iter().all(|&(n, t)| at(n, by) == Some(t))).collect();
     if places.is_empty() {
-        return Stands::Changed;
+        return CitationStatus::Changed;
     }
-    let above = seen.range(a.saturating_sub(REACH)..a).rev().filter(|x| telling(x.1)).take(NEAR);
-    let below = seen.range(b.saturating_add(1)..=b.saturating_add(REACH)).filter(|x| telling(x.1)).take(NEAR);
+    let above = seen.range(a.saturating_sub(REACH)..a).rev().filter(|x| is_distinctive(x.1)).take(CONTEXT_LINES);
+    let below =
+        seen.range(b.saturating_add(1)..=b.saturating_add(REACH)).filter(|x| is_distinctive(x.1)).take(CONTEXT_LINES);
     let near: Vec<(usize, &str)> = above.chain(below).map(|(n, t)| (*n, t.as_str())).collect();
     let agree = |by: isize| near.iter().filter(|&&(n, t)| at(n, by) == Some(t)).count();
     let mut best: Vec<(usize, isize)> = places.into_iter().map(|by| (agree(by), by)).collect();
     best.sort_unstable_by(|x, y| y.cmp(x));
     let (score, by) = best[0];
     let tie = best.get(1).is_some_and(|b| b.0 == score);
-    let few = want.iter().filter(|w| telling(w.1)).count() + score < 2;
+    let few = want.iter().filter(|w| is_distinctive(w.1)).count() + score < 2;
     // The majority of the adjacent lines shown must match, not just one.
     let doubted = !near.is_empty() && 2 * score <= near.len();
     if tie || few || doubted {
-        Stands::Unsure
+        CitationStatus::Unsure
     } else {
-        Stands::Here(by)
+        CitationStatus::Here(by)
     }
 }
 
@@ -162,7 +172,7 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
 enum Piece {
     /// Numbered lines of a file, from the first to the last, if specified.
     Lines(String, usize, Option<usize>),
-    /// The same lines without numbers, possibly fewer.
+    /// Requested lines whose numbers are not printed. The output may contain fewer.
     Span(String, usize, usize),
     /// Matches with line numbers in this file or directory or, if `None`, in any.
     Hits(Option<String>),
@@ -177,19 +187,19 @@ enum Piece {
 
 /// The files from which an output may have shown lines that can't be identified.
 #[derive(Clone, Debug, PartialEq)]
-enum Hazy {
+enum Unidentified {
     Nothing,
     Files(HashSet<String>),
     /// Any file. Contains the command, because it may name one.
     Any(String),
 }
 
-impl Hazy {
+impl Unidentified {
     fn names(&self, path: &str) -> bool {
         match self {
-            Hazy::Nothing => false,
-            Hazy::Files(f) => f.contains(path),
-            Hazy::Any(command) => command.contains(path.rsplit('/').next().unwrap_or(path)),
+            Unidentified::Nothing => false,
+            Unidentified::Files(f) => f.contains(path),
+            Unidentified::Any(command) => command.contains(path.rsplit('/').next().unwrap_or(path)),
         }
     }
 }
@@ -199,8 +209,8 @@ impl Hazy {
 #[derive(Debug, PartialEq)]
 struct Shown {
     lines: Vec<(String, usize, String)>,
-    partly: Vec<(String, usize)>,
-    hazy: Hazy,
+    incomplete_lines: Vec<(String, usize)>,
+    unidentified_files: Unidentified,
 }
 
 /// Normalize a path: `./src//a.rs` and `src/a.rs` are the same file.
@@ -396,7 +406,7 @@ fn numbered(l: &str) -> Option<(usize, &str)> {
 
 pub fn number(t: &str) -> Option<usize> {
     let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    t.parse().ok().filter(|n| digits && (1..=MOST_LINES).contains(n))
+    t.parse().ok().filter(|n| digits && (1..=MAX_LINE_NUMBER).contains(n))
 }
 
 pub fn is_cut(l: &str) -> bool {
@@ -430,15 +440,19 @@ fn counted(plan: &[Piece], out: &[String]) -> Option<Vec<(String, usize, String)
 fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     let plan = pieces(command);
     if let Some(lines) = counted(&plan, out).filter(|l| !cut && !l.is_empty()) {
-        return Shown { lines, partly: Vec::new(), hazy: Hazy::Nothing };
+        return Shown { lines, incomplete_lines: Vec::new(), unidentified_files: Unidentified::Nothing };
     }
-    let any = || Shown { lines: Vec::new(), partly: Vec::new(), hazy: Hazy::Any(command.to_string()) };
-    let nothing = Shown { lines: Vec::new(), partly: Vec::new(), hazy: Hazy::Nothing };
+    let any = || Shown {
+        lines: Vec::new(),
+        incomplete_lines: Vec::new(),
+        unidentified_files: Unidentified::Any(command.to_string()),
+    };
+    let nothing = Shown { lines: Vec::new(), incomplete_lines: Vec::new(), unidentified_files: Unidentified::Nothing };
     let mut nl: Vec<(&str, usize, usize)> = Vec::new();
     let (mut searches, mut raw, mut words, mut names) = (Vec::new(), Vec::new(), Vec::new(), false);
     for p in &plan {
         match p {
-            Piece::Lines(f, a, b) => nl.push((f, *a, b.unwrap_or(MOST_LINES))),
+            Piece::Lines(f, a, b) => nl.push((f, *a, b.unwrap_or(MAX_LINE_NUMBER))),
             Piece::Hits(at) => searches.push(at.as_deref()),
             Piece::Raw(files) => raw.extend(files.iter().cloned()),
             Piece::Span(file, ..) => raw.push(file.clone()),
@@ -451,7 +465,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
         return if raw.is_empty() {
             nothing
         } else {
-            Shown { hazy: Hazy::Files(raw.into_iter().collect()), ..nothing }
+            Shown { unidentified_files: Unidentified::Files(raw.into_iter().collect()), ..nothing }
         };
     }
     // Numbers and matches count only if no other part of the command can print something similar.
@@ -520,7 +534,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
         }
     }
     got.lines.reverse();
-    got.partly.extend(
+    got.incomplete_lines.extend(
         beside.iter().filter_map(|l| numbered(l)).flat_map(|(n, _)| nl.iter().map(move |f| (f.0.to_string(), n))),
     );
 
@@ -535,13 +549,13 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
                 Some((path, n, t)) => got.lines.push((path, n, text(t))),
                 None if l.trim().is_empty() || own(l) => {}
                 // The output contains something that can't be interpreted.
-                None => return Shown { hazy: Hazy::Any(command.to_string()), ..got },
+                None => return Shown { unidentified_files: Unidentified::Any(command.to_string()), ..got },
             }
         }
-        got.partly.extend(beside.iter().filter_map(|l| hit(l, *place)).map(|(path, n, _)| (path, n)));
+        got.incomplete_lines.extend(beside.iter().filter_map(|l| hit(l, *place)).map(|(path, n, _)| (path, n)));
     }
     if !hazy.is_empty() {
-        got.hazy = Hazy::Files(hazy);
+        got.unidentified_files = Unidentified::Files(hazy);
     }
     got
 }
@@ -566,7 +580,7 @@ fn hit<'a>(l: &'a str, place: Option<&str>) -> Option<(String, usize, &'a str)> 
 /// A file that was read directly: `src/a.rs`, or `src/a.rs:20-40`.
 fn whole(arg: &str, out: &[String], cut: bool) -> Shown {
     let (path, part) = match arg.rsplit_once(':') {
-        None => (arg, Some((1, MOST_LINES))),
+        None => (arg, Some((1, MAX_LINE_NUMBER))),
         Some((path, lines)) => {
             let (a, b) = lines.split_once('-').unwrap_or((lines, lines));
             (path, number(a).zip(number(b)))
@@ -576,10 +590,14 @@ fn whole(arg: &str, out: &[String], cut: bool) -> Shown {
     match part.filter(|(a, b)| !cut && a <= b && out.len() <= b - a + 1) {
         Some((from, _)) => Shown {
             lines: out.iter().enumerate().map(|(i, l)| (plain(path), from + i, text(l))).collect(),
-            partly: Vec::new(),
-            hazy: Hazy::Nothing,
+            incomplete_lines: Vec::new(),
+            unidentified_files: Unidentified::Nothing,
         },
-        None => Shown { lines: Vec::new(), partly: Vec::new(), hazy: Hazy::Files(HashSet::from([plain(path)])) },
+        None => Shown {
+            lines: Vec::new(),
+            incomplete_lines: Vec::new(),
+            unidentified_files: Unidentified::Files(HashSet::from([plain(path)])),
+        },
     }
 }
 
@@ -600,33 +618,33 @@ mod tests {
     #[test]
     fn line_is_found_after_insertions_above_it() {
         let now = lines(&format!("// one\n// two\n// three\n{FILE}"));
-        assert_eq!(follow(&seen(1..=15), 4, 4, &now), Stands::Here(3));
-        assert_eq!(follow(&seen(1..=15), 3, 8, &now), Stands::Here(3));
-        assert_eq!(follow(&seen(1..=15), 4, 4, &lines(FILE)), Stands::Here(0));
+        assert_eq!(follow(&seen(1..=15), 4, 4, &now), CitationStatus::Here(3));
+        assert_eq!(follow(&seen(1..=15), 3, 8, &now), CitationStatus::Here(3));
+        assert_eq!(follow(&seen(1..=15), 4, 4, &lines(FILE)), CitationStatus::Here(0));
     }
 
     #[test]
     fn identical_text_in_another_function_is_not_a_match() {
         // `lock` was removed. `if rc == 0 {` still occurs in `sync`, with a different meaning.
         let now: Vec<String> = lines(FILE).split_off(8);
-        assert_eq!(follow(&seen(1..=8), 4, 4, &now), Stands::Unsure);
+        assert_eq!(follow(&seen(1..=8), 4, 4, &now), CitationStatus::Unsure);
     }
 
     #[test]
     fn changed_line_is_not_matched_elsewhere() {
         let now = lines(&FILE.replace("last_error", "first_error"));
-        assert_eq!(follow(&seen(1..=15), 7, 7, &now), Stands::Changed);
-        assert_eq!(follow(&seen(1..=15), 3, 8, &now), Stands::Changed);
-        assert_eq!(follow(&seen(1..=15), 3, 3, &now), Stands::Here(0));
+        assert_eq!(follow(&seen(1..=15), 7, 7, &now), CitationStatus::Changed);
+        assert_eq!(follow(&seen(1..=15), 3, 8, &now), CitationStatus::Changed);
+        assert_eq!(follow(&seen(1..=15), 3, 3, &now), CitationStatus::Here(0));
     }
 
     #[test]
     fn insufficient_context_is_reported_as_unclear() {
-        assert_eq!(follow(&seen(8..=8), 8, 8, &lines(FILE)), Stands::Unsure, "a brace");
-        assert_eq!(follow(&seen(7..=7), 7, 7, &lines(FILE)), Stands::Unsure, "a line without context");
-        assert_eq!(follow(&seen(1..=2), 7, 7, &lines(FILE)), Stands::Unseen);
+        assert_eq!(follow(&seen(8..=8), 8, 8, &lines(FILE)), CitationStatus::Unsure, "a brace");
+        assert_eq!(follow(&seen(7..=7), 7, 7, &lines(FILE)), CitationStatus::Unsure, "a line without context");
+        assert_eq!(follow(&seen(1..=2), 7, 7, &lines(FILE)), CitationStatus::Unseen);
         let twice = lines(&format!("{FILE}{FILE}"));
-        assert_eq!(follow(&seen(1..=15), 4, 6, &twice), Stands::Unsure, "a copy with its surrounding lines");
+        assert_eq!(follow(&seen(1..=15), 4, 6, &twice), CitationStatus::Unsure, "a copy with its surrounding lines");
     }
 
     #[test]
@@ -660,7 +678,7 @@ mod tests {
             ("sed -n 3,4p a.rs; sed -n 1p b.rs", "three\none", false),
         ] {
             let got = shown(cmd, &lines(out), cut);
-            assert!(got.lines.is_empty() && got.hazy.names("a.rs"), "{cmd}: {got:?}");
+            assert!(got.lines.is_empty() && got.unidentified_files.names("a.rs"), "{cmd}: {got:?}");
         }
         assert_eq!(
             all("sed -n 3,4p a.rs | cat -n", "     1\tthree\n     2\tfour", false),
@@ -687,12 +705,12 @@ mod tests {
         // They may be complete, so they aren't reported as never shown.
         let beside = "     1\tone\n     2\ttwo\n[9 bytes omitted]\n     7\tseven\n     8\teight";
         assert_eq!(
-            shown("nl -ba a.rs", &lines(beside), true).partly,
+            shown("nl -ba a.rs", &lines(beside), true).incomplete_lines,
             [("a.rs".to_string(), 2), ("a.rs".to_string(), 7)]
         );
         assert_eq!(
             shown("rg -n t src", &lines("src/a.rs:1:t\nsrc/a.rs:2:tw\n[9 bytes omitted]\nrs:7:t\nsrc/b.rs:8:t"), true)
-                .partly,
+                .incomplete_lines,
             [("src/a.rs".to_string(), 2)]
         );
     }
@@ -748,8 +766,8 @@ mod tests {
         assert_eq!(at("grep -n -e a -e b x.rs", "9:a"), some(&[("x.rs", 9, "a")]));
         assert_eq!(at("wc -l x.rs; rg -n a x.rs", "      12 x.rs\n9:a"), some(&[("x.rs", 9, "a")]));
         assert_eq!(
-            shown("rg -n a lib", &lines("src/x.rs:9:a"), false).hazy,
-            Hazy::Any("rg -n a lib".into()),
+            shown("rg -n a lib", &lines("src/x.rs:9:a"), false).unidentified_files,
+            Unidentified::Any("rg -n a lib".into()),
             "an unknown option makes the result uncertain"
         );
     }
@@ -772,13 +790,26 @@ mod tests {
         ] {
             assert_eq!(
                 shown(cmd, &lines("     1\tone\n1:one\na.rs:1:one"), false),
-                Shown { lines: vec![], partly: vec![], hazy: Hazy::Any(cmd.to_string()) },
+                Shown {
+                    lines: vec![],
+                    incomplete_lines: vec![],
+                    unidentified_files: Unidentified::Any(cmd.to_string())
+                },
                 "{cmd}"
             );
         }
-        assert_eq!(shown("cat a.rs", &lines("one"), false).hazy, Hazy::Files(HashSet::from(["a.rs".to_string()])));
-        assert_eq!(shown("find . -name '*.rs' | sort | head -n 9", &lines("a.rs"), false).hazy, Hazy::Nothing);
-        assert!(matches!(shown("find . -exec cat {} +", &lines("one"), false).hazy, Hazy::Any(_)));
+        assert_eq!(
+            shown("cat a.rs", &lines("one"), false).unidentified_files,
+            Unidentified::Files(HashSet::from(["a.rs".to_string()]))
+        );
+        assert_eq!(
+            shown("find . -name '*.rs' | sort | head -n 9", &lines("a.rs"), false).unidentified_files,
+            Unidentified::Nothing
+        );
+        assert!(matches!(
+            shown("find . -exec cat {} +", &lines("one"), false).unidentified_files,
+            Unidentified::Any(_)
+        ));
     }
 
     #[test]
@@ -789,10 +820,10 @@ mod tests {
         );
         assert_eq!(number("0"), None);
         assert_eq!(number("+3"), None);
-        let far = Seen::from([(MOST_LINES, "let end = of_everything();".to_string())]);
-        assert_eq!(follow(&far, MOST_LINES, MOST_LINES, &lines(FILE)), Stands::Changed);
+        let far = Seen::from([(MAX_LINE_NUMBER, "let end = of_everything();".to_string())]);
+        assert_eq!(follow(&far, MAX_LINE_NUMBER, MAX_LINE_NUMBER, &lines(FILE)), CitationStatus::Changed);
         for n in [1 << 63, usize::MAX] {
-            assert_eq!(follow(&Seen::from([(n, FILE.to_string())]), n, n, &lines(FILE)), Stands::Unsure);
+            assert_eq!(follow(&Seen::from([(n, FILE.to_string())]), n, n, &lines(FILE)), CitationStatus::Unsure);
             assert_eq!(whole(&format!("a.rs:{n}"), &lines("one\ntwo"), false).lines, []);
         }
         for place in ["a.rs:20-10", "a.rs:20-20", "a.rs:0-3", "a.rs:20-"] {

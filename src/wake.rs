@@ -36,7 +36,7 @@ fn existed(added: io::Result<()>) -> Result<bool, String> {
     }
 }
 
-/// The result of a wait: how many, none if a signal came first.
+/// The number of events returned by a wait, or 0 if it was interrupted by a signal.
 fn ready_count(n: libc::c_int) -> Result<usize, String> {
     match n {
         n if n >= 0 => Ok(n as usize),
@@ -69,7 +69,7 @@ mod system {
             }
         }
 
-        /// `false`: there is no such process any more.
+        /// Returns `false` if the process no longer exists.
         pub fn process(&mut self, pid: libc::pid_t) -> Result<bool, String> {
             existed(self.add(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
         }
@@ -116,7 +116,7 @@ mod system {
 
     pub struct Queue {
         queue: OwnedFd,
-        /// What it waits for has to stay open.
+        /// Descriptors that have to stay open while they are being watched.
         held: Vec<OwnedFd>,
         signals: bool,
     }
@@ -128,7 +128,7 @@ mod system {
         }
 
         fn add(&self, fd: libc::c_int, events: libc::c_int, what: WakeReason) -> Result<(), String> {
-            // Once for each time that something happens, or a file that has grown would never let it sleep.
+            // Edge-triggered. Otherwise, a file that has grown once would wake every later wait immediately.
             let mut e = libc::epoll_event { events: (events | libc::EPOLLET) as u32, u64: what as u64 };
             match unsafe { libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut e) } {
                 0 => Ok(()),
@@ -136,7 +136,8 @@ mod system {
             }
         }
 
-        /// `false`: there is no such process any more. An old kernel cannot tell, which is an error.
+        /// Returns `false` if the process no longer exists, and an error if the kernel doesn't support
+        /// `pidfd_open`.
         pub fn process(&mut self, pid: libc::pid_t) -> Result<bool, String> {
             let end = match unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int {
                 -1 => return existed(Err(Error::last_os_error())),
@@ -174,7 +175,8 @@ mod system {
             // signals, the wait is therefore limited to one second.
             let most =
                 if self.signals { Some(most.unwrap_or(Duration::MAX).min(Duration::from_secs(1))) } else { most };
-            // Rounded up, or the last moment before the end would be spent without sleeping.
+            // Round up. Otherwise, waits of less than a millisecond would return immediately and be repeated
+            // in a busy loop.
             let time = most.map_or(-1, |d| d.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int);
             let mut got: [libc::epoll_event; 8] = unsafe { std::mem::zeroed() };
             let n = ready_count(unsafe { libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time) })?;

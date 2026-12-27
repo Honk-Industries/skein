@@ -20,8 +20,7 @@ struct Command {
     /// requests, identify notices already shown to the user, and mark piped input as typed by the user.
     options: &'static [&'static str],
     takes: &'static [&'static str],
-    /// The number of optional operands.
-    spare: usize,
+    optional_operands: usize,
     run: fn(&Given) -> Result<i32, Fail>,
 }
 
@@ -37,7 +36,7 @@ const COMMANDS: &[Command] = &[
         usage: "[-jl] [-n name] [-r role] [-t tier] model[@provider][:effort]",
         options: &["-j", "-l", "-n:", "-r:", "-t:"],
         takes: &["a model or a route"],
-        spare: 0,
+        optional_operands: 0,
         run: add::add,
     },
     Command {
@@ -45,18 +44,18 @@ const COMMANDS: &[Command] = &[
         usage: "[-d] [-e effort] [-m route] [-n name] [-p picture] [-r role] [-w helper] question",
         options: &["-d", "-e:", "-m:", "-n:", "-p+", "-r:", "-w+", "--after:", "--typed"],
         takes: &["a question"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::ask,
     },
-    Command { name: "config", usage: "", options: &[], takes: &[], spare: 0, run: setup::config },
-    Command { name: "cost", usage: "[-j]", options: &["-j"], takes: &[], spare: 0, run: cost::cost },
-    Command { name: "diff", usage: "[-j] thread", options: &["-j"], takes: &["a thread"], spare: 0, run: desk::diff },
+    Command { name: "config", usage: "", options: &[], takes: &[], optional_operands: 0, run: setup::config },
+    Command { name: "cost", usage: "[-j]", options: &["-j"], takes: &[], optional_operands: 0, run: cost::cost },
+    Command { name: "diff", usage: "[-j] thread", options: &["-j"], takes: &["a thread"], optional_operands: 0, run: desk::diff },
     Command {
         name: "effort",
         usage: "[-r role] [thread [effort]]",
         options: &["-r:"],
         takes: &["a thread", "an effort"],
-        spare: 2,
+        optional_operands: 2,
         run: ask::effort,
     },
     Command {
@@ -64,7 +63,7 @@ const COMMANDS: &[Command] = &[
         usage: "[-r role] thread",
         options: &["-r:"],
         takes: &["a thread"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::fork,
     },
     Command {
@@ -72,7 +71,7 @@ const COMMANDS: &[Command] = &[
         usage: "[-aj] [thread]",
         options: &["-a", "-j"],
         takes: &["a thread"],
-        spare: 1,
+        optional_operands: 1,
         run: desk::list,
     },
     Command {
@@ -80,7 +79,7 @@ const COMMANDS: &[Command] = &[
         usage: "claude | chatgpt | openrouter",
         options: &[],
         takes: &["claude, chatgpt or openrouter"],
-        spare: 0,
+        optional_operands: 0,
         run: setup::login,
     },
     Command {
@@ -88,7 +87,7 @@ const COMMANDS: &[Command] = &[
         usage: "[-aj] [-e effort] [-r role] [thread [route]]",
         options: &["-a", "-e:", "-j", "-r:"],
         takes: &["a thread", "a route"],
-        spare: 2,
+        optional_operands: 2,
         run: ask::model,
     },
     Command {
@@ -96,11 +95,11 @@ const COMMANDS: &[Command] = &[
         usage: "thread name",
         options: &[],
         takes: &["a thread", "a name"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::name,
     },
-    Command { name: "put-away", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::put_away },
-    Command { name: "refresh", usage: "[route]", options: &[], takes: &["a route"], spare: 1, run: add::refresh },
+    Command { name: "put-away", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::put_away },
+    Command { name: "refresh", usage: "[route]", options: &[], takes: &["a route"], optional_operands: 1, run: add::refresh },
     Command {
         name: "reply",
         usage: "[-d] [--later] [-C dir] [-e effort] [-m route] [-p picture] [-w helper] [--accept-unknown-cost] thread question",
@@ -118,7 +117,7 @@ const COMMANDS: &[Command] = &[
             "--typed",
         ],
         takes: &["a thread", "a question"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::reply,
     },
     Command {
@@ -126,7 +125,7 @@ const COMMANDS: &[Command] = &[
         usage: "[-d] [-C dir] [-e effort] [-m route] [--accept-unknown-cost] thread",
         options: &["-d", "-C:", "-e:", "-m:", "--accept-unknown-cost", "--after:", "--told+"],
         takes: &["a thread"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::retry,
     },
     Command {
@@ -134,28 +133,28 @@ const COMMANDS: &[Command] = &[
         usage: "[-j] [-e] [-r role] [-s setting=value] [role]",
         options: &["-e", "-j", "-r:", "-s+"],
         takes: &["a role"],
-        spare: 1,
+        optional_operands: 1,
         run: roles::roles,
     },
-    Command { name: "rm", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::rm },
-    Command { name: "search", usage: "string", options: &[], takes: &["a string"], spare: 0, run: desk::search },
-    Command { name: "shorten", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::shorten },
+    Command { name: "rm", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::rm },
+    Command { name: "search", usage: "string", options: &[], takes: &["a string"], optional_operands: 0, run: desk::search },
+    Command { name: "shorten", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::shorten },
     Command {
         name: "show",
         usage: "[-fjl] thread [page]",
         options: &["-f", "-j", "-l"],
         takes: &["a thread", "a page"],
-        spare: 1,
+        optional_operands: 1,
         run: desk::show,
     },
-    Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::stop },
-    Command { name: "undo", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::undo },
+    Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::stop },
+    Command { name: "undo", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::undo },
     Command {
         name: "unsend",
         usage: "thread",
         options: &["--note:"],
         takes: &["a thread"],
-        spare: 0,
+        optional_operands: 0,
         run: ask::unsend,
     },
 ];
@@ -239,7 +238,7 @@ fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
     if given.has("-h") || given.has("--help") {
         return voice::say(&format!("usage: {}\n", c.line())).map(|()| 0).map_err(Into::into);
     }
-    let least = c.takes.len() - c.spare;
+    let least = c.takes.len() - c.optional_operands;
     if !(least..=c.takes.len()).contains(&given.operands.len()) {
         let takes = if given.operands.len() < least { &c.takes[..least] } else { c.takes };
         let takes = if takes.is_empty() { "nothing".to_string() } else { takes.join(" and ") };
@@ -251,7 +250,7 @@ fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
 }
 
 /// Suggest a command for a typing error or for a name used by other programs or the shell.
-fn meant(word: &str) -> Option<&'static str> {
+fn suggested_command(word: &str) -> Option<&'static str> {
     let name = match word {
         "agents" | "helpers" | "ls" | "ps" | "resume" | "sessions" | "status" | "threads" => "list",
         "cat" => "show",
@@ -293,13 +292,13 @@ fn main() {
         None => Err(Fail::from("the application needs a terminal").hint("skein -h")),
         Some("-h" | "--help") => voice::say(&usage()).map(|()| 0).map_err(Into::into),
         Some("-V") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n")).map(|()| 0).map_err(Into::into),
-        // Used by Skein to start a helper. The errand is read from standard input.
+        // Used by Skein to start a helper. The job is read from standard input.
         Some("--helper") => ask::help(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),
             None if word.starts_with('-') => Err(Fail::from(format!("unknown option {word}")).hint("skein -h")),
             None => {
-                let meant = meant(word).map_or("skein -h".into(), |name| format!("skein {name} -h"));
+                let meant = suggested_command(word).map_or("skein -h".into(), |name| format!("skein {name} -h"));
                 Err(Fail::from(format!("unknown command {word:?}")).hint(meant))
             }
         },

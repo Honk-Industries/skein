@@ -422,7 +422,7 @@ fn thread_is_bound_to_its_first_directory() {
     assert_eq!(unlocked(|| Journal::open(&one)).unwrap().anchor(&anchors), Ok(()));
 }
 
-/// The same, concurrently: only one of them ever sends a request.
+/// Two copies of a thread that are continued concurrently: only one of them ever sends a request.
 #[test]
 fn concurrent_copies_of_a_thread_cannot_both_continue() {
     for _ in 0..40 {
@@ -945,7 +945,7 @@ fn thread_without_recorded_settings_can_continue() {
     let old: Vec<Record> = serde_json::from_str(&raw).unwrap();
     let Some(Record::Terms(t)) = old.iter().find(|r| matches!(r, Record::Terms(_))) else { panic!() };
     let settle = || {
-        let wish = skein::terms::Wish::default();
+        let wish = skein::terms::TermChanges::default();
         skein::terms::Terms::next(Some(t), &home.config(), "look", wish, Path::new("/"))
     };
     let now = settle().unwrap().terms;
@@ -1233,26 +1233,26 @@ fn spending_threshold_uses_an_estimate_and_reports_unknown_costs() {
 
     let s = spend(vec![(Chat, paid("1.50")), (Chat, paid("0.50"))]);
     assert_eq!((s.settled, s.unknown, s.estimate()), (usd("2.00"), 0, Ok(Some(usd("2.00")))));
-    assert!(s.may_go_on(&stop, false).is_ok());
+    assert!(s.may_send_request(&stop, false).is_ok());
     // An unknown cost is estimated as the largest known one. An unanswered call is also unknown.
     let s = spend(vec![(Chat, paid("1.50")), (Chat, lost()), (Chat, None)]);
     assert_eq!((s.settled, s.unknown, s.estimate()), (usd("1.50"), 2, Ok(Some(usd("4.50")))));
-    assert!(s.may_go_on(&stop, false).is_ok());
+    assert!(s.may_send_request(&stop, false).is_ok());
     let s = spend(vec![(Chat, paid("2.00")), (Chat, lost()), (Chat, lost())]);
-    let err = s.may_go_on(&stop, true).unwrap_err();
+    let err = s.may_send_request(&stop, true).unwrap_err();
     assert!(err.contains("Settled: $2") && err.contains("Unknown costs: 2"), "{err}");
     // There is no basis for an estimate, so the user has to decide.
     let s = spend(vec![(Chat, lost())]);
     assert_eq!(s.estimate(), Ok(None));
-    assert!(s.may_go_on(&stop, false).unwrap_err().contains("--accept-unknown-cost"));
-    assert!(s.may_go_on(&stop, true).is_ok());
+    assert!(s.may_send_request(&stop, false).unwrap_err().contains("--accept-unknown-cost"));
+    assert!(s.may_send_request(&stop, true).is_ok());
     // An amount too large to calculate exceeds the threshold, whatever the user accepts.
     let vast = Some(PicoUsd::from_picos(i128::MAX).unwrap());
     let odd = || Some(BillingOutcome::Unknown { reason: "x".into(), reported_cost_picos: vast });
     let s = spend(vec![(Chat, odd()), (Chat, odd())]);
-    assert!(s.may_go_on(&stop, true).unwrap_err().contains("too large"));
+    assert!(s.may_send_request(&stop, true).unwrap_err().contains("too large"));
     // Exactly at the threshold counts as exceeding it.
-    assert!(spend(vec![(Chat, paid("5.00"))]).may_go_on(&stop, true).is_err());
+    assert!(spend(vec![(Chat, paid("5.00"))]).may_send_request(&stop, true).is_err());
     // Requests on a subscription don't cost money, whether answered or not.
     let s = spend(vec![(Responses, Some(BillingOutcome::NotMetered)), (Responses, None)]);
     assert_eq!(s, Spend::default());

@@ -32,21 +32,21 @@ use std::time::{Duration, Instant};
 const COPIES: &str = "before";
 const LIST: &str = "list.json";
 /// Larger files are not stored and can't be restored. Commands can't write files of this size.
-const LARGE: u64 = 64 << 20;
+const MAX_STORED_BYTES: u64 = 64 << 20;
 /// The maximum number of files outside a Git repository, where there is no way to tell which files matter.
-const MOST: usize = 20_000;
+const MAX_FILES_WITHOUT_GIT: usize = 20_000;
 /// The maximum size in bytes of one recorded patch, and of all patches of one command.
-const PATCH: usize = 64 << 10;
-const PATCHES: usize = 1 << 20;
+const MAX_PATCH_BYTES: usize = 64 << 10;
+const MAX_PATCHES_BYTES: usize = 1 << 20;
 /// Larger files are compared only on request, because it takes too long.
-const LONG: u64 = 8 << 20;
+const MAX_COMPARED_BYTES: u64 = 8 << 20;
 const MORE: &str = "(truncated; see skein diff)\n";
 const LINK: u32 = libc::S_IFLNK as u32;
 
 /// The previous state of a file. For a symlink, the content is its target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Kept {
+pub struct SavedFile {
     /// `None` if the file was too large or couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
@@ -60,8 +60,8 @@ pub struct Kept {
 pub struct Change {
     pub path: String,
     /// `None` if the file didn't exist.
-    pub before: Option<Kept>,
-    pub after: Option<Kept>,
+    pub before: Option<SavedFile>,
+    pub after: Option<SavedFile>,
     /// The number of lines.
     pub added: u64,
     pub removed: u64,
@@ -161,7 +161,7 @@ impl Stamp {
     fn content(&self, path: &Path) -> Option<Vec<u8>> {
         match self.is_link() {
             true => fs::read_link(path).ok().map(|l| l.into_os_string().into_vec()),
-            false if self.len > LARGE => None,
+            false if self.len > MAX_STORED_BYTES => None,
             false => fs::read(path).ok(),
         }
     }
@@ -188,7 +188,7 @@ pub struct Before {
 impl Drop for Before {
     fn drop(&mut self) {
         let copies: Vec<u64> = self.list.files.values().map(|f| f.1).collect();
-        let _ = side_by_side(&copies, |number| {
+        let _ = in_parallel(&copies, |number| {
             let _ = fs::remove_file(self.copy(*number));
             Ok(())
         });
@@ -212,13 +212,13 @@ fn reader(folders: &[String]) -> Result<View, String> {
 }
 
 /// For small files, most of the time is spent waiting for the disk, so four threads work in parallel.
-fn side_by_side<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
-    const FEW: usize = 64;
-    let share = all.len().div_ceil(4).max(FEW);
+fn in_parallel<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
+    const MIN_PER_THREAD: usize = 64;
+    let share = all.len().div_ceil(4).max(MIN_PER_THREAD);
     let done: Result<Vec<Vec<R>>, String> = std::thread::scope(|s| {
         let work = &work;
-        let hands: Vec<_> = all.chunks(share).map(|some| s.spawn(move || some.iter().map(work).collect())).collect();
-        hands
+        let workers: Vec<_> = all.chunks(share).map(|some| s.spawn(move || some.iter().map(work).collect())).collect();
+        workers
             .into_iter()
             .map(|h| h.join().unwrap_or_else(|_| Err("a copy operation did not complete".into())))
             .collect()
@@ -246,14 +246,14 @@ impl Before {
         fs::DirBuilder::new().mode(0o700).create(&copies).map_err(bad)?;
         let list = List { folders: folders.to_vec(), ..List::default() };
         let mut b = Self { thread: thread.to_path_buf(), list, view };
-        b.renew()?;
+        b.update_copies()?;
         Ok(b)
     }
 
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
     /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-        const HOW: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
+        const LIST_FILES: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
                            git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
                            git ls-files -oiz --exclude-standard --directory 2>/dev/null; \
                            else printf '/\\0'; find . -name .git -prune -o '(' -type f -o -type l ')' -print0 2>/dev/null; \
@@ -262,8 +262,11 @@ impl Before {
         let mut folders = self.list.folders.clone();
         while let Some(folder) = folders.pop() {
             let quoted = folder.replace('\'', "'\\''");
-            let done =
-                self.view.run(&format!("PATH={PATH}; cd -- '{quoted}' && {HOW}"), Duration::from_secs(60), never)?;
+            let done = self.view.run(
+                &format!("PATH={PATH}; cd -- '{quoted}' && {LIST_FILES}"),
+                Duration::from_secs(60),
+                never,
+            )?;
             if done.end != End::Exited(0) || done.output.omitted() > 0 {
                 return Err(format!("can't list the files in {folder}"));
             }
@@ -311,8 +314,10 @@ impl Before {
                     }
                 }
             }
-            if all && n > MOST {
-                return Err(format!("{folder} is not a Git repository and contains more than {MOST} files"));
+            if all && n > MAX_FILES_WITHOUT_GIT {
+                return Err(format!(
+                    "{folder} is not a Git repository and contains more than {MAX_FILES_WITHOUT_GIT} files"
+                ));
             }
         }
         files.extend(self.list.files.keys().cloned());
@@ -328,7 +333,7 @@ impl Before {
     }
 
     /// Copy files that are new or have changed since the last check.
-    fn renew(&mut self) -> Result<(), String> {
+    fn update_copies(&mut self) -> Result<(), String> {
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
         // Written even if there are no files, or new files could not be identified after Skein was killed.
@@ -353,7 +358,7 @@ impl Before {
                 self.list.next += 1;
             }
         }
-        let made = side_by_side(&new, |(path, number)| self.copy_one(path, *number))?;
+        let made = in_parallel(&new, |(path, number)| self.copy_one(path, *number))?;
         let made = new.into_iter().zip(made).filter_map(|((path, number), stamp)| Some((path, (stamp?, number))));
         self.list.files.extend(made);
         if news {
@@ -385,7 +390,7 @@ impl Before {
     /// The changes since the last check, why they may be incomplete, and new files ignored by Git. `until`
     /// limits this to files modified up to that time, in seconds since 1970.
     fn changes(&self, until: Option<i64>) -> Result<Found, String> {
-        let (mut out, mut doubt, mut room) = (Vec::new(), None, PATCHES);
+        let (mut out, mut doubt, mut room) = (Vec::new(), None, MAX_PATCHES_BYTES);
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
         for path in files {
@@ -413,16 +418,16 @@ impl Before {
                     continue;
                 }
             }
-            let keep = |of: Option<(&Stamp, Option<Vec<u8>>)>| -> Result<Option<Kept>, String> {
+            let keep = |of: Option<(&Stamp, Option<Vec<u8>>)>| -> Result<Option<SavedFile>, String> {
                 let Some((stamp, content)) = of else { return Ok(None) };
                 let kept = content.map(|c| stage_blob(&self.thread, &c)).transpose();
                 let kept = kept.map_err(|e| format!("can't store {path}: {e}"))?;
                 let len = kept.as_ref().map_or(stamp.len, |k| k.1);
-                Ok(Some(Kept { blob: kept.map(|k| k.0), len, mode: stamp.mode }))
+                Ok(Some(SavedFile { blob: kept.map(|k| k.0), len, mode: stamp.mode }))
             };
             let (before, after) = (keep(was)?, keep(is)?);
             let mut change = Change { path, before, after, added: 0, removed: 0, patch: String::new() };
-            let long = [&change.before, &change.after].into_iter().flatten().any(|k| k.len > LONG);
+            let long = [&change.before, &change.after].into_iter().flatten().any(|k| k.len > MAX_COMPARED_BYTES);
             if long || room == 0 {
                 change.patch = MORE.into();
                 out.push(change);
@@ -432,7 +437,7 @@ impl Before {
             for line in change.unified(&self.thread, "").lines().skip(2) {
                 change.added += u64::from(line.starts_with('+'));
                 change.removed += u64::from(line.starts_with('-'));
-                if change.patch.len() + line.len() < PATCH.min(room) {
+                if change.patch.len() + line.len() < MAX_PATCH_BYTES.min(room) {
                     change.patch += &format!("{line}\n");
                 } else if !change.patch.ends_with(MORE) {
                     change.patch += MORE;
@@ -444,7 +449,7 @@ impl Before {
         if !out.is_empty() {
             durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("can't store the changes: {e}"))?;
         }
-        // One that is followed, or holds one that is, was there before.
+        // A path that is tracked, or a directory that contains a tracked file, already existed.
         let known = |new: &String| self.list.files.range(new.clone()..).next().is_some_and(|f| f.0.starts_with(new));
         let mut new: Vec<String> =
             ignored.into_iter().filter(|i| !self.list.ignored.contains(i) && !known(i)).collect();
@@ -470,7 +475,7 @@ fn whole(sign: char, text: &[u8]) -> Option<String> {
     Some(out)
 }
 
-impl Kept {
+impl SavedFile {
     fn read(&self, thread: &Path) -> Option<Vec<u8>> {
         verify_blob_readonly(thread, self.blob.as_ref()?, self.len).ok()
     }
@@ -482,9 +487,10 @@ impl Change {
         // A line break in the file name would add lines to the patch.
         let name = below(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
         let name = name.trim_start_matches('/');
-        let side = |k: &Option<Kept>, s: &str| k.as_ref().map_or("/dev/null".to_string(), |_| format!("{s}/{name}"));
+        let side =
+            |k: &Option<SavedFile>, s: &str| k.as_ref().map_or("/dev/null".to_string(), |_| format!("{s}/{name}"));
         let (a, b) = (side(&self.before, "a"), side(&self.after, "b"));
-        let file = |k: &Option<Kept>| match k {
+        let file = |k: &Option<SavedFile>| match k {
             None => Some(PathBuf::from("/dev/null")),
             Some(k) => k.blob.as_ref().map(|b| thread.join("blobs").join(b)),
         };
@@ -522,7 +528,7 @@ fn below(path: &str, folder: &Path) -> String {
 /// Threads that change files in the same directory, or in one of its subdirectories, take turns. The
 /// directory itself is locked exclusively and its parents are locked shared. Returns `None` if another thread
 /// still holds a conflicting lock at the time `until`.
-fn hold(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<ExclusiveLock>>, String> {
+fn lock_folders(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<ExclusiveLock>>, String> {
     let mut all: BTreeMap<&Path, bool> = BTreeMap::new();
     for folder in folders {
         for up in Path::new(folder).ancestors().skip(1) {
@@ -559,7 +565,8 @@ pub fn around<T>(
     if view.writes().is_empty() {
         return Ok((run().0, None));
     }
-    let turn = if view.held() { Ok(Some(Vec::new())) } else { hold(view.writes(), Some(Instant::now() + wall)) };
+    let turn =
+        if view.held() { Ok(Some(Vec::new())) } else { lock_folders(view.writes(), Some(Instant::now() + wall)) };
     let _held = match turn? {
         Some(held) => held,
         // The command detects the cancellation itself and doesn't run.
@@ -567,7 +574,7 @@ pub fn around<T>(
         None => return Err("timed out waiting for another thread that is changing files in this directory".into()),
     };
     match before {
-        Some(b) => b.renew()?,
+        Some(b) => b.update_copies()?,
         None => {
             let thread = j.dir().ok_or("changing files requires a stored thread")?;
             *before = Some(Before::take(thread, view.writes())?);
@@ -775,7 +782,7 @@ fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
     let now = Stamp::of(&c.path, disk)?;
     let other = now.is_none() && disk.spelled(Path::new(&c.path))?.is_some_and(|p| p == Path::new(&c.path));
     let digest = now.as_ref().and_then(|s| s.content(Path::new(&c.path))).map(|b| sha256_hex(&b));
-    let is = |k: &Option<Kept>| match (k, &now) {
+    let is = |k: &Option<SavedFile>| match (k, &now) {
         (None, None) => !other,
         (Some(k), Some(s)) => k.mode == s.mode && k.blob.is_some() && k.blob == digest,
         _ => false,
@@ -791,7 +798,7 @@ fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
 
 impl Work {
     /// Whether the changes are still in place, based on the current files and not on the journal.
-    pub fn standing(&self, folder: &Path) -> String {
+    pub fn undo_status(&self, folder: &Path) -> String {
         let (mut back, mut other) = (Vec::new(), Vec::new());
         let mut disk = Disk::new(&self.writes);
         for c in &self.files {
@@ -835,7 +842,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         return Err(FOR_LEAD.into());
     }
     let refuse = |why: String| Err(format!("nothing was undone: {why}"));
-    let Some(_held) = hold(&work.writes, None)? else {
+    let Some(_held) = lock_folders(&work.writes, None)? else {
         return refuse("another thread is changing files in this directory; try again when its command is done".into());
     };
     let (mut back, mut todo) = (Vec::new(), Vec::new());
@@ -856,7 +863,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         };
         let content = match &c.before {
             None => None,
-            Some(Kept { blob: Some(b), len, .. }) => Some(verify_blob_readonly(&thread, b, *len)?),
+            Some(SavedFile { blob: Some(b), len, .. }) => Some(verify_blob_readonly(&thread, b, *len)?),
             Some(_) => return refuse(format!("{name} was too large to be stored")),
         };
         todo.push((name, c, now, content));

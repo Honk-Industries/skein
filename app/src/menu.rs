@@ -4,9 +4,8 @@
 
 use crate::text::{clean, cut, row_width, width, wrap_row, Row, S};
 
-/// What is being selected.
 #[derive(Clone, Debug, PartialEq)]
-pub enum What {
+pub enum MenuKind {
     Model,
     Effort,
     Role,
@@ -39,39 +38,38 @@ pub struct Item {
     pub level: usize,
     /// Why it can't be selected.
     pub trouble: Option<String>,
-    /// What the user has to confirm first.
-    pub grows: Option<String>,
+    /// The permissions that selecting this entry would grant, if the user has to confirm them first.
+    pub needs_consent: Option<String>,
     /// Always displayed regardless of the filter, because it leads to a different menu.
-    pub leads: bool,
+    pub opens_menu: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Menu {
-    pub what: What,
+    pub what: MenuKind,
     pub title: String,
     pub text: String,
     pub items: Vec<Item>,
     /// The index of the selected entry among those that match.
     pub at: usize,
     /// The effect of pressing Enter again, if confirmation is required.
-    pub sure: Option<String>,
+    pub confirmation: Option<String>,
     /// The relevant keys, most important first.
     pub keys: Vec<&'static str>,
     pub sign: &'static str,
-    /// Whether Tab marks favorites.
-    pub marks: bool,
-    /// The name of the setting that ← and → change.
-    pub turns: &'static str,
+    pub can_mark_favorites: bool,
+    /// The name of the setting that ← and → change, such as the effort.
+    pub level_name: &'static str,
     /// The entry displayed as selected when the menu was last drawn. Only this one can be confirmed.
     pub seen: Option<(String, usize)>,
     /// Why nothing can be selected at the moment. The menu can still be viewed.
-    pub closed: Option<String>,
+    pub blocked_reason: Option<String>,
     /// When the confirmation was displayed, and whether it was completely visible.
-    pub asked: (u64, bool),
+    pub confirmation_shown: (u64, bool),
 }
 
 impl Menu {
-    pub fn new(what: What, title: impl Into<String>, items: Vec<Item>) -> Self {
+    pub fn new(what: MenuKind, title: impl Into<String>, items: Vec<Item>) -> Self {
         let at = items.iter().position(|i| i.now).unwrap_or(0);
         let (title, keys) = (title.into(), vec!["Enter selects", "Esc closes"]);
         Self {
@@ -80,14 +78,14 @@ impl Menu {
             text: String::new(),
             items,
             at,
-            sure: None,
+            confirmation: None,
             keys,
             sign: "★",
-            marks: false,
-            turns: "",
+            can_mark_favorites: false,
+            level_name: "",
             seen: None,
-            closed: None,
-            asked: (0, false),
+            blocked_reason: None,
+            confirmation_shown: (0, false),
         }
     }
 
@@ -103,7 +101,7 @@ impl Menu {
             let all = || format!("{name} {} {}", i.cols.join(" "), i.group).to_lowercase();
             match () {
                 _ if name == text => Some(0),
-                _ if i.leads => Some(4),
+                _ if i.opens_menu => Some(4),
                 _ if name.starts_with(&text) => Some(1),
                 _ if name.contains(&text) => Some(2),
                 _ => text.split_whitespace().all(|w| all().contains(w)).then_some(3),
@@ -129,13 +127,13 @@ impl Menu {
     }
 
     pub fn go(&mut self, by: isize) {
-        self.sure = None;
+        self.confirmation = None;
         self.at = self.at.saturating_add_signed(by).min(self.fits().len().saturating_sub(1));
     }
 
     /// Change the filter. If it is empty, the current value is selected.
     pub fn type_in(&mut self, text: String) {
-        self.sure = None;
+        self.confirmation = None;
         self.text = text;
         let now = self.fits().iter().position(|i| i.now).filter(|_| self.text.trim().is_empty());
         self.at = now.unwrap_or(0);
@@ -143,7 +141,7 @@ impl Menu {
 
     /// Select the next or previous level of the selected entry.
     pub fn turn(&mut self, by: isize) {
-        self.sure = None;
+        self.confirmation = None;
         if let Some(i) = self.marked_mut() {
             i.level = i.level.saturating_add_signed(by).min(i.levels.len().saturating_sub(1));
         }
@@ -159,25 +157,25 @@ impl Menu {
         let invite = if self.items.len() > 6 { "type to find" } else { "" };
         head.push(if typed.is_empty() { (S::Dim, invite.into()) } else { (S::Plain, typed) });
         let mut foot = self.foot(w, note);
-        if self.sure.is_some() {
+        if self.confirmation.is_some() {
             // The confirmation takes precedence over the list. It can't be accepted unless it is completely
             // visible.
             if foot.len() + 2 > h {
                 foot.remove(0);
             }
-            if !self.asks_whole(w, h) {
+            if !self.confirmation_fits(w, h) {
                 foot = vec![vec![(S::Need, cut("  This window is too small to show the full question.", w))]];
             }
         }
         // If there is very little space, the selected entry and the action of Enter take precedence over the
         // list.
-        if self.sure.is_none() {
+        if self.confirmation.is_none() {
             foot.truncate(h.saturating_sub(3).max(1));
         }
         let most = h.saturating_sub(foot.len() + 1).max(1);
         let (list, here) = self.list(&fits, w);
         let from = (here + 1).saturating_sub(most.saturating_sub(1).max(1)).min(list.len().saturating_sub(most));
-        let n = fits.iter().filter(|i| !i.leads).count();
+        let n = fits.iter().filter(|i| !i.opens_menu).count();
         let count = if list.len() > most { format!("{}/{n}", (self.at + 1).min(n.max(1))) } else { String::new() };
         let room = w.saturating_sub(row_width(&head) + width(&count) + 1);
         if !count.is_empty() && room > 0 {
@@ -207,9 +205,9 @@ impl Menu {
             .collect();
         // At the right edge: the current value, and the level of the selected entry.
         let levels = self.items.iter().any(|i| i.levels.len() > 1);
-        let turns = if w >= 80 { format!("{} ", self.turns) } else { String::new() };
+        let turns = if w >= 80 { format!("{} ", self.level_name) } else { String::new() };
         let side = if levels { 17 + turns.len() } else { 6 };
-        let marks = usize::from(self.marks || self.items.iter().any(|i| i.mark)) * 2;
+        let marks = usize::from(self.can_mark_favorites || self.items.iter().any(|i| i.mark)) * 2;
         let room = w.saturating_sub(name + 4 + marks + side);
         // The first column adds the least information to the name, so omit it first.
         while wide.len() > 1 && wide.iter().map(|n| n + 2).sum::<usize>() > room + wide[wide.len() - 1].min(room / 2) {
@@ -272,10 +270,10 @@ impl Menu {
     }
 
     /// Whether the entire confirmation fits in this space.
-    pub fn asks_whole(&self, w: usize, h: usize) -> bool {
+    pub fn confirmation_fits(&self, w: usize, h: usize) -> bool {
         // The filter row and the selected entry are always displayed. The empty row above the confirmation
         // can be omitted.
-        self.sure.is_some() && self.foot(w, None).len() < h
+        self.confirmation.is_some() && self.foot(w, None).len() < h
     }
 
     /// The description of the selected entry, followed by the action of Enter and the other keys.
@@ -288,7 +286,7 @@ impl Menu {
             }
         };
         // Display only the confirmation, so that it isn't overlooked.
-        if let Some(sure) = &self.sure {
+        if let Some(sure) = &self.confirmation {
             say(S::Need, sure);
             say(S::Bold, "Enter confirms · Esc goes back");
             return out;
@@ -304,12 +302,12 @@ impl Menu {
                 say(S::Bad, why);
             }
         }
-        if let Some(note) = note.or(self.closed.as_deref()) {
+        if let Some(note) = note.or(self.blocked_reason.as_deref()) {
             say(S::Bold, note);
         }
         // As many complete key descriptions as fit in one row.
         let mut keys = String::new();
-        for k in self.keys.iter().filter(|k| self.closed.is_none() || !k.starts_with("Enter")) {
+        for k in self.keys.iter().filter(|k| self.blocked_reason.is_none() || !k.starts_with("Enter")) {
             let more = if keys.is_empty() { k.to_string() } else { format!("{keys} · {k}") };
             if width(&more) > room {
                 break;
@@ -327,7 +325,7 @@ mod tests {
 
     fn menu(names: &[&str]) -> Menu {
         let item = |n: &&str| Item { id: n.to_string(), name: n.to_string(), ..Item::default() };
-        Menu::new(What::Model, "Model", names.iter().map(item).collect())
+        Menu::new(MenuKind::Model, "Model", names.iter().map(item).collect())
     }
 
     #[test]
@@ -344,7 +342,7 @@ mod tests {
     #[test]
     fn typed_number_is_not_matched_as_a_prefix() {
         let mut m = menu(&["10", "60", "120"]);
-        m.items.push(Item { id: "20".into(), name: "20".into(), leads: true, ..Item::default() });
+        m.items.push(Item { id: "20".into(), name: "20".into(), opens_menu: true, ..Item::default() });
         m.type_in("20".into());
         assert_eq!(m.marked().map(|i| i.id.as_str()), Some("20"));
     }
@@ -352,15 +350,19 @@ mod tests {
     #[test]
     fn question_must_be_fully_visible_to_be_answered() {
         let mut m = menu(&["one", "two", "three"]);
-        m.sure = Some("This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.");
+        m.confirmation = Some("This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.");
         for (w, h) in [(60, 4), (60, 5), (60, 6), (60, 7), (60, 20), (30, 9), (30, 12)] {
             let (rows, _) = m.rows(w, h, None);
             let text: String = rows.iter().flatten().map(|x| x.1.as_str()).collect();
             assert!(rows.len() <= h, "{w}x{h}: {text}");
-            assert_eq!(m.asks_whole(w, h), text.contains("end.") && text.contains("Enter confirms"), "{w}x{h}: {text}");
-            assert!(m.asks_whole(w, h) || text.contains("too small"), "{w}x{h}: {text}");
+            assert_eq!(
+                m.confirmation_fits(w, h),
+                text.contains("end.") && text.contains("Enter confirms"),
+                "{w}x{h}: {text}"
+            );
+            assert!(m.confirmation_fits(w, h) || text.contains("too small"), "{w}x{h}: {text}");
         }
-        assert!(m.asks_whole(60, 7) && !m.asks_whole(60, 4));
+        assert!(m.confirmation_fits(60, 7) && !m.confirmation_fits(60, 4));
     }
 
     #[test]

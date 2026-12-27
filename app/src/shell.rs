@@ -1,6 +1,6 @@
 //! Prints pages as plain text, for pipes, scripts and screen readers.
 
-use crate::text::{self, Look, Row};
+use crate::text::{self, Row, TextStyle};
 use crate::view;
 use std::io::IsTerminal;
 
@@ -20,7 +20,7 @@ fn width_given() -> usize {
 }
 
 pub fn show(rows: impl IntoIterator<Item = Row>) {
-    let look = Look::detect(std::io::stdout().is_terminal());
+    let look = TextStyle::detect(std::io::stdout().is_terminal());
     let mut out = String::new();
     let w = columns();
     for r in rows.into_iter().flat_map(|r| text::within(r, w)) {

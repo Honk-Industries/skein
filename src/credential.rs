@@ -1,7 +1,7 @@
 //! Reads API keys from private files.
 //!
-//! Keys are never read from environment variables, because a sandboxed process can read the environment of
-//! its parent.
+//! Keys are never read from environment variables, because child processes inherit them and they are easily
+//! disclosed by accident.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;

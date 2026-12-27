@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Whether commands can be sandboxed on this system. If not, no commands are run.
-pub const POSSIBLE: bool = cfg!(target_os = "macos");
+pub const SANDBOX_AVAILABLE: bool = cfg!(target_os = "macos");
 const UNSUPPORTED: &str =
     "commands require macOS, because sandboxing is not implemented on this system. Only roles whose view is null can \
                         be used";
@@ -110,28 +110,27 @@ impl Output {
 
 /// Skein's own directories, which commands can never access.
 fn own_places(homes: &[PathBuf]) -> Result<Vec<String>, String> {
-    let all = homes.iter().flat_map(|h| OWN.map(|o| h.join(o)));
+    let all = homes.iter().flat_map(|h| SKEIN_FOLDERS.map(|o| h.join(o)));
     all.map(|o| plain_path(&o.canonicalize().unwrap_or(o))).collect()
 }
 
 /// Why this directory can't be part of any view, regardless of the role.
-fn shut(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'static str> {
+fn exclusion_reason(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'static str> {
     if homes.iter().any(|h| h.starts_with(real)) {
         return Some("would expose the entire home directory");
     }
     own.iter().any(|o| real.starts_with(o)).then_some("contains Skein's keys and threads")
 }
 
-/// Whether this directory can't be part of any view.
-pub fn is_shut(folder: &Path) -> bool {
+pub fn is_excluded(folder: &Path) -> bool {
     let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
     let own = own_places(&homes).unwrap_or_default();
-    folder.canonicalize().is_ok_and(|real| shut(&real, &homes, &own).is_some())
+    folder.canonicalize().is_ok_and(|real| exclusion_reason(&real, &homes, &own).is_some())
 }
 
 impl View {
     pub fn open(cfg: &ViewConfig, credential_file: Option<&str>) -> Result<Self, String> {
-        if !POSSIBLE {
+        if !SANDBOX_AVAILABLE {
             return Err(UNSUPPORTED.to_string());
         }
         let homes = homes(std::env::var_os("HOME").as_deref())?;
@@ -148,7 +147,7 @@ impl View {
                     real.display()
                 ));
             }
-            if let Some(why) = shut(&real, &homes, &own) {
+            if let Some(why) = exclusion_reason(&real, &homes, &own) {
                 return Err(format!("view directory {folder:?} {why}"));
             }
             folders.push(plain_path(&real)?);
@@ -213,7 +212,7 @@ impl View {
         let there = format!(
             "in the folder of {what}. Beside them there is nothing to read, nothing \
              can be changed, commands have no network, and there are no programs but {}",
-            READERS.join(", ")
+            PAGE_PROGRAMS.join(", ")
         );
         self.schema(requests, &there)
     }
@@ -272,7 +271,7 @@ impl View {
                 // The directory itself can't be moved or deleted, which also protects the paths denied inside
                 // it.
                 let itself = all.replace("(subpath ", "(literal ");
-                format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{ELSEWHERE}")
+                format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{PROTECTED_FILES}")
             }
         };
         let own: String = (0..self.own.len()).map(|i| format!(" (subpath (param \"OWN{i}\"))")).collect();
@@ -281,7 +280,7 @@ impl View {
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
 (allow file-read* file-test-existence{folders})
-{GIT}
+{HIDE_GIT_CONFIG}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
 {changes}
 (allow mach-lookup (global-name (param "MARK")))
@@ -302,8 +301,8 @@ pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
     let own = passwd_home()?;
     let named = named.filter(|h| !h.is_empty()).map_or_else(|| own.clone(), PathBuf::from);
     let real = |what: &str, home: PathBuf| {
-        let climbs = home.components().any(|c| c == std::path::Component::ParentDir);
-        if !home.is_absolute() || climbs || plain_path(&home).is_err() {
+        let has_parent_component = home.components().any(|c| c == std::path::Component::ParentDir);
+        if !home.is_absolute() || has_parent_component || plain_path(&home).is_err() {
             return Err(format!("{what} is not a valid path: {home:?}"));
         }
         Ok(home.canonicalize().unwrap_or(home))
@@ -389,7 +388,7 @@ const BASE: &str = r#"(version 1)
 
 /// The programs that commands of a web helper can run. Interpreters are excluded because they could
 /// make arbitrary system calls.
-const READERS: [&str; 20] = [
+const PAGE_PROGRAMS: [&str; 20] = [
     "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls", "nl", "paste", "sed",
     "sort", "tail", "tr", "uniq", "wc",
 ];
@@ -398,7 +397,7 @@ const READERS: [&str; 20] = [
 /// determine the user's name, the computer's name or the installed software.
 fn for_pages() -> String {
     let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"].map(String::from).into_iter();
-    let all = mine.chain(READERS.iter().flat_map(|r| [format!("/bin/{r}"), format!("/usr/bin/{r}")]));
+    let all = mine.chain(PAGE_PROGRAMS.iter().flat_map(|r| [format!("/bin/{r}"), format!("/usr/bin/{r}")]));
     let all: String = all.map(|p| format!(" (literal \"{p}\")")).collect();
     format!(
         r#"(deny process-exec)
@@ -415,26 +414,27 @@ fn for_pages() -> String {
 }
 
 /// Skein's directories within the home directory: settings, including keys, and threads.
-const OWN: [&str; 2] = [".config/skein", ".local/state/skein"];
+const SKEIN_FOLDERS: [&str; 2] = [".config/skein", ".local/state/skein"];
 
 /// Git configuration can contain an access token in a URL. If access were denied with a permission error,
 /// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
 /// exempt.
-const GIT: &str = r#"(deny (with errno ENOENT) file-read* file-test-existence
+const HIDE_GIT_CONFIG: &str = r#"(deny (with errno ENOENT) file-read* file-test-existence
   (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]/.*/)?[cC][oO][nN][fF][iI][gG]$"))"#;
 
 /// Files that programs outside the sandbox execute or trust automatically: Git, hooks, editors and agents.
 /// Writing to them would allow a command to escape the sandbox. Any directory that contains `HEAD` can be a
 /// repository. `.docker` and `.cargo` contain secrets that would become readable if the directory were
 /// renamed. The rules also apply to the temporary directory, because files could be created there and moved.
-const ELSEWHERE: &str = r#"(deny file-write*
+const PROTECTED_FILES: &str = r#"(deny file-write*
   (regex #"\.[gG][iI][tT](/|$)")
   (regex #"/[hH][eE][aA][dD]$")
   (regex #"/\.[cC][aA][rR][gG][oO]$")
   (regex #"/\.([hH][uU][sS][kK][yY]|[gG][iI][tT][hH][oO][oO][kK][sS]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[sS][kK][eE][iI][nN]|[aA][gG][eE][nN][tT][sS]|[cC][uU][rR][sS][oO][rR]|[gG][eE][mM][iI][nN][iI]|[vV][sS][cC][oO][dD][eE]|[iI][dD][eE][aA]|[zZ][eE][dD]|[dD][eE][vV][cC][oO][nN][tT][aA][iI][nN][eE][rR]|[dD][oO][cC][kK][eE][rR]|[mM][cC][pP]\.[jJ][sS][oO][nN])(/|$)"))"#;
 
-/// The same names, and those in `SECRETS`, for checks made by Skein itself.
-fn is_closed(name: &str) -> bool {
+/// Whether a file or directory with this name is protected, for checks made by Skein itself. The sandbox enforces
+/// `PROTECTED_FILES` and `SECRETS` separately.
+fn is_protected(name: &str) -> bool {
     const NAMES: [&str; 15] = [
         "head",
         ".husky",
@@ -493,7 +493,7 @@ pub fn is_hidden(path: &Path) -> bool {
 }
 
 /// Whether a directory contains a protected file, which a command can only have moved there, not created.
-fn holds_closed(folder: &Path) -> bool {
+fn contains_protected(folder: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let open = fs::read_dir(folder).or_else(|_| {
         // A command can remove the permission to list a directory.
@@ -502,8 +502,8 @@ fn holds_closed(folder: &Path) -> bool {
     });
     let Ok(entries) = open else { return true };
     entries.flatten().any(|e| {
-        is_closed(&e.file_name().to_string_lossy())
-            || e.file_type().is_ok_and(|t| t.is_dir()) && holds_closed(&e.path())
+        is_protected(&e.file_name().to_string_lossy())
+            || e.file_type().is_ok_and(|t| t.is_dir()) && contains_protected(&e.path())
     })
 }
 
@@ -641,7 +641,7 @@ impl View {
             crate::spawn::run_group(&argv, &env, &self.folders[0], limit, self.max_output, cancelled, &mark)?;
         // A command moved one of the user's protected files here. It would be deleted together with this
         // directory.
-        if !self.writes.is_empty() && holds_closed(&tmp.0) {
+        if !self.writes.is_empty() && contains_protected(&tmp.0) {
             done.kept = Some(tmp_path);
             std::mem::forget(tmp);
         }

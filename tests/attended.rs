@@ -471,7 +471,7 @@ fn provider_text_cannot_influence_suggested_commands() {
     );
 }
 
-/// The same for a thread from elsewhere. Neither can control the terminal.
+/// A thread directory copied from elsewhere can't determine the suggested commands or control the terminal.
 #[test]
 fn crafted_thread_cannot_influence_suggested_commands() {
     let m = Model::new(1, Duration::ZERO);
@@ -507,12 +507,12 @@ fn commands_cannot_read_skein_data() {
     assert!(o.status.success(), "{o:?}");
     let seen = m.body(1)["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
     assert!(seen.contains("readable") && !seen.contains("base_url") && !seen.contains("look\\n"), "{seen}");
-    // Nor the key of an unused route, wherever it is stored.
+    // The key of an unused route is inaccessible too, wherever it is stored.
     fs::write(h.0.join("one/other-key"), "sk-other").unwrap();
     h.write("routes/third.json", &json!({"base_url": m.url, "model": "mock", "billing": "metered", "credential_file": h.0.join("one/other-key")}));
     assert!(h.skein("one", &["ask", "RUN cat other-key in-one; ls"]).status.success());
     assert!(!m.body(3)["messages"].to_string().contains("sk-other"));
-    // These directories can't be used as the working directory either.
+    // Skein's own directories can't be used as the working directory either.
     h.role("Be brief.", &["."]);
     let o = h.skein(".config/skein/routes", &["ask", "-r", "look", "RUN cat mock.json"]);
     assert!(!o.status.success() && text(&o.stderr).contains("Skein's keys and threads"), "{o:?}");
@@ -1169,7 +1169,8 @@ fn identical_request_id_is_sent_once() {
     }
     assert_eq!(m.asked(), asked + 1);
 
-    // All concurrently. Requests before the answer is available are rejected, and nothing is sent twice.
+    // Twelve concurrent requests. Those made before the answer is available are rejected, and nothing is sent
+    // twice.
     let asked = m.asked();
     let all: Vec<Child> = (0..12)
         .map(|_| {
@@ -1202,7 +1203,7 @@ fn identical_request_id_is_sent_once() {
 /// Two processes can both find that the question is new. The second one checks again once it has the lock.
 #[test]
 fn duplicate_check_is_repeated_under_the_lock() {
-    use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, TAKEN_ALREADY};
+    use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, ALREADY_ACCEPTED};
     let m = Model::new(1, Duration::ZERO);
     let h = Home::new(&m);
     let cfg = json!({"route": {"base_url": m.url, "model": "mock", "billing": "local", "stream": true}}).to_string();
@@ -1220,7 +1221,7 @@ fn duplicate_check_is_repeated_under_the_lock() {
         }
     };
     assert_eq!(ask("a", "q"), Ok(()));
-    assert_eq!(ask("b", "q"), Err(TAKEN_ALREADY.to_string()));
+    assert_eq!(ask("b", "q"), Err(ALREADY_ACCEPTED.to_string()));
     let e = ask("c", "other").unwrap_err();
     assert!(e.contains("since it was displayed"), "{e}");
     assert_eq!(m.asked(), 1);
@@ -1252,7 +1253,7 @@ fn key_in_a_streamed_response_is_not_displayed() {
     let mut live = Live::begin(Some(&file), "a", Some("sk-planted-key"), Api::Chat);
     let mut worst = String::new();
     for piece in ["your key is sk-pl", "anted", "-key, is it", " not?"] {
-        live.hear(format!("data: {}\n", json!({"choices": [{"delta": {"content": piece}}]})).as_bytes());
+        live.process_line(format!("data: {}\n", json!({"choices": [{"delta": {"content": piece}}]})).as_bytes());
         worst += &fs::read_to_string(dir.join("live")).unwrap_or_default();
     }
     assert!(worst.contains("your key is ") && !worst.contains("sk-p"), "{worst}");

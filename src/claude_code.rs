@@ -28,7 +28,7 @@ pub const BASE_URL: &str = "https://api.anthropic.com";
 /// The values accepted by `--effort`.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The prefix Claude Code adds to the names of Skein's tools.
-const OURS: &str = "mcp__skein__";
+const TOOL_PREFIX: &str = "mcp__skein__";
 const SIGN_IN: &str = "sign in with: skein login claude";
 /// The subscriptions that include usage, as named by Claude Code. Any other account type may be billed by
 /// usage.
@@ -49,7 +49,7 @@ const PROFILE: &str = r#"(version 1)
 (allow file-write* (subpath "/dev"))"#;
 
 /// Ensure one request per step, complete requests, and no activity initiated by Claude Code.
-const SWITCHES: [&str; 19] = [
+const ENVIRONMENT: [&str; 19] = [
     "CLAUDE_CODE_MAX_RETRIES=0",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1",
     "CLAUDE_CODE_NO_MODEL_FALLBACK=1",
@@ -94,16 +94,16 @@ pub fn params(model: &str, effort: Option<&str>, tools: &[Value]) -> Value {
 /// The names of the tools, as used by Claude Code.
 fn names(tools: &Value) -> Vec<String> {
     let all = tools.as_array().into_iter().flatten();
-    all.filter_map(|t| Some(format!("{OURS}{}", t["name"].as_str()?))).collect()
+    all.filter_map(|t| Some(format!("{TOOL_PREFIX}{}", t["name"].as_str()?))).collect()
 }
 
 /// The lifetime of the provider's prompt cache. Helpers are short-lived.
-fn keeps(request: &Value) -> &str {
+fn cache_lifetime(request: &Value) -> &str {
     request["cache"].as_str().unwrap_or("1h")
 }
 
 /// Escape text so that it can't close the enclosing tag. In JSON, `\/` is equivalent to `/`.
-fn inside(text: &str) -> String {
+fn escape_tags(text: &str) -> String {
     ["user", "assistant", "result"]
         .iter()
         .fold(text.to_string(), |t, tag| t.replace(&format!("</{tag}>"), &format!("<\\/{tag}>")))
@@ -127,16 +127,17 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
                     blocks.push(words(format!("<assistant>\n{}</assistant>", std::mem::take(&mut work))));
                 }
                 for p in *pictures {
-                    blocks.push(words(inside(&p.label())));
+                    blocks.push(words(escape_tags(&p.label())));
                     let source = json!({"type": "base64", "media_type": p.kind, "data": p.data});
                     blocks.push(json!({"type": "image", "source": source}));
                 }
-                blocks.push(words(format!("<user>\n{}\n</user>", inside(text))));
+                blocks.push(words(format!("<user>\n{}\n</user>", escape_tags(text))));
             }
-            Turn::Reply(r, _) => work += &format!("{}\n", inside(&r.text)),
+            Turn::Reply(r, _) => work += &format!("{}\n", escape_tags(&r.text)),
             Turn::Answer(call, result) => {
                 let f = &call.function;
-                work += &format!("{} {}\n<result>{}</result>\n", f.name, inside(&f.arguments), inside(result));
+                work +=
+                    &format!("{} {}\n<result>{}</result>\n", f.name, escape_tags(&f.arguments), escape_tags(result));
             }
         }
     }
@@ -145,7 +146,7 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
         blocks.push(words("The work was interrupted here. Go on with it.".to_string()));
     }
     if let Some(last) = blocks.last_mut() {
-        last["cache_control"] = json!({"type": "ephemeral", "ttl": keeps(params)});
+        last["cache_control"] = json!({"type": "ephemeral", "ttl": cache_lifetime(params)});
     }
     Value::Array(blocks)
 }
@@ -199,7 +200,7 @@ impl Drop for Session {
 
 impl Session {
     fn start(program: &str, request: &Value) -> Result<Self, String> {
-        if !crate::exec::POSSIBLE {
+        if !crate::exec::SANDBOX_AVAILABLE {
             return Err("routes through Claude Code currently require macOS".into());
         }
         let real = |p: &Path| plain_path(&p.canonicalize().unwrap_or(p.to_path_buf()));
@@ -226,7 +227,7 @@ impl Session {
         c.args(["--verbose", "--include-partial-messages", "--no-session-persistence", "--restricted"]);
         c.args(["--setting-sources", "", "--disable-slash-commands", "--strict-mcp-config", "--tools", ""]);
         let tools = names(&request["tools"]).join(",");
-        let tools = if tools.is_empty() { format!("{OURS}exec") } else { tools };
+        let tools = if tools.is_empty() { format!("{TOOL_PREFIX}exec") } else { tools };
         c.args(["--allowedTools", &tools, "--system-prompt", request["system"].as_str().unwrap_or("")]);
         c.args(["--model", request["model"].as_str().unwrap_or("")]);
         if let Some(effort) = request["effort"].as_str() {
@@ -235,10 +236,13 @@ impl Session {
         // Clear the environment, so that an API key can't take precedence over the subscription.
         c.env_clear().env("HOME", home).env("TMPDIR", tmp).env("PATH", "/usr/bin:/bin").env("LANG", "en_US.UTF-8");
         c.envs(std::env::var_os("USER").map(|u| ("USER", u)));
-        c.envs(SWITCHES.iter().filter_map(|s| s.split_once('=')));
+        c.envs(ENVIRONMENT.iter().filter_map(|s| s.split_once('=')));
         // Must match the cache marker in `content`, because a longer lifetime can't follow a shorter one. By
         // default, Claude Code uses one hour for subscriptions and five minutes otherwise.
-        c.env(if keeps(request) == "1h" { "ENABLE_PROMPT_CACHING_1H" } else { "FORCE_PROMPT_CACHING_5M" }, "1");
+        c.env(
+            if cache_lifetime(request) == "1h" { "ENABLE_PROMPT_CACHING_1H" } else { "FORCE_PROMPT_CACHING_5M" },
+            "1",
+        );
         c.current_dir("/var/empty").process_group(0);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = c.spawn().map_err(|e| format!("start Claude Code: {e}"))?;
@@ -268,7 +272,7 @@ impl Session {
     }
 
     /// Pass on the pending tool results, as far as they are available.
-    fn give(&mut self, results: &[(String, String)]) {
+    fn send_tool_results(&mut self, results: &[(String, String)]) {
         for (id, content) in results {
             if let Some((request, message)) = self.waiting.remove(id) {
                 self.reply_to_call(&request, &message, json!({"content": [{"type": "text", "text": content}]}));
@@ -389,7 +393,7 @@ pub fn step(
         reading.unknown_cost = Some("payer_not_reported");
         read = Err("Claude Code did not report how this request is billed".to_string());
     }
-    let waits = !reading.on_its_own;
+    let waits = !reading.continued_by_itself;
     let reply = reading.finish(read);
     // Claude Code would reject these arguments itself, so Skein answers the call. The next step then starts
     // from the journal.
@@ -420,7 +424,7 @@ struct Reading {
     usage: serde_json::Map<String, Value>,
     whole: bool,
     /// Claude Code rejected a call and continued by itself, so it isn't waiting for a result from Skein.
-    on_its_own: bool,
+    continued_by_itself: bool,
     /// The HTTP status of a refusal by the provider, if any.
     http: Option<u16>,
     /// Why the request may not have been covered by the subscription.
@@ -450,7 +454,7 @@ impl Reading {
                     }
                 }
                 None => {
-                    session.give(results);
+                    session.send_tool_results(results);
                     session.next(deadline)?
                 }
             };
@@ -458,12 +462,12 @@ impl Reading {
                 // Claude Code has started another request that Skein didn't ask for. This response is
                 // complete, so the process is terminated here.
                 "stream_event" if self.whole && !self.calls.is_empty() => {
-                    self.on_its_own = true;
+                    self.continued_by_itself = true;
                     return Ok(());
                 }
                 "stream_event" => {
                     let line = format!("data: {}\n", v["event"]);
-                    live.hear(line.as_bytes());
+                    live.process_line(line.as_bytes());
                     self.raw += &line;
                     self.event(&v["event"], &names(tools))?;
                 }
@@ -548,8 +552,8 @@ impl Reading {
                 "text" | "thinking" | "redacted_thinking" => {}
                 "tool_use" => {
                     let name = text(&e["content_block"]["name"]);
-                    self.on_its_own |= !tools.contains(&name);
-                    let name = name.strip_prefix(OURS).map_or(name.clone(), str::to_string);
+                    self.continued_by_itself |= !tools.contains(&name);
+                    let name = name.strip_prefix(TOOL_PREFIX).map_or(name.clone(), str::to_string);
                     self.calls.insert(at, [text(&e["content_block"]["id"]), name, String::new()]);
                 }
                 other => return Err(format!("unsupported content {other:?}")),

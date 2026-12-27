@@ -5,13 +5,15 @@
 //! a thread (`skein::events`). Formatted output is produced by the application, `skein-app`, a separate
 //! program. This keeps the interface code out of the process that has access to the API keys.
 
-use crate::ask::{ended, home, new_price, new_provider, resume, state_folder, take, with_hint, Fail, Resume};
+use crate::ask::{
+    home, lock_thread, new_price, new_provider, report_result, resume, state_folder, with_hint, Fail, Resume,
+};
 use crate::voice::{below, clean, note, one_line, say, Ending};
 use crate::Given;
 use serde_json::{json, Value};
 use skein::changes;
 use skein::context::Context;
-use skein::events::{self, Event, Line, Teller};
+use skein::events::{self, Event, EventBuilder, Line};
 use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
 use skein::helpers;
@@ -281,11 +283,11 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
 
 // ---- skein put-away ----
 
-const AWAY: &str = "away";
+const ARCHIVED_FILE: &str = "away";
 
 /// The file contains the number of records at the time. The thread reappears when a record is added.
 fn is_away(dir: &Path, t: &Thread) -> bool {
-    fs::read_to_string(dir.join(AWAY)).is_ok_and(|n| n == t.records.len().to_string())
+    fs::read_to_string(dir.join(ARCHIVED_FILE)).is_ok_and(|n| n == t.records.len().to_string())
 }
 
 pub fn put_away(g: &Given) -> Result<i32, Fail> {
@@ -297,7 +299,7 @@ pub fn put_away(g: &Given) -> Result<i32, Fail> {
     if journal::in_use(&place.dir)? {
         return Err(Fail::from("this thread is working").hint(format!("skein show -f {}", place.typed())));
     }
-    let file = place.dir.join(AWAY);
+    let file = place.dir.join(ARCHIVED_FILE);
     fs::write(&file, t.records.len().to_string()).map_err(|e| Fail::failed(format!("{}: {e}", file.display())))?;
     Ok(0)
 }
@@ -382,10 +384,10 @@ fn all() -> Result<Vec<Value>, String> {
     let places = places()?;
     // Every record is read and verified. This is done in parallel, because it would be slow for a thousand
     // threads.
-    let hands = std::thread::available_parallelism().map_or(1, usize::from);
+    let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
     let row = |p: &Place| look(p, &p.called_among(&places));
     let mut rows: Vec<Value> = std::thread::scope(|s| {
-        let parts = places.chunks(places.len().div_ceil(hands).max(1));
+        let parts = places.chunks(places.len().div_ceil(worker_count).max(1));
         let parts: Vec<_> = parts.map(|part| s.spawn(move || part.iter().map(row).collect::<Vec<_>>())).collect();
         parts.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
@@ -467,8 +469,8 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
                 continue;
             }
         };
-        let (mut teller, mut hits) = (Teller::default(), String::new());
-        for event in t.records.iter().flat_map(|r| teller.tell(r)) {
+        let (mut teller, mut hits) = (EventBuilder::default(), String::new());
+        for event in t.records.iter().flat_map(|r| teller.events_of(r)) {
             let texts = match &event {
                 Event::Said { text, piped, .. } => [*text, piped.unwrap_or("")],
                 Event::Reply { text, .. } => [*text, ""],
@@ -498,7 +500,7 @@ struct Printer<'a> {
 }
 
 /// Marks a closed standard output, which ends the program without an error message.
-const GONE: &str = "gone";
+const OUTPUT_CLOSED: &str = "gone";
 
 impl Printer<'_> {
     fn line(&mut self, line: Line<impl serde::Serialize>) -> Result<(), String> {
@@ -511,18 +513,18 @@ impl Printer<'_> {
 
 fn lost(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::BrokenPipe {
-        GONE.to_string()
+        OUTPUT_CLOSED.to_string()
     } else {
         format!("standard output: {e}")
     }
 }
 
 impl Listener for Printer<'_> {
-    fn hear(&mut self, t: &Thread, news: News) -> Result<(), String> {
+    fn receive(&mut self, t: &Thread, news: News) -> Result<(), String> {
         let line = |seq, at| (events::VERSION, t.id(), seq, at);
         let ((v, thread, seq, at), event) = match news {
             News::Event { seq, at, event } => {
-                Ending::hear(&mut self.ending, &event);
+                Ending::update(&mut self.ending, &event);
                 return self.line(Line { v: events::VERSION, thread: t.id(), seq, at, event });
             }
             News::Partial { id, text } => (line(None, None), json!({"event": "partial", "id": id, "text": text})),
@@ -537,18 +539,18 @@ impl Listener for Printer<'_> {
     }
 
     /// Flush the output before waiting, so that the reader has everything.
-    fn stay(&mut self) -> bool {
+    fn before_wait(&mut self) -> bool {
         self.out.flush().is_ok()
     }
 }
 
 /// Print the events of a thread and its state. With `on`, continue while the thread is working, then print
 /// the final state.
-fn tell(place: &Place, on: bool) -> Result<i32, Fail> {
+fn print_events(place: &Place, on: bool) -> Result<i32, Fail> {
     let name = if place.path.is_some() { place.name.clone() } else { place.called()? };
     let mut p = Printer { place, name, out: BufWriter::new(std::io::stdout().lock()), ending: None };
     match follow::follow(&place.dir, 0, on, &mut p) {
-        Err(e) if e == GONE => {
+        Err(e) if e == OUTPUT_CLOSED => {
             // Exit without flushing, because there is no reader.
             std::process::exit(0)
         }
@@ -568,10 +570,10 @@ fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
         damage: Option<String>,
     }
     impl Listener for AnswerListener {
-        fn hear(&mut self, _: &Thread, news: News) -> Result<(), String> {
+        fn receive(&mut self, _: &Thread, news: News) -> Result<(), String> {
             match news {
                 News::Event { event, .. } => {
-                    Ending::hear(&mut self.ending, &event);
+                    Ending::update(&mut self.ending, &event);
                     if let Event::Reply { text, .. } = event {
                         self.words = text.to_string();
                     }
@@ -596,7 +598,7 @@ fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
             Fail::failed(format!("the thread is damaged: {detail}")).hint(format!("skein show {}", place.typed()))
         );
     }
-    ended(place, &listener.ending.ok_or(Fail::failed("this thread contains no question"))?)?;
+    report_result(place, &listener.ending.ok_or(Fail::failed("this thread contains no question"))?)?;
     say(&format!("{}\n", clean(listener.words.trim_end())))?;
     Ok(0)
 }
@@ -606,7 +608,7 @@ fn await_helper(name: &str) {
     let Some((lead, helper)) = name.rsplit_once('/').filter(|n| check_name("name", n.1).is_ok()) else { return };
     let Ok(lead) = find(lead) else { return };
     for _ in 0..200 {
-        if !helpers::is_coming(&lead.dir, helper) {
+        if !helpers::is_starting(&lead.dir, helper) {
             return;
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -650,7 +652,7 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
         return say(&format!("{}\n", journal::export(&place.dir)?)).map(|()| 0).map_err(Into::into);
     }
     if data {
-        return tell(&place, on);
+        return print_events(&place, on);
     }
     if g.has("-l") {
         return answer(&place, on);
@@ -666,7 +668,7 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     // If Skein was killed, determine now what the command changed. If the thread is working, use only what is
     // recorded.
-    if let Ok((_held, mut j)) = take(&place) {
+    if let Ok((_held, mut j)) = lock_thread(&place) {
         changes::recover(&mut j).map_err(Fail::failed)?;
     }
     let t = journal::read(&place.dir)?.0;
@@ -674,25 +676,24 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     let terms = t.terms().ok_or_else(none)?;
     let work = changes::last(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
     let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
-    let state = one_line(&work.standing(Path::new(&terms.folder))).to_string();
+    let state = one_line(&work.undo_status(Path::new(&terms.folder))).to_string();
     if g.has("-j") {
         let asked = Some(one_line(&work.asked)).filter(|a| !a.is_empty());
         let all = json!({"skein_diff": 1, "asked": asked, "state": state,
-            "notes": beside(&work, Path::new(&terms.folder)), "patch": patch});
+            "notes": unrestored_changes(&work, Path::new(&terms.folder)), "patch": patch});
         return say(&format!("{all}\n")).map(|()| 0).map_err(Into::into);
     }
     if !work.asked.is_empty() {
         note(&format!("  for “{}”", one_line(&work.asked)));
     }
     note(&format!("  {state}"));
-    beside(&work, Path::new(&terms.folder)).iter().for_each(|what| note(&format!("  {what}")));
+    unrestored_changes(&work, Path::new(&terms.folder)).iter().for_each(|what| note(&format!("  {what}")));
     // When the output is not a terminal, print it unchanged, so that patch(1) accepts it.
     say(&if std::io::stdout().is_terminal() { clean(&patch) } else { patch })?;
     Ok(0)
 }
 
-/// Report what undo doesn't restore.
-fn beside(work: &changes::Work, folder: &Path) -> Vec<String> {
+fn unrestored_changes(work: &changes::Work, folder: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if !work.ignored.is_empty() {
         out.push(format!("not tracked, so undo leaves it in place: {}", one_line(&below(&work.ignored, folder))));
@@ -711,7 +712,7 @@ fn beside(work: &changes::Work, folder: &Path) -> Vec<String> {
 
 pub fn undo(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
-    let (_held, mut j) = take(&place)?;
+    let (_held, mut j) = lock_thread(&place)?;
     let (work, done) = changes::undo(&mut j).map_err(|e| match place.typed().rsplit_once('/') {
         Some((lead, _)) if e == changes::FOR_LEAD => Fail::from(e).hint(format!("skein undo {lead}")),
         _ => Fail::failed(e),
@@ -720,7 +721,7 @@ pub fn undo(g: &Given) -> Result<i32, Fail> {
         say(&format!("{}\n", one_line(what)))?;
     }
     let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
-    beside(&work, &folder).iter().for_each(|what| note(&format!("  {what}")));
+    unrestored_changes(&work, &folder).iter().for_each(|what| note(&format!("  {what}")));
     Ok(0)
 }
 
@@ -729,7 +730,7 @@ pub fn undo(g: &Given) -> Result<i32, Fail> {
 /// `skein shorten`: omit the output of previous commands from future requests. It remains in the thread.
 pub fn shorten(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
-    let (_held, mut j) = take(&place)?;
+    let (_held, mut j) = lock_thread(&place)?;
     let was = Context::of(j.thread());
     // A model that doesn't accept images can't continue a thread that contains one, regardless of its size.
     if !was.can_be_shortened() && !j.thread().shows_pictures() {

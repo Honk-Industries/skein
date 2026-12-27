@@ -128,7 +128,7 @@ class SignIn(unittest.TestCase):
             self.assertNotIn(secret, str(caught.exception))
         self.assertNotIn("access_token", self.saved())
 
-    def test_a_first_sign_in_registers_and_saves_what_skein_reads(self):
+    def test_first_sign_in_registers_and_saves_the_token_file(self):
         self.run_it()
         ask, form, saved = self.openai.asked[0], self.openai.forms[0], self.saved()
         self.assertEqual((ask["client_id"], ask["agent_name_hint"]), ("dynamic_agent_client", "Skein"))
@@ -143,7 +143,7 @@ class SignIn(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertEqual(self.openai.status_seen[0], 404, "another path is not the callback")
 
-    def test_a_later_sign_in_keeps_the_registration_and_clears_a_spent_renewal(self):
+    def test_repeated_sign_in_keeps_the_registration_and_clears_the_renewal_marker(self):
         self.run_it()
         first = self.saved()
         login.save(self.path, {**first, "renewal_started": 1})
@@ -168,7 +168,7 @@ class SignIn(unittest.TestCase):
                 self.run_it()
             self.assertEqual(self.saved(), before)
 
-    def test_only_the_browser_we_sent_is_answered(self):
+    def test_redirect_without_the_expected_state_is_rejected(self):
         self.openai.callback = {"state": "guess"}
         self.refuses("timed out waiting for the browser")
         self.assertEqual(self.openai.forms, [], "no code is exchanged")
@@ -203,7 +203,7 @@ class SignIn(unittest.TestCase):
             for s in busy:
                 s.close()
 
-    def test_a_repeated_parameter_is_not_an_answer(self):
+    def test_redirect_with_a_repeated_parameter_is_rejected(self):
         real = self.openai.browser
 
         def browser(url):
@@ -215,17 +215,17 @@ class SignIn(unittest.TestCase):
         login.sign_in(self.path, browser, wait=5)
         self.assertEqual([f["code"] for f in self.openai.forms], ["code-1"])
 
-    def test_a_refusal_in_the_browser_exchanges_nothing(self):
+    def test_sign_in_declined_in_the_browser_exchanges_no_code(self):
         self.openai.callback = {"code": None, "error": "access_denied"}
         self.refuses("access_denied")
         self.assertEqual(self.openai.forms, [])
 
-    def test_an_incomplete_registration_is_refused(self):
+    def test_incomplete_registration_is_refused(self):
         for issued in (None, "dynamic_agent_client"):
             self.openai.callback = {"client_id": issued}
             self.refuses("did not issue a client id")
 
-    def test_the_plan_permission_and_every_token_are_required(self):
+    def test_subscription_scope_and_all_tokens_are_required(self):
         for tokens, why in [({"scope": "openid email"}, "without permission"), ({"refresh_token": None}, "no usable tokens"),
                             ({"access_token": ""}, "no usable tokens"), ({"expires_in": "3600"}, "no usable tokens")]:
             self.openai.tokens = tokens
@@ -237,7 +237,7 @@ class SignIn(unittest.TestCase):
             self.openai.status = status
             self.refuses(f"{status} (invalid_grant)")
 
-    def test_a_wrong_identity_is_refused(self):
+    def test_wrong_identity_is_refused(self):
         for claims, why in [({"iss": "https://evil.example"}, "issuer"), ({"aud": "oaiapp_9"}, "audience"),
                             ({"aud": ["oaiapp_1", "oaiapp_9"]}, "audience"), ({"exp": 1}, "expiry"),
                             ({"exp": None}, "expiry"), ({"exp": True}, "expiry"), ({"exp": float("inf")}, "expiry"),
@@ -255,7 +255,7 @@ class Signature(unittest.TestCase):
     def check(self, token, keys=None):
         return login.verified_identity(token, {"keys": keys or [KEY.jwk()]}, "c", "n", 1_900_000_000)
 
-    def test_only_a_sound_rs256_signature_is_believed(self):
+    def test_only_a_valid_rs256_signature_is_accepted(self):
         good = KEY.sign(self.claims)
         self.assertEqual(self.check(good)["sub"], "s")
         head, body, signature = good.split(".")
@@ -276,7 +276,7 @@ class Signature(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(login.Refused, "signature"):
                 self.check(bad)
 
-    def test_a_weak_or_ambiguous_key_is_refused(self):
+    def test_weak_or_ambiguous_key_is_refused(self):
         small = Key(3, 1024)
         with self.assertRaises(login.Refused):
             self.check(small.sign(self.claims), [small.jwk()])

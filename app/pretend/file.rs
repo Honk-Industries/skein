@@ -7,13 +7,13 @@ use skein_app::real::Story;
 use skein_app::text::{one_line, Row, S};
 use skein_app::view;
 
-struct Still(Vec<Event>);
+struct StaticWorld(Vec<Event>);
 
-impl World for Still {
+impl World for StaticWorld {
     fn events(&self) -> Vec<Event> {
         self.0.clone()
     }
-    fn act(&mut self, _: skein_app::event::Act) -> Result<skein_app::event::Did, String> {
+    fn act(&mut self, _: skein_app::event::Act) -> Result<skein_app::event::PerformedAct, String> {
         Err("a file cannot be told anything".into())
     }
 }
@@ -61,7 +61,7 @@ pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Ev
 /// Shortly after the last record, so that nothing is considered inactive.
 fn model(text: &str) -> Result<(Model, Option<String>), String> {
     let (events, damaged) = events(text, "thread", None)?;
-    let world = Still(events);
+    let world = StaticWorld(events);
     let at = world.0.last().map_or(0, |e| e.at);
     Ok((Model::build(&world, &world.0, at), damaged))
 }

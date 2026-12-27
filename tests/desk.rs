@@ -1,5 +1,5 @@
-//! `skein desk` and `skein open`: the information about stored threads for front ends, without side effects.
-//! The tests of the application are in `app/tests`.
+//! The commands that read, search and delete stored threads (`src/desk.rs`). Reading a thread must not have
+//! side effects. The tests of the application are in `app/tests`.
 
 use serde_json::{json, Value};
 use skein::config::Billing;

@@ -4,7 +4,7 @@
 use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
-use crate::event::{Act, Ask, Cost, Did, Ev, Event, How, Kind, Sent, Used, World};
+use crate::event::{Act, Ask, Cost, Ev, Event, How, Kind, PerformedAct, Sent, Used, World};
 use std::collections::HashMap;
 
 /// Why a thread wasn't found.
@@ -240,8 +240,7 @@ pub struct Agent {
     pub asked: usize,
     pub seen: Ms,
     pub away: bool,
-    /// The color of the thread.
-    pub yarn: u8,
+    pub color: u8,
     /// Whether the times of its entries are the actual ones.
     pub timed: bool,
     /// The time of the last refresh, if updates aren't automatic.
@@ -294,8 +293,7 @@ impl Agent {
         self.last > self.seen && !self.busy()
     }
 
-    /// A description of the current activity.
-    pub fn doing_now(&self) -> String {
+    pub fn current_activity(&self) -> String {
         let Some(d) = self.doing() else {
             return match self.entries.last() {
                 _ if self.partial.is_some() => "writing".into(),
@@ -372,12 +370,13 @@ pub struct Model {
 
 impl Model {
     pub fn build(world: &dyn World, events: &[Event], now: Ms) -> Self {
-        let mut m = Self { now, agents: Vec::new(), index: HashMap::new(), silent_at: None, looked: world.looked() };
+        let mut m =
+            Self { now, agents: Vec::new(), index: HashMap::new(), silent_at: None, looked: world.refreshed_at() };
         // Recorded events are in the past, even if their time is in the future because the clock was changed.
-        for e in events.iter().take_while(|e| e.at <= now || world.looked().is_some()) {
+        for e in events.iter().take_while(|e| e.at <= now || world.refreshed_at().is_some()) {
             m.apply(e);
         }
-        for d in world.did().iter().filter(|d| d.at <= now) {
+        for d in world.actions().iter().filter(|d| d.at <= now) {
             m.apply_act(d);
         }
         // A lead that is waiting for active helpers isn't silent.
@@ -428,7 +427,7 @@ impl Model {
 
     fn apply(&mut self, e: &Event) {
         if let Ev::Open { title, route, reach, blind, lead, timed, .. } = &e.ev {
-            let top = e.who.split('/').next().and_then(|t| self.get(t)).map(|a| a.yarn);
+            let top = e.who.split('/').next().and_then(|t| self.get(t)).map(|a| a.color);
             let yarn = top.unwrap_or_else(|| (self.assignments().count() % 7) as u8);
             self.index.insert(e.who.clone(), self.agents.len());
             self.agents.push(Agent {
@@ -456,7 +455,7 @@ impl Model {
                 asked: 0,
                 seen: 0,
                 away: false,
-                yarn,
+                color: yarn,
                 timed: *timed,
                 looked: None,
                 detail: String::new(),
@@ -663,7 +662,7 @@ impl Model {
         }
     }
 
-    fn apply_act(&mut self, d: &Did) {
+    fn apply_act(&mut self, d: &PerformedAct) {
         match &d.act {
             Act::Seen { who } => {
                 if let Some(&i) = self.index.get(who) {
@@ -775,6 +774,6 @@ impl Model {
 
 /// Whether a message is sufficient to answer the question. Additional permissions and unknown results require
 /// a numbered choice.
-pub fn words_settle(ask: &Ask) -> bool {
+pub fn accepts_text_answer(ask: &Ask) -> bool {
     ask.kind == Kind::Choice
 }

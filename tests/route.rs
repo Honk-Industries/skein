@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use skein::config::SkeinConfig;
 use skein::credential::read_key;
 use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, RunOutcome};
-use skein::http_client::{kept_out, refused_cost, Api, ReplyStatus};
+use skein::http_client::{explain_restriction, refused_cost, Api, ReplyStatus};
 use skein::journal::{self, Outcome, Record};
 use skein::money::BillingOutcome;
 use std::fs;
@@ -647,9 +647,12 @@ fn rejection_is_free_only_at_openrouter() {
     };
     let (mut there, elsewhere) = (route("https://openrouter.ai/api/v1"), route("https://provider.example/v1"));
     let policy = "No endpoints found matching your data policy";
-    assert_eq!(kept_out(&there, policy), "");
+    assert_eq!(explain_restriction(&there, policy), "");
     there.request.insert("provider".into(), json!({"data_collection": "deny"}));
-    assert!(kept_out(&there, policy).contains("data_collection in its file") && kept_out(&there, "busy").is_empty());
+    assert!(
+        explain_restriction(&there, policy).contains("data_collection in its file")
+            && explain_restriction(&there, "busy").is_empty()
+    );
     for status in [400, 401, 402, 403, 404, 408, 429, 500, 502, 503, 504] {
         // These may have started a response.
         let open = [408, 500, 502, 504].contains(&status);

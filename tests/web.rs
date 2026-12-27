@@ -764,7 +764,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     assert!(child.wait().unwrap().success());
     let last = home.results("t").pop().unwrap();
     assert!(of(&last).contains("piped in does not go"), "{last}");
-    // Not even by the user.
+    // The user can't pass piped input to a web helper either.
     let mut c = home.command(&["reply", "t/w", "say x"]);
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"piped").unwrap();

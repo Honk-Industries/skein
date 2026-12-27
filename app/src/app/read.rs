@@ -4,9 +4,9 @@
 use super::*;
 
 /// A search on the page: the search text and the position before it.
-pub(super) struct Seek {
+pub(super) struct PageSearch {
     pub text: String,
-    was: (usize, Option<Target>, Option<String>),
+    before: (usize, Option<Target>, Option<String>),
 }
 
 impl App {
@@ -17,7 +17,7 @@ impl App {
     }
 
     /// Move focus to the input line of this page, optionally starting a command.
-    pub(super) fn speak(&mut self, command: &str) {
+    pub(super) fn focus_input(&mut self, command: &str) {
         if let Some(s) = self.stack.last_mut() {
             s.typing = true;
         }
@@ -26,7 +26,7 @@ impl App {
         }
     }
 
-    pub(super) fn hush(&mut self) {
+    pub(super) fn focus_page(&mut self) {
         if let Some(s) = self.stack.last_mut() {
             s.typing = false;
         }
@@ -47,7 +47,7 @@ impl App {
                     // Text that arrives together with a key that moves focus to the input line is inserted
                     // there. After any other key that leaves the page, it is ignored, because its purpose is
                     // unclear.
-                    let to_line = matches!(g, "i" | "n" | ":" | "/") && (self.typing() || self.seek.is_some());
+                    let to_line = matches!(g, "i" | "n" | ":" | "/") && (self.typing() || self.page_search.is_some());
                     if !rest.is_empty() && to_line {
                         return self.key(Key::Text(rest.to_string())).map(Some);
                     }
@@ -58,7 +58,7 @@ impl App {
             }
             // Pasted text is never navigation.
             Key::Paste(t) => {
-                self.speak("");
+                self.focus_input("");
                 self.editor().insert(t);
             }
             Key::Ctrl('d') => self.scroll(h / 2),
@@ -68,7 +68,7 @@ impl App {
             Key::Ctrl('e') => self.scroll(1),
             Key::Ctrl('y') => self.scroll(-1),
             Key::Esc if *self.place() == Place::Desk => {
-                let to = self.left.take().filter(|p| p.who().is_none_or(|w| self.m.get(w).is_some()));
+                let to = self.previous_place.take().filter(|p| p.who().is_none_or(|w| self.m.get(w).is_some()));
                 self.go(to.unwrap_or(Place::Start));
             }
             Key::Esc => self.back(),
@@ -99,27 +99,26 @@ impl App {
             "q" if desk => return Ok(true),
             "q" => self.back(),
             "?" => self.go(Place::Help),
-            ":" => self.speak("/"),
-            "/" if desk => self.speak("/search "),
+            ":" => self.focus_input("/"),
+            "/" if desk => self.focus_input("/search "),
             "/" => {
                 if let Some(s) = self.stack.last() {
-                    let was = (s.scroll, s.sel.clone(), s.words.clone());
-                    self.seek = Some(Seek { text: String::new(), was });
+                    let was = (s.scroll, s.sel.clone(), s.search_text.clone());
+                    self.page_search = Some(PageSearch { text: String::new(), before: was });
                 }
             }
             "n" | "i" if desk => self.go(Place::Start),
             "n" => self.next_hit(1),
             "N" => self.next_hit(-1),
-            "i" => self.speak(""),
+            "i" => self.focus_input(""),
             "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => self.elsewhere(),
             "v" if matches!(self.place(), Place::Code(..)) => self.tab()?,
-            _ => self.note = Some(format!("{g} has no function here. {}", self.ways())),
+            _ => self.note = Some(format!("{g} has no function here. {}", self.available_keys())),
         }
         Ok(false)
     }
 
-    /// The available keys, displayed if a key has no function.
-    fn ways(&self) -> String {
+    fn available_keys(&self) -> String {
         match self.place() {
             Place::Desk => "n new thread · / search · : command · ? all keys".into(),
             p if p.who().is_some() => "i write to the thread · / search · : command · ? all keys".into(),
@@ -129,49 +128,49 @@ impl App {
 
     // ---- searching the page ----
 
-    pub(super) fn seek_key(&mut self, k: Key) {
-        let Some(seek) = &mut self.seek else { return };
+    pub(super) fn search_key(&mut self, k: Key) {
+        let Some(seek) = &mut self.page_search else { return };
         match k {
             Key::Text(t) => seek.text += &t,
             Key::Paste(t) => seek.text += t.lines().next().unwrap_or(""),
             // Deleting the slash ends the search, as in vi.
-            Key::Backspace if seek.text.is_empty() => return self.unseek(),
+            Key::Backspace if seek.text.is_empty() => return self.cancel_search(),
             Key::Backspace => {
                 let to = clusters(&seek.text).next_back().map_or(0, |c| seek.text.len() - c.0.len());
                 seek.text.truncate(to);
             }
             Key::Ctrl('u') => seek.text.clear(),
             Key::Enter => {
-                self.seek = None;
+                self.page_search = None;
                 return;
             }
             // Convert the search text to a command, as in a conversation.
             Key::Tab => {
-                if let Some(v) = self.seek.as_ref().and_then(|s| self.is_command(&s.text)) {
-                    self.unseek();
-                    self.speak(&format!("/{v}"));
+                if let Some(v) = self.page_search.as_ref().and_then(|s| self.is_command(&s.text)) {
+                    self.cancel_search();
+                    self.focus_input(&format!("/{v}"));
                 }
                 return;
             }
             Key::Down | Key::Ctrl('n') => return self.next_hit(1),
             Key::Up | Key::Ctrl('p') => return self.next_hit(-1),
-            Key::Esc | Key::Ctrl('c') => return self.unseek(),
+            Key::Esc | Key::Ctrl('c') => return self.cancel_search(),
             _ => return,
         }
-        let (text, from) = (seek.text.to_lowercase(), seek.was.0);
+        let (text, from) = (seek.text.to_lowercase(), seek.before.0);
         let hits = self.hits(&text);
         let Some(s) = self.stack.last_mut() else { return };
-        s.words = Some(text).filter(|t| !t.trim().is_empty());
+        s.search_text = Some(text).filter(|t| !t.trim().is_empty());
         // The next match from the initial position, continuing at the top.
-        s.hit = hits.iter().find(|r| **r >= from).or(hits.first()).copied();
+        s.current_match_row = hits.iter().find(|r| **r >= from).or(hits.first()).copied();
         self.show_hit();
     }
 
     /// Cancel the search and restore the position.
-    fn unseek(&mut self) {
-        if let (Some(seek), Some(s)) = (self.seek.take(), self.stack.last_mut()) {
-            (s.scroll, s.sel, s.words) = seek.was;
-            s.hit = None;
+    fn cancel_search(&mut self) {
+        if let (Some(seek), Some(s)) = (self.page_search.take(), self.stack.last_mut()) {
+            (s.scroll, s.sel, s.search_text) = seek.before;
+            s.current_match_row = None;
         }
     }
 
@@ -189,15 +188,15 @@ impl App {
     }
 
     fn next_hit(&mut self, by: isize) {
-        let Some(words) = self.stack.last().and_then(|s| s.words.clone()) else {
+        let Some(words) = self.stack.last().and_then(|s| s.search_text.clone()) else {
             self.note = Some("There is no search yet. Press / to search this page.".into());
             return;
         };
         let hits = self.hits(&words);
         let Some(s) = self.stack.last_mut() else { return };
-        let at = s.hit.unwrap_or(s.scroll);
+        let at = s.current_match_row.unwrap_or(s.scroll);
         // Continue at the other end.
-        s.hit = match by {
+        s.current_match_row = match by {
             1 => hits.iter().find(|r| **r > at).or(hits.first()).copied(),
             _ => hits.iter().rev().find(|r| **r < at).or(hits.last()).copied(),
         };
@@ -208,9 +207,9 @@ impl App {
     fn show_hit(&mut self) {
         let Some(page) = self.page() else { return };
         let h = self.height_of(&page);
-        let pin = self.pin(h);
+        let pin = self.fixed_rows(h);
         let Some(s) = self.stack.last_mut() else { return };
-        let Some(at) = s.hit else { return };
+        let Some(at) = s.current_match_row else { return };
         if at < s.scroll + pin || at >= s.scroll + h {
             s.scroll = at.saturating_sub((h / 3).max(pin)).min(page.len().saturating_sub(h));
         }
@@ -220,9 +219,9 @@ impl App {
     }
 
     /// The row with the search text, and the hint below it.
-    pub(super) fn seek_rows(&self, seek: &Seek) -> (Vec<Row>, (usize, usize)) {
+    pub(super) fn search_rows(&self, seek: &PageSearch) -> (Vec<Row>, (usize, usize)) {
         let hits = self.hits(&seek.text.to_lowercase());
-        let at = self.stack.last().and_then(|s| s.hit).and_then(|h| hits.iter().position(|r| *r == h));
+        let at = self.stack.last().and_then(|s| s.current_match_row).and_then(|h| hits.iter().position(|r| *r == h));
         let how = match (seek.text.trim().is_empty(), at) {
             (true, _) => "Search this page · Esc goes back · Ctrl-F searches everywhere".to_string(),
             (_, Some(i)) => {
@@ -247,17 +246,17 @@ impl App {
     /// The command that matches the search text, because `/` starts a command in a conversation.
     pub(super) fn is_command(&self, text: &str) -> Option<&'static str> {
         let word = text.trim();
-        let fits = if word.len() < 2 { Vec::new() } else { self.fitting(word) };
+        let fits = if word.len() < 2 { Vec::new() } else { self.matching_commands(word) };
         fits.iter().find(|v| v.name == word).or(fits.first()).map(|v| v.name)
     }
 
     // ---- input history ----
 
-    /// Save the draft that was started before navigating the history, so that it isn't lost.
-    pub(super) fn keep_aside(&mut self) {
+    /// Add the text that was replaced by navigating the input history to that history, so that it isn't lost.
+    pub(super) fn save_replaced_text(&mut self) {
         let e = self.editor();
-        e.back = 0;
-        let begun = std::mem::take(&mut e.aside);
+        e.history_index = 0;
+        let begun = std::mem::take(&mut e.saved_text);
         if !begun.trim().is_empty() {
             self.history.push(begun);
         }
@@ -265,7 +264,7 @@ impl App {
 
     /// The input history, oldest first: of this thread or, on the start page, the first messages of all
     /// threads.
-    pub(super) fn past(&self) -> Vec<String> {
+    pub(super) fn input_history(&self) -> Vec<String> {
         let mut out: Vec<String> = match self.place().who().and_then(|w| self.m.get(w)) {
             Some(a) => a
                 .entries

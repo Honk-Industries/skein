@@ -91,7 +91,7 @@ pub enum Ending {
 
 impl Ending {
     /// Keep the most recent result until another question is asked.
-    pub fn hear(last: &mut Option<Self>, e: &Event) {
+    pub fn update(last: &mut Option<Self>, e: &Event) {
         *last = match e {
             Event::Said { .. } => None,
             Event::Finished => Some(Self::Finished),
@@ -111,7 +111,7 @@ impl Ending {
 }
 
 #[derive(Default)]
-pub struct Voice {
+pub struct TerminalOutput {
     /// Whether the answer is displayed while it is being received.
     live: bool,
     requests: u32,
@@ -136,13 +136,13 @@ pub struct Voice {
     thread: String,
 }
 
-impl Voice {
+impl TerminalOutput {
     pub fn new(limit: Option<u64>, thread: &str) -> Self {
         Self { live: std::io::stdout().is_terminal(), limit, thread: thread.to_string(), ..Self::default() }
     }
 
     /// Print a context warning once, as soon as it applies.
-    pub fn holds(&mut self, context: Context) {
+    pub fn warn_about_context(&mut self, context: Context) {
         self.context = Some(context);
         let Some(why) = context.warning(self.limit) else { return };
         if !std::mem::replace(&mut self.warned, true) {
@@ -174,7 +174,7 @@ impl Voice {
     }
 
     /// The text is complete. If part of it has been displayed, print only the rest.
-    fn settle(&mut self) {
+    fn finish_text(&mut self) {
         let (words, shown) = (std::mem::take(&mut self.words), std::mem::take(&mut self.shown));
         match words.strip_prefix(shown.as_str()) {
             Some(rest) if !shown.is_empty() => self.put(&format!("{}\n", clean(rest.trim_end()))),
@@ -186,12 +186,12 @@ impl Voice {
     }
 
     pub fn event(&mut self, e: &Event) {
-        Ending::hear(&mut self.ending, e);
+        Ending::update(&mut self.ending, e);
         match e {
             Event::Tool { name, argument, helpers, .. } => {
                 // Text that accompanies a tool call.
                 if !self.shown.is_empty() {
-                    self.settle();
+                    self.finish_text();
                 } else if !self.words.trim().is_empty() {
                     // This isn't one of Skein's own lines, so it is labeled and not dimmed.
                     eprintln!("  model: {}", line(&self.words));
@@ -244,7 +244,7 @@ impl Voice {
                     note(&format!("  {}", one_line(d)));
                 }
                 self.differs.clone_from(differs);
-                self.holds(Context {
+                self.warn_about_context(Context {
                     measured: *context_measured,
                     estimated: *context_estimated,
                     ..Context::default()
@@ -256,12 +256,15 @@ impl Voice {
                 self.words = text.to_string();
             }
             Event::Changed { files, doubt, ignored, lost, .. } => {
-                const MOST: usize = 20;
+                const MAX_FILES_SHOWN: usize = 20;
                 self.name_command();
                 let here = std::env::current_dir().unwrap_or_default();
-                files.iter().take(MOST).for_each(|f| note(&format!("    {}", change(f, &here))));
-                if files.len() > MOST {
-                    note(&format!("    and {} more: skein diff", counted((files.len() - MOST) as u64, "file")));
+                files.iter().take(MAX_FILES_SHOWN).for_each(|f| note(&format!("    {}", change(f, &here))));
+                if files.len() > MAX_FILES_SHOWN {
+                    note(&format!(
+                        "    and {} more: skein diff",
+                        counted((files.len() - MAX_FILES_SHOWN) as u64, "file")
+                    ));
                 }
                 if !ignored.is_empty() {
                     note(&format!("    created but not tracked: {}", line(&below(ignored, &here))));
@@ -281,7 +284,7 @@ impl Voice {
             Event::Busy { why, seconds } => {
                 note(&format!("  the provider is busy, {}; retrying in {seconds} s", one_line(why)))
             }
-            Event::Finished => self.settle(),
+            Event::Finished => self.finish_text(),
             Event::Failed { .. } | Event::Stopped { .. } => self.broke(),
             Event::Said { .. }
             | Event::Began { .. }

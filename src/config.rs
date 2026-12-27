@@ -1,9 +1,5 @@
-//! Strict JSON configuration loader. Unknown settings are rejected, never ignored.
-//!
-//! Single canonical config format (JSON):
-//! - Rejects duplicate keys at ANY nesting depth BEFORE lossy map conversion.
-//! - Rejects unknown keys fail-closed (`#[serde(deny_unknown_fields)]`).
-//! - The key comes only from the private file named in the config, never from the environment.
+//! Loads the JSON settings files. Loading is strict: unknown settings and duplicate keys at any depth are
+//! errors. API keys are read only from the private files named in the settings, never from the environment.
 
 use crate::claude_code;
 use crate::money::PicoUsd;
@@ -332,15 +328,15 @@ pub(crate) fn host(url: &str) -> String {
 
 /// Whether a field appears to contain a key, judging by its name or format. Detection is incomplete, so the
 /// manual also warns about it.
-fn holds_key(name: &str, value: &Value) -> bool {
+fn looks_like_key(name: &str, value: &Value) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
     let named = ["api_key", "apikey", "authorization", "secret", "password", "credential", "access_token"];
     named.iter().any(|n| name.contains(n))
         || ["token", "auth", "key"].contains(&name.as_str())
         || match value {
             Value::String(s) => s.starts_with("sk-") || s.starts_with("Bearer "),
-            Value::Array(all) => all.iter().any(|v| holds_key("", v)),
-            Value::Object(all) => all.iter().any(|(n, v)| holds_key(n, v)),
+            Value::Array(all) => all.iter().any(|v| looks_like_key("", v)),
+            Value::Object(all) => all.iter().any(|(n, v)| looks_like_key(n, v)),
             _ => false,
         }
 }
@@ -498,7 +494,7 @@ impl RouteConfig {
     /// settings, discard content, allow another model to answer or run something at the provider. Values that
     /// look like a key are also rejected. Providers may support other names for the same purpose.
     fn validate_request(&self) -> Result<(), String> {
-        const OWN: [&str; 17] = [
+        const SET_BY_SKEIN: [&str; 17] = [
             "model",
             "messages",
             "input",
@@ -518,9 +514,9 @@ impl RouteConfig {
             // Not a provider field, but reserved by Skein.
             "last",
         ];
-        const ELSEWHERE: [&str; 7] =
+        const CHANGES_ROUTING: [&str; 7] =
             ["models", "fallbacks", "route", "preset", "transforms", "context_management", "prompt"];
-        const RUNS: [&str; 8] = [
+        const RUNS_AT_PROVIDER: [&str; 8] = [
             "tools",
             "tool_choice",
             "functions",
@@ -532,9 +528,9 @@ impl RouteConfig {
         ];
         for name in self.request.keys() {
             let why = match name.as_str() {
-                n if OWN.contains(&n) => "is set by Skein or has its own setting",
-                n if ELSEWHERE.contains(&n) => "could change what is sent or which model answers",
-                n if RUNS.contains(&n) => "could cause the provider to do more than answer",
+                n if SET_BY_SKEIN.contains(&n) => "is set by Skein or has its own setting",
+                n if CHANGES_ROUTING.contains(&n) => "could change what is sent or which model answers",
+                n if RUNS_AT_PROVIDER.contains(&n) => "could cause the provider to do more than answer",
                 _ => continue,
             };
             return Err(format!("route.request.{name} {why}"));
@@ -547,7 +543,7 @@ impl RouteConfig {
                 }
             }
         }
-        if self.request.iter().any(|(name, value)| holds_key(name, value)) {
+        if self.request.iter().any(|(name, value)| looks_like_key(name, value)) {
             return Err(
                 "route.request looks as if it held a key, and it is kept with each thread; a key belongs into \
                         the file that route.credential_file names"
@@ -616,11 +612,11 @@ impl RouteConfig {
         if self.credential_file.is_some() {
             return Err("route.credential_file does not apply to a route through claude_code".to_string());
         }
-        self.refuse_what_no_plan_takes()
+        self.reject_settings_without_effect()
     }
 
     /// Reject settings that have no effect on a subscription, instead of ignoring them.
-    fn refuse_what_no_plan_takes(&self) -> Result<(), String> {
+    fn reject_settings_without_effect(&self) -> Result<(), String> {
         for (set, name) in [
             (self.max_tokens.is_some(), "max_tokens"),
             (self.disable_provider_cache, "disable_provider_cache"),
@@ -653,7 +649,7 @@ impl RouteConfig {
             );
         }
         self.validate_effort()?;
-        self.refuse_what_no_plan_takes()?;
+        self.reject_settings_without_effect()?;
         if !self.stream {
             return Err("a subscription route requires route.stream: true".to_string());
         }

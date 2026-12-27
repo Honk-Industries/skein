@@ -26,10 +26,10 @@ const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven had
     toml typescript udp ui unicode unix uri url urls usb username utf uuid ux vs web webpage website wifi wikipedia \
     windows workflow xml yaml zip";
 /// Words of at least this length are also detected as part of other words, and vice versa.
-const LONG: usize = 8;
+const MIN_SUBSTRING_LENGTH: usize = 8;
 /// A sequence of this many words that also appears in private material counts as copied, even if each word is
 /// common.
-const RUN: usize = 4;
+const COPIED_SEQUENCE_LENGTH: usize = 4;
 
 fn split(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric() && !is_mark(c)).filter(|w| !w.is_empty())
@@ -73,7 +73,7 @@ fn is_plain(number: &str) -> bool {
 /// public information, or `None`. Search relies on this rather than on the text of the task, because it
 /// covers everything the lead could disclose. The role's prompt and directory names are not included;
 /// `private` checks for those.
-pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
+pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
     let wrote = |r: &Record| matches!(r, Record::Receipt { outcome: Outcome::Model(_), .. });
     let until = t.records.iter().rposition(wrote).unwrap_or(t.records.len());
     let mut sends = "";
@@ -87,7 +87,7 @@ pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
         }
         // A command that didn't run can still reveal a file name. A rejected delegation reveals nothing new.
         Record::Receipt { id, outcome: Outcome::Tool(result), .. } if result.ran || id != sends => {
-            let all = helpers::backs(&result.content);
+            let all = helpers::helper_results(&result.content);
             let public = !all.is_empty() && all.iter().all(|b| b.requests == 0 || b.outside);
             (!public).then_some("files, what commands printed, or what a helper brought from there")
         }
@@ -96,7 +96,7 @@ pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
 }
 
 /// Whether the task is a verbatim excerpt from the user's messages.
-pub(crate) fn of_owner(t: &Thread, task: &str) -> bool {
+pub(crate) fn is_quoted_from_user(t: &Thread, task: &str) -> bool {
     let plain = |s: &str| format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "));
     let task = plain(task);
     t.records
@@ -131,7 +131,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 let folder = (!t.reads.is_empty()).then_some(&t.folder);
                 folder.into_iter().chain(&t.system).chain(&t.reads).chain(&t.writes).for_each(|w| hide(w));
             }
-            Record::Receipt { outcome: Outcome::Tool(result), .. } => match helpers::backs(&result.content) {
+            Record::Receipt { outcome: Outcome::Tool(result), .. } => match helpers::helper_results(&result.content) {
                 all if all.is_empty() => {
                     // Use the decoded output, not its JSON encoding.
                     let v: serde_json::Value = serde_json::from_str(&result.content).unwrap_or_default();
@@ -160,7 +160,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
     let is_common = |w: &str| forms(w).iter().any(|f| dictionary.contains(f.as_str()));
     let known: HashSet<String> = words(&hidden).collect();
     // For these, words that contain them are rejected as well.
-    let long: Vec<&String> = known.iter().filter(|w| w.len() >= LONG && !own.contains(*w) && !is_common(w)).collect();
+    let long: Vec<&String> =
+        known.iter().filter(|w| w.len() >= MIN_SUBSTRING_LENGTH && !own.contains(*w) && !is_common(w)).collect();
     let all: Vec<&str> = split(task).collect();
     let low: Vec<String> = all.iter().map(|w| w.to_lowercase()).collect();
     let mut found: Vec<String> = Vec::new();
@@ -186,7 +187,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         if w.chars().count() < 2 || number && is_plain(w) || own.contains(w) || is_common(w) {
             continue;
         }
-        let inside = w.len() >= LONG && (hidden.contains(w.as_str()) || long.iter().any(|l| w.contains(*l)));
+        let inside =
+            w.len() >= MIN_SUBSTRING_LENGTH && (hidden.contains(w.as_str()) || long.iter().any(|l| w.contains(*l)));
         // Characters can be encoded in two ways, only one of which would be found.
         if known.contains(w) || inside || w.contains(is_mark) {
             hold(all[i].to_string());
@@ -209,7 +211,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         let run = format!(" {} ", run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "));
         private.contains(&run) && !own.contains(&run)
     };
-    if let Some(run) = of_task.windows(RUN).find(copied) {
+    if let Some(run) = of_task.windows(COPIED_SEQUENCE_LENGTH).find(copied) {
         hold(run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "));
     }
     found

@@ -4,7 +4,7 @@
 //! reading pages, and the restriction depends on what the author of the query has seen, not on how the text
 //! looks. A search helper has access only to its task, search results and pages it opened. Its task is either
 //! written by a lead that hasn't seen any of the user's files, or consists of the user's own words
-//! (`words::seen`).
+//! (`words::private_source`).
 //!
 //! Each call sends one request, or none if a helper already sent the same query in this turn. The exact
 //! queries are recorded before they are sent, and never repeated automatically. The service reports a usage
@@ -32,21 +32,20 @@ use std::time::{Duration, Instant};
 /// The name of the search tool.
 pub const NAME: &str = "search";
 /// The maximum length of a query and of the goal, in characters.
-const QUERY: usize = 200;
-const GOAL: usize = 500;
+const MAX_QUERY_CHARS: usize = 200;
+const MAX_GOAL_CHARS: usize = 500;
 /// The maximum length of the results shown immediately, per page and in total, in characters.
-const EACH: usize = 500;
-const SHOWN: usize = 6000;
-/// The maximum number of pages to request.
-const PAGES: usize = 10;
-const PATIENCE: Duration = Duration::from_secs(20);
+const MAX_CHARS_PER_PAGE: usize = 500;
+const MAX_CHARS_SHOWN: usize = 6000;
+const MAX_PAGES: usize = 10;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The time limit for a search, including waiting for another helper with the same query.
-const WHOLE: Duration = Duration::from_secs(45);
-const LARGEST: usize = 2 << 20;
-/// In seconds, longer than any turn.
-const TURN: u64 = 24 * 3600;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_RESPONSE_BYTES: usize = 2 << 20;
+/// In seconds. Longer than any turn, so the condition applies until the turn ends.
+const REST_OF_TURN: u64 = 24 * 3600;
 /// The number of seconds to wait after an error if the service doesn't specify a delay.
-const PAUSE: u64 = 5;
+const DEFAULT_DELAY: u64 = 5;
 
 // ---- services ----
 
@@ -90,9 +89,9 @@ impl Service {
         }
     }
 
-    pub fn keeps(&self) -> &'static str {
+    pub fn retention(&self) -> &'static str {
         match self.service {
-            Kind::Parallel => parallel::keeps(self),
+            Kind::Parallel => parallel::retention_policy(self),
         }
     }
 
@@ -105,7 +104,7 @@ impl Service {
 
     fn wordings(&self) -> usize {
         match self.service {
-            Kind::Parallel => parallel::WORDINGS,
+            Kind::Parallel => parallel::MAX_WORDINGS,
         }
     }
 
@@ -204,10 +203,10 @@ pub fn tool_schema(s: &Service, opens: bool) -> Value {
                 "additionalProperties": false,
                 "required": ["queries"],
                 "properties": {
-                    "queries": {"type": "array", "minItems": 1, "maxItems": most, "items": {"type": "string", "maxLength": QUERY},
+                    "queries": {"type": "array", "minItems": 1, "maxItems": most, "items": {"type": "string", "maxLength": MAX_QUERY_CHARS},
                         "description": format!("{how}Each three to six words that such a page would use itself, as names, \
                             terms, versions or the text of an error, and not your question.")},
-                    "goal": {"type": "string", "maxLength": GOAL, "description": "What you want to know, in one \
+                    "goal": {"type": "string", "maxLength": MAX_GOAL_CHARS, "description": "What you want to know, in one \
                         sentence. It helps to choose the passages, and goes out too."}
                 }
             }
@@ -220,7 +219,7 @@ pub fn is_call(arguments: &str) -> bool {
 }
 
 /// The queries of a call, for display.
-pub fn meant(arguments: &str) -> Option<String> {
+pub fn requested_queries(arguments: &str) -> Option<String> {
     let q: Question = serde_json::from_str(arguments).ok()?;
     Some(q.queries.join(" · ")).filter(|q| !q.is_empty())
 }
@@ -232,15 +231,19 @@ fn parse_question(arguments: &str, s: &Service) -> Result<Question, String> {
         return Err(format!("give between 1 and {} queries", s.wordings()));
     }
     let long = |t: &String, most: usize| t.chars().count() > most;
-    if q.queries.iter().any(|t| t.trim().is_empty() || long(t, QUERY)) || q.goal.iter().any(|g| long(g, GOAL)) {
-        return Err(format!("a query has between 1 and {QUERY} letters, and the goal no more than {GOAL}"));
+    if q.queries.iter().any(|t| t.trim().is_empty() || long(t, MAX_QUERY_CHARS))
+        || q.goal.iter().any(|g| long(g, MAX_GOAL_CHARS))
+    {
+        return Err(format!(
+            "a query has between 1 and {MAX_QUERY_CHARS} letters, and the goal no more than {MAX_GOAL_CHARS}"
+        ));
     }
     Ok(q)
 }
 
 /// The key that identifies equivalent searches, regardless of spelling and the order of wordings. The goal is
 /// ignored, because every helper phrases it differently.
-fn same(s: &Service, q: &Question) -> String {
+fn search_key(s: &Service, q: &Question) -> String {
     let plain = |t: &String| t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let mut all: Vec<String> = q.queries.iter().map(plain).collect();
     all.sort();
@@ -252,41 +255,41 @@ fn same(s: &Service, q: &Question) -> String {
 
 /// The results of a search that are shared by all helpers of a turn.
 #[derive(Serialize, Deserialize)]
-struct Kept {
+struct SharedResults {
     at: u64,
     reply: Reply,
 }
 
-enum Turn {
-    Here(Kept),
+enum Claim {
+    Finished(SharedResults),
     /// While this lock is held, no other helper sends the same search.
-    Mine(ExclusiveLock),
+    Acquired(ExclusiveLock),
 }
 
-fn turn(page_cache: &PageCache, key: &str, service: &str, until: Instant) -> Result<Turn, String> {
+fn claim(page_cache: &PageCache, key: &str, service: &str, until: Instant) -> Result<Claim, String> {
     let held = page_cache.lock(&format!("search-{key}"), until)?;
     let there = fs::read(page_cache.file(&format!("search-{key}"))).ok();
     if let Some(kept) = there.and_then(|raw| serde_json::from_slice(&raw).ok()) {
-        return Ok(Turn::Here(kept));
+        return Ok(Claim::Finished(kept));
     }
     let (this, all) = (format!("search-{key}-not"), format!("service-{service}-until"));
     // If the service requested a delay, wait for it. This search has not been sent yet, so nothing is
     // repeated.
-    while let Some((_, end)) = web::said_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists()) {
+    while let Some((_, end)) = web::blocked_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists()) {
         let rest = Duration::from_secs(end.saturating_sub(now_ms() / 1000));
-        if Instant::now() + rest + PATIENCE > until {
+        if Instant::now() + rest + REQUEST_TIMEOUT > until {
             break;
         }
         thread::sleep(rest.min(Duration::from_millis(500)));
     }
-    let rests = web::said_until(&page_cache.file(&all)).map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
-    let (this, none) = (web::said_until(&page_cache.file(&this)), "; go on without searching");
+    let rests = web::blocked_until(&page_cache.file(&all)).map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
+    let (this, none) = (web::blocked_until(&page_cache.file(&this)), "; go on without searching");
     match (rests, this) {
         // Errors that can't be resolved within this turn are reported without a time.
         (Some((why, left)), _) if left > 3600 => Err(format!("{why}{none}")),
         (_, Some((why, _))) => Err(format!("{why}; the same is not sent twice in a turn, so use other words")),
         (Some((why, left)), None) => Err(format!("{why}, and is not asked again for {}", counted(left, "second"))),
-        (None, None) => Ok(Turn::Mine(held)),
+        (None, None) => Ok(Claim::Acquired(held)),
     }
 }
 
@@ -298,10 +301,10 @@ fn ask(
     secret: &str,
     body: &Value,
     left: Duration,
-) -> (Ended, Option<Kept>) {
+) -> (Ended, Option<SharedResults>) {
     let mut end = Ended { sent: true, http_status: None, search: None, counted: None, error: None };
     let not = |why: &str, name: &str, seconds: u64| {
-        web::say_until(&page_cache.file(name), now_ms() / 1000 + seconds, why);
+        web::block_until(&page_cache.file(name), now_ms() / 1000 + seconds, why);
     };
     let (this, all) = (format!("search-{key}-not"), format!("service-{}-until", s.name));
     let header = match s.service {
@@ -309,20 +312,21 @@ fn ask(
     };
     // Recorded before sending, so that other helpers don't repeat the search if this process dies before
     // recording a result.
-    not("it was sent already, and what came of it is not known", &this, TURN);
-    let (status, wait, raw) = match web::post(&s.url, (header, secret), body, PATIENCE.min(left), LARGEST) {
-        Ok(reply) => reply,
-        Err((sent, e)) => {
-            // A request that was not sent can be repeated. One that may have been sent may also have been
-            // counted.
-            match sent {
-                true => not(&e, &this, TURN),
-                false => drop(fs::remove_file(page_cache.file(&this))),
+    not("it was sent already, and what came of it is not known", &this, REST_OF_TURN);
+    let (status, wait, raw) =
+        match web::post(&s.url, (header, secret), body, REQUEST_TIMEOUT.min(left), MAX_RESPONSE_BYTES) {
+            Ok(reply) => reply,
+            Err((sent, e)) => {
+                // A request that was not sent can be repeated. One that may have been sent may also have been
+                // counted.
+                match sent {
+                    true => not(&e, &this, REST_OF_TURN),
+                    false => drop(fs::remove_file(page_cache.file(&this))),
+                }
+                (end.sent, end.error) = (sent, Some(e));
+                return (end, None);
             }
-            (end.sent, end.error) = (sent, Some(e));
-            return (end, None);
-        }
-    };
+        };
     end.http_status = Some(status);
     // Never pass the API key on, even if the service includes it in its response.
     let raw = String::from_utf8_lossy(&raw).replace(secret, "[key]").into_bytes();
@@ -334,12 +338,12 @@ fn ask(
         let said = said
             .map_or(String::new(), |w| format!(": {}", short(&short(&w, usize::MAX).replace(secret, "[key]"), 300)));
         let e = format!("{} answered HTTP {status}{said}", s.name);
-        not(&e, &this, TURN);
+        not(&e, &this, REST_OF_TURN);
         match status {
             // Errors related to the key, billing or the account affect all searches until the user resolves
             // them.
-            401..=403 => not(&e, &all, TURN),
-            408 | 429 | 500.. => not(&e, &all, wait.unwrap_or(PAUSE).clamp(1, 3600)),
+            401..=403 => not(&e, &all, REST_OF_TURN),
+            408 | 429 | 500.. => not(&e, &all, wait.unwrap_or(DEFAULT_DELAY).clamp(1, 3600)),
             _ => {}
         }
         end.error = Some(e);
@@ -350,13 +354,13 @@ fn ask(
     };
     match reply {
         Err(e) => {
-            not(&format!("{}: {e}", s.name), &this, TURN);
+            not(&format!("{}: {e}", s.name), &this, REST_OF_TURN);
             end.error = Some(format!("{}: {e}", s.name));
             (end, None)
         }
         Ok(reply) => {
             (end.search, end.counted) = (Some(short(&reply.id, 200)), reply.counted.clone());
-            let kept = Kept { at: now_ms(), reply };
+            let kept = SharedResults { at: now_ms(), reply };
             // If this fails, the next helper sends the search again. Nothing else is affected.
             let _ = page_cache.keep(&format!("search-{key}"), &serde_json::to_vec(&kept).unwrap_or_default());
             (end, Some(kept))
@@ -394,16 +398,17 @@ pub(crate) fn run(
         Err(e) => return not(false, e),
     };
     let began = Instant::now();
-    let until = began + WHOLE.min(context.left);
-    let key = same(s, &q);
+    let until = began + SEARCH_TIMEOUT.min(context.left);
+    let key = search_key(s, &q);
     let mine = {
         let (page_cache, key, name) = (Arc::clone(context.page_cache), key.clone(), s.name.clone());
-        interrupt::beside(move || turn(&page_cache, &key, &name, until), WHOLE.min(context.left)).and_then(|t| t)
+        interrupt::run_cancellable(move || claim(&page_cache, &key, &name, until), SEARCH_TIMEOUT.min(context.left))
+            .and_then(|t| t)
     };
     let (kept, shared, used) = match mine {
         Err(e) => return not(false, format!("nothing was sent: {e}")),
-        Ok(Turn::Here(kept)) => (kept, true, false),
-        Ok(Turn::Mine(held)) => {
+        Ok(Claim::Finished(kept)) => (kept, true, false),
+        Ok(Claim::Acquired(held)) => {
             if context.searches == 0 {
                 return not(
                     false,
@@ -435,7 +440,7 @@ pub(crate) fn run(
                     drop(held);
                     done
                 };
-                interrupt::beside(work, left).unwrap_or_else(|e| (lost(true, e), None))
+                interrupt::run_cancellable(work, left).unwrap_or_else(|e| (lost(true, e), None))
             };
             let (error, used) = (end.error.clone(), end.sent);
             let duration_ms = asked.elapsed().as_millis() as u64;
@@ -452,7 +457,7 @@ pub(crate) fn run(
     let left = context.searches - u32::from(used);
     let number = 1 + j.thread().records.iter().filter(|r| matches!(r, Record::Search { .. })).count() as u64;
     let known: Vec<String> = web::known(j.thread()).into_iter().map(str::to_string).collect();
-    let told = tell(&kept.reply, known, context.opens);
+    let told = format_results(&kept.reply, known, context.opens);
     let mut content = json!({
         "file": format!("s{number}.txt"),
         "by": s.name,
@@ -490,7 +495,7 @@ pub(crate) fn run(
     Ok((done, Some(record), used))
 }
 
-struct Told {
+struct FormattedResults {
     pages: usize,
     dropped: u64,
     /// The complete text, and the part shown to the model immediately.
@@ -510,10 +515,11 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
-fn tell(reply: &Reply, known: Vec<String>, opens: bool) -> Told {
-    let mut out = Told { pages: 0, dropped: 0, text: String::new(), shown: String::new(), links: Vec::new() };
+fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedResults {
+    let mut out =
+        FormattedResults { pages: 0, dropped: 0, text: String::new(), shown: String::new(), links: Vec::new() };
     let mut seen: Vec<String> = Vec::new();
-    for f in reply.found.iter().take(PAGES) {
+    for f in reply.found.iter().take(MAX_PAGES) {
         let Ok(address) = Address::parse(&f.url) else {
             out.dropped += 1;
             continue;
@@ -539,8 +545,8 @@ fn tell(reply: &Reply, known: Vec<String>, opens: bool) -> Told {
         let head = format!("{mark}{address}{about}");
         let words: String = f.words.chars().filter_map(page::plain).collect();
         out.text += &format!("{head}\n{}\n\n", words.trim());
-        let one = format!("{head}\n{}\n\n", short(&words, EACH));
-        if out.shown.chars().count() + one.chars().count() <= SHOWN {
+        let one = format!("{head}\n{}\n\n", short(&words, MAX_CHARS_PER_PAGE));
+        if out.shown.chars().count() + one.chars().count() <= MAX_CHARS_SHOWN {
             out.shown += &one;
         } else {
             out.shown += &format!("{head}\n\n");

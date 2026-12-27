@@ -401,13 +401,13 @@ pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
 }
 
 /// Retrieve public JSON without a key. `None` if it doesn't exist.
-pub fn look_up(url: &str) -> Result<Option<Value>, String> {
+pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
     let asked = agent(Duration::from_secs(20)).get(url).set("Accept", "application/json");
     let reply = match asked.set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION"))).call() {
         Ok(r) if (200..300).contains(&r.status()) => r,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
         Ok(r) | Err(ureq::Error::Status(_, r)) => return Err(format!("failed to retrieve {url}: HTTP {}", r.status())),
-        Err(ureq::Error::Transport(t)) => return Err(unreached(url, &t)),
+        Err(ureq::Error::Transport(t)) => return Err(connection_error(url, &t)),
     };
     let mut raw = Vec::new();
     let most = 8 << 20;
@@ -416,7 +416,7 @@ pub fn look_up(url: &str) -> Result<Option<Value>, String> {
 }
 
 /// Fields that OpenRouter adds to an error for its own purposes, in addition to the provider's message.
-const THEIRS: [&str; 11] = [
+const OPENROUTER_ERROR_FIELDS: [&str; 11] = [
     "raw",
     "provider_name",
     "is_byok",
@@ -432,7 +432,7 @@ const THEIRS: [&str; 11] = [
 
 /// Extract the message from an error response, including that of the upstream provider if there is one.
 /// Responses in an unknown format are returned unchanged.
-fn refusal(raw: &str) -> String {
+fn provider_error(raw: &str) -> String {
     let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let only = |v: &Value, known: &[&str]| {
         v.as_object().is_none_or(|o| o.iter().all(|(k, v)| v.is_null() || known.contains(&k.as_str())))
@@ -440,7 +440,7 @@ fn refusal(raw: &str) -> String {
     let error = &body["error"];
     let alone = only(&body, &["error", "user_id"])
         && only(error, &["message", "type", "code", "metadata"])
-        && only(&error["metadata"], &THEIRS);
+        && only(&error["metadata"], &OPENROUTER_ERROR_FIELDS);
     let said = error["message"].as_str().or(error.as_str()).filter(|s| alone && !s.trim().is_empty());
     match (said, &error["metadata"]["raw"]) {
         (Some(said), Value::Null) => said.to_string(),
@@ -458,7 +458,7 @@ fn refusal(raw: &str) -> String {
 }
 
 /// OpenRouter's message refers to its account settings, but the restriction comes from the route.
-pub fn kept_out(route: &RouteConfig, said: &str) -> &'static str {
+pub fn explain_restriction(route: &RouteConfig, said: &str) -> &'static str {
     let deny = || route.request.get("provider").is_some_and(|p| p["data_collection"] == "deny");
     match route.is_openrouter() && said.contains("data policy") && deny() {
         true => " (this route excludes providers that collect data; see data_collection in its file)",
@@ -484,8 +484,8 @@ pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
 /// The cost of a rejected request. OpenRouter doesn't charge if no response was started (see "Zero Completion
 /// Insurance" in its documentation). After a provider error or a timeout, a response may have been started.
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
-    let turned_away = status == 503 || ((400..500).contains(&status) && status != 408);
-    match route.is_openrouter() && turned_away {
+    let rejected_early = status == 503 || ((400..500).contains(&status) && status != 408);
+    match route.is_openrouter() && rejected_early {
         true => BillingOutcome::VerifiedZero { reason: format!("openrouter_charges_no_refusal: HTTP {status}") },
         false => unknown_cost(Api::of(route), &format!("http_error_{status}")),
     }
@@ -493,7 +493,7 @@ pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
 
 /// The delay in seconds requested by a busy provider, or 0 if it didn't specify one. `None` if this is a
 /// different error or the provider indicates that a retry won't help.
-fn busy(status: u16, resp: &ureq::Response) -> Option<u64> {
+fn retry_delay(status: u16, resp: &ureq::Response) -> Option<u64> {
     if !matches!(status, 429 | 503) || resp.header("x-should-retry") == Some("false") {
         return None;
     }
@@ -591,15 +591,15 @@ pub fn dispatch(
         }
         Err(ureq::Error::Status(status, resp)) => {
             let id = request_id(&resp);
-            let again_in = busy(status, &resp).filter(|_| api == Api::Chat);
+            let again_in = retry_delay(status, &resp).filter(|_| api == Api::Chat);
             let (raw, _) = read_reply(resp.into_reader(), false, &mut |_| {});
             let error = match api {
                 Api::Chat => {
-                    let said: String = refusal(&raw).chars().take(400).collect();
+                    let said: String = provider_error(&raw).chars().take(400).collect();
                     // The provider's message may be as short as "User not found."
                     match &route.credential_file {
                         Some(file) if status == 401 => key_refused(file, &said),
-                        _ => format!("{said}{}", kept_out(route, &said)),
+                        _ => format!("{said}{}", explain_restriction(route, &said)),
                     }
                 }
                 _ => responses::explain_http(status, &raw),
@@ -615,7 +615,7 @@ pub fn dispatch(
             // If name resolution, the connection or the TLS handshake failed, the request had not been sent.
             // All other failures, including timeouts, may have occurred after it was sent.
             ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed => {
-                ModelReply::not_sent(format!("nothing was sent: {}", unreached(&route.base_url, &t)))
+                ModelReply::not_sent(format!("nothing was sent: {}", connection_error(&route.base_url, &t)))
             }
             _ => {
                 let error = format!("http_transport_error: {t}");
@@ -624,7 +624,7 @@ pub fn dispatch(
         },
     };
     match api_key {
-        Some(key) if repeats_key(&reply, key) => ModelReply {
+        Some(key) if reply_contains_key(&reply, key) => ModelReply {
             http_status: reply.http_status,
             ..ModelReply::without_reply(
                 if reply.is_2xx() { ReplyStatus::Failed } else { reply.status },
@@ -637,7 +637,7 @@ pub fn dispatch(
 }
 
 /// Describe which host could not be reached and why, without the client library's wording.
-fn unreached(url: &str, t: &ureq::Transport) -> String {
+fn connection_error(url: &str, t: &ureq::Transport) -> String {
     let host = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
     let why = std::error::Error::source(t).map_or_else(|| t.to_string(), |e| e.to_string());
     let why = why.split(" (os error").next().unwrap_or_default();
@@ -652,7 +652,7 @@ fn unreached(url: &str, t: &ureq::Transport) -> String {
 /// has the key and could encode it. The parsed fields are checked, in which chunks have been joined, and the
 /// body or each event of a stream after decoding escapes. A key contains no characters that JSON escapes, so
 /// a plain search is sufficient. A truncated response may end in the middle of the key.
-fn repeats_key(reply: &ModelReply, key: &str) -> bool {
+fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
     let cut = |s: &str| begun(s.trim_end(), key) > 0;
     fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
         match v {

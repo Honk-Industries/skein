@@ -65,17 +65,17 @@ struct Out {
     pre: usize,
     /// The enclosing tables.
     tables: Vec<Table>,
-    /// The number of bytes repeated for cells that span several rows or columns.
-    again: usize,
+    repeated_bytes: usize,
     lists: usize,
     /// Code has just started. A line break here is not part of it.
-    begins: bool,
+    code_starts: bool,
     /// Superscript or subscript text has just started. A footnote reference must not be mistaken for a digit
     /// of the preceding number.
-    raised: Option<char>,
-    /// It has been marked, so a digit that follows belongs to a different number.
+    script_mark: Option<char>,
+    /// The number has been marked as superscript or subscript, so a digit that follows belongs to a different
+    /// number.
     marked: bool,
-    parted: bool,
+    number_ended: bool,
 }
 
 #[derive(Default)]
@@ -88,8 +88,8 @@ struct Table {
     down: Vec<(usize, usize, String)>,
 }
 
-/// The maximum number of repeated bytes per page. Without a limit, a small page could exhaust the memory.
-const MOST_AGAIN: usize = 200_000;
+/// Without a limit, repeated cells could make a small page exhaust the memory.
+const MAX_REPEATED_BYTES: usize = 200_000;
 
 impl Out {
     fn in_cell(&self) -> bool {
@@ -99,11 +99,11 @@ impl Out {
     fn row(&mut self) {
         self.end_cell();
         if self.tables.last().is_some_and(|t| t.col > 0) {
-            self.reach_down();
+            self.repeat_cells_from_above();
         }
         self.tables.last_mut().into_iter().for_each(|t| (t.in_cell, t.col) = (false, 0));
         self.front.clear();
-        self.apart(Gap::Line);
+        self.separate(Gap::Line);
     }
 
     fn next_cell(&mut self) {
@@ -115,29 +115,29 @@ impl Out {
 
     /// Repeat a cell that spans several rows or columns in each of them. Otherwise, the cells to its right
     /// would appear in the wrong column, and a row read in isolation would lack context.
-    fn say_again(&mut self, words: &str) {
+    fn repeat_cell(&mut self, words: &str) {
         self.next_cell();
-        self.again += words.len() + 3;
-        if !words.is_empty() && self.again < MOST_AGAIN {
-            self.settle();
+        self.repeated_bytes += words.len() + 3;
+        if !words.is_empty() && self.repeated_bytes < MAX_REPEATED_BYTES {
+            self.write_gap();
             self.text.push_str(words);
         }
     }
 
-    fn reach_down(&mut self) {
-        while self.again < MOST_AGAIN {
+    fn repeat_cells_from_above(&mut self) {
+        while self.repeated_bytes < MAX_REPEATED_BYTES {
             let Some(t) = self.tables.last_mut() else { return };
             let Some(at) = t.down.iter().position(|d| d.0 == t.col) else { return };
             t.col += 1;
             t.down[at].1 -= 1;
             let words = if t.down[at].1 == 0 { t.down.swap_remove(at).2 } else { t.down[at].2.clone() };
-            self.say_again(&words);
+            self.repeat_cell(&words);
         }
     }
 
     fn begin_cell(&mut self, rows: usize, cols: usize) {
         self.end_cell();
-        self.reach_down();
+        self.repeat_cells_from_above();
         self.next_cell();
         let at = self.text.len();
         self.tables.last_mut().into_iter().for_each(|t| t.cell = Some((at, rows.clamp(1, 200), cols.clamp(1, 20))));
@@ -159,11 +159,11 @@ impl Out {
         }
         // In the first column, a cell that spans columns is a heading for the row.
         for _ in 1..if col == 0 { 1 } else { cols } {
-            self.say_again(&said);
+            self.repeat_cell(&said);
         }
     }
 
-    fn apart(&mut self, by: Gap) {
+    fn separate(&mut self, by: Gap) {
         if !self.front.is_empty() && self.gap != Gap::None {
             // The first block in a list item or a cell starts on the same line.
             return;
@@ -172,7 +172,7 @@ impl Out {
         self.gap = self.gap.max(if in_cell { Gap::Space } else { by });
     }
 
-    fn settle(&mut self) {
+    fn write_gap(&mut self) {
         let gap = std::mem::take(&mut self.gap);
         if !self.text.is_empty() {
             self.text.push_str(match gap {
@@ -187,19 +187,19 @@ impl Out {
 
     fn push_text(&mut self, words: &str) {
         for c in words.chars().filter_map(plain) {
-            if std::mem::take(&mut self.begins) && c == '\n' {
+            if std::mem::take(&mut self.code_starts) && c == '\n' {
                 continue;
             }
             if self.pre == 0 && c.is_whitespace() {
                 self.gap = self.gap.max(Gap::Space);
             } else {
                 if self.gap != Gap::None || !self.front.is_empty() {
-                    self.settle();
+                    self.write_gap();
                 }
-                if std::mem::take(&mut self.parted) && c.is_ascii_digit() {
+                if std::mem::take(&mut self.number_ended) && c.is_ascii_digit() {
                     self.text.push(' ');
                 }
-                if let Some(mark) = self.raised.take() {
+                if let Some(mark) = self.script_mark.take() {
                     let last = self.text.chars().next_back();
                     let is_part = c.is_alphanumeric() || mark == '^' && "+-−".contains(c);
                     if is_part && last.is_some_and(|l| l.is_ascii_digit() || mark == '^' && l.is_alphanumeric()) {
@@ -339,7 +339,7 @@ impl<'a> Render<'a> {
     }
 
     /// Whether a tag is still part of the omitted element.
-    fn swallows(&mut self, name: &str, closes: bool) -> bool {
+    fn is_skipped(&mut self, name: &str, closes: bool) -> bool {
         let open = &mut self.skipped;
         let Some(first) = open.first() else { return false };
         if closes {
@@ -381,7 +381,7 @@ impl<'a> Render<'a> {
     }
 
     fn open(&mut self, name: &str, attr: &dyn Fn(&str) -> Option<String>) {
-        if self.swallows(name, false) {
+        if self.is_skipped(name, false) {
             return;
         }
         if name == "math" {
@@ -413,23 +413,23 @@ impl<'a> Render<'a> {
             }
             "br" if out.pre > 0 => out.push_text("\n"),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !out.in_cell() => {
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
                 out.front = "#".repeat(usize::from(name.as_bytes()[1] - b'0')) + " ";
             }
             "pre" | "listing" => {
-                out.apart(Gap::Line);
+                out.separate(Gap::Line);
                 out.pre += 1;
                 if out.pre == 1 {
                     out.front.push_str("```\n");
-                    out.begins = true;
+                    out.code_starts = true;
                 }
             }
             // Mark deleted text, because it is no longer valid.
             "del" | "s" | "strike" if out.pre == 0 => out.front.push_str("~~"),
-            "sup" => out.raised = Some('^'),
-            "sub" => out.raised = Some('_'),
+            "sup" => out.script_mark = Some('^'),
+            "sub" => out.script_mark = Some('_'),
             "table" => {
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
                 out.tables.push(Table::default());
             }
             "tr" => out.row(),
@@ -439,14 +439,14 @@ impl<'a> Render<'a> {
             }
             "ul" | "ol" => {
                 out.lists += 1;
-                out.apart(Gap::Line);
+                out.separate(Gap::Line);
             }
             "li" if out.in_cell() => {
-                out.apart(Gap::Space);
+                out.separate(Gap::Space);
                 out.front.push_str("- ");
             }
             "li" => {
-                out.apart(Gap::Line);
+                out.separate(Gap::Line);
                 out.front = "  ".repeat(out.lists.saturating_sub(1).min(8)) + "- ";
             }
             "img" => {
@@ -459,7 +459,7 @@ impl<'a> Render<'a> {
             "mn" | "mi" | "mo" | "mtext" if self.in_math => out.gap = out.gap.max(Gap::Space),
             _ if self.in_math && MATH.contains(&name) => out.push_text(&format!(" {}(", &name[1..])),
             "main" => {
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
                 self.main.0 = self.main.0.or(Some(out.text.len()));
             }
             _ => self.between(name),
@@ -467,7 +467,7 @@ impl<'a> Render<'a> {
     }
 
     fn close(&mut self, name: &str) {
-        if self.swallows(name, true) {
+        if self.is_skipped(name, true) {
             return;
         }
         if let Some(i) = BLOCKS.iter().position(|b| *b == name) {
@@ -479,7 +479,7 @@ impl<'a> Render<'a> {
             "a" => self.end_link(),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !out.in_cell() => {
                 out.front.clear();
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
             }
             "pre" | "listing" if out.pre > 0 => {
                 out.pre -= 1;
@@ -498,8 +498,8 @@ impl<'a> Render<'a> {
                 false => out.text.push_str("~~"),
             },
             "sup" | "sub" => {
-                out.raised = None;
-                out.parted = std::mem::take(&mut out.marked);
+                out.script_mark = None;
+                out.number_ended = std::mem::take(&mut out.marked);
             }
             "math" => self.in_math = false,
             _ if self.in_math && MATH.contains(&name) => out.push_text(")"),
@@ -508,16 +508,16 @@ impl<'a> Render<'a> {
                 out.row();
                 out.tables.pop();
                 out.front.clear();
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
             }
             "tr" => out.row(),
             "ul" | "ol" => {
                 out.lists = out.lists.saturating_sub(1);
-                out.apart(Gap::Line);
+                out.separate(Gap::Line);
             }
             "main" => {
                 self.main.1 = Some(out.text.len());
-                out.apart(Gap::Paragraph);
+                out.separate(Gap::Paragraph);
             }
             _ => self.between(name),
         }
@@ -525,9 +525,9 @@ impl<'a> Render<'a> {
 
     fn between(&mut self, name: &str) {
         match name {
-            "p" | "blockquote" | "dl" | "details" | "figure" | "hr" => self.out.apart(Gap::Paragraph),
-            "br" => self.out.apart(Gap::Line),
-            _ if BLOCKS.contains(&name) => self.out.apart(Gap::Line),
+            "p" | "blockquote" | "dl" | "details" | "figure" | "hr" => self.out.separate(Gap::Paragraph),
+            "br" => self.out.separate(Gap::Line),
+            _ if BLOCKS.contains(&name) => self.out.separate(Gap::Line),
             _ => {}
         }
     }
@@ -556,11 +556,11 @@ impl<'a> Render<'a> {
 pub fn html(page: &str, links: &mut Links) -> Text {
     // The parser reports each of these characters as an error, so a page consisting only of them would
     // exhaust the memory.
-    let sound = |c: &char| {
+    let is_valid = |c: &char| {
         let is_none = ('\u{fdd0}'..='\u{fdef}').contains(c) || *c as u32 & 0xfffe == 0xfffe;
         matches!(c, '\n' | '\t' | '\r') || !(c.is_control() || is_none)
     };
-    let page: String = page.chars().filter(sound).collect();
+    let page: String = page.chars().filter(is_valid).collect();
     let mut parts = Tokenizer::new(&page);
     let mut render = Render::new(links);
     let mut is_data = false;
@@ -616,7 +616,7 @@ pub fn other(page: &str, links: &mut Links) -> Text {
 
 /// The headings of a page with their line numbers. If there are many, only the highest levels are included.
 pub fn outline(text: &str) -> String {
-    const MOST: usize = 40;
+    const MAX_HEADINGS: usize = 40;
     let mut in_code = false;
     let mut all = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -626,8 +626,8 @@ pub fn outline(text: &str) -> String {
             all.push((i + 1, rank, line));
         }
     }
-    let rank = (1..=6).rev().find(|r| all.iter().filter(|h| h.1 <= *r).count() <= MOST).unwrap_or(1);
-    let shown: Vec<_> = all.iter().filter(|h| h.1 <= rank).take(MOST).collect();
+    let rank = (1..=6).rev().find(|r| all.iter().filter(|h| h.1 <= *r).count() <= MAX_HEADINGS).unwrap_or(1);
+    let shown: Vec<_> = all.iter().filter(|h| h.1 <= rank).take(MAX_HEADINGS).collect();
     let mut out: Vec<String> = shown.iter().map(|(n, _, line)| format!("{n}: {}", cut(line, 120))).collect();
     if shown.len() < all.len() {
         out.push(format!("({} more: grep -n '^#')", all.len() - shown.len()));

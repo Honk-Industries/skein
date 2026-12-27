@@ -2,16 +2,16 @@
 
 use crate::engine::Pretend;
 use crate::talk::{self, Step};
-use skein_app::event::{Act, Ask, Cost, Did, Ev, Event, How, Kind, Ms, Sent};
+use skein_app::event::{Act, Ask, Cost, Ev, Event, How, Kind, Ms, PerformedAct, Sent};
 use skein_app::view;
 
 const S: Ms = 1000;
 const M: Ms = 60 * S;
-pub const HEAD_START: Ms = 180 * M;
+pub const TIME_BEFORE_START: Ms = 180 * M;
 
 /// The events of one agent, written sequentially. Actions of the user change them only from the time at which
 /// they occur.
-struct Tape<'a> {
+struct AgentScript<'a> {
     w: &'a Pretend,
     who: String,
     t: Ms,
@@ -29,12 +29,12 @@ struct Tape<'a> {
     out: Vec<Event>,
 }
 
-/// An action on an agent also applies to its helpers.
-fn reaches(target: &str, who: &str) -> bool {
+/// Whether an action on agent `target` applies to agent `who`. It also applies to the helpers of `target`.
+fn applies_to(target: &str, who: &str) -> bool {
     who == target || who.strip_prefix(target).is_some_and(|r| r.starts_with('/'))
 }
 
-impl<'a> Tape<'a> {
+impl<'a> AgentScript<'a> {
     fn new(w: &'a Pretend, who: &str, t: Ms) -> Self {
         let rng = who.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) | 1;
         Self {
@@ -60,7 +60,8 @@ impl<'a> Tape<'a> {
     }
 
     fn stop_at(&self) -> Option<Ms> {
-        let hit = |d: &&Did| d.at > self.turn && matches!(&d.act, Act::Stop { who } if reaches(who, &self.who));
+        let hit =
+            |d: &&PerformedAct| d.at > self.turn && matches!(&d.act, Act::Stop { who } if applies_to(who, &self.who));
         self.w.did.iter().find(hit).map(|d| d.at)
     }
 
@@ -88,7 +89,7 @@ impl<'a> Tape<'a> {
             self.end_if_stopped(self.t + ms);
         }
         if !self.over {
-            let hurry = |d: &&Did| {
+            let hurry = |d: &&PerformedAct| {
                 d.at > self.t && d.at <= self.t + ms && matches!(&d.act, Act::Hurry { who } if *who == self.who)
             };
             match self.w.did.iter().find(hurry).map(|d| d.at) {
@@ -177,16 +178,16 @@ impl<'a> Tape<'a> {
         self.cut = false;
         self.wait(1100);
         let words: Vec<&str> = text.split_inclusive(' ').collect();
-        let mut sofar = String::new();
+        let mut text_so_far = String::new();
         for chunk in words.chunks(4) {
-            sofar += &chunk.concat();
+            text_so_far += &chunk.concat();
             if self.cut {
                 // Interrupted: the cost is unknown unless the route is free.
                 let cost = if cost == Cost::NotMetered { cost } else { Cost::Unknown };
                 self.put(Ev::Reply { id, cost, tin: Some(0), cached: Some(0), written: None, tout: Some(0) });
                 return;
             }
-            self.put(Ev::Partial(sofar.clone()));
+            self.put(Ev::Partial(text_so_far.clone()));
             self.wait(70);
         }
         self.put(Ev::Reply {
@@ -295,7 +296,7 @@ impl<'a> Tape<'a> {
                 let heard = self.out.iter().any(|e| matches!(&e.ev, Ev::Heard { id, .. } if *id == d.id));
                 *who == self.who && !gone && !heard
             }
-            Act::Again { who } => reaches(who, &self.who) && d.at > self.t,
+            Act::Again { who } => applies_to(who, &self.who) && d.at > self.t,
             _ => false,
         });
         told.map(|d| d.at.max(self.t)).min()
@@ -310,7 +311,7 @@ impl<'a> Tape<'a> {
             self.push(Ev::Turn);
             let words = self.listen(true).join(" ");
             let who = self.who.clone();
-            let mine = |d: &&Did| d.at <= self.t && matches!(&d.act, Act::Route { who: w, .. } if *w == who);
+            let mine = |d: &&PerformedAct| d.at <= self.t && matches!(&d.act, Act::Route { who: w, .. } if *w == who);
             if let Some(Act::Route { route, .. }) = self.w.did.iter().rev().find(mine).map(|d| &d.act) {
                 self.paid = route.contains("paid");
             }
@@ -395,9 +396,9 @@ pub const ROUTES: [&str; 3] = [PAID, PLAN, "gpt-6.3-astra, your ChatGPT plan"];
 
 /// A three-hour conversation about one defect. `play` shortens the pauses and shows the user typing.
 pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
-    let mut t = Tape::new(w, "exec-limit", begin);
+    let mut t = AgentScript::new(w, "exec-limit", begin);
     t.paid = true;
-    let type_out = |t: &mut Tape, words: &str| {
+    let type_out = |t: &mut AgentScript, words: &str| {
         if play {
             let all: Vec<char> = words.chars().collect();
             for i in 1..=all.len() {
@@ -480,7 +481,7 @@ pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
 }
 
 fn mock_flake(w: &Pretend) -> Vec<Event> {
-    let mut t = Tape::new(w, "mock-flake", w.t0 + 4 * M);
+    let mut t = AgentScript::new(w, "mock-flake", w.t0 + 4 * M);
     t.put(open(
         "The Phase 1 mock server fails about one run in thirteen. Find out why and fix it.",
         "dev",
@@ -510,7 +511,7 @@ fn mock_flake(w: &Pretend) -> Vec<Event> {
 }
 
 fn nas_scrub(w: &Pretend) -> Vec<Event> {
-    let mut t = Tape::new(w, "nas-scrub", w.t0 + 9 * M);
+    let mut t = AgentScript::new(w, "nas-scrub", w.t0 + 9 * M);
     t.put(open(
         "Why is the scrub on the NAS so slow this month? Only look, change nothing.",
         "host",
@@ -539,7 +540,7 @@ fn nas_scrub(w: &Pretend) -> Vec<Event> {
 }
 
 fn photo_copy(w: &Pretend) -> Vec<Event> {
-    let mut t = Tape::new(w, "photo-copy", w.t0 + 40 * M);
+    let mut t = AgentScript::new(w, "photo-copy", w.t0 + 40 * M);
     t.put(open(
         "Copy this year's photos to the NAS and tell me what was already there.",
         "host",
@@ -586,7 +587,7 @@ fn photo_copy(w: &Pretend) -> Vec<Event> {
             ("It finished", "Records your word for it, marked as yours and not as a receipt."),
             ("It did not finish", "Records your word for it. Nothing is run."),
         ]),
-        waits: "Other outside actions of photo-copy wait. All other assignments go on.".into(),
+        waits: "Until then, photo-copy performs no other external actions. All other assignments continue.".into(),
     });
     match picked {
         Some(0) => {
@@ -611,7 +612,7 @@ fn photo_copy(w: &Pretend) -> Vec<Event> {
 }
 
 fn index_notes(w: &Pretend) -> Vec<Event> {
-    let mut t = Tape::new(w, "index-notes", w.t0 + 60 * M);
+    let mut t = AgentScript::new(w, "index-notes", w.t0 + 60 * M);
     t.put(open(
         "Make an index of the reverse engineering notes, one line per file.",
         "look",
@@ -635,7 +636,7 @@ fn index_notes(w: &Pretend) -> Vec<Event> {
 }
 
 fn release_notes(w: &Pretend) -> Vec<Event> {
-    let mut t = Tape::new(w, "release-notes", w.t0 + 95 * M);
+    let mut t = AgentScript::new(w, "release-notes", w.t0 + 95 * M);
     t.put(open(
         "Write the notes for 0.2 from the commits since 0.1, then publish the release.",
         "dev",
@@ -669,7 +670,7 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
             ("Yes, for this release", "Reaches those two addresses until release-notes ends. Withdrawn then, or when you stop it."),
             ("No", "The notes stay in notes/0.2.md and nothing is published."),
         ]),
-        waits: "Only the publishing waits. The notes are written.".into(),
+        waits: "Only publishing has to wait. The notes are written.".into(),
     });
     match picked {
         Some(0) => {
@@ -699,70 +700,70 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
 
 /// The differences between helpers.
 #[derive(Clone, Copy, PartialEq)]
-enum Fate {
+enum Outcome {
     Fine,
     Fails,
     Asks,
     LosesReply,
 }
 
-/// Name, task, search location and answer.
-const HOUSE: [(&str, &str, &str, &str, Fate); 7] = [
+/// The name, task, search location and outcome of each helper.
+const HOUSE_HELPERS: [(&str, &str, &str, &str, Outcome); 7] = [
     (
         "quotes",
         "Collect published quotes for this house size from installers in the county, with what they leave out.",
         "installers' price lists",
         "Four of five published quotes lie between $17,500 and $21,000 before rebates. None includes electrical work.",
-        Fate::Fine,
+        Outcome::Fine,
     ),
     (
         "state-rebate",
         "Find the state rebate and its conditions.",
         "state energy office, 2026 rules",
         "The state pays up to $4,000 for a cold-climate model, after the work is done.",
-        Fate::Fine,
+        Outcome::Fine,
     ),
     (
         "utility-rebate",
         "Find the utility's rebate, and whether it can be combined with the state's.",
         "the utility's rebate page",
         "The utility pays $1,500, but only through its listed installers.",
-        Fate::Asks,
+        Outcome::Asks,
     ),
     (
         "contract-traps",
         "Find what quotes commonly leave out, from complaints to the consumer agency.",
         "consumer agency complaints",
         "",
-        Fate::Fails,
+        Outcome::Fails,
     ),
     (
         "cold-weather",
         "Find independent field measurements at 5 F and below. Not the makers' own figures.",
         "national lab field study 2025",
         "In 23 measured homes, cold-climate units held 68 F down to -2 F.",
-        Fate::LosesReply,
+        Outcome::LosesReply,
     ),
     (
         "running-cost",
         "Compare a winter's running cost with the gas boiler at today's tariffs.",
         "power and gas tariffs",
         "At 24.1 cents per kWh gas is cheaper below 30 F. On the winter heating rate of 15.8 cents the heat pump is.",
-        Fate::Fine,
+        Outcome::Fine,
     ),
     (
         "town-code",
         "Read the town's rules on where outdoor units may stand and how loud they may be.",
         "town code, chapters 9 and 17",
         "Ten feet from the side boundary, and 50 dB there after ten in the evening.",
-        Fate::Fine,
+        Outcome::Fine,
     ),
 ];
 
 /// Simulate one helper. Returns its events and, if it ended, how and when.
-fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) {
-    let (name, task, source, says, fate) = HOUSE[i];
-    let mut t = Tape::new(w, &format!("{}/{name}", lead.who), lead.t + 300 * i as Ms);
+fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Option<Ms>) {
+    let (name, task, source, says, fate) = HOUSE_HELPERS[i];
+    let mut t = AgentScript::new(w, &format!("{}/{name}", lead.who), lead.t + 300 * i as Ms);
     // Two of them use the subscription, for more difficult tasks.
     let paid = i % 3 != 2;
     let route = if paid { PAID } else { PLAN };
@@ -780,12 +781,12 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
     for i in 0..t.rand(8, 12) {
         let cost = match (paid, fate, i) {
             (false, ..) => Cost::NotMetered,
-            (_, Fate::LosesReply, 2) => Cost::Unknown,
+            (_, Outcome::LosesReply, 2) => Cost::Unknown,
             _ => Cost::Settled(t.rand(700_000, 3_900_000)),
         };
         let tout = t.rand(60, 400);
         t.think(cost, 2_400 + i * 3_800, if i == 0 { 0 } else { 2_200 + (i - 1) * 3_800 }, tout);
-        if i == 2 && fate == Fate::Fails {
+        if i == 2 && fate == Outcome::Fails {
             t.tool("fetched", source, 3_000, ("refused, 403", false), "This page is only for members.", 0);
             t.put(Ev::Failed {
                 why: "The only source it was given needs a membership. It found no other copy.".into(),
@@ -794,7 +795,7 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
             t.over = true;
             break;
         }
-        if i == 2 && fate == Fate::Asks {
+        if i == 2 && fate == Outcome::Asks {
             let picked = t.ask(Ask {
                 id: format!("{}/postcode", t.who),
                 kind: Kind::Reach,
@@ -809,7 +810,7 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
                     ("Yes, this once", "Sends the street address to that one page, one time."),
                     ("No", "The helper reports the question as open."),
                 ]),
-                waits: "This helper waits, and its lead waits for it. The others go on.".into(),
+                waits: "This helper waits, and its lead waits for it. The others continue.".into(),
             });
             match picked {
                 Some(0) => t.tool(
@@ -851,8 +852,9 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
         name: name.into(),
         task: task.into(),
         state: state.into(),
-        why: (state != "finished")
-            .then(|| if fate == Fate::Fails { "its source needs a membership" } else { "the user stopped it" }.into()),
+        why: (state != "finished").then(|| {
+            if fate == Outcome::Fails { "its source needs a membership" } else { "the user stopped it" }.into()
+        }),
         model: route.split(',').next().unwrap_or("").into(),
         requests: t.out.iter().filter(|e| matches!(e.ev, Ev::Request { .. })).count() as u64,
         cost: if paid { view::money(settled.sum()) } else { "on a plan".into() },
@@ -863,14 +865,14 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
 
 /// One call that starts seven helpers, and the summary of their answers. The lead waits for all of them.
 fn heat_pumps(w: &Pretend) -> Vec<Event> {
-    let mut lead = Tape::new(w, "heat-pumps", w.t0 + HEAD_START - 4 * M);
+    let mut lead = AgentScript::new(w, "heat-pumps", w.t0 + TIME_BEFORE_START - 4 * M);
     lead.put(open("What would a heat pump really cost us in this house, and would it cope with January? Check the claims against each other.", "research", PAID, "public web pages · your folder ~/house, read only"));
     lead.put(Ev::Turn);
     lead.think(Cost::Settled(4_100_000), 1_800, 0, 1_350);
     lead.say("Seven parts of this can be looked up apart from each other, so I send a helper for each and compare what they bring.");
     let (id, began) = ("heat-pumps#helpers".to_string(), lead.t);
     let mut all: Vec<Sent> =
-        HOUSE.iter().map(|h| Sent { name: h.0.into(), task: h.1.into(), ..Sent::default() }).collect();
+        HOUSE_HELPERS.iter().map(|h| Sent { name: h.0.into(), task: h.1.into(), ..Sent::default() }).collect();
     lead.put(Ev::Tool { id: id.clone(), verb: "sent".into(), arg: view::plural(all.len(), "helper") });
     lead.put(Ev::Sent { id: id.clone(), all: all.clone() });
     let (mut out, mut last) = (Vec::new(), Some(lead.t));
@@ -888,8 +890,10 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     };
     lead.wait(last.saturating_sub(lead.t));
     let good = all.iter().filter(|s| s.state == "finished").count();
-    let text =
-        HOUSE.iter().zip(&all).flat_map(|(h, s)| [format!("{}, {}", s.name, s.state), h.3.to_string(), String::new()]);
+    let text = HOUSE_HELPERS
+        .iter()
+        .zip(&all)
+        .flat_map(|(h, s)| [format!("{}, {}", s.name, s.state), h.3.to_string(), String::new()]);
     let ms = lead.t - began;
     let end = match all.len() - good {
         0 => format!("{good} finished"),
@@ -912,7 +916,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
 
 /// A process started by the user.
 fn fresh(w: &Pretend, name: &str, text: &str, at: Ms) -> Vec<Event> {
-    let mut t = Tape::new(w, name, at);
+    let mut t = AgentScript::new(w, name, at);
     t.put(open(text, "look", PLAN, "this folder, read only · no network"));
     t.put(Ev::Turn);
     let Some(found) = talk::look(text) else {

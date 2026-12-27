@@ -1,7 +1,7 @@
 //! Terminal handling: raw mode, which is always restored, keyboard input, the alternate screen, and a small
 //! area below the terminal's scrollback that is updated in place. Uses only libc and no timers.
 
-use crate::text::{fit, row_width, Look, Row};
+use crate::text::{fit, row_width, Row, TextStyle};
 use std::io::Write;
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 static PIPE: AtomicI32 = AtomicI32::new(-1);
 static RESIZED: AtomicBool = AtomicBool::new(false);
-static NUDGED: AtomicBool = AtomicBool::new(false);
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static ENDED: AtomicBool = AtomicBool::new(false);
 static mut SAVED: Option<libc::termios> = None;
 
@@ -27,8 +27,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
 
 /// Called from another thread when there is new data. Repeated calls have no effect until the first has been
 /// processed, because the pipe could otherwise fill up.
-pub fn nudge() {
-    if !NUDGED.swap(true, Ordering::SeqCst) {
+pub fn request_wake() {
+    if !WAKE_PENDING.swap(true, Ordering::SeqCst) {
         unsafe { libc::write(PIPE.load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
     }
 }
@@ -69,7 +69,7 @@ pub enum Wake {
 }
 
 pub struct Term {
-    pub look: Look,
+    pub look: TextStyle,
     pub w: usize,
     pub h: usize,
     alt: bool,
@@ -142,7 +142,7 @@ impl Term {
                 hook(p);
             }));
             let mut term = Self {
-                look: Look::detect(true),
+                look: TextStyle::detect(true),
                 w: 80,
                 h: 24,
                 alt: false,
@@ -191,11 +191,11 @@ impl Term {
 
     /// Ctrl-Z: suspend the process until the shell resumes it.
     pub fn suspend(&mut self) {
-        self.lend(|| unsafe { libc::raise(libc::SIGSTOP) });
+        self.suspend_for(|| unsafe { libc::raise(libc::SIGSTOP) });
     }
 
     /// Restore the terminal while another program uses it.
-    pub fn lend<T>(&mut self, other: impl FnOnce() -> T) -> T {
+    pub fn suspend_for<T>(&mut self, other: impl FnOnce() -> T) -> T {
         let alt = self.alt;
         self.close();
         let out = other();
@@ -258,7 +258,7 @@ impl Term {
             if RESIZED.swap(false, Ordering::SeqCst) {
                 return Wake::Resize;
             }
-            if NUDGED.swap(false, Ordering::SeqCst) {
+            if WAKE_PENDING.swap(false, Ordering::SeqCst) {
                 return Wake::World;
             }
             // A single escape byte is a key press only if no other bytes follow shortly.

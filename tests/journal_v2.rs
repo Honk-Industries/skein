@@ -419,7 +419,8 @@ fn version_1_threads_are_read_only() {
     assert_eq!(events.len(), 11);
     assert!(matches!(tail, Tail::Torn { .. }));
 
-    // The same if the truncation is within the next header, regardless of the record type.
+    // An old thread is also readable if it was truncated within the next header, regardless of the record
+    // type.
     for torn in [
         "HLOG1 13 x:error dispatch_er",
         "HLOG1 13 x:error dispatch_error x - 0",

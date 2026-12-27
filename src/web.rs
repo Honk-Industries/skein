@@ -32,25 +32,24 @@ use std::time::{Duration, Instant};
 /// The name of the tool that opens a page.
 pub const NAME: &str = "open";
 /// The maximum size of a page in bytes. The rest is not read, and the model is informed.
-const LARGEST: u64 = 4 << 20;
-const PATIENCE: Duration = Duration::from_secs(20);
-const HOPS: usize = 4;
+const MAX_PAGE_BYTES: u64 = 4 << 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_REDIRECTS: usize = 4;
 /// The time limit for a page, including waiting for other helpers, redirects and conversion.
-const WHOLE: Duration = Duration::from_secs(45);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 /// The maximum number of concurrent requests to one site, across all helpers of a thread.
-const AT_ONCE: u32 = 2;
+const MAX_REQUESTS_PER_SITE: u32 = 2;
 /// The maximum delay requested by a site that is honored, in seconds.
-const LONGEST_WAIT: u64 = 3600;
-/// The maximum length of an address, in bytes.
-const LONGEST: usize = 2000;
+const MAX_SITE_DELAY: u64 = 3600;
+const MAX_ADDRESS_BYTES: usize = 2000;
 /// The number of seconds before a failed page is requested again, or a site after two consecutive timeouts.
-const FAILED_FOR: u64 = 30;
+const FAILURE_DELAY: u64 = 30;
 /// The maximum number of links per page that are numbered.
-const MOST_LINKS: usize = 1000;
+const MAX_LINKS: usize = 1000;
 /// The maximum number of addresses taken from the user's messages. The most recent ones are used.
-const MOST_OFFERED: usize = 50;
+const MAX_USER_ADDRESSES: usize = 50;
 /// The maximum length of the excerpt shown immediately, in bytes. The file contains the complete text.
-const SHOWN: usize = 4000;
+const MAX_EXCERPT_BYTES: usize = 4000;
 
 // ---- addresses ----
 
@@ -61,7 +60,7 @@ pub struct Address(String);
 impl Address {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = |why: &str| Err(format!("not opened: {why}"));
-        if raw.len() > LONGEST || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        if raw.len() > MAX_ADDRESS_BYTES || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
             return bad("an address that is too long, or with a blank, a backslash or a control character");
         }
         let after = |scheme: &str| raw.get(..scheme.len()).filter(|s| s.eq_ignore_ascii_case(scheme)).map(str::len);
@@ -184,7 +183,7 @@ pub fn written(text: &str) -> Vec<Address> {
             continue;
         }
         let ends = |c: char| c.is_whitespace() || c.is_control() || "<>\"'`|\\⟦⟧“”„‘’«»".contains(c);
-        let long = (0..=rest.len().min(LONGEST + 1)).rev().find(|i| rest.is_char_boundary(*i)).unwrap_or(0);
+        let long = (0..=rest.len().min(MAX_ADDRESS_BYTES + 1)).rev().find(|i| rest.is_char_boundary(*i)).unwrap_or(0);
         let mut address = rest[..long].split(ends).next().unwrap_or("");
         address = address.split(",http").next().unwrap_or(address);
         end = at + address.len();
@@ -225,7 +224,7 @@ pub(crate) fn new_in(r: &Record) -> &[String] {
 }
 
 /// The address to which a call of `open` refers.
-pub fn meant<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a str> {
+pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a str> {
     let v: Value = serde_json::from_str(arguments).ok()?;
     let n = usize::try_from(v["number"].as_u64()?).ok()?;
     known.get(n.checked_sub(1)?).copied()
@@ -233,7 +232,7 @@ pub fn meant<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a str> {
 
 /// The addresses in a message that a web helper may open, if the user wrote them in this thread or in that of
 /// its lead. Only new addresses are returned.
-pub(crate) fn offers(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[String]) -> Vec<String> {
+pub(crate) fn new_user_addresses(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[String]) -> Vec<String> {
     if !t.terms().is_some_and(|t| t.web) {
         return Vec::new();
     }
@@ -245,7 +244,7 @@ pub(crate) fn offers(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[Str
 }
 
 /// The addresses that the user wrote in this thread. Piped input is not included.
-pub(crate) fn of_owner(t: &Thread) -> Vec<String> {
+pub(crate) fn user_addresses(t: &Thread) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in &t.records {
         if let Record::Say { text, by: None | Some(Speaker::Owner), .. } = r {
@@ -256,11 +255,11 @@ pub(crate) fn of_owner(t: &Thread) -> Vec<String> {
             });
         }
     }
-    out.split_off(out.len().saturating_sub(MOST_OFFERED))
+    out.split_off(out.len().saturating_sub(MAX_USER_ADDRESSES))
 }
 
 /// The text that informs a helper of these addresses. `before`: the number of addresses already numbered.
-pub(crate) fn offer_text(offers: &[String], before: usize) -> String {
+pub(crate) fn describe_addresses(offers: &[String], before: usize) -> String {
     let [a, b] = page::MARKS;
     let all = offers.iter().enumerate().map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1)).collect::<String>();
     format!("[from Skein: the user wrote these addresses, and you can open them]{all}")
@@ -290,7 +289,7 @@ impl Links {
         if let Some(n) = self.numbers.get(&to) {
             return Some(*n);
         }
-        if self.new.len() >= MOST_LINKS {
+        if self.new.len() >= MAX_LINKS {
             return None;
         }
         self.new.push(to.clone());
@@ -332,9 +331,9 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// Resolve a site once. If any of its addresses isn't public, the request is rejected, because it could be
-/// used to access the local network.
-fn look_up(site: &str) -> Result<Vec<SocketAddr>, String> {
+/// Resolve the host name of a site once. If any of its addresses isn't public, the request is rejected,
+/// because it could be used to access the local network.
+fn resolve(site: &str) -> Result<Vec<SocketAddr>, String> {
     let all = match pretend().map(|p| p.numbers(site)) {
         Some(all) => all,
         None => (site, 443).to_socket_addrs().map_err(|e| format!("{site} was not found: {e}"))?.collect(),
@@ -377,7 +376,7 @@ impl Pretend {
 
 /// The response of a site: a page, or a redirect to another site.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Got {
+struct FetchedPage {
     /// The addresses that were requested, ending with that of the page.
     way: Vec<String>,
     at: u64,
@@ -403,7 +402,7 @@ struct Reply {
 /// Send one request. It connects to the IP address that was checked, without resolving the name again.
 fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     let site = address.site();
-    let numbers = look_up(site)?;
+    let numbers = resolve(site)?;
     let (url, to) = match pretend() {
         Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
         None => (address.0.clone(), numbers.clone()),
@@ -412,7 +411,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
         .resolver(move |_: &str| Ok(to.clone()))
         .redirects(0)
         .try_proxy_from_env(false)
-        .timeout(PATIENCE.min(left))
+        .timeout(REQUEST_TIMEOUT.min(left))
         .build();
     let mut request = agent
         .get(&url)
@@ -439,7 +438,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
         body: Vec::new(),
     };
     if (200..300).contains(&out.status) {
-        let read = reply.into_reader().take(LARGEST + 1).read_to_end(&mut out.body);
+        let read = reply.into_reader().take(MAX_PAGE_BYTES + 1).read_to_end(&mut out.body);
         read.map_err(|e| format!("{site} broke off: {e}"))?;
     }
     Ok(out)
@@ -459,7 +458,7 @@ pub(crate) fn post(
 ) -> Result<Answer, (bool, String)> {
     let address = Address::parse(url).map_err(|e| (false, e))?;
     let site = address.site();
-    let numbers = look_up(site).map_err(|e| (false, e))?;
+    let numbers = resolve(site).map_err(|e| (false, e))?;
     let (url, to) = match pretend() {
         Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
         None => (address.0.clone(), numbers),
@@ -549,7 +548,7 @@ impl PageCache {
 
     /// Get a page, either from this directory (`true`) or from its site. If another helper is already
     /// requesting it, wait for the result.
-    fn get(&self, address: &Address, until: Instant) -> Result<(Got, bool), String> {
+    fn get(&self, address: &Address, until: Instant) -> Result<(FetchedPage, bool), String> {
         let name = &sha256_hex(address.0.as_bytes())[..32];
         let _turn = self.lock(name, until)?;
         let file = self.dir.join(name);
@@ -557,7 +556,7 @@ impl PageCache {
             return Ok((got, true));
         }
         let not = self.dir.join(format!("{name}-not"));
-        if let Some(why) = said_until(&not) {
+        if let Some(why) = blocked_until(&not) {
             return Err(why.0);
         }
         let got = self.fetch(address, until);
@@ -566,23 +565,23 @@ impl PageCache {
             Ok(got) => drop(write(&file, got)),
             // Report the failure to helpers that waited for this page, unless it was only caused by this
             // helper's deadline.
-            Err(why) if Instant::now() < until && said_until(&self.until(address)).is_none() => {
-                say_until(&not, now_ms() / 1000 + FAILED_FOR, why)
+            Err(why) if Instant::now() < until && blocked_until(&self.until(address)).is_none() => {
+                block_until(&not, now_ms() / 1000 + FAILURE_DELAY, why)
             }
             Err(_) => {}
         }
         got.map(|got| (got, false))
     }
 
-    fn fetch(&self, address: &Address, until: Instant) -> Result<Got, String> {
+    fn fetch(&self, address: &Address, until: Instant) -> Result<FetchedPage, String> {
         let mut at = address.clone();
         let mut way = Vec::new();
-        while way.len() <= HOPS {
+        while way.len() <= MAX_REDIRECTS {
             // Another helper may have reached this address through a different redirect.
             let here = self.dir.join(&sha256_hex(at.0.as_bytes())[..32]);
             if let Some(got) = read(&here).filter(|_| !way.is_empty()) {
                 way.extend(got.way);
-                return Ok(Got { way, ..got });
+                return Ok(FetchedPage { way, ..got });
             }
             way.push(at.0.clone());
             let r = self.ask(&at, until)?;
@@ -598,11 +597,12 @@ impl PageCache {
                 None if !(200..300).contains(&r.status) => return Err(format!("HTTP {}", r.status)),
                 _ => {}
             }
-            let cut = r.body.len() as u64 > LARGEST;
-            let mut got = Got { way, at: now_ms(), kind: r.kind, dated: r.dated, elsewhere, cut, body: r.body };
-            got.body.truncate(LARGEST as usize);
+            let cut = r.body.len() as u64 > MAX_PAGE_BYTES;
+            let mut got = FetchedPage { way, at: now_ms(), kind: r.kind, dated: r.dated, elsewhere, cut, body: r.body };
+            got.body.truncate(MAX_PAGE_BYTES as usize);
             if got.way.len() > 1 {
-                let _ = write(&here, &Got { way: got.way.last().cloned().into_iter().collect(), ..got.clone() });
+                let _ =
+                    write(&here, &FetchedPage { way: got.way.last().cloned().into_iter().collect(), ..got.clone() });
             }
             return Ok(got);
         }
@@ -616,8 +616,8 @@ impl PageCache {
 
     /// Acquire one of the request slots of a site, preferably a free one.
     fn place(&self, site: &str, until: Instant) -> Result<ExclusiveLock, String> {
-        let own = std::process::id() % AT_ONCE;
-        for n in (0..AT_ONCE).map(|n| (own + n) % AT_ONCE) {
+        let own = std::process::id() % MAX_REQUESTS_PER_SITE;
+        for n in (0..MAX_REQUESTS_PER_SITE).map(|n| (own + n) % MAX_REQUESTS_PER_SITE) {
             let free = ExclusiveLock::try_acquire(&self.dir.join(format!("{site}-{n}.lock")));
             if let Some(place) = free.map_err(|e| format!("wait for a page: {e}"))? {
                 return Ok(place);
@@ -633,20 +633,20 @@ impl PageCache {
         let _place = self.place(site, by)?;
         let (until, silent) = (self.until(address), self.dir.join(format!("{site}-silent")));
         let now = now_ms() / 1000;
-        if let Some((why, till)) = said_until(&until) {
+        if let Some((why, till)) = blocked_until(&until) {
             return Err(format!("{why} for {}; go on with other pages", crate::engine::counted(till - now, "second")));
         }
         let leave = |why: String, seconds: u64| {
-            say_until(&until, now_ms() / 1000 + seconds, &why);
+            block_until(&until, now_ms() / 1000 + seconds, &why);
             format!("{why} for {}; go on with other pages", crate::engine::counted(seconds, "second"))
         };
         let began = Instant::now();
         let reply = match ask(address, by.saturating_duration_since(began)) {
             Ok(reply) => reply,
-            Err(e) if began.elapsed() < PATIENCE => return Err(e),
+            Err(e) if began.elapsed() < REQUEST_TIMEOUT => return Err(e),
             Err(e) if silent.exists() => {
                 let _ = fs::remove_file(&silent);
-                leave(format!("{} did not answer twice in a row, and is left alone", address.site()), FAILED_FOR);
+                leave(format!("{} did not answer twice in a row, and is left alone", address.site()), FAILURE_DELAY);
                 return Err(e);
             }
             Err(e) => {
@@ -656,7 +656,7 @@ impl PageCache {
         };
         let _ = fs::remove_file(&silent);
         if matches!(reply.status, 429 | 503) {
-            let wait = reply.wait.unwrap_or(FAILED_FOR).clamp(1, LONGEST_WAIT);
+            let wait = reply.wait.unwrap_or(FAILURE_DELAY).clamp(1, MAX_SITE_DELAY);
             return Err(leave(format!("{} asks to be left alone", address.site()), wait));
         }
         Ok(reply)
@@ -664,11 +664,11 @@ impl PageCache {
 }
 
 /// Record a condition that applies until the given time to all helpers sharing these pages.
-pub(crate) fn say_until(file: &Path, until: u64, what: &str) {
+pub(crate) fn block_until(file: &Path, until: u64, what: &str) {
     let _ = fs::write(file, format!("{until} {what}"));
 }
 
-pub(crate) fn said_until(file: &Path) -> Option<(String, u64)> {
+pub(crate) fn blocked_until(file: &Path) -> Option<(String, u64)> {
     let said = fs::read_to_string(file).ok()?;
     let (until, what) = said.split_once(' ')?;
     let until: u64 = until.parse().ok()?;
@@ -706,19 +706,19 @@ fn sweep(dir: &Path) -> io::Result<()> {
     fs::remove_dir_all(dir)
 }
 
-fn write(file: &Path, got: &Got) -> io::Result<()> {
+fn write(file: &Path, got: &FetchedPage) -> io::Result<()> {
     let new = file.with_extension("new");
     fs::write(&new, [serde_json::to_vec(&(got.body.len(), got))?.as_slice(), b"\n", &got.body].concat())?;
     fs::rename(new, file)
 }
 
-fn read(file: &Path) -> Option<Got> {
+fn read(file: &Path) -> Option<FetchedPage> {
     let raw = fs::read(file).ok()?;
     let ends = raw.iter().position(|b| *b == b'\n')?;
-    let (long, got): (usize, Got) = serde_json::from_slice(&raw[..ends]).ok()?;
+    let (long, got): (usize, FetchedPage) = serde_json::from_slice(&raw[..ends]).ok()?;
     let body = raw[ends + 1..].to_vec();
     // A truncated page must not be mistaken for a complete one.
-    (body.len() == long).then_some(Got { body, ..got })
+    (body.len() == long).then_some(FetchedPage { body, ..got })
 }
 
 // ---- opening a page ----
@@ -784,11 +784,11 @@ pub(crate) fn open(
         let error = format!("there is no number {}: they go from 1 to {}", args.number, known.len());
         return (said(false, Some(error), json!({})), None);
     };
-    let (page_cache, to, time) = (Arc::clone(page_cache), address.clone(), WHOLE.min(left));
+    let (page_cache, to, time) = (Arc::clone(page_cache), address.clone(), PAGE_TIMEOUT.min(left));
     let until = Instant::now() + time;
-    let (got, shared) = match interrupt::beside(move || page_cache.get(&to, until), time) {
+    let (got, shared) = match interrupt::run_cancellable(move || page_cache.get(&to, until), time) {
         Ok(Ok(got)) => got,
-        Err(e) if left > WHOLE && e.starts_with("timed_out") => {
+        Err(e) if left > PAGE_TIMEOUT && e.starts_with("timed_out") => {
             let error = format!("{} is slow, and others wait for it too; go on with other pages", address.site());
             return (said(true, Some(error), json!({"address": address.0})), None);
         }
@@ -798,7 +798,7 @@ pub(crate) fn open(
     let number = args.number;
     let page = Address(got.way.last().cloned().unwrap_or(address.0));
     let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
-    let record = |text: page::Text, links: Vec<String>, got: &Got| Record::Page {
+    let record = |text: page::Text, links: Vec<String>, got: &FetchedPage| Record::Page {
         id: id.to_string(),
         number: number as u64,
         way: got.way.clone(),
@@ -826,7 +826,7 @@ pub(crate) fn open(
     // Conversion runs in its own thread, so that it can be canceled and is subject to the deadline, whatever
     // the page contains.
     let work = move || read_it(&got, from, known, &wanted).map(|r| (r, got));
-    let ((mut text, links, output, headings), got) = match interrupt::beside(work, left) {
+    let ((mut text, links, output, headings), got) = match interrupt::run_cancellable(work, left) {
         Ok(Ok(read)) => read,
         Ok(Err(e)) | Err(e) => return (said(true, Some(e), json!({"address": page.0})), None),
     };
@@ -840,7 +840,7 @@ pub(crate) fn open(
     more("title", text.title.clone());
     more("site_dates_it", got.dated.clone());
     more("headings", Some(headings).filter(|o| !o.is_empty()));
-    more("missing", got.cut.then(|| format!("all after the first {LARGEST} bytes: it is a larger page")));
+    more("missing", got.cut.then(|| format!("all after the first {MAX_PAGE_BYTES} bytes: it is a larger page")));
     let mut doubt = Vec::new();
     if text.text.len() < 400 && got.body.len() > 8 * text.text.len() + 1000 {
         doubt.push("there is hardly any text in it: perhaps scripts make this page, and none was run".to_string());
@@ -886,10 +886,10 @@ pub(crate) fn open(
 /// The page as text, its links, the relevant excerpts and its headings.
 type AsRead = (page::Text, Links, String, String);
 
-fn read_it(got: &Got, from: Address, known: Vec<String>, wanted: &str) -> Result<AsRead, String> {
+fn read_it(got: &FetchedPage, from: Address, known: Vec<String>, wanted: &str) -> Result<AsRead, String> {
     let mut links = Links::new(from, known);
     let text = as_text(got, &mut links)?;
-    let (shown, headings) = (page::passages(&text.text, wanted, SHOWN), page::outline(&text.text));
+    let (shown, headings) = (page::passages(&text.text, wanted, MAX_EXCERPT_BYTES), page::outline(&text.text));
     Ok((text, links, shown, headings))
 }
 
@@ -910,7 +910,7 @@ const WINDOWS: [char; 32] = [
 ];
 
 /// Convert a page to text. This uses only the stored bytes and content type, and has no network access.
-fn as_text(got: &Got, links: &mut Links) -> Result<page::Text, String> {
+fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
     let kind = got.kind.split(';').next().unwrap_or("").trim();
     let begins = String::from_utf8_lossy(&got.body[..got.body.len().min(2048)]).to_ascii_lowercase();
     let is_html = match kind {

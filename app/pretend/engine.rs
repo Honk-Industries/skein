@@ -5,7 +5,7 @@
 
 use crate::script;
 use serde_json::{json, Value};
-use skein_app::event::{now, Act, Choice, Cost, Did, Ev, Event, Ms, World};
+use skein_app::event::{now, Act, Choice, Cost, Ev, Event, Ms, PerformedAct, World};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 pub struct Pretend {
     pub dir: PathBuf,
     pub t0: Ms,
-    pub did: Vec<Did>,
+    pub did: Vec<PerformedAct>,
     /// Real threads, displayed instead of the demo data.
     pub recorded: Option<Vec<Event>>,
 }
@@ -38,7 +38,7 @@ impl Pretend {
         if !path.exists() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(at)?;
             // The simulated work started three hours ago, so there is something to return to.
-            let t0 = now() - script::HEAD_START;
+            let t0 = now() - script::TIME_BEFORE_START;
             let v = json!({"t0": t0});
             std::fs::write(&path, v.to_string()).map_err(at)?;
             std::fs::write(dir.join(LOG), "").map_err(at)?;
@@ -73,10 +73,10 @@ impl Pretend {
     }
 
     /// Write each line with a single call, so that two interfaces can act concurrently.
-    fn write(&mut self, act: Act) -> Result<Did, String> {
+    fn write(&mut self, act: Act) -> Result<PerformedAct, String> {
         let at = now().max(self.did.last().map_or(0, |d| d.at + 1));
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let did = Did { at, id: format!("{:x}-{:x}", nanos, std::process::id()), act };
+        let did = PerformedAct { at, id: format!("{:x}-{:x}", nanos, std::process::id()), act };
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .mode(0o600)
@@ -99,18 +99,18 @@ pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
 }
 
 impl World for Pretend {
-    /// All events so far and, if the user doesn't act, all future ones.
+    /// Return the recorded events and the remaining simulated events, assuming no further user input.
     fn events(&self) -> Vec<Event> {
         let mut all = self.recorded.clone().unwrap_or_else(|| exact(script::play(self)));
         all.sort_by_key(|e| e.at);
         all
     }
 
-    fn act(&mut self, act: Act) -> Result<Did, String> {
+    fn act(&mut self, act: Act) -> Result<PerformedAct, String> {
         self.write(act)
     }
 
-    fn did(&self) -> &[Did] {
+    fn actions(&self) -> &[PerformedAct] {
         &self.did
     }
 
@@ -140,7 +140,7 @@ impl World for Pretend {
     }
 }
 
-fn encode(d: &Did) -> String {
+fn encode(d: &PerformedAct) -> String {
     let mut v = match &d.act {
         Act::Start { name, text, .. } => json!({"do": "start", "name": name, "text": text}),
         Act::Tell { who, text, after, .. } => json!({"do": "tell", "who": who, "text": text, "after": after}),
@@ -165,7 +165,7 @@ fn encode(d: &Did) -> String {
     v.to_string()
 }
 
-fn decode(line: &str) -> Option<Did> {
+fn decode(line: &str) -> Option<PerformedAct> {
     let v: Value = serde_json::from_str(line).ok()?;
     let s = |k: &str| v[k].as_str().map(str::to_string);
     let act = match v["do"].as_str()? {
@@ -188,5 +188,5 @@ fn decode(line: &str) -> Option<Did> {
         "shorten" => Act::Shorten { who: s("who")? },
         _ => return None,
     };
-    Some(Did { at: v["at"].as_u64()?, id: s("id")?, act })
+    Some(PerformedAct { at: v["at"].as_u64()?, id: s("id")?, act })
 }

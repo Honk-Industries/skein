@@ -87,7 +87,7 @@ pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
 /// `fcntl` can detect a `flock` held by another process (flock(2), NOTES).
 #[cfg(not(target_os = "linux"))]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
-    in_the_way(path, plain_file).map(|l| l.is_some())
+    conflicting_lock(path, plain_file).map(|l| l.is_some())
 }
 
 /// An exclusive lock on the entire file.
@@ -99,7 +99,10 @@ fn whole() -> libc::flock {
 }
 
 /// The lock that prevents this process from locking a file, if any.
-fn in_the_way(path: &Path, open: fn(&Path, &mut OpenOptions) -> io::Result<File>) -> io::Result<Option<libc::flock>> {
+fn conflicting_lock(
+    path: &Path,
+    open: fn(&Path, &mut OpenOptions) -> io::Result<File>,
+) -> io::Result<Option<libc::flock>> {
     let file = match open(path, OpenOptions::new().read(true)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
@@ -123,7 +126,7 @@ pub fn hold(file: &File) -> io::Result<()> {
 
 /// The process that acquired the lock with `hold`. Must not be called by that process itself.
 pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
-    Ok(in_the_way(path, own_file)?.map(|l| l.l_pid).filter(|&p| p > 0))
+    Ok(conflicting_lock(path, own_file)?.map(|l| l.l_pid).filter(|&p| p > 0))
 }
 
 /// On Linux, the two types of locks are independent, but both are listed in `/proc/locks`.

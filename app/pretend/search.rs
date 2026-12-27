@@ -11,7 +11,7 @@ pub struct Hit {
     pub text: String,
 }
 
-const MOST_BYTES: usize = 40_000_000;
+const MAX_BYTES: usize = 40_000_000;
 const KINDS: [&str; 14] = ["rs", "py", "c", "h", "md", "toml", "sh", "js", "ts", "tsx", "swift", "go", "rb", "txt"];
 
 struct Folder {
@@ -24,7 +24,7 @@ fn folder() -> &'static Folder {
     static FOLDER: OnceLock<Folder> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let mut f = Folder { texts: Vec::new(), skipped: 0 };
-        let mut left = MOST_BYTES;
+        let mut left = MAX_BYTES;
         for n in code::all().iter().filter(|n| n.rsplit('.').next().is_some_and(|k| KINDS.contains(&k))) {
             let lines = code::read(n).and_then(|l| {
                 left = left.checked_sub(l.iter().map(String::len).sum())?;

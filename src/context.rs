@@ -13,7 +13,7 @@ pub struct Context {
     pub estimated: u64,
     /// The part that consists of command output, estimated by length, and images. `skein shorten` omits it.
     pub outputs: u64,
-    /// What would remain after that, estimated by length.
+    /// The part that would remain after `skein shorten`, estimated by length.
     pub rest: u64,
 }
 

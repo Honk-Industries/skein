@@ -260,7 +260,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 world.act(Act::Answer { id: q.id.clone(), pick: None, words: text })?;
                 println!(
                     "{}",
-                    if model::words_settle(q) {
+                    if model::accepts_text_answer(q) {
                         "Answered in your words."
                     } else {
                         "Said. It decides nothing; a number does."

@@ -11,7 +11,7 @@
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing};
 use crate::context::Context;
-use crate::helpers::{self, Assignment, Back};
+use crate::helpers::{self, Assignment, HelperResult};
 use crate::http_client::{ModelReply, ReplyStatus};
 use crate::journal::{Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why};
 use crate::money::{BillingOutcome, PicoUsd};
@@ -238,15 +238,15 @@ impl<'a> ChangedFile<'a> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Returned {
     #[serde(flatten)]
-    pub back: Back,
+    pub back: HelperResult,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cited: Vec<web::Cited>,
 }
 
 impl Returned {
-    fn of(b: Back) -> Self {
+    fn of(b: HelperResult) -> Self {
         let cited = b.sources.iter().map(|s| web::cited(s)).collect();
-        Self { cited, back: Back { answer: None, unfinished: None, ..b } }
+        Self { cited, back: HelperResult { answer: None, unfinished: None, ..b } }
     }
 }
 
@@ -315,7 +315,7 @@ pub fn stopped_by_user(error: &str) -> bool {
 }
 
 /// Why a response isn't a usable answer. A provider can reject a request without a message.
-fn trouble(m: &ModelReply) -> Option<Cow<'_, str>> {
+fn reply_problem(m: &ModelReply) -> Option<Cow<'_, str>> {
     let said = m.error.as_deref().filter(|e| !e.is_empty()).map(plain);
     match (m.http_status.filter(|_| m.status == ReplyStatus::Refused), said) {
         (Some(http), Some(e)) => Some(format!("the provider rejected the request, HTTP {http}: {e}").into()),
@@ -327,7 +327,7 @@ fn trouble(m: &ModelReply) -> Option<Cow<'_, str>> {
 }
 
 /// A summary of the results of helpers, such as `2 finished, 1 failed`.
-fn ends(back: &[Back]) -> String {
+fn summarize(back: &[HelperResult]) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for b in back {
         match counts.iter_mut().find(|c| c.0 == b.state) {
@@ -339,7 +339,7 @@ fn ends(back: &[Back]) -> String {
 }
 
 /// The result of a helper as text.
-fn helper_result(b: &Back) -> String {
+fn helper_result(b: &HelperResult) -> String {
     let why = b.why.as_ref().map_or(String::new(), |w| format!(": {w}"));
     let words = match (&b.answer, &b.unfinished) {
         (Some(a), _) => format!("{a}\n"),
@@ -352,7 +352,7 @@ fn helper_result(b: &Back) -> String {
 
 /// Converts records to events, in order.
 #[derive(Default)]
-pub struct Teller {
+pub struct EventBuilder {
     /// Omit images and command output.
     pub brief: bool,
     /// Steps that were started and have not ended: ID and, for requests, the possible cost.
@@ -365,18 +365,18 @@ pub struct Teller {
     noted: bool,
     context: Context,
     /// The effort and tier of the last request.
-    wanted: (Option<String>, Option<String>),
+    requested: (Option<String>, Option<String>),
     /// See `Event::Reply`.
     effort_used: Option<String>,
     /// The addresses that the thread can open, by number.
     addresses: Vec<String>,
     /// The search service that has received a query but not responded yet.
-    asking: Option<(String, PicoUsd)>,
+    open_search: Option<(String, PicoUsd)>,
 }
 
 /// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
 /// differences are attributed to the provider.
-fn held_against(wanted: &(Option<String>, Option<String>), m: &ModelReply) -> (Option<String>, Option<String>) {
+fn deviations(wanted: &(Option<String>, Option<String>), m: &ModelReply) -> (Option<String>, Option<String>) {
     let same = |t: &str| match t {
         "fast" => "priority".to_string(),
         "standard" => "default".to_string(),
@@ -402,7 +402,7 @@ fn held_against(wanted: &(Option<String>, Option<String>), m: &ModelReply) -> (O
     (used, (!differs.is_empty()).then(|| differs.join("; ")))
 }
 
-impl Teller {
+impl EventBuilder {
     pub fn is_open(&self, id: &str) -> bool {
         self.open.iter().any(|o| o.0 == id)
     }
@@ -413,7 +413,7 @@ impl Teller {
             None => "a command was started, but its result was not recorded",
         });
         // The query was sent, regardless of its result.
-        out.extend(self.asking.take().map(|(by, price)| Event::Search { by, price }));
+        out.extend(self.open_search.take().map(|(by, price)| Event::Search { by, price }));
         out.extend(self.open.drain(..).map(|(id, cost)| Event::Lost { id, cost }));
         last
     }
@@ -433,7 +433,7 @@ impl Teller {
     fn request<'a>(&mut self, id: &'a str, m: &'a ModelRequest, out: &mut Vec<Event<'a>>) {
         let model = m.params["model"].as_str().unwrap_or("an unknown model");
         let some = |v: &Value| v.as_str().map(str::to_string);
-        self.wanted = (some(&m.params["reasoning"]["effort"]), some(&m.params["service_tier"]));
+        self.requested = (some(&m.params["reasoning"]["effort"]), some(&m.params["service_tier"]));
         if self.model.as_ref().is_none_or(|(n, u)| (n.as_str(), u.as_str()) != (model, &m.base_url)) {
             self.model = Some((model.to_string(), m.base_url.clone()));
             out.push(Event::Model { model, base_url: &m.base_url });
@@ -445,7 +445,7 @@ impl Teller {
         out.push(Event::Request { id, payer });
     }
 
-    pub fn tell<'a>(&mut self, r: &'a Record) -> Vec<Event<'a>> {
+    pub fn events_of<'a>(&mut self, r: &'a Record) -> Vec<Event<'a>> {
         let mut out = Vec::new();
         self.context.take(r);
         self.addresses.extend(web::new_in(r).iter().cloned());
@@ -505,10 +505,11 @@ impl Teller {
                 let mut argument = Some(args[key].as_str().unwrap_or(&call.function.arguments).to_string());
                 if call.function.name == web::NAME {
                     let known: Vec<&str> = self.addresses.iter().map(String::as_str).collect();
-                    argument = web::meant(&call.function.arguments, &known).map(str::to_string).or(argument);
+                    argument =
+                        web::requested_address(&call.function.arguments, &known).map(str::to_string).or(argument);
                 }
                 if call.function.name == search::NAME {
-                    argument = search::meant(&call.function.arguments).or(argument);
+                    argument = search::requested_queries(&call.function.arguments).or(argument);
                 }
                 let mut sent = Vec::new();
                 if call.function.name == helpers::NAME {
@@ -523,7 +524,7 @@ impl Teller {
             Record::Page { .. } | Record::Search { .. } => {}
             Record::Intent { effect: Effect::Search(sent), .. } => {
                 let price = PicoUsd::parse_decimal_str(&sent.price_usd, false).unwrap_or_default();
-                self.asking = Some((sent.by.clone(), price));
+                self.open_search = Some((sent.by.clone(), price));
             }
             Record::Changed { id, files, doubt, ignored, lost } => {
                 let files = files.iter().map(ChangedFile::of).collect();
@@ -557,7 +558,7 @@ impl Teller {
             Outcome::Model(m) => {
                 // A request that was never sent used no tokens.
                 let count = |n: Option<u64>| n.or((m.status == ReplyStatus::NotSent).then_some(0));
-                let (used, differs) = held_against(&self.wanted, m);
+                let (used, differs) = deviations(&self.requested, m);
                 self.effort_used.clone_from(&used);
                 out.push(Event::Reply {
                     id,
@@ -579,7 +580,7 @@ impl Teller {
                     out.push(Event::Busy { why: http + &said.unwrap_or_default(), seconds });
                     return;
                 }
-                match trouble(m) {
+                match reply_problem(m) {
                     Some(why) => {
                         // Otherwise, the error can contain text from the provider, which could imitate a code.
                         let is_own =
@@ -596,14 +597,14 @@ impl Teller {
                 let c: Value =
                     if self.brief { Value::Null } else { serde_json::from_str(&t.content).unwrap_or_default() };
                 let code = c["exit_code"].as_i64();
-                let back: Vec<Back> = serde_json::from_value(c["helpers"].clone()).unwrap_or_default();
+                let back: Vec<HelperResult> = serde_json::from_value(c["helpers"].clone()).unwrap_or_default();
                 let end = t
                     .error
                     .as_deref()
                     .map(|e| plain(e).to_string())
                     .or(code.map(|c| format!("exit {c}")))
                     .unwrap_or_else(|| "ok".into());
-                let end = if back.is_empty() || t.error.is_some() { end } else { ends(&back) };
+                let end = if back.is_empty() || t.error.is_some() { end } else { summarize(&back) };
                 let mut output =
                     ["output", "content"].iter().find_map(|k| c[*k].as_str()).unwrap_or_default().to_string();
                 output += &back.iter().map(helper_result).collect::<Vec<_>>().join("\n");
@@ -627,7 +628,7 @@ impl Teller {
                 });
             }
             Outcome::Search(end) => {
-                let by = self.asking.take().filter(|_| end.sent);
+                let by = self.open_search.take().filter(|_| end.sent);
                 out.extend(by.map(|(by, price)| Event::Search { by, price }));
             }
             Outcome::Renewal { error: Some(e), .. } => {
@@ -641,17 +642,17 @@ impl Teller {
 
 /// The effort reported by the provider if none was requested.
 pub fn effort_used(t: &Thread) -> Option<String> {
-    let mut teller = Teller { brief: true, ..Teller::default() };
-    t.records.iter().for_each(|r| drop(teller.tell(r)));
+    let mut teller = EventBuilder { brief: true, ..EventBuilder::default() };
+    t.records.iter().for_each(|r| drop(teller.events_of(r)));
     teller.effort_used
 }
 
 /// The result of a thread that isn't working: `finished`, `failed` or `stopped`, and the reason.
 pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
-    let mut teller = Teller { brief: true, ..Teller::default() };
+    let mut teller = EventBuilder { brief: true, ..EventBuilder::default() };
     let mut last = None;
     for r in &t.records {
-        for e in teller.tell(r) {
+        for e in teller.events_of(r) {
             if matches!(e, Event::Said { .. }) {
                 last = None;
             } else if e.is_ending() {
@@ -710,8 +711,8 @@ mod tests {
             let error = "stopped_by_owner: quota exhausted".to_string();
             let m = ModelReply::without_reply(status, BillingOutcome::NotMetered, error);
             let receipt = Record::Receipt { id: "a".into(), duration_ms: 1, outcome: Outcome::Model(Box::new(m)) };
-            let mut teller = Teller::default();
-            let events = teller.tell(&receipt);
+            let mut teller = EventBuilder::default();
+            let events = teller.events_of(&receipt);
             events.iter().any(|e| matches!(e, Event::Failed { stopped: true, .. }))
         };
         assert!(stopped(ReplyStatus::NotSent) && stopped(ReplyStatus::Incomplete));

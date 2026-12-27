@@ -541,7 +541,7 @@ fn command_ends_when_skein_exits() {
     // SIGKILL: no process can record the result, so it is unknown, but the command has ended.
     let (_dir, thread_dir) = stopped_by(libc::SIGKILL, "", "7654326");
     assert_eq!(journal::read(&thread_dir).unwrap().0.open_effects().len(), 1);
-    // Also if the command has sent a signal to its whole group and survived it.
+    // The command also ends if it has sent a signal to its whole group and survived it.
     stopped_by(libc::SIGKILL, "trap '' TERM; kill 0; ", "7654327");
     stopped_by(libc::SIGKILL, "trap '' ALRM; kill -ALRM 0; ", "7654328");
 }
@@ -570,7 +570,7 @@ fn fully_detached_process_ends_with_its_command() {
     let away = "for i in 1 2 3 4 5; do perl -e 'setpgrp; exec \"/bin/sleep\", \"7654403\"' & done";
     assert_eq!(sh(&view, &format!("{gone}; {away}; sleep 0.5; echo done")), (End::Exited(0), "done".to_string()));
     assert!(!running("7654402") && !running("7654403"));
-    // Also if the command itself is stopped.
+    // Detached processes also end if the command itself is stopped.
     let done = view.run(&format!("{gone}; sleep 60"), Duration::from_secs(1), never).unwrap();
     assert!(done.end == End::TimedOut && !running("7654402"));
     assert!(mine.try_wait().unwrap().is_none(), "a process of the user must not be ended");
@@ -591,8 +591,8 @@ fn resource_usage_includes_child_processes() {
         let done = view.run(command, limit, never).unwrap();
         (done.used.expect("the operating system must report the reason"), done.output.text(), done.end)
     };
-    // Also if the last command is a program, which shells often run with `exec`, so that the usage of
-    // processes for which the shell waited is lost.
+    // Usage is also complete if the last command is a program. Shells often run it with `exec`, which would
+    // lose the usage of processes for which the shell waited.
     for last in ["; true", " && /usr/bin/true"] {
         let (all, own, _) = used(&format!("{work}{last}"), LIMIT);
         let own = own.trim().parse::<f64>().unwrap() * 1000.0;

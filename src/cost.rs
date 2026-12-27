@@ -184,7 +184,7 @@ fn deleted(all: &mut Calls) -> Vec<String> {
 }
 
 pub fn cost(g: &Given) -> Result<i32, Fail> {
-    // What could not be included.
+    // `missing`: the threads and records that could not be included.
     let (mut all, mut missing) = (Calls::new(), Vec::new());
     let places = places()?;
     for p in &places {

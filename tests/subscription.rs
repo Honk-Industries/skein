@@ -405,7 +405,7 @@ fn failed_response_with_a_tool_call_runs_nothing() {
     }
     let dir = Dir::new();
     let call = json!({"type": "function_call", "call_id": "c", "name": "exec", "arguments": "{}"});
-    // Not even an end marker hides it.
+    // A failure is detected even if it follows an end marker.
     let mut body = sse(&[created("luna"), completed(json!([call]))]);
     body.1 += "data: [DONE]\n\n";
     body.1 += &sse(&[ended("response.failed", json!({"error": {"code": "server_error", "message": "late"}}))]).1;
@@ -700,9 +700,9 @@ fn changed_effort_is_reported() {
     let thread = dir.0.join("thread");
     let told = || {
         let t = journal::read(&thread).unwrap().0;
-        let mut teller = skein::events::Teller::default();
+        let mut teller = skein::events::EventBuilder::default();
         let events: Vec<Value> =
-            t.records.iter().flat_map(|r| teller.tell(r)).map(|e| serde_json::to_value(e).unwrap()).collect();
+            t.records.iter().flat_map(|r| teller.events_of(r)).map(|e| serde_json::to_value(e).unwrap()).collect();
         events.into_iter().rfind(|e| e["event"] == "reply").unwrap()
     };
     ask(&cfg, "a", &thread).unwrap();

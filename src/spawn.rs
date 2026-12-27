@@ -126,7 +126,7 @@ pub(crate) fn run_group(
         all.iter().map(|s| s.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect()
     };
     let (mut out, out_end) = create_cloexec_pipe_above_stdio()?;
-    let (lifeline, _held_open) = create_cloexec_pipe_above_stdio()?;
+    let (child_stdin, _held_open) = create_cloexec_pipe_above_stdio()?;
     if unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
         return Err(format!("make the pipe non-blocking: {}", Error::last_os_error()));
     }
@@ -136,7 +136,7 @@ pub(crate) fn run_group(
     let mut pid: libc::pid_t = 0;
     unsafe {
         let a = &mut actions.raw;
-        check("connect input", libc::posix_spawn_file_actions_adddup2(a, lifeline.as_raw_fd(), 0))?;
+        check("connect input", libc::posix_spawn_file_actions_adddup2(a, child_stdin.as_raw_fd(), 0))?;
         check("connect output", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 1))?;
         check("connect errors", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 2))?;
         check("change the directory", libc::posix_spawn_file_actions_addchdir_np(a, folder[0].as_ptr()))?;
@@ -212,9 +212,9 @@ impl Mark {
     /// checks would give the same result.
     fn is_on(&self, pid: libc::pid_t) -> bool {
         const GLOBAL_NAME: libc::c_int = 2;
-        const NO_REPORT: libc::c_int = 0x4000_0000;
+        const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
         let asked = |name: &CString| unsafe {
-            sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME | NO_REPORT, name.as_ptr())
+            sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT, name.as_ptr())
         };
         asked(&self.other) == 1 && asked(&self.name) == 0
     }

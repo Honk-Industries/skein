@@ -31,7 +31,7 @@ fn main() {
 fn thread(name: &str, on: bool) -> Result<i32, String> {
     use skein_app::event::World;
     let (mut world, name) = Skein::one(name, on)?;
-    code::stand_in(world.fact(&name).and_then(|f| f.folder.as_deref()));
+    code::set_base_folder(world.fact(&name).and_then(|f| f.folder.as_deref()));
     let w = columns();
     // The number of entries printed, and of rows of the response being received.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
@@ -64,9 +64,9 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                 show(a.pending.iter().map(|(_, text, _)| vec![(S::Plain, format!("  {}", text::one_line(text)))]));
             }
             let with = if sent { ", with its helpers" } else { "" };
-            let (stale, sound) = view::refs_page(a, m.now, w, false);
+            let (stale, all_valid) = view::refs_page(a, m.now, w, false);
             show([vec![], vec![(S::Dim, format!("Cost: {}{with}", view::cost(&m.total(&name))))]]);
-            if !sound {
+            if !all_valid {
                 show([vec![], vec![(S::Bold, "Sources that should be checked again:".into())]]);
                 page(stale);
             }

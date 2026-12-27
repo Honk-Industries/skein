@@ -49,13 +49,13 @@ pub type Row = Vec<(S, String)>;
 static TINTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
-pub struct Look {
+pub struct TextStyle {
     pub color: bool,
     pub attrs: bool,
     pub ascii: bool,
 }
 
-impl Look {
+impl TextStyle {
     pub fn detect(tty: bool) -> Self {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let dumb = var("TERM").is_none_or(|t| t == "dumb");
@@ -98,7 +98,7 @@ impl Look {
                 continue;
             }
             // A final check, so that no text can control the terminal or start a new line.
-            let text = if text.chars().any(harmful) { one_line(text) } else { text.clone() };
+            let text = if text.chars().any(is_unsafe) { one_line(text) } else { text.clone() };
             let text = if self.ascii { ascii(&text) } else { text };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
             let code = match s {
@@ -166,15 +166,15 @@ fn ascii(text: &str) -> String {
 }
 
 /// Sanitize before measuring, because a replacement can be wider than the original.
-fn harmless(mut row: Row) -> Row {
-    for (_, t) in row.iter_mut().filter(|x| x.1.chars().any(harmful)) {
+fn sanitized(mut row: Row) -> Row {
+    for (_, t) in row.iter_mut().filter(|x| x.1.chars().any(is_unsafe)) {
         *t = one_line(t);
     }
     row
 }
 
 /// Characters that move the cursor, change colors, are invisible or reorder a line.
-fn harmful(c: char) -> bool {
+fn is_unsafe(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
@@ -189,7 +189,7 @@ pub fn clean(text: &str) -> String {
             '\n' => out.push(c),
             '\t' => out += "    ",
             '\r' => {}
-            c if harmful(c) => out.push('\u{fffd}'),
+            c if is_unsafe(c) => out.push('\u{fffd}'),
             c => out.push(c),
         }
     }
@@ -214,7 +214,7 @@ pub fn width(text: &str) -> usize {
 
 /// The edit distance between two words: insertions, deletions, substitutions and transpositions of adjacent
 /// letters.
-pub fn slips(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
     for i in 0..=a.len() {
@@ -269,7 +269,7 @@ pub fn cut_front(text: &str, max: usize) -> String {
 /// wrap a row itself, because the continuation would start in the first column, which is reserved for Skein's
 /// own symbols, and would occupy rows that were not counted.
 pub fn within(row: Row, max: usize) -> Vec<Row> {
-    let row = harmless(row);
+    let row = sanitized(row);
     if row_width(&row) <= max {
         return vec![row];
     }
@@ -281,7 +281,7 @@ pub fn within(row: Row, max: usize) -> Vec<Row> {
 }
 
 pub fn fit(row: &Row, max: usize) -> Row {
-    let row = harmless(row.clone());
+    let row = sanitized(row.clone());
     if row_width(&row) <= max {
         return row;
     }

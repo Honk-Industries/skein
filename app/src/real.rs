@@ -15,7 +15,7 @@ pub const VERSION: u64 = 1;
 pub struct Story {
     name: String,
     at: Ms,
-    /// Whether the time is still that at which the thread was copied.
+    /// Whether the timestamp still matches the time the thread was copied.
     copied: bool,
     pub events: Vec<Event>,
     /// The number of the last record received.
@@ -26,7 +26,7 @@ pub struct Story {
     open: Option<usize>,
     role: String,
     /// The most recent description of permissions other than reading the directory.
-    sees: String,
+    permissions: String,
     folder: String,
     reach: String,
     blind: bool,
@@ -35,7 +35,7 @@ pub struct Story {
     route: Option<String>,
     /// The current model and address.
     answers: Option<(String, String)>,
-    said: usize,
+    message_count: usize,
     /// The last reported deviation of the provider from the request.
     differs: Option<String>,
     /// The error of the last request, held back until it is known whether the user stopped it.
@@ -131,14 +131,14 @@ impl Story {
             partial: None,
             open: None,
             role: String::new(),
-            sees: String::new(),
+            permissions: String::new(),
             folder: String::new(),
             reach: String::new(),
             blind: false,
             stopped: false,
             route: None,
             answers: None,
-            said: 0,
+            message_count: 0,
             differs: None,
             failed: None,
             local: false,
@@ -151,8 +151,8 @@ impl Story {
         self.events.push(Event { at: self.at, who: self.name.clone(), ev });
     }
 
-    /// Add a pending failure, now that it is known that the user didn't stop the work.
-    pub fn settle(&mut self) {
+    /// Report the pending failure. Called once it is known that the user didn't stop the work.
+    pub fn add_pending_failure(&mut self) {
         if let Some(why) = self.failed.take() {
             self.put(Ev::Failed { why, way: String::new() });
         }
@@ -186,7 +186,7 @@ impl Story {
         // Records copied from the original are older than the copy.
         self.copied = v["forked_from"].is_object() || (self.copied && v["at"].is_null());
         if v["event"] != "stopped" {
-            self.settle();
+            self.add_pending_failure();
         }
         match text(v, "event")? {
             "began" => {
@@ -215,8 +215,8 @@ impl Story {
             "request" => {
                 let payer = text(v, "payer")?;
                 self.local = payer == "local";
-                let owed = payer != "plan" && !(self.local && self.free == Some(true));
-                self.put(Ev::Request { id: text(v, "id")?.into(), owed })
+                let may_cost = payer != "plan" && !(self.local && self.free == Some(true));
+                self.put(Ev::Request { id: text(v, "id")?.into(), owed: may_cost })
             }
             "reply" => {
                 let count = |k: &str| v[k].as_u64();
@@ -293,7 +293,7 @@ impl Story {
             }
             "changed" => {
                 // The number of files per command that are shown as separate steps.
-                const MOST: usize = 8;
+                const MAX_FILE_STEPS: usize = 8;
                 let at = v["id"].as_str().unwrap_or("").to_string();
                 let files = v["files"].as_array().ok_or("`skein` did not return the changed files")?;
                 let (mut more, mut named) = (Vec::new(), Vec::new());
@@ -310,7 +310,7 @@ impl Story {
                         // A short description instead of a patch.
                         end = out.drain(..).next().unwrap_or(end);
                     }
-                    if i >= MOST && files.len() > MOST + 1 {
+                    if i >= MAX_FILE_STEPS && files.len() > MAX_FILE_STEPS + 1 {
                         more.push(format!("{verb} {path}  {end}"));
                         named.push(path);
                         continue;
@@ -401,7 +401,7 @@ impl Story {
             "stopped" => {
                 let stopped = std::mem::take(&mut self.stopped);
                 self.failed = self.failed.take().filter(|_| !stopped);
-                self.settle();
+                self.add_pending_failure();
                 let by_user = v["by_user"].as_bool().ok_or("`skein` did not return who stopped the thread")?;
                 self.put(Ev::Stopped { by_user, why: text(v, "why")?.into() });
             }
@@ -461,14 +461,14 @@ impl Story {
         // Without file access, the directory is irrelevant.
         let at = if reads.is_empty() { String::new() } else { format!("{folder} · ") };
         let reach = format!("{at}{}{sees}", self.role);
-        let (moved, other) = (folder != self.folder, sees != self.sees);
+        let (moved, other) = (folder != self.folder, sees != self.permissions);
         let may = if sees.is_empty() { "can only read this folder" } else { sees.trim_start_matches(" · ") };
         let (what, now) = match (moved, other) {
             (true, true) if !sees.is_empty() => ("folder", format!("now in {folder} · {may}")),
             (true, _) => ("folder", format!("now in {folder}")),
             _ => ("reach", may.to_string()),
         };
-        (self.folder, self.reach, self.sees, self.blind) = (folder, reach.clone(), sees, reads.is_empty());
+        (self.folder, self.reach, self.permissions, self.blind) = (folder, reach.clone(), sees, reads.is_empty());
         self.answers = Some((model.into(), text(v, "base_url")?.into()));
         if self.open.is_some() {
             if self.route.as_ref() != Some(&route) {
@@ -500,8 +500,8 @@ impl Story {
                 // Reported once per question.
                 self.differs = None;
             }
-            self.said += 1;
-            let id = format!("say{}", self.said);
+            self.message_count += 1;
+            let id = format!("say{}", self.message_count);
             self.put(Ev::Heard { id, text: words, lead });
         } else {
             // Replaces the placeholder shown until the first message was known.

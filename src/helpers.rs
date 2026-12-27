@@ -25,16 +25,15 @@ use std::time::{Duration, Instant};
 
 /// The name of the tool with which the model starts helpers.
 pub const NAME: &str = "delegate";
-/// The maximum number of helpers per call.
-pub const MOST: usize = 8;
+pub const MAX_HELPERS: usize = 8;
 const FOLDER: &str = "helpers";
 /// The maximum length of a helper's answer, in bytes.
-const ANSWER: usize = 24 << 10;
+const MAX_ANSWER_BYTES: usize = 24 << 10;
 /// The minimum time that must remain in the turn to start a helper.
-const LEAST_SECONDS: u64 = 20;
+const MIN_SECONDS: u64 = 20;
 /// The maximum length of a route name used as a helper's name, leaving room for a number.
-const LONGEST_ROUTE: usize = 32;
-const LEAST_REQUESTS: u32 = 2;
+const MAX_ROUTE_NAME: usize = 32;
+const MIN_REQUESTS: u32 = 2;
 
 // ---- locations ----
 
@@ -70,7 +69,7 @@ pub fn called(dir: &Path) -> String {
 }
 
 /// Whether the lead is starting a helper with this name that has not recorded anything yet.
-pub fn is_coming(lead: &Path, name: &str) -> bool {
+pub fn is_starting(lead: &Path, name: &str) -> bool {
     let Ok((t, _)) = journal::read(lead) else { return false };
     let Some((sent, at)) = t.open_call() else { return false };
     let named = sent.name == NAME && read(&sent.arguments).is_ok_and(|all| all.iter().any(|a| a.name == name));
@@ -194,7 +193,7 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
         "function": {
             "name": NAME,
             "description": format!(
-                "Send up to {MOST} helpers, which work side by side, and get their answers together. A helper is \
+                "Send up to {MAX_HELPERS} helpers, which work side by side, and get their answers together. A helper is \
                  {what} A helper can be wrong: check what matters, \
                  and count answers from the same source as one. For one turn there are {} requests for all of them \
                  together, in equal shares and at most {} for each: give each a part that fits.",
@@ -204,7 +203,7 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["helpers"],
-                "properties": {"helpers": {"type": "array", "minItems": 1, "maxItems": MOST, "items": {
+                "properties": {"helpers": {"type": "array", "minItems": 1, "maxItems": MAX_HELPERS, "items": {
                     "type": "object", "additionalProperties": false, "required": needed, "properties": one
                 }}}
             }
@@ -254,7 +253,7 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
                 && (!there.exists()
                     || own().is_some_and(|t| t.route.name == route && t.writes.is_empty() && !t.outside()))
         };
-        let short: String = route.chars().take(LONGEST_ROUTE).collect();
+        let short: String = route.chars().take(MAX_ROUTE_NAME).collect();
         let names = std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}")));
         let name = names.into_iter().find(fits).unwrap_or(short);
         out.push(Assignment {
@@ -272,10 +271,10 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
 }
 
 /// The results of these helpers, as presented to the model together with the question.
-pub(crate) fn brought(call: &ToolCall, back: &str, question: &str) -> String {
+pub(crate) fn results_with_question(call: &ToolCall, back: &str, question: &str) -> String {
     let sent = read(&call.function.arguments).unwrap_or_default();
     let v: Value = serde_json::from_str(back).unwrap_or_default();
-    let all: Vec<Back> = serde_json::from_value(v["helpers"].clone()).unwrap_or_default();
+    let all: Vec<HelperResult> = serde_json::from_value(v["helpers"].clone()).unwrap_or_default();
     let mut out = "[from Skein, not from the user: the user had helpers work on this before you. They saw nothing of \
                    this conversation. They can be wrong: check what matters.]"
         .to_string();
@@ -315,7 +314,7 @@ pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
 /// list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Errand {
+pub struct HelperJob {
     /// The directory and process ID of the lead.
     pub lead: PathBuf,
     pub pid: u32,
@@ -356,7 +355,7 @@ pub struct Lead<'a> {
 
 /// The result of one helper, as reported to the lead and to the user interfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Back {
+pub struct HelperResult {
     pub name: String,
     /// `finished`, `failed`, `stopped` or `not sent`. These values are stored in the journal.
     pub state: String,
@@ -395,18 +394,18 @@ fn is_none(n: &u32) -> bool {
 }
 
 /// Parse the helper results contained in a tool result, if any.
-pub(crate) fn backs(content: &str) -> Vec<Back> {
+pub(crate) fn helper_results(content: &str) -> Vec<HelperResult> {
     let v: Value = serde_json::from_str(content).unwrap_or_default();
     serde_json::from_value(v["helpers"].clone()).unwrap_or_default()
 }
 
 impl Lead<'_> {
     /// Validate all helpers before starting any. Either all of them are started or none.
-    pub fn prepare(&self, arguments: &str) -> Result<Vec<Errand>, String> {
+    pub fn prepare(&self, arguments: &str) -> Result<Vec<HelperJob>, String> {
         let mut all = read(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
         let n = all.len();
-        if n == 0 || n > MOST {
-            return Err(format!("name between 1 and {MOST} helpers"));
+        if n == 0 || n > MAX_HELPERS {
+            return Err(format!("name between 1 and {MAX_HELPERS} helpers"));
         }
         for a in &mut all {
             check_name("name", &a.name)?;
@@ -457,16 +456,17 @@ impl Lead<'_> {
         if all.iter().any(|a| (a.web == Some(true) || a.search == Some(true)) && a.changes) {
             return Err("one that reads the web or searches has none of the files here, so it can change none".into());
         }
-        let offers = if all.iter().any(|a| a.web == Some(true)) { web::of_owner(self.thread) } else { Vec::new() };
+        let offers =
+            if all.iter().any(|a| a.web == Some(true)) { web::user_addresses(self.thread) } else { Vec::new() };
         let limits = self.cfg.limits.clone().unwrap_or_default();
-        if limits.max_requests < LEAST_REQUESTS {
+        if limits.max_requests < MIN_REQUESTS {
             return Err(format!(
-                "the role allows {} for one turn (max_requests in its file), and a helper needs {LEAST_REQUESTS}",
+                "the role allows {} for one turn (max_requests in its file), and a helper needs {MIN_REQUESTS}",
                 crate::engine::counted(limits.max_requests.into(), "request")
             ));
         }
         let requests = limits.max_requests.min(self.requests / n as u32);
-        if requests < LEAST_REQUESTS {
+        if requests < MIN_REQUESTS {
             return Err(format!(
                 "helpers have used what the role allows for one turn, {} requests (max_helper_requests in its file); \
                  go on without them",
@@ -483,14 +483,14 @@ impl Lead<'_> {
                 if self.searches == 1 { "1 is".to_string() } else { format!("{} are", self.searches) }
             ));
         }
-        let seen = if searching > 0 { words::seen(self.thread) } else { None };
+        let seen = if searching > 0 { words::private_source(self.thread) } else { None };
         let seconds = self.left.as_secs();
-        if seconds < LEAST_SECONDS {
+        if seconds < MIN_SECONDS {
             return Err("too little time is left in this turn; go on without helpers".into());
         }
         let terms = self.thread.terms().ok_or("this thread does not say what it may read")?;
         let role = self.thread.role().ok_or("this thread belongs to no role")?;
-        let mut out: Vec<Errand> = Vec::new();
+        let mut out: Vec<HelperJob> = Vec::new();
         for a in all {
             let (on_web, searches_too) = (a.web == Some(true), a.search == Some(true));
             let out_there = on_web || searches_too;
@@ -507,7 +507,7 @@ impl Lead<'_> {
             if let Some(what) = seen.filter(|_| searches_too) {
                 // Paraphrased information would pass any check of the text, so the origin of the text is what
                 // counts.
-                if !words::of_owner(self.thread, &a.task) || a.give.iter().any(|g| g != USER) {
+                if !words::is_quoted_from_user(self.thread, &a.task) || a.give.iter().any(|g| g != USER) {
                     return Err(format!(
                         "you have seen {what}, so what you write yourself does not go to {:?}, which searches: its task \
                          has to be words of the user, in a row and to the letter, with nothing given but \"user\". If \
@@ -585,11 +585,11 @@ impl Lead<'_> {
                 let own = Some(&terms.route.name).filter(|r| offered(r));
                 route.or(own.or(self.cfg.helpers.first().map(|o| &o.route)).cloned())
             };
-            out.push(Errand {
+            out.push(HelperJob {
                 lead: self.dir.to_path_buf(),
                 pid: std::process::id(),
                 role: role.to_string(),
-                given: self.given(&a.give, out_there)?,
+                given: self.quoted_material(&a.give, out_there)?,
                 name: a.name,
                 task: a.task,
                 route,
@@ -609,7 +609,7 @@ impl Lead<'_> {
 
     /// The requested material, quoted verbatim so that the model doesn't have to repeat it. `out`: the
     /// recipient has web access, so only the user's messages and public information are allowed.
-    fn given(&self, names: &[String], out: bool) -> Result<Option<String>, String> {
+    fn quoted_material(&self, names: &[String], out: bool) -> Result<Option<String>, String> {
         let mut parts = Vec::new();
         for name in names {
             parts.push(if name == USER {
@@ -663,7 +663,7 @@ fn answer(records: &[Record]) -> Option<&str> {
 }
 
 struct Sent<'a> {
-    errand: &'a Errand,
+    job: &'a HelperJob,
     dir: PathBuf,
     /// The number of records before the helper was started.
     before: usize,
@@ -680,8 +680,8 @@ impl Sent<'_> {
     }
 }
 
-/// Start `skein --helper`, passing the errand on standard input.
-fn start(errand: &Errand) -> Result<Child, String> {
+/// Start `skein --helper`, passing the job on standard input.
+fn start(job: &HelperJob) -> Result<Child, String> {
     let bad = |e: std::io::Error| format!("start a helper: {e}");
     let me = std::env::current_exe().map_err(bad)?;
     let mut child = Command::new(me)
@@ -694,7 +694,7 @@ fn start(errand: &Errand) -> Result<Child, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(bad)?;
-    let told = serde_json::to_vec(errand).map_err(|e| e.to_string())?;
+    let told = serde_json::to_vec(job).map_err(|e| e.to_string())?;
     // If the helper rejected its input, it reports the reason itself.
     let _ = child.stdin.take().map(|mut to| to.write_all(&told));
     let pid = child.id();
@@ -711,17 +711,17 @@ fn start(errand: &Errand) -> Result<Child, String> {
 }
 
 /// Start the helpers and wait for all of them. Also returns the number of requests and searches they made.
-pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
+pub fn send(jobs: &[HelperJob]) -> (ToolResult, u32, u32) {
     let began = Instant::now();
     let records = |dir: &Path| journal::read(dir).map_or(0, |(t, _)| t.records.len());
-    let mut all: Vec<Sent> = errands
+    let mut all: Vec<Sent> = jobs
         .iter()
-        .map(|errand| {
-            let dir = place(&errand.lead, &errand.name);
-            Sent { errand, before: records(&dir), dir, child: start(errand), code: None }
+        .map(|job| {
+            let dir = place(&job.lead, &job.name);
+            Sent { job, before: records(&dir), dir, child: start(job), code: None }
         })
         .collect();
-    let most = Duration::from_secs(errands.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
+    let most = Duration::from_secs(jobs.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
     let mut asked: Option<Instant> = None;
     loop {
         for s in all.iter_mut().filter(|s| s.code.is_none()) {
@@ -746,7 +746,7 @@ pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
             }
             Some(at) if at.elapsed() >= Duration::from_secs(8) => all
                 .iter()
-                .filter(|s| at.elapsed() >= Duration::from_secs(40) || !renews(&s.dir))
+                .filter(|s| at.elapsed() >= Duration::from_secs(40) || !is_renewing_sign_in(&s.dir))
                 .for_each(|s| s.signal(libc::SIGKILL)),
             _ => {}
         }
@@ -758,7 +758,7 @@ pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    let back: Vec<Back> = all.iter_mut().map(result).collect();
+    let back: Vec<HelperResult> = all.iter_mut().map(result).collect();
     let finished = back.iter().any(|b| b.state == "finished");
     let error = match () {
         () if is_cancelled() => Some("stopped_by_owner: you stopped it".to_string()),
@@ -773,7 +773,7 @@ pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
 
 /// Whether the helper is renewing a sign-in, which takes at most 30 seconds. Interrupting it could invalidate
 /// the sign-in.
-fn renews(dir: &Path) -> bool {
+fn is_renewing_sign_in(dir: &Path) -> bool {
     let last = journal::read(dir).ok().and_then(|(t, _)| t.records.last().cloned());
     matches!(last, Some(Record::Intent { effect: Effect::Renewal { .. }, .. }))
 }
@@ -781,10 +781,10 @@ fn renews(dir: &Path) -> bool {
 const NOT_SENT: &str = "not sent";
 
 /// Determine the result from the helper's journal. Its error output is used only if nothing was recorded.
-fn result(s: &mut Sent) -> Back {
+fn result(s: &mut Sent) -> HelperResult {
     let mut said = String::new();
-    let mut back = Back {
-        name: s.errand.name.clone(),
+    let mut back = HelperResult {
+        name: s.job.name.clone(),
         state: NOT_SENT.into(),
         why: None,
         answer: None,
@@ -842,7 +842,7 @@ fn result(s: &mut Sent) -> Back {
         back.sources = last.map_or(Vec::new(), |l| web::sources(l, &t.records));
     }
     let words = last.map(|text| {
-        let mut end = text.len().min(ANSWER);
+        let mut end = text.len().min(MAX_ANSWER_BYTES);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
