@@ -62,7 +62,7 @@ fn mark(a: &Agent) -> (S, String) {
 }
 
 /// Rows of a turn are displayed next to a vertical line in the color of the thread.
-fn on_strand(rows: Vec<Row>, a: &Agent) -> Vec<Row> {
+fn with_thread_bar(rows: Vec<Row>, a: &Agent) -> Vec<Row> {
     let bar = |r: Row| [vec![p(S::Yarn(a.color), "│ ")], r].concat();
     rows.into_iter().map(bar).collect()
 }
@@ -512,7 +512,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             }
         }
     }
-    out.extend(on_strand(steps, a));
+    out.extend(with_thread_bar(steps, a));
     out
 }
 
@@ -868,7 +868,7 @@ fn summary(m: &Model, a: &Agent) -> (S, String) {
 
 /// The summary above the list. In a small window, only the numbers are displayed, because the list contains
 /// the names.
-fn above(m: &Model, h: usize) -> Vec<Row> {
+fn list_summary(m: &Model, h: usize) -> Vec<Row> {
     let all: Vec<&Agent> = m.assignments().filter(|a| !m.is_earlier(a)).collect();
     if h >= 16 || all.is_empty() {
         return attention_summary(m);
@@ -890,7 +890,7 @@ fn above(m: &Model, h: usize) -> Vec<Row> {
 
 /// The number of rows at the top of the list that are always visible.
 pub fn pinned(m: &Model, w: usize, h: usize) -> usize {
-    above(m, h).iter().map(|r| wrap_row(r, w).len()).sum::<usize>() + 1
+    list_summary(m, h).iter().map(|r| wrap_row(r, w).len()).sum::<usize>() + 1
 }
 
 /// The first rows of a text. An ellipsis in the last row indicates that there is more.
@@ -924,7 +924,7 @@ fn last_answer_rows(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
 }
 
 /// A row of the list in a wide window: name, text and details.
-fn across(who: [Row; 2], words: Vec<Row>, facts: Vec<String>, at: usize, w: usize) -> Vec<Row> {
+fn wide_row(who: [Row; 2], words: Vec<Row>, facts: Vec<String>, at: usize, w: usize) -> Vec<Row> {
     let mut who = who.into_iter();
     let (mut words, mut facts) = (words.into_iter(), facts.into_iter().filter(|f| !f.is_empty()));
     let mut out = Vec::new();
@@ -992,7 +992,7 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
         } else {
             cost(&spent)
         };
-        return across(who, said(w - at - DETAILS_WIDTH), vec![when, sent, spent], at, w);
+        return wide_row(who, said(w - at - DETAILS_WIDTH), vec![when, sent, spent], at, w);
     }
     let mut rows = if w < 60 {
         if m.failed_helpers(a) > 0 {
@@ -1128,7 +1128,7 @@ fn desk_with(
 ) -> Page {
     let mut page = Page::new();
     let narrow = w < 60;
-    for r in above(m, h) {
+    for r in list_summary(m, h) {
         put(&mut page, wrap_row(&r, w));
     }
     gap(&mut page);
@@ -1248,7 +1248,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
         };
         if w >= WIDE {
             let who = [[&mark[..], &[name]].concat(), vec![p(S::Plain, "    "), words]];
-            return across(who, said(w - 28 - DETAILS_WIDTH), vec![format!("{model} · {when}"), spent], 28, w);
+            return wide_row(who, said(w - 28 - DETAILS_WIDTH), vec![format!("{model} · {when}"), spent], 28, w);
         }
         let head = [&mark[..], &[name, p(S::Plain, "  "), words]].concat();
         // If the details don't fit in one row, omit the model, which is displayed on the helper's own page.
@@ -1474,7 +1474,7 @@ pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
 }
 
 /// Whether the last turn contains any references that can be opened.
-pub fn leads(a: &Agent) -> bool {
+pub fn has_openable_references(a: &Agent) -> bool {
     let from = a.turns().last().copied().unwrap_or(0);
     let names = |t: &str| !crate::code::refs_in(t, |p| a.evidence().knows(p)).is_empty();
     (from..a.entries.len()).any(|i| match &a.entries[i].1 {
@@ -1707,8 +1707,7 @@ pub fn diff(a: &Agent, diff: &Diff, undone: bool, w: usize) -> Page {
     if let Some(asked) = &diff.asked {
         put(&mut page, prose(&format!("for “{asked}”"), S::Dim, 0, w));
     }
-    // Whether the changes are still in place is the most important information. After an undo, the rest is no longer
-    // relevant.
+    // After an undo, the statements about the changes no longer apply.
     let since = ["undone since".to_string()];
     for l in if undone { &since[..] } else { &diff.about } {
         put(&mut page, prose(l, S::Plain, 0, w));
@@ -2195,7 +2194,8 @@ impl Cite {
         self.seen.len() == (self.end + 1).saturating_sub(self.line)
     }
 
-    /// Whether the reference refers to the current line `no`. `None` if it doesn't.
+    /// `None` if the reference doesn't include the current line `no`. Otherwise, whether that line was shown
+    /// to the model and is unchanged.
     fn refers_to_line(&self, no: usize) -> Option<bool> {
         let then = match self.status {
             CitationStatus::Here(by) => no.checked_add_signed(-by)?,
@@ -3466,7 +3466,7 @@ mod tests {
         assert_eq!(pages(&page), [("1.txt:5".to_string(), &to)]);
         // This is a web page, so it isn't compared with a local file.
         assert_eq!(missing_references(kernel, 0), Vec::<String>::new());
-        assert!(leads(lead));
+        assert!(has_openable_references(lead));
     }
 
     #[test]

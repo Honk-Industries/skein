@@ -108,7 +108,8 @@ impl Place {
 /// In windows taller than this, the input line of a short page is placed below its content instead of at the
 /// bottom.
 const TALL_WINDOW: usize = 60;
-const MIN_PAGE_ROWS: usize = 40;
+/// In such a window, a page with less content is given this many rows, or half as many while a list is open.
+const SHORT_PAGE_ROWS: usize = 40;
 
 struct Screen {
     place: Place,
@@ -120,7 +121,7 @@ struct Screen {
     cited: Option<(usize, usize, usize)>,
     /// The line selected when the file was opened from a reference, and the other end of the marked range.
     initial_selection: Option<(usize, Option<usize>)>,
-    /// In lowercase.
+    /// The text searched for on this page, in lowercase.
     search_text: Option<String>,
     current_match_row: Option<usize>,
     web_page: view::Read,
@@ -484,7 +485,7 @@ impl App {
                     if let Place::Refs(w) = self.place().clone() {
                         let n = self.m.get(&w).map_or(0, |a| a.entries.len());
                         if self.source_pages_for != (w.clone(), n) {
-                            let _ = self.look_up(&w);
+                            let _ = self.load_cited_pages(&w);
                         }
                     }
                 }
@@ -661,7 +662,7 @@ impl App {
     }
 
     /// Refresh the state of threads that don't report changes by themselves.
-    fn look(&mut self, who: Option<&str>) {
+    fn update_state(&mut self, who: Option<&str>) {
         let got = match who {
             Some(w) => self.world.need(w, true),
             None => self.world.refresh_threads(),
@@ -693,7 +694,7 @@ impl App {
 
     /// Load the pages cited by the answers of a thread that are not available yet. Pages that can't be loaded
     /// are ignored.
-    fn look_up(&mut self, who: &str) -> Result<(), String> {
+    fn load_cited_pages(&mut self, who: &str) -> Result<(), String> {
         let Some(a) = self.m.get(who) else { return Ok(()) };
         let (named, n) = (view::cited_pages(a), a.entries.len());
         self.source_pages_for = (who.to_string(), n);
@@ -712,7 +713,7 @@ impl App {
     }
 
     /// Load the content of a page. Returns `false` and displays a note if it isn't available.
-    fn has(&mut self, place: &Place) -> bool {
+    fn load_page(&mut self, place: &Place) -> bool {
         if self.world.refreshed_at().is_none() {
             return true;
         }
@@ -764,15 +765,17 @@ impl App {
             },
             // Reuse a recent result.
             Place::Desk if self.world.refreshed_at().is_some_and(|t| now() < t + 1000) => {}
-            Place::Desk => self.look(None),
+            Place::Desk => self.update_state(None),
             Place::Refs(w) => {
-                self.look(Some(w));
-                if let Err(e) = self.look_up(w) {
+                self.update_state(Some(w));
+                if let Err(e) = self.load_cited_pages(w) {
                     self.note = Some(e);
                     return false;
                 }
             }
-            Place::Talk(w) | Place::Helpers(w) | Place::All(w) | Place::Turns(w) | Place::Cost(w) => self.look(Some(w)),
+            Place::Talk(w) | Place::Helpers(w) | Place::All(w) | Place::Turns(w) | Place::Cost(w) => {
+                self.update_state(Some(w))
+            }
             // These pages show details of the page from which they were opened, so they use its data.
             _ => {
                 if let Some(w) = place.who() {
@@ -814,7 +817,7 @@ impl App {
             // The name may now belong to a different thread.
             self.source_pages.clear();
         }
-        if !self.has(&place) {
+        if !self.load_page(&place) {
             return;
         }
         let who = place.who().unwrap_or("").to_string();
@@ -906,7 +909,7 @@ impl App {
             self.show_selected();
             // A different thread is now the open one.
             if here == Place::Desk || (here.who().is_some() && here.who() != left.as_deref()) {
-                self.has(&here);
+                self.load_page(&here);
                 self.use_thread_folder();
             }
         }
@@ -969,7 +972,7 @@ impl App {
             Target::Page(w, file, line, end) => self.go(Place::Page(w, file, line, end)),
             Target::Line(_) => {}
             Target::Set(key) => self.choose(MenuKind::Setting(key), ""),
-            Target::Words => self.elsewhere(),
+            Target::Words => self.open_in_editor(),
             Target::Use => {
                 if let Place::Role(_, name) = self.place().clone() {
                     // After selecting a role for a new thread, go to the start page.
@@ -1035,7 +1038,7 @@ impl App {
 
     /// The file was modified while it is open. If the user is still at the referenced position, it moves with
     /// the text. A note above the file reports this.
-    fn keep_up(&mut self) {
+    fn follow_moved_citation(&mut self) {
         let Some((to, end)) = self.cited().and_then(|c| c.now()) else { return };
         let Some(s) = self.stack.last_mut() else { return };
         let Some((from, mark)) = s.initial_selection.filter(|s| s.0 != to) else { return };
@@ -1387,7 +1390,7 @@ impl App {
                         t.insert(0, (ALWAYS, way.into()));
                     }
                     // Printed output isn't interactive. This explains how to open its references.
-                    if view::leads(a) {
+                    if view::has_openable_references(a) {
                         t.push((OPEN, "→ choose what to open".into()));
                     }
                     if a.turns().len() > 4 {
@@ -1932,7 +1935,7 @@ impl App {
     // ---- keyboard ----
 
     fn key(&mut self, k: Key) -> Result<bool, String> {
-        self.keep_up();
+        self.follow_moved_citation();
         let had_note = self.note.take().is_some();
         if self.page_search.is_some() {
             self.search_key(k);
@@ -2013,7 +2016,7 @@ impl App {
                 e.delete(from, to);
             }
             Key::Left if empty => self.back(),
-            Key::Right if empty => self.into(),
+            Key::Right if empty => self.open_selected(),
             Key::Ctrl('n') => self.next_ask(),
             Key::Ctrl('f') => self.focus_input("/search "),
             Key::Ctrl('r') => self.choose(MenuKind::Past, ""),
@@ -2054,7 +2057,7 @@ impl App {
             Key::Ctrl('l') => {
                 if self.world.refreshed_at().is_some() {
                     let who = self.place().who().map(str::to_string);
-                    self.look(who.as_deref());
+                    self.update_state(who.as_deref());
                 }
                 self.term.resized();
             }
@@ -2062,7 +2065,7 @@ impl App {
                 self.term.suspend();
                 self.visible_question = None;
             }
-            Key::Ctrl('g') => self.elsewhere(),
+            Key::Ctrl('g') => self.open_in_editor(),
             Key::Ctrl('c') => {
                 // Pressing Ctrl-C twice stops the work immediately.
                 if self.line().trim() == "/stop"
@@ -2107,8 +2110,8 @@ impl App {
                 self.note = empty.then(|| if stops { "Ctrl-C stops the work." } else { "← goes to the list." }.into());
             }
             Key::Esc => self.back(),
-            Key::Up => self.up(-1),
-            Key::Down => self.up(1),
+            Key::Up => self.move_vertically(-1),
+            Key::Down => self.move_vertically(1),
             // Earlier output is in the terminal's scrollback, and the complete conversation is available as a
             // page.
             Key::PageUp if matches!(self.place(), Place::Talk(_)) => {
@@ -2129,7 +2132,7 @@ impl App {
     }
 
     /// Open the selected entry, or the page behind the current one.
-    fn into(&mut self) {
+    fn open_selected(&mut self) {
         match (self.place().clone(), self.stack.last().and_then(|s| s.sel.clone())) {
             (Place::Talk(w), _) if self.m.helpers(&w).iter().any(|h| h.busy() || h.ask.is_some()) => {
                 self.go(Place::Helpers(w))
@@ -2163,7 +2166,7 @@ impl App {
         }
     }
 
-    fn up(&mut self, by: isize) {
+    fn move_vertically(&mut self, by: isize) {
         if let Some(all) = self.choosing(self.line()) {
             let part = list_filter(self.line());
             self.selected_index = Some(self.at(part, &all).saturating_add_signed(by).min(all.len().saturating_sub(1)));
@@ -2367,12 +2370,12 @@ impl App {
             return h;
         }
         let offered = self.palette().len();
-        let near = (h + offered).min(MIN_PAGE_ROWS.max(page.len() + 1)).saturating_sub(offered);
-        near.max(h.min(MIN_PAGE_ROWS / 2))
+        let near = (h + offered).min(SHORT_PAGE_ROWS.max(page.len() + 1)).saturating_sub(offered);
+        near.max(h.min(SHORT_PAGE_ROWS / 2))
     }
 
     /// Ctrl-G: open the displayed file or the draft in the user's editor.
-    fn elsewhere(&mut self) {
+    fn open_in_editor(&mut self) {
         if let (Place::Role(_, name), true) = (self.place().clone(), self.line().is_empty()) {
             return self.write_role(name);
         }
@@ -2414,7 +2417,7 @@ impl App {
         self.note = done.and(looked).err().or(self.note.take());
     }
 
-    /// What selecting this role would do. `None` if it is already in use.
+    /// The effect of selecting this role, or `None` if it is already in use.
     fn describe_role_change(&self, name: &str) -> Option<String> {
         match self.model_of() {
             Some(a) if self.world.role_of(&a.who).as_deref() == Some(name) => None,
@@ -2429,7 +2432,7 @@ impl App {
         self.selected_index = None;
         let place = Place::Role(who, name);
         if *self.place() == place {
-            self.has(&place);
+            self.load_page(&place);
         } else {
             self.go(place);
         }
@@ -2527,9 +2530,9 @@ impl App {
         // The thread may have been created elsewhere since the list was read.
         if matches!(what, EnterAction::NoThread) && self.world.refreshed_at().is_some() {
             let who = self.place().who().map(str::to_string);
-            self.look(None);
+            self.update_state(None);
             if who.is_some() {
-                self.look(who.as_deref());
+                self.update_state(who.as_deref());
             }
             (what, hint) = self.available_action(after);
             if matches!(what, EnterAction::Act(_)) {
@@ -3042,7 +3045,7 @@ impl App {
 
     fn paint(&mut self) {
         self.use_thread_folder();
-        self.keep_up();
+        self.follow_moved_citation();
         self.settle_selection();
         // Treat the initial selection like one made by the user.
         if let (None, Some(q)) =
@@ -3138,7 +3141,7 @@ impl App {
     }
 
     /// Frank and Wayne, if they are present or due to arrive. `wait`: the required time without input.
-    fn company(&mut self, wait: Ms, yarn: u8) -> Option<Vec<Row>> {
+    fn update_dogs(&mut self, wait: Ms, yarn: u8) -> Option<Vec<Row>> {
         let (w, h, t) = (self.term.w, self.term.h, now());
         if !self.goose.here || w < dogs::ROOM || h < 20 {
             return None;
@@ -3165,7 +3168,7 @@ impl App {
         let (w, h) = (self.term.w, self.term.h);
         let room = self.goose.here && w >= 60 && h >= 14;
         let yarn = view::last_conversation(&self.m).map_or(0, |a| a.color);
-        let company = self.company(goose::COMPANY, yarn);
+        let company = self.update_dogs(goose::COMPANY, yarn);
         let room = room && company.is_none();
         let mut live = view::start_page(
             &self.m,
@@ -3333,7 +3336,7 @@ impl App {
         // or has a question.
         let (idle, yarn, who) = (!a.busy() && a.ask.is_none() && look.is_none(), a.color, a.who.clone());
         if idle {
-            if let Some(dogs) = self.company(600_000, yarn) {
+            if let Some(dogs) = self.update_dogs(600_000, yarn) {
                 live.extend(dogs);
             }
         }

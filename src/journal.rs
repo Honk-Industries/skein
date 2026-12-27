@@ -811,9 +811,9 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
     let of_model = |r: &ModelRequest| r.params["model"] == params["model"];
     let fits = |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
     let bound = params["model"].as_str().is_some_and(|m| m.contains("claude"));
-    // The DeepSeek API rejects a history with tool calls if this field is missing from any response,
-    // including responses from other models.
-    let requires_reasoning = host(base_url) == "api.deepseek.com";
+    // The DeepSeek API rejects a history with tool calls if `reasoning_content` is missing from any response,
+    // including responses from other models. An empty value is accepted.
+    let requires_reasoning_field = host(base_url) == "api.deepseek.com";
     let changed = turns.iter().rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
     let short =
         last_shortened(records).filter(|_| bound).and_then(|s| self::turns(&records[..s.0]).len().checked_sub(1));
@@ -835,7 +835,7 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
                 let thought = m.items.iter().find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
                 message.reasoning_content = thought.and_then(|v| v["text"].as_str()).map(Into::into);
             }
-            if requires_reasoning {
+            if requires_reasoning_field {
                 message.reasoning_content.get_or_insert_default();
             }
             message

@@ -85,10 +85,10 @@ impl App {
         let h = self.body_height() as isize;
         let desk = *self.place() == Place::Desk;
         match g {
-            "j" => self.up(1),
-            "k" => self.up(-1),
+            "j" => self.move_vertically(1),
+            "k" => self.move_vertically(-1),
             "h" => self.back(),
-            "l" => self.into(),
+            "l" => self.open_selected(),
             "g" => self.scroll(isize::MIN / 2),
             "G" => self.scroll(isize::MAX / 2),
             " " | "f" => self.scroll((h - 2).max(1)),
@@ -111,7 +111,7 @@ impl App {
             "n" => self.next_hit(1),
             "N" => self.next_hit(-1),
             "i" => self.focus_input(""),
-            "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => self.elsewhere(),
+            "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => self.open_in_editor(),
             "v" if matches!(self.place(), Place::Code(..)) => self.tab()?,
             _ => self.note = Some(format!("{g} has no function here. {}", self.available_keys())),
         }

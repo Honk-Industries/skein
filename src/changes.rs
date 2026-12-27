@@ -485,7 +485,7 @@ impl Change {
     /// A patch in the format of `diff -u`, with the path relative to `folder`.
     pub fn unified(&self, thread: &Path, folder: &str) -> String {
         // A line break in the file name would add lines to the patch.
-        let name = below(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
+        let name = relative_path(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
         let name = name.trim_start_matches('/');
         let side =
             |k: &Option<SavedFile>, s: &str| k.as_ref().map_or("/dev/null".to_string(), |_| format!("{s}/{name}"));
@@ -521,7 +521,7 @@ impl Change {
 }
 
 /// A path relative to a directory.
-fn below(path: &str, folder: &Path) -> String {
+fn relative_path(path: &str, folder: &Path) -> String {
     Path::new(path).strip_prefix(folder).unwrap_or(Path::new(path)).to_string_lossy().into_owned()
 }
 
@@ -554,7 +554,7 @@ fn lock_folders(folders: &[String], until: Option<Instant>) -> Result<Option<Vec
 }
 
 /// Run a command and record the changes it made.
-pub fn around<T>(
+pub fn run_and_record<T>(
     before: &mut Option<Before>,
     view: &View,
     j: &mut Journal,
@@ -565,8 +565,11 @@ pub fn around<T>(
     if view.writes().is_empty() {
         return Ok((run().0, None));
     }
-    let turn =
-        if view.held() { Ok(Some(Vec::new())) } else { lock_folders(view.writes(), Some(Instant::now() + wall)) };
+    let turn = if view.lead_holds_lock() {
+        Ok(Some(Vec::new()))
+    } else {
+        lock_folders(view.writes(), Some(Instant::now() + wall))
+    };
     let _held = match turn? {
         Some(held) => held,
         // The command detects the cancellation itself and doesn't run.
@@ -621,11 +624,12 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
         // A command runs for at most ten minutes, but may have waited for the directory first. A helper is
         // active as long as it writes to its journal.
         let written = |f: &Path| fs::metadata(f).map_or(0, |m| m.mtime());
-        let of_helpers = helpers::of(&thread).into_iter().map(|h| written(&h.join(FILE)));
+        let of_helpers = helpers::helper_dirs(&thread).into_iter().map(|h| written(&h.join(FILE)));
         let last = of_helpers.fold(written(&copies.join(LIST)), i64::max);
         let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
         match reader(&list.folders) {
-            // In that case, it is recorded that the changes are unknown, and the thread can continue.
+            // If the comparison fails, `record` stores that the changes are unknown, and the thread can
+            // continue.
             Ok(view) => drop(record(&Before { thread, list, view }, j, id, until, Some(KILLED.into()))),
             Err(e) => j.append(Record::Changed {
                 id,
@@ -657,7 +661,7 @@ pub struct Work {
     pub doubt: Option<String>,
     /// Files ignored by Git that the commands created. Undo leaves them in place.
     pub ignored: Vec<String>,
-    /// Files of this kind that the commands deleted. Undo can't restore them.
+    /// Files ignored by Git that the commands deleted. Undo can't restore them.
     pub lost: Vec<String>,
     /// Why a later turn may also have changed something, if its changes are unknown.
     pub later: Option<String>,
@@ -683,7 +687,7 @@ fn first_words(text: &str) -> String {
 
 /// The last turn that changed anything and wasn't undone or, if there is none, the one that was undone last.
 /// `folder`: the thread's directory.
-pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
+pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
     #[derive(Default)]
     struct Turn<'a> {
         asked: &'a str,
@@ -728,8 +732,10 @@ pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
                     // The user may have changed the file between two commands, and these changes must not be
                     // lost.
                     if known.after != f.before {
-                        let what =
-                            format!("{} was also modified by something else in the meantime", below(&f.path, folder));
+                        let what = format!(
+                            "{} was also modified by something else in the meantime",
+                            relative_path(&f.path, folder)
+                        );
                         turn.doubt.get_or_insert(what);
                     }
                     known.after.clone_from(&f.after);
@@ -803,9 +809,9 @@ impl Work {
         let mut disk = Disk::new(&self.writes);
         for c in &self.files {
             match now(c, &mut disk) {
-                Ok((Now::AsBefore, _)) => back.push(below(&c.path, folder)),
+                Ok((Now::AsBefore, _)) => back.push(relative_path(&c.path, folder)),
                 Ok((Now::AsAfter, _)) => {}
-                _ => other.push(below(&c.path, folder)),
+                _ => other.push(relative_path(&c.path, folder)),
             }
         }
         let all_back = back.len() == self.files.len();
@@ -835,7 +841,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     recover(j)?;
     let thread = j.dir().ok_or("this thread is not stored")?.to_path_buf();
     let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
-    let work = last(&j.thread().records, &folder).filter(|w| !w.undone);
+    let work = last_changes(&j.thread().records, &folder).filter(|w| !w.undone);
     let work = work.ok_or("there are no changes left to undo in this thread")?;
     if work.for_lead {
         // These changes are recorded in the lead's thread too, and its model has to be informed.
@@ -849,7 +855,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     let mut done = Vec::new();
     let mut disk = Disk::new(&work.writes);
     for c in &work.files {
-        let name = below(&c.path, &folder);
+        let name = relative_path(&c.path, &folder);
         let now = match now(c, &mut disk) {
             Err(e) => return refuse(format!("{name}: {e}")),
             Ok((Now::Folder, _)) => return refuse(format!("{name} is now a directory; move it away and try again")),
@@ -879,7 +885,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         let what = if content.is_some() { "restored" } else { "removed" };
         // Check the file once more immediately before changing it.
         let result = match Stamp::at(&c.path) {
-            Ok(now) if now == was => put(c, content).map_err(|e| e.to_string()),
+            Ok(now) if now == was => restore_file(c, content).map_err(|e| e.to_string()),
             Ok(_) => Err("it was modified just now".to_string()),
             Err(e) => Err(e.to_string()),
         };
@@ -902,7 +908,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     Ok((work, done))
 }
 
-fn put(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
+fn restore_file(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
     let path = Path::new(&c.path);
     let (Some(kept), Some(content)) = (&c.before, content) else { return fs::remove_file(path) };
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;

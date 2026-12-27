@@ -49,7 +49,7 @@ pub fn place(lead: &Path, name: &str) -> PathBuf {
 }
 
 /// The directories of a thread's helpers, sorted by name.
-pub fn of(lead: &Path) -> Vec<PathBuf> {
+pub fn helper_dirs(lead: &Path) -> Vec<PathBuf> {
     let all = fs::read_dir(lead.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path());
     let mut all: Vec<PathBuf> = all.filter(|p| p.is_dir()).collect();
     all.sort();
@@ -57,13 +57,13 @@ pub fn of(lead: &Path) -> Vec<PathBuf> {
 }
 
 /// A thread, its lead and all helpers of that lead.
-pub fn family(dir: &Path) -> Vec<PathBuf> {
+pub fn lead_and_helpers(dir: &Path) -> Vec<PathBuf> {
     let lead = lead(dir).unwrap_or(dir);
-    [vec![lead.to_path_buf()], of(lead)].concat()
+    [vec![lead.to_path_buf()], helper_dirs(lead)].concat()
 }
 
 /// The name of a helper, including that of its lead.
-pub fn called(dir: &Path) -> String {
+pub fn qualified_name(dir: &Path) -> String {
     let name = |d: &Path| d.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     lead(dir).map_or_else(|| name(dir), |l| format!("{}/{}", name(l), name(dir)))
 }
@@ -379,7 +379,7 @@ pub struct HelperResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub searched: Vec<String>,
     /// The number of searches sent.
-    #[serde(default, skip_serializing_if = "is_none")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub searches: u32,
     #[serde(default)]
     pub model: String,
@@ -389,7 +389,7 @@ pub struct HelperResult {
     pub cost: String,
 }
 
-fn is_none(n: &u32) -> bool {
+fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 

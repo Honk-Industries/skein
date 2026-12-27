@@ -72,7 +72,8 @@ pub struct Finished {
     /// Why a process started by the command may still be running, if so.
     pub left: Option<String>,
     pub used: Option<Used>,
-    /// The temporary directory, if it was kept because the command moved a repository or a secret into it.
+    /// The temporary directory, if it was kept because it contains a protected file or directory, or because
+    /// its contents could not be checked.
     pub kept: Option<String>,
 }
 
@@ -188,7 +189,7 @@ impl View {
         })
     }
 
-    pub fn held(&self) -> bool {
+    pub fn lead_holds_lock(&self) -> bool {
         self.held
     }
 
@@ -202,7 +203,12 @@ impl View {
     pub fn tool_schema(&self, requests: u32) -> Value {
         self.schema(
             requests,
-            &format!("in {}. Readable folders: {}. {}", self.folders[0], self.folders.join(", "), self.may()),
+            &format!(
+                "in {}. Readable folders: {}. {}",
+                self.folders[0],
+                self.folders.join(", "),
+                self.describe_permissions()
+            ),
         )
     }
 
@@ -217,7 +223,7 @@ impl View {
         self.schema(requests, &there)
     }
 
-    fn may(&self) -> String {
+    fn describe_permissions(&self) -> String {
         match self.writes.as_slice() {
             // Otherwise the model only answers that it can't change files, without mentioning that another
             // role can.

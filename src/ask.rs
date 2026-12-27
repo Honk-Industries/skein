@@ -159,9 +159,10 @@ fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail
         return Ok(());
     }
     // `config` creates the `edit` role unless another role can already change files.
-    let is_ours = role == "edit" && !setup::may_change(config);
+    let created_by_config = role == "edit" && !setup::may_change(config);
     let file = config.join("roles").join(format!("{role}.json"));
-    let hint = if config.join("roles/look.json").exists() && !is_ours { "skein role" } else { "skein config" };
+    let hint =
+        if config.join("roles/look.json").exists() && !created_by_config { "skein role" } else { "skein config" };
     Err(Fail::from(format!("role {role:?} doesn't exist yet: {} is missing", short(&file))).hint(hint))
 }
 
@@ -387,7 +388,7 @@ fn helper_place(job: Option<&HelperJob>) -> Result<Place, Fail> {
     let dir = helpers::place(&e.lead, &e.name);
     let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     made.map_err(|e| format!("create {}: {e}", dir.display()))?;
-    Ok(Place { role: e.role.clone(), name: helpers::called(&dir), dir, path: None })
+    Ok(Place { role: e.role.clone(), name: helpers::qualified_name(&dir), dir, path: None })
 }
 
 /// Create a thread with a name chosen by the user. With `again`, the application may be repeating a request,
@@ -439,7 +440,8 @@ fn run_turns(
             // The pending work was already recorded. A new message can still have arrived.
             Err(f) if f.error == skein::engine::NOTHING => true,
             Err(f) if !notes::waiting(&place.dir, None).is_empty() => {
-                // No process is following the output here, so record in the thread why the message was not sent.
+                // No process is following the output here, so record in the thread why the message was not
+                // sent.
                 let detail = f.error;
                 let _ = Journal::open_existing(&place.dir, Some(&place.role)).and_then(|mut j| {
                     j.anchor(&state_folder()?.join("anchors"))?;
@@ -758,13 +760,13 @@ pub fn with_hint(place: &Place, f: Fail, begun: bool) -> Fail {
     });
     let free = last == Some(true);
     let route = t.terms().map(|t| &t.route).filter(|_| t.last_call_unanswered() && !free);
-    let may_be_billed = match route {
+    let billing_note = match route {
         Some(r) if r.spends_money() => ", may be billed",
         Some(r) if r.billing == Billing::Subscription => ", may count on your plan",
         _ => "",
     };
     let error = plain(&f.error).trim_start_matches("the provider rejected the request, ");
-    Fail { error: format!("{error}{may_be_billed}"), hint: resume(place, &t, &tail).map(|r| r.command(place)), ..f }
+    Fail { error: format!("{error}{billing_note}"), hint: resume(place, &t, &tail).map(|r| r.command(place)), ..f }
 }
 
 /// Report the result of a turn to the user who waited for it.
@@ -974,7 +976,7 @@ pub fn help() -> Result<i32, Fail> {
     let dir = helpers::place(&job.lead, &job.name);
     let is_new = !dir.join(journal::FILE).is_file();
     let order = Order {
-        thread: (!is_new).then(|| format!("{}:{}", job.role, helpers::called(&dir))),
+        thread: (!is_new).then(|| format!("{}:{}", job.role, helpers::qualified_name(&dir))),
         role: Some(job.role.clone()),
         route: job.route.clone(),
         effort: job.effort.clone(),
@@ -1186,7 +1188,7 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         let _ = std::fs::remove_dir_all(&to.dir);
     })?;
     // Copy the helpers too: the thread refers to them, and their cost counts towards its spending threshold.
-    for dir in helpers::of(&from.dir).iter().filter(|d| d.join(journal::FILE).is_file()) {
+    for dir in helpers::helper_dirs(&from.dir).iter().filter(|d| d.join(journal::FILE).is_file()) {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
         if let Err(e) = fork_helper(dir, &helpers::place(&to.dir, &name), new_role, moved.as_deref()) {
             note(&format!("  helper {name} and its cost were not copied: {}", one_line(&e)));
@@ -1474,8 +1476,8 @@ pub fn name(g: &Given) -> Result<i32, Fail> {
     let to = place.dir.with_file_name(new);
     // Helpers are stored inside the thread's directory and move with it. Lock each one to make sure that none
     // is working.
-    let its = helpers::of(&place.dir).into_iter().map(|dir| {
-        let name = helpers::called(&dir);
+    let its = helpers::helper_dirs(&place.dir).into_iter().map(|dir| {
+        let name = helpers::qualified_name(&dir);
         let held = lock_thread(&Place { role: place.role.clone(), name, dir: dir.clone(), path: None })?;
         Ok((dir, held))
     });

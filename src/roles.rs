@@ -38,6 +38,7 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
             let prompt = role.system_prompt.as_deref().unwrap_or("");
             let facts: Vec<Value> = rows.iter().map(|(what, is)| json!([what, is])).collect();
             let first = role.files.first().filter(|_| role.from != From::Skein);
+            // The version of this document. The list of roles below is a separate document with its own version.
             let page = json!({"skein_role": 2, "name": name, "facts": facts, "prompt": prompt, "file": first,
                 "settings": settings(&config, name, &role), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
             return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);

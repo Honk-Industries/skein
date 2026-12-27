@@ -77,8 +77,8 @@ impl Spend {
     /// request in progress is not counted as unknown.
     pub fn of_all(thread: &Thread, dir: &Path) -> Result<Self, String> {
         let mut all = Self::of(thread)?;
-        for other in helpers::family(dir).iter().filter(|d| *d != dir) {
-            let bad = |e: String| format!("can't read the cost of {}: {e}", helpers::called(other));
+        for other in helpers::lead_and_helpers(dir).iter().filter(|d| *d != dir) {
+            let bad = |e: String| format!("can't read the cost of {}: {e}", helpers::qualified_name(other));
             let busy = follow::at_work(other).map_err(bad)?;
             // A helper that has just been started has no journal yet.
             if !other.join(journal::FILE).is_file() {

@@ -105,8 +105,9 @@ pub fn places() -> Result<Vec<Place>, String> {
         for name in inside(&root.join(&role))? {
             let dir = root.join(&role).join(&name);
             if dir.join(journal::FILE).is_file() {
-                let its = helpers::of(&dir).into_iter().filter(|d| d.join(journal::FILE).is_file());
-                let its = its.map(|d| Place { role: role.clone(), name: helpers::called(&d), dir: d, path: None });
+                let its = helpers::helper_dirs(&dir).into_iter().filter(|d| d.join(journal::FILE).is_file());
+                let its =
+                    its.map(|d| Place { role: role.clone(), name: helpers::qualified_name(&d), dir: d, path: None });
                 let its: Vec<Place> = its.collect();
                 out.push(Place { role: role.clone(), name, dir, path: None });
                 out.extend(its);
@@ -249,7 +250,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         "role": p.role,
         // The name of the route, if recorded.
         "route": was.map(|r| &r.name),
-        "away": is_away(&p.dir, t),
+        "away": is_archived(&p.dir, t),
         "folder": t.terms().map(|t| &t.folder),
         "state": state,
         "detail": detail,
@@ -286,7 +287,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
 const ARCHIVED_FILE: &str = "away";
 
 /// The file contains the number of records at the time. The thread reappears when a record is added.
-fn is_away(dir: &Path, t: &Thread) -> bool {
+fn is_archived(dir: &Path, t: &Thread) -> bool {
     fs::read_to_string(dir.join(ARCHIVED_FILE)).is_ok_and(|n| n == t.records.len().to_string())
 }
 
@@ -330,8 +331,8 @@ pub fn rm(g: &Given) -> Result<i32, Fail> {
 
 fn delete(place: &Place) -> Result<(), Fail> {
     let mut all = vec![place.clone()];
-    for dir in helpers::of(&place.dir).into_iter().filter(|d| d.join(journal::FILE).is_file()) {
-        all.push(Place { role: place.role.clone(), name: helpers::called(&dir), dir, path: None });
+    for dir in helpers::helper_dirs(&place.dir).into_iter().filter(|d| d.join(journal::FILE).is_file()) {
+        all.push(Place { role: place.role.clone(), name: helpers::qualified_name(&dir), dir, path: None });
     }
     // Before deleting anything, make sure that everything can be deleted and that the cost has been recorded.
     let (mut held, mut threads) = (Vec::new(), Vec::new());
@@ -674,7 +675,7 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     let t = journal::read(&place.dir)?.0;
     let none = || Fail::failed("this thread hasn't changed any files");
     let terms = t.terms().ok_or_else(none)?;
-    let work = changes::last(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
+    let work = changes::last_changes(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
     let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
     let state = one_line(&work.undo_status(Path::new(&terms.folder))).to_string();
     if g.has("-j") {
@@ -757,7 +758,7 @@ pub fn shorten(g: &Given) -> Result<i32, Fail> {
 pub fn stop(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let mut any = false;
-    for dir in std::iter::once(place.dir.clone()).chain(helpers::of(&place.dir)) {
+    for dir in std::iter::once(place.dir.clone()).chain(helpers::helper_dirs(&place.dir)) {
         let Some(end) = follow::ask_to_stop(&dir).map_err(Fail::failed)? else { continue };
         any = true;
         if !end.wait(Duration::from_secs(10)).map_err(Fail::failed)? {

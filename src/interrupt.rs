@@ -102,7 +102,9 @@ pub(crate) fn run_cancellable<T: Send + 'static>(
     loop {
         match rx.try_recv() {
             Ok(done) => return Ok(done),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("it broke off".into()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("the operation ended without a result".into())
+            }
             Err(_) if is_cancelled() => return Err("stopped_by_owner: you stopped it".into()),
             Err(_) => {}
         }

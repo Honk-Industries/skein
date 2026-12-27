@@ -6,23 +6,24 @@ use std::io::{self, Error, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
-/// The reason for waking. Signals and timeouts are not reported.
+/// The reason for waking. A timeout is reported as an empty list. A signal is reported as `Signal` by kqueue.
+/// With epoll, it only ends the wait early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeReason {
-    Ended,
-    Grew,
+    ProcessExited,
+    FileChanged,
     Signal,
     /// Standard output was closed by its reader.
-    Unread,
+    OutputClosed,
 }
 
-fn bad(e: Error) -> String {
+fn wait_error(e: Error) -> String {
     format!("follow the thread: {e}")
 }
 
-fn own(fd: libc::c_int) -> Result<OwnedFd, String> {
+fn owned_fd(fd: libc::c_int) -> Result<OwnedFd, String> {
     match fd {
-        -1 => Err(bad(Error::last_os_error())),
+        -1 => Err(wait_error(Error::last_os_error())),
         fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
     }
 }
@@ -32,7 +33,7 @@ fn existed(added: io::Result<()>) -> Result<bool, String> {
     match added {
         Ok(()) => Ok(true),
         Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(false),
-        Err(e) => Err(bad(e)),
+        Err(e) => Err(wait_error(e)),
     }
 }
 
@@ -42,7 +43,7 @@ fn ready_count(n: libc::c_int) -> Result<usize, String> {
         n if n >= 0 => Ok(n as usize),
         _ => match Error::last_os_error() {
             e if e.kind() == ErrorKind::Interrupted => Ok(0),
-            e => Err(bad(e)),
+            e => Err(wait_error(e)),
         },
     }
 }
@@ -55,7 +56,7 @@ mod system {
 
     impl Queue {
         pub fn new() -> Result<Self, String> {
-            let queue = own(unsafe { libc::kqueue() })?;
+            let queue = owned_fd(unsafe { libc::kqueue() })?;
             unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
             Ok(Self(queue))
         }
@@ -76,17 +77,18 @@ mod system {
 
         /// The file must stay open.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
-            self.add(f.as_raw_fd() as usize, libc::EVFILT_VNODE, libc::NOTE_WRITE | libc::NOTE_EXTEND).map_err(bad)
+            self.add(f.as_raw_fd() as usize, libc::EVFILT_VNODE, libc::NOTE_WRITE | libc::NOTE_EXTEND)
+                .map_err(wait_error)
         }
 
         pub fn signals(&mut self) -> Result<(), String> {
-            let one = |s: &libc::c_int| self.add(*s as usize, libc::EVFILT_SIGNAL, 0).map_err(bad);
+            let one = |s: &libc::c_int| self.add(*s as usize, libc::EVFILT_SIGNAL, 0).map_err(wait_error);
             [libc::SIGINT, libc::SIGTERM].iter().try_for_each(one)
         }
 
         /// Standard output, which is a pipe.
         pub fn output(&mut self) -> Result<(), String> {
-            self.add(1, libc::EVFILT_WRITE, 0).map_err(bad)
+            self.add(1, libc::EVFILT_WRITE, 0).map_err(wait_error)
         }
 
         pub fn wait(&self, most: Option<Duration>) -> Result<Vec<WakeReason>, String> {
@@ -100,10 +102,10 @@ mod system {
                 libc::kevent(self.0.as_raw_fd(), std::ptr::null(), 0, got.as_mut_ptr(), 8, time)
             })?;
             let what = |e: &libc::kevent| match e.filter {
-                libc::EVFILT_PROC => Some(WakeReason::Ended),
-                libc::EVFILT_VNODE => Some(WakeReason::Grew),
+                libc::EVFILT_PROC => Some(WakeReason::ProcessExited),
+                libc::EVFILT_VNODE => Some(WakeReason::FileChanged),
                 libc::EVFILT_SIGNAL => Some(WakeReason::Signal),
-                _ => (e.flags & libc::EV_EOF != 0).then_some(WakeReason::Unread),
+                _ => (e.flags & libc::EV_EOF != 0).then_some(WakeReason::OutputClosed),
             };
             Ok(got[..n].iter().filter_map(what).collect())
         }
@@ -123,7 +125,7 @@ mod system {
 
     impl Queue {
         pub fn new() -> Result<Self, String> {
-            let queue = own(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+            let queue = owned_fd(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
             Ok(Self { queue, held: Vec::new(), signals: false })
         }
 
@@ -132,7 +134,7 @@ mod system {
             let mut e = libc::epoll_event { events: (events | libc::EPOLLET) as u32, u64: what as u64 };
             match unsafe { libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut e) } {
                 0 => Ok(()),
-                _ => Err(bad(Error::last_os_error())),
+                _ => Err(wait_error(Error::last_os_error())),
             }
         }
 
@@ -143,19 +145,19 @@ mod system {
                 -1 => return existed(Err(Error::last_os_error())),
                 fd => unsafe { OwnedFd::from_raw_fd(fd) },
             };
-            self.add(end.as_raw_fd(), libc::EPOLLIN, WakeReason::Ended)?;
+            self.add(end.as_raw_fd(), libc::EPOLLIN, WakeReason::ProcessExited)?;
             self.held.push(end);
             Ok(true)
         }
 
         /// The file must stay open.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
-            let news = own(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
+            let news = owned_fd(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
             let name = std::ffi::CString::new(format!("/proc/self/fd/{}", f.as_raw_fd())).map_err(|e| e.to_string())?;
             if unsafe { libc::inotify_add_watch(news.as_raw_fd(), name.as_ptr(), libc::IN_MODIFY) } == -1 {
-                return Err(bad(Error::last_os_error()));
+                return Err(wait_error(Error::last_os_error()));
             }
-            self.add(news.as_raw_fd(), libc::EPOLLIN, WakeReason::Grew)?;
+            self.add(news.as_raw_fd(), libc::EPOLLIN, WakeReason::FileChanged)?;
             self.held.push(news);
             Ok(())
         }
@@ -167,7 +169,7 @@ mod system {
 
         /// Standard output, which is a pipe.
         pub fn output(&mut self) -> Result<(), String> {
-            self.add(1, 0, WakeReason::Unread)
+            self.add(1, 0, WakeReason::OutputClosed)
         }
 
         pub fn wait(&self, most: Option<Duration>) -> Result<Vec<WakeReason>, String> {
@@ -182,7 +184,7 @@ mod system {
             let n = ready_count(unsafe { libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time) })?;
             let what = |e: &libc::epoll_event| {
                 let is = e.u64;
-                [WakeReason::Ended, WakeReason::Grew, WakeReason::Signal, WakeReason::Unread]
+                [WakeReason::ProcessExited, WakeReason::FileChanged, WakeReason::Signal, WakeReason::OutputClosed]
                     .into_iter()
                     .find(|w| *w as u64 == is)
             };

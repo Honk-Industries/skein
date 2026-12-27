@@ -804,7 +804,7 @@ pub fn execute(
                                 took = began.elapsed();
                                 done
                             };
-                            match changes::around(&mut before, view, &mut j, &id, wall, run) {
+                            match changes::run_and_record(&mut before, view, &mut j, &id, wall, run) {
                                 Err(e) => refuse(format!("not_run: {e}")),
                                 Ok((done, None)) => done,
                                 Ok((done, trouble)) => ToolResult { error: done.error.or(trouble), ..done },
@@ -877,7 +877,9 @@ pub fn execute(
                                     // Changes made by a helper are recorded here as well, like those of a
                                     // command.
                                     let done = match view.as_ref().filter(|_| jobs.iter().any(|e| e.changes)) {
-                                        Some(view) => changes::around(&mut before, view, &mut j, &id, wall, run),
+                                        Some(view) => {
+                                            changes::run_and_record(&mut before, view, &mut j, &id, wall, run)
+                                        }
                                         None => Ok(run()),
                                     };
                                     match done {

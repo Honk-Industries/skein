@@ -5,8 +5,9 @@ use crate::model::{Entry, Ms};
 use crate::text::clean;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The number of adjacent lines to compare on each side, which is also their maximum distance.
+/// Up to this many adjacent lines are compared on each side.
 const CONTEXT_LINES: usize = 2;
+/// Adjacent lines are compared only within this distance.
 pub const REACH: usize = 6;
 /// Larger numbers aren't line numbers, because no file read here has more lines.
 pub const MAX_LINE_NUMBER: usize = 10_000_000;
@@ -131,7 +132,7 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> CitationStatus
     if a == 0 || a > b || b > MAX_LINE_NUMBER {
         return CitationStatus::Unsure;
     }
-    let is_distinctive = |t: &str| t.trim().chars().count() > 8;
+    let is_long_enough = |t: &str| t.trim().chars().count() > 8;
     let want: Vec<(usize, &str)> = seen.range(a..=b).map(|(n, t)| (*n, t.as_str())).collect();
     // Start with the longest line, because it has the fewest matches.
     let Some(&(n0, t0)) = want.iter().rev().max_by_key(|w| w.1.chars().count()) else { return CitationStatus::Unseen };
@@ -146,16 +147,16 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> CitationStatus
     if places.is_empty() {
         return CitationStatus::Changed;
     }
-    let above = seen.range(a.saturating_sub(REACH)..a).rev().filter(|x| is_distinctive(x.1)).take(CONTEXT_LINES);
+    let above = seen.range(a.saturating_sub(REACH)..a).rev().filter(|x| is_long_enough(x.1)).take(CONTEXT_LINES);
     let below =
-        seen.range(b.saturating_add(1)..=b.saturating_add(REACH)).filter(|x| is_distinctive(x.1)).take(CONTEXT_LINES);
+        seen.range(b.saturating_add(1)..=b.saturating_add(REACH)).filter(|x| is_long_enough(x.1)).take(CONTEXT_LINES);
     let near: Vec<(usize, &str)> = above.chain(below).map(|(n, t)| (*n, t.as_str())).collect();
     let agree = |by: isize| near.iter().filter(|&&(n, t)| at(n, by) == Some(t)).count();
     let mut best: Vec<(usize, isize)> = places.into_iter().map(|by| (agree(by), by)).collect();
     best.sort_unstable_by(|x, y| y.cmp(x));
     let (score, by) = best[0];
     let tie = best.get(1).is_some_and(|b| b.0 == score);
-    let few = want.iter().filter(|w| is_distinctive(w.1)).count() + score < 2;
+    let few = want.iter().filter(|w| is_long_enough(w.1)).count() + score < 2;
     // The majority of the adjacent lines shown must match, not just one.
     let doubted = !near.is_empty() && 2 * score <= near.len();
     if tie || few || doubted {

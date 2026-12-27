@@ -15,7 +15,7 @@ use crate::config::{
 };
 use crate::events::{self, reworded};
 use crate::exec::{is_excluded, View, SANDBOX_AVAILABLE};
-use crate::models::on_plan;
+use crate::models::subscription_model;
 use crate::search::Service;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -663,7 +663,7 @@ pub fn reach(reads: &[String], writes: &[String]) -> String {
 fn load_route(folder: &Path, name: &str) -> Result<RouteConfig, String> {
     let mut route: RouteConfig = load(folder, "route", name)?;
     if route.billing == Billing::Subscription {
-        route.context_tokens = route.context_tokens.or(on_plan(&route.model).map(|m| m.2));
+        route.context_tokens = route.context_tokens.or(subscription_model(&route.model).map(|m| m.2));
     }
     Ok(route)
 }
@@ -711,7 +711,7 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
         if file.helpers.is_none() && name != own && r.spends_money() {
             return None;
         }
-        let known = on_plan(&r.model).filter(|_| r.billing == Billing::Subscription).map(|m| m.3);
+        let known = subscription_model(&r.model).filter(|_| r.billing == Billing::Subscription).map(|m| m.3);
         let paid = match (r.billing, &r.price) {
             (Billing::Metered, Some(p)) => Some(p.for_models()),
             (Billing::Metered, None) => Some("metered".into()),

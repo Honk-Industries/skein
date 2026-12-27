@@ -42,7 +42,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The time limit for a search, including waiting for another helper with the same query.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RESPONSE_BYTES: usize = 2 << 20;
-/// In seconds. Longer than any turn, so the condition applies until the turn ends.
+/// How long a query or the service stays blocked if it must not be used again in this turn, in seconds. Longer
+/// than the longest turn.
 const REST_OF_TURN: u64 = 24 * 3600;
 /// The number of seconds to wait after an error if the service doesn't specify a delay.
 const DEFAULT_DELAY: u64 = 5;

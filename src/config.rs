@@ -1,5 +1,6 @@
 //! Loads the JSON settings files. Loading is strict: unknown settings and duplicate keys at any depth are
-//! errors. API keys are read only from the private files named in the settings, never from the environment.
+//! errors. Duplicate keys are detected during parsing, because a map would silently keep only one of them.
+//! API keys are read only from the private files named in the settings, never from the environment.
 
 use crate::claude_code;
 use crate::money::PicoUsd;

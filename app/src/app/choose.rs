@@ -582,7 +582,7 @@ impl App {
             // Changes made in a different shell aren't detected automatically. Otherwise, the role would
             // allow the route but the thread couldn't use it.
             if !who.is_empty() {
-                self.look(Some(&who));
+                self.update_state(Some(&who));
                 if self.closed().is_some() {
                     return;
                 }
@@ -660,7 +660,7 @@ impl App {
         };
         // Apply the change only if the role is still as displayed when the user confirmed.
         let shown = self.role.settings.clone();
-        self.has(&Place::Role(who.clone(), name.clone()));
+        self.load_page(&Place::Role(who.clone(), name.clone()));
         if self.role.settings != shown {
             self.menus.clear();
             self.note =
@@ -672,7 +672,7 @@ impl App {
             self.note = Some(e);
             return;
         }
-        self.has(&Place::Role(who, name.clone()));
+        self.load_page(&Place::Role(who, name.clone()));
         if s.many {
             self.as_typed();
             if let Some(m) = self.menus.last_mut() {

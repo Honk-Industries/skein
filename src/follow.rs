@@ -264,7 +264,7 @@ impl Ending {
         let until = Instant::now() + most;
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            if self.0.wait(Some(left))?.contains(&WakeReason::Ended) {
+            if self.0.wait(Some(left))?.contains(&WakeReason::ProcessExited) {
                 return Ok(true);
             }
             if left.is_zero() {
@@ -313,7 +313,7 @@ pub fn end_with(parent: u32) -> Result<(), String> {
         return Err("the lead of this helper is no longer running".into());
     }
     std::thread::spawn(move || {
-        while !queue.wait(None).is_ok_and(|got| got.contains(&WakeReason::Ended)) {}
+        while !queue.wait(None).is_ok_and(|got| got.contains(&WakeReason::ProcessExited)) {}
         LEAD_EXITED.store(true, Ordering::SeqCst);
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
@@ -371,6 +371,6 @@ impl Waiter {
     fn wait(&mut self) -> Result<bool, String> {
         // Without a process to watch, its exit would not be noticed.
         let most = self.worker.is_none().then_some(Duration::from_secs(1));
-        Ok(!self.queue.wait(most)?.contains(&WakeReason::Unread))
+        Ok(!self.queue.wait(most)?.contains(&WakeReason::OutputClosed))
     }
 }

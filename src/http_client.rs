@@ -484,8 +484,8 @@ pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
 /// The cost of a rejected request. OpenRouter doesn't charge if no response was started (see "Zero Completion
 /// Insurance" in its documentation). After a provider error or a timeout, a response may have been started.
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
-    let rejected_early = status == 503 || ((400..500).contains(&status) && status != 408);
-    match route.is_openrouter() && rejected_early {
+    let no_response_started = status == 503 || ((400..500).contains(&status) && status != 408);
+    match route.is_openrouter() && no_response_started {
         true => BillingOutcome::VerifiedZero { reason: format!("openrouter_charges_no_refusal: HTTP {status}") },
         false => unknown_cost(Api::of(route), &format!("http_error_{status}")),
     }

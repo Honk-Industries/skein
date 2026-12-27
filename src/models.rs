@@ -13,6 +13,6 @@ pub const SUBSCRIPTION_MODELS: [(&str, &str, u64, &str); 8] = [
     ("luna", "gpt-6-luna", 272_000, "small and quick: searching, reading, simple checks"),
 ];
 
-pub fn on_plan(model: &str) -> Option<&'static (&'static str, &'static str, u64, &'static str)> {
+pub fn subscription_model(model: &str) -> Option<&'static (&'static str, &'static str, u64, &'static str)> {
     SUBSCRIPTION_MODELS.iter().find(|m| m.1 == model)
 }
