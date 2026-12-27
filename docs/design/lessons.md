@@ -96,6 +96,8 @@ New code imitated the code around it, which explains the growth but not the orig
 
 The first cleanup replaced words. It left more than 400 identifiers that were unclear, many of which could be understood only with their comment, such as `MOST` with six different meanings. It also left comments that depended on the comment before them. Several comments turned out to be factually wrong once they were stated plainly, and three of them concealed small defects.
 
+ChatGPT, asked by the owner for an outside reading, found one preference behind both the prose and the names: "remove the explicit noun and require the reader to reconstruct it from context." It also stated the general rule behind this lesson: "An existing implementation, comment, test, document or memory entry is evidence of a previous decision, not proof that the decision was correct or authorized."
+
 *Existing code is the strongest style guide, so a rule must say that it is not authoritative. Editing words is not enough: names and sentence structure carry a style too.*
 
 ## Limitations stated as facts

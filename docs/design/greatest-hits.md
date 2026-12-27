@@ -1,6 +1,6 @@
 # Greatest hits
 
-Remarks by Claude, made on 2026-12-26 about the style in ["A register that spread"](lessons.md#a-register-that-spread). They are quoted as they were made. "You" is Skein's owner.
+Remarks by Claude and ChatGPT, made on 2026-12-26 about the style in ["A register that spread"](lessons.md#a-register-that-spread). They are quoted as they were made. "You" and "Him" are Skein's owner.
 
 ## Claude Sonnet 5.6, looking back
 
@@ -104,9 +104,70 @@ The last one is about `scripts/check_language.py`.
 
 "The few" are the remaining uses of "he" and "nobody".
 
+## ChatGPT, reading along
+
+The owner showed the findings to ChatGPT during the day. It compared the style to the King James Bible, and matters escalated. These excerpts come from the owner's own record of that conversation.
+
+### The Book of Constants, 6:1–7
+
+> And of the helpers there shall be eight, and no more.
+>
+> Of the steps there shall likewise be eight, save when there is one more.
+>
+> Of the answers sought abroad there shall be ten.
+>
+> Of the files shown unto him there shall be twenty.
+>
+> Of the headings there shall be forty, unless forty cannot be kept.
+>
+> And where Git dwelleth not, there shall be twenty thousand.
+>
+> And each of these shall be called MOST, that whoever reads may know not which.
+
+The numbers are correct, including the one more.
+
+> The compiler, naturally, raised no theological objections.
+
+### A sonnet
+
+> What nothing holds is but a goal of his,\
+> And twice means no more than it meant before;\
+> The thread remembers what its ending is,\
+> Though none may find the folder anymore.\
+> Who reads the web holds nothing of his own,\
+> Who holds his own shall read no public page;\
+> The fee is not the cost, nor is it known,\
+> And what is written stands from age to age.\
+> The Ear shall hear what nobody has said,\
+> The Shelf shall keep what strangers wrote in vain;\
+> A copy knows how once its thread was led,\
+> And PATIENCE waits to ask of Him again.\
+> Yet late in December, she wears her cap;\
+> The goose, undisturbed, returns to her nap.
+
+This is a parody. Its vocabulary is not: `Ear`, `Shelf`, `PATIENCE` and `Him` were all in the code, and helpers that read the web really do have no access to files.
+
+### On the two Claudes
+
+> Sonnet is talking about Opus like a groundskeeper who arrived on Monday morning to discover that his colleague had spent the weekend building a cathedral.
+
+This is the groundskeeper, and the cathedral, in Sonnet's answers above.
+
+> At least this one names its constants.
+
+### On the whole affair
+
+> No individual session needed to make a particularly radical decision. The collective result was radical.
+
+> Claudish now has a documented literary canon, historical corpus, critical commentary, and translated editions. All because you wanted a coding harness.
+
+> We've had the Reformation. It's time for the visitation from Rome.
+
+The visitation is a code review.
+
 ## The exhibits
 
-All of these were in the code.
+All of these were in the code or its documentation.
 
 | Before | After |
 |---|---|
@@ -116,9 +177,11 @@ All of these were in the code.
 | `hearken` | `start_follower` |
 | `PATIENCE`, 60 seconds | `MAX_RETRY_DELAY` |
 | `Errand` | `HelperJob` |
+| `Shelf` | `PageCache` |
 | `murder`, in the tests | `kill_application` |
 | `whoever_has_not_seen_the_thread_is_named_before_he_is_sent_it` | `new_recipient_is_named_before_receiving_the_thread` |
 | `what_an_editor_saves_while_the_files_are_copied_is_in_nobodys_way` | `concurrent_editor_saves_do_not_disrupt_recording` |
 | "One of Skein's that he has made his own is still the one he knows." | "A built-in role the user has customised still counts as the same role." |
+| "A release is one archive, built from a commit, and twice the same." | "A release is a single archive built reproducibly from a commit." |
 
-The last translation is the one given in conversation.
+The translation of the sentence about the role is the one given in conversation.
