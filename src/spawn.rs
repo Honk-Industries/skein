@@ -111,6 +111,12 @@ fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
 /// Run a program in its own process group. Only three descriptors are open. Standard output and standard
 /// error share one pipe. Standard input never provides data, but is closed if Skein exits. Returns after all
 /// processes started by the command have ended.
+///
+/// The program has no connection to launchd. The sandbox can restrict which services launchd looks up, but not
+/// other queries, and launchd discloses the environment of the user's jobs. A process inherits the connection
+/// twice: as the bootstrap port and as one of the registered ports, which `mach_ports_lookup` returns. The
+/// shell in `exec::START` also loses the registered ports when it forks, but this is not documented. A process
+/// also inherits exception ports, which lead to the crash reporter or a debugger, so they are removed too.
 pub(crate) fn run_group(
     argv: &[String],
     env: &[String],
@@ -147,6 +153,18 @@ pub(crate) fn run_group(
         libc::sigaddset(&mut signals, libc::SIGPIPE);
         check("reset SIGPIPE", libc::posix_spawnattr_setsigdefault(&mut attr.raw, &signals))?;
         check("set the process group", libc::posix_spawnattr_setpgroup(&mut attr.raw, 0))?;
+        const NONE: u32 = 0;
+        const TASK_BOOTSTRAP_PORT: libc::c_int = 4;
+        let rc = posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT);
+        check("remove the bootstrap port", rc)?;
+        let mut none = [NONE; 3];
+        let rc = posix_spawnattr_set_registered_ports_np(&mut attr.raw, none.as_mut_ptr(), none.len() as u32);
+        check("remove the registered ports", rc)?;
+        // Every kind of exception, including resource limits and crash reports.
+        const ALL_EXCEPTIONS: u32 = 0x3ffe;
+        const EXCEPTION_DEFAULT: libc::c_int = 1;
+        let rc = posix_spawnattr_setexceptionports_np(&mut attr.raw, ALL_EXCEPTIONS, NONE, EXCEPTION_DEFAULT, 0);
+        check("remove the exception ports", rc)?;
         let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
             | libc::POSIX_SPAWN_SETPGROUP
             | libc::POSIX_SPAWN_SETSIGDEF
@@ -187,6 +205,27 @@ pub(crate) fn run_group(
 }
 
 extern "C" {
+    fn posix_spawnattr_setspecialport_np(
+        attr: *mut libc::posix_spawnattr_t,
+        port: u32,
+        which: libc::c_int,
+    ) -> libc::c_int;
+
+    fn posix_spawnattr_setexceptionports_np(
+        attr: *mut libc::posix_spawnattr_t,
+        mask: u32,
+        port: u32,
+        behavior: libc::c_int,
+        flavor: libc::c_int,
+    ) -> libc::c_int;
+
+    /// Set the ports that `mach_ports_lookup` returns in the new process. Apple doesn't document this function.
+    fn posix_spawnattr_set_registered_ports_np(
+        attr: *mut libc::posix_spawnattr_t,
+        ports: *mut u32,
+        count: u32,
+    ) -> libc::c_int;
+
     /// Whether the sandbox of a process allows an operation: 0 if allowed, 1 if denied. Like the rest of the
     /// sandbox API, this isn't documented by Apple, but all major browsers use it.
     fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;

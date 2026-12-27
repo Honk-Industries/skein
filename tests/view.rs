@@ -156,6 +156,9 @@ fn only_configured_directories_are_readable() {
         ".git-credentials",
         ".git/config",
         ".git/modules/m/config",
+        ".git/config.bak",
+        ".git/config.lock",
+        ".git/config.worktree",
         ".docker/config.json",
         ".kube/config",
         "id_rsa",
@@ -185,14 +188,16 @@ fn only_configured_directories_are_readable() {
     for file in open_to_all {
         assert_eq!(sh(&view, &format!("cat {file}")).1, "content", "{file}");
     }
+    // Resolved outside the sandbox, because a command can't look it up.
+    let home = std::env::var("HOME").unwrap();
     for command in [
         "cat link",
         "cat ../secret.txt",
         "ls ..",
         "test -e ../secret.txt",
         "cp key.json $TMPDIR/k",
-        "eval ls ~$(id -un)",
-        "eval test -e ~$(id -un)/Library",
+        &format!("ls {home}"),
+        &format!("test -e {home}/Library"),
         "ls /System/Volumes/Data/Users",
         "ls /Library/Preferences /opt/homebrew/etc",
         "ls /Volumes",
@@ -366,11 +371,32 @@ fn system_services_are_blocked() {
     let outside = String::from_utf8(outside.stdout).unwrap();
     assert!(outside.lines().count() >= 6, "control: most services must be reachable outside the sandbox: {outside}");
     assert_eq!(sh(&view, &command), (End::Exited(0), String::new()));
-    // The three allowed services: user and group names, and file change notifications.
-    let allowed = "com.apple.system.opendirectoryd.libinfo\ncom.apple.system.opendirectoryd.membership\n\
-                   com.apple.system.notification_center";
-    let ask = format!("{}/p services {}", probe().display(), allowed.replace('\n', " "));
-    assert_eq!(sh(&view, &ask).1, allowed);
+    // Services that ordinary programs use for user names, group names and notifications are blocked too.
+    let basic = "com.apple.system.opendirectoryd.libinfo com.apple.system.opendirectoryd.membership \
+        com.apple.system.notification_center";
+    assert_eq!(sh(&view, &format!("{}/p services {basic}", probe().display())), (End::Exited(0), String::new()));
+}
+
+/// launchd discloses the environment of the user's jobs, and the sandbox can't restrict this query.
+#[test]
+fn launchd_is_inaccessible() {
+    let dir = Dir::new();
+    let view = open(&[&dir.inside(), probe()], None, 1 << 20);
+    let outside = |command: &str| {
+        let o = Command::new("/bin/sh").args(["-c", command]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let jobs = "launchctl print user/$(id -u); launchctl print gui/$(id -u); launchctl list";
+    assert!(outside(jobs).contains("com.apple."), "control: launchd must answer outside the sandbox");
+    let (_, inside) = sh(&view, jobs);
+    assert!(!inside.contains("com.apple.") && !inside.contains("environment"), "{inside}");
+    // `launchctl` uses only one of the ports that a process inherits. A process that forks loses some of the
+    // others, so the program replaces the shell.
+    let ports = format!("exec {}/p ports", probe().display());
+    assert_ne!(outside(&ports), "0", "control: ports must be inherited outside the sandbox");
+    assert_eq!(sh(&view, &ports).1, "0");
+    let me = outside("id -un");
+    assert_eq!(sh(&view, "echo $USER; id -u").1, format!("{me}\n{}", unsafe { libc::getuid() }));
 }
 
 #[test]
@@ -439,6 +465,7 @@ fn open_files_and_the_environment_are_not_inherited() {
                 "OLDPWD",
                 "SHLVL",
                 "_",
+                "USER",
                 "LOGNAME",
                 "__CF_USER_TEXT_ENCODING",
             ]
@@ -793,30 +820,242 @@ fn commands_run_by_a_model_cannot_read_the_key() {
 }
 
 /// `is_hidden` decides which files Skein itself copies and stores, so it must cover every file that the
-/// sandbox hides from commands, regardless of case.
+/// sandbox hides from commands, regardless of case. Both must recognize copies and variants.
 #[test]
-fn files_hidden_from_commands_are_hidden_from_change_tracking() {
+fn files_with_secrets_and_their_copies_are_hidden() {
     let dir = Dir::new();
-    let names = [
+    let secret = [
         ".env",
         ".Env.local",
+        ".env~",
+        ".env.bak",
+        ".env-old",
+        ".env_backup",
+        ".env copy",
+        ".env2",
+        "#.env#",
+        ".env.swp",
+        ".envrc",
+        ".envrc.bak",
         ".SSH/config",
+        ".ssh-old/config",
+        ".ssh.bak/id",
+        ".aws.backup/credentials",
+        ".kube~/config",
+        "Keychains copy/x",
+        ".netrc.bak",
+        ".npmrc-ci",
+        ".pypirc~",
+        ".pgpass.old",
+        ".git-credentials.bak",
+        ".credentials.json.bak",
         "deploy.PEM",
+        "server.key.bak",
+        "server.key~",
+        "server.key.~1~",
+        "server.pem copy",
+        "server.pem.2025-01-31",
+        "a.p12.old",
+        "a.pfx-1",
+        "#server.key#",
+        ".server.key.swp",
         "ID_rsa",
+        "id_rsa.bak",
+        "id_rsa~",
+        "id_rsa_work",
+        "id_rsa.pub.bak",
+        "id_rsa2",
+        ".id_rsa.swp",
+        "id_ed25519_sk",
+        "id_ed25519.old",
+        "ID_ECDSA.Bak",
+        "id_dsa.pub/x",
+        "id_dsa.pub/.env",
         ".cargo/credentials",
         ".Cargo/Credentials.toml",
+        ".cargo/credentials.toml.bak",
+        ".cargo/credentials~",
         ".docker/config.json",
+        ".docker/config.json.bak",
+    ];
+    // Public keys, and names that only look similar.
+    let harmless = [
         "notes.txt",
         ".cargo/config.toml",
+        ".cargo/credentials-provider.md",
+        "id_rsa.PUB",
+        "id_ed25519.pub",
+        "id_ed25519_sk.pub",
+        "id_rsa_work.pub",
+        "id_ed25519-cert.pub",
+        ".environment",
+        ".envoy.yaml",
+        "env.bak",
+        "#env#",
+        ".aws-sam/build/template.yaml",
+        ".sshfs",
+        ".kubeconfig.md",
+        "api.key.ts",
+        "a.keyboard",
+        "translations.key.json",
+        "server.pem.txt",
+        "a.key.swift",
+        "a.key.copyright",
+        "monkey",
+        "keychains.md",
+        "valid_rsa",
+        "id_rsacalc.c",
     ];
-    for name in names {
+    for name in secret.iter().chain(&harmless) {
         let path = dir.inside().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "content").unwrap();
     }
-    let view = dir.view(4096);
-    for name in names {
-        let (_, text) = sh(&view, &format!("cat '{name}' 2>/dev/null"));
-        assert_eq!(is_hidden(Path::new(name)), text != "content", "{name}");
+    let view = dir.view(1 << 16);
+    let read = |name: &str| sh(&view, &format!("cat '{name}' 2>/dev/null")).1;
+    for name in secret {
+        assert_eq!((read(name).as_str(), is_hidden(Path::new(name))), ("", true), "{name}");
     }
+    for name in harmless {
+        assert_eq!((read(name).as_str(), is_hidden(Path::new(name))), ("content", false), "{name}");
+    }
+}
+
+/// A directory with the name of a public key can contain anything.
+#[test]
+fn directory_named_like_a_public_key_cannot_be_moved_to_read_its_content() {
+    let dir = Dir::new();
+    let inside = dir.inside();
+    for file in ["id_rsa.pub/key", "id_dsa/id_rsa.pub", "id_dsa/id_rsa_a.pub/key", "plain/key"] {
+        fs::create_dir_all(inside.join(file).parent().unwrap()).unwrap();
+        fs::write(inside.join(file), "content").unwrap();
+    }
+    let cfg: ViewConfig = serde_json::from_value(json!({"read": [inside], "write": [inside]})).unwrap();
+    let view = View::open(&cfg, None).unwrap();
+    for folder in ["id_rsa.pub", "id_dsa", "id_dsa/id_rsa_a.pub"] {
+        let (_, text) = sh(&view, &format!("mv {folder} moved; cat moved/key moved/*/key {folder}/key; ls {folder}"));
+        assert!(!text.contains("content") && inside.join(folder).is_dir(), "{folder}: {text}");
+    }
+    assert_eq!(sh(&view, "cat id_dsa/id_rsa.pub 2>/dev/null").1, "");
+    assert_eq!(sh(&view, "mv plain moved && cat moved/key").1, "content", "control");
+}
+
+/// Git stores a branch in a file of the same name.
+#[test]
+fn branches_named_like_secrets_remain_visible_to_git() {
+    let dir = Dir::new();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        let o = Command::new("git").args(identity).args(args).current_dir(dir.inside()).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {o:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let names = ["config.old", "feature/id_rsa-support", "fix/id_ed25519_sk", "fix/server.key.old"];
+    names.iter().for_each(|name| git(&["branch", name]));
+    git(&["checkout", "-q", "feature/id_rsa-support"]);
+    let view = dir.view(1 << 16);
+    let (end, text) = sh(&view, "git branch --format='%(refname:short)' && git log --all --format=%s && git status");
+    assert_eq!(end, End::Exited(0), "{text}");
+    for expected in names.iter().chain(&["first", "On branch feature/id_rsa-support", "nothing to commit"]) {
+        assert!(text.contains(expected), "{expected} is missing in {text}");
+    }
+    assert!(!text.contains("ignoring broken ref"), "{text}");
+}
+
+/// Compare the rules for the sandbox with `is_hidden` for every combination of a name and an ending.
+#[test]
+fn sandbox_and_change_tracking_hide_the_same_files() {
+    let dir = Dir::new();
+    let names = [
+        ".env",
+        "x.env",
+        ".envrc",
+        ".npmrc",
+        "id_dsa",
+        "xid_dsa",
+        ".ssh",
+        ".aws",
+        "Keychains",
+        "a.key",
+        "a.P12",
+        "a.\u{212a}ey",
+        "key",
+        "b",
+    ];
+    let endings = [
+        "",
+        "~",
+        "#",
+        "1",
+        "~1~",
+        "s",
+        "rc",
+        ".",
+        "-",
+        " ",
+        ".bak",
+        "-bak",
+        "_BAK",
+        " bak",
+        "bak",
+        ".bak1",
+        ".bak.1",
+        ".baker",
+        ".backup",
+        ".backups",
+        ".old",
+        ".older",
+        ".tmp",
+        ".tmpl",
+        ".temp",
+        ".template",
+        ".swp",
+        ".swift",
+        ".1",
+        "-1",
+        ".1a",
+        ".1-a",
+        ".pub",
+        ".PUB",
+        ".pub~",
+        ".pub.bak",
+        "-cert.pub",
+        ".~",
+        ".~x",
+        ".copy",
+        " copy 2",
+        ".save",
+        ".saved",
+        ".saver",
+        ".\u{e9}",
+        ".bak\u{e9}",
+        "\u{212a}",
+        ".x",
+        ".txt",
+    ];
+    let prefixes = ["", ".", "#", "..", "x"];
+    let mut all = Vec::new();
+    for prefix in prefixes {
+        for name in names {
+            all.extend(endings.map(|ending| format!("{prefix}{name}{ending}")));
+        }
+    }
+    all.retain(|name| name != "." && name != "..");
+    for name in &all {
+        fs::write(dir.inside().join(name), "").unwrap();
+    }
+    let view = dir.view(1 << 20);
+    let (_, readable) = sh(&view, "for f in * .*; do test -f \"$f\" && printf '<%s>' \"$f\"; done");
+    // A file system that ignores case stores only the first of two names.
+    let stored: Vec<String> =
+        fs::read_dir(dir.inside()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(stored.len() > 2000, "{}", stored.len());
+    // The sandbox sees an accented letter as a letter and an accent. For these names, `is_hidden` can hide more.
+    let differs = |name: &&String| match (is_hidden(Path::new(name)), readable.contains(&format!("<{name}>"))) {
+        (true, true) => name.is_ascii(),
+        (hidden, readable) => hidden == readable,
+    };
+    let wrong: Vec<_> = stored.iter().filter(differs).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

@@ -321,8 +321,12 @@ fn web_helper_commands_see_only_fetched_pages() {
     assert!(text(&r[1]["output"]).starts_with("forty-two\n"), "{}", r[1]);
     assert!(text(&r[1]["output"]).ends_with("\n1.txt\n"), "{}", r[1]);
     assert_eq!(r[14]["output"], "one\n", "{}", r[14]);
-    let (user, host) = (std::env::var("USER").unwrap_or("nobody".into()), Command::new("hostname").output().unwrap());
-    let host = String::from_utf8_lossy(&host.stdout).trim().to_string();
+    let outside = |program: &str, argument: &str| {
+        let o = Command::new(program).arg(argument).output().unwrap();
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    let (user, host) = (outside("id", "-un"), outside("uname", "-n"));
+    assert!(!user.is_empty() && !host.is_empty());
     assert!(!text(&r[15]["output"]).contains(&user) && !text(&r[15]["output"]).contains(&host), "{}", r[15]);
     for (n, r) in r[2..=13].iter().enumerate() {
         assert_ne!(r["exit_code"], 0, "{n}: {r}");

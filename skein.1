@@ -1207,14 +1207,21 @@ Files that usually contain secrets, such as
 .Pa .env
 and
 .Pa id_rsa ,
-are hidden from commands by name only.
+are hidden from commands by name only, as are copies such as
+.Pa .env~
+and
+.Pa id_rsa.bak .
 The list is not complete, and a secret in any other file can be sent.
 .Pp
 Commands can list your other processes, but can't read their arguments or
 environment.
-They can read the environment of your launchd jobs, so do not put secrets in a
-launch agent or set them with
-.Ql launchctl setenv .
+They have no connection to
+.Ql launchd
+and system services, so
+.Ql ls
+and
+.Ql whoami
+print your numeric user ID instead of your name.
 .Pp
 Files and web pages can contain text intended to manipulate the model.
 Read-only access and the lack of network access limit the consequences for

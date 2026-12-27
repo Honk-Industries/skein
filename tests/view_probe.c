@@ -1,5 +1,6 @@
 // Tries, from inside the view, what no ordinary tool does. Used by view.rs.
 #include <libproc.h>
+#include <mach/mach.h>
 #include <servers/bootstrap.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,26 @@ static int services(int n, char **names) {
         mach_port_t port = MACH_PORT_NULL;
         if (bootstrap_look_up(bootstrap_port, names[i], &port) == KERN_SUCCESS) puts(names[i]);
     }
+    return 0;
+}
+
+// Count the inherited ports that lead to launchd, the crash reporter or a debugger.
+static int ports(void) {
+    mach_port_t port = MACH_PORT_NULL;
+    mach_port_array_t all;
+    mach_msg_type_number_t n = 0;
+    int found = 0;
+    if (task_get_bootstrap_port(mach_task_self(), &port) != KERN_SUCCESS || port != MACH_PORT_NULL) found++;
+    if (mach_ports_lookup(mach_task_self(), &all, &n) != KERN_SUCCESS) return 1;
+    for (unsigned i = 0; i < n; i++) found += all[i] != MACH_PORT_NULL;
+    exception_mask_t masks[32];
+    mach_port_t handlers[32] = {0};
+    exception_behavior_t behaviors[32];
+    thread_state_flavor_t flavors[32];
+    n = 32;
+    if (task_get_exception_ports(mach_task_self(), 0x3ffe, masks, &n, handlers, behaviors, flavors)) return 1;
+    for (unsigned i = 0; i < n; i++) found += handlers[i] != MACH_PORT_NULL;
+    printf("%d\n", found);
     return 0;
 }
 
@@ -36,6 +57,7 @@ static int search(const char *backwards) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "services")) return services(argc - 2, argv + 2);
+    if (argc > 1 && !strcmp(argv[1], "ports")) return ports();
     if (argc > 2 && !strcmp(argv[1], "search")) return search(argv[2]);
     if (argc > 2 && !strcmp(argv[1], "hold")) return sleep(60);
     if (argc > 2 && !strcmp(argv[1], "leave")) {

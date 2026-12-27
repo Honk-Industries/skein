@@ -6,14 +6,16 @@
 //! If the view allows it, a command can also change files in a directory; `changes` records these changes.
 //!
 //! Known limitations, all on macOS:
-//! - Commands can list the user's other processes, but can't read their arguments or environment. They can
-//!   query launchd, which discloses the environment of the user's launchd jobs. No sandbox rule prevents this.
+//! - Commands can list the user's other processes, but can't read their arguments or environment.
+//! - Commands have no connection to launchd or to system services (`spawn::run_group`). Only `$USER` contains
+//!   the user's name: `whoami` and `ls -l` print the numeric ID, and programs that need more, such as
+//!   `ssh-keygen`, fail.
 //! - If Skein is killed with SIGKILL, a process continues to run if it left the process group of its command
 //!   or killed the watchdog process first. It remains sandboxed. The CPU time limit applies to each process, so
 //!   a process that starts others can exceed it in total.
 //! - If Skein is killed with SIGKILL, the command is terminated too, but its temporary directory remains
 //!   until macOS cleans it up.
-//! - Files that contain secrets are recognized only by name (`SECRETS`). A key in any other file can be read,
+//! - Files that contain secrets are recognized only by name (`secret_rules`). A key in any other file can be read,
 //!   and so can one that was committed, through Git.
 //! - The computer name, user name, main volume and installed software are visible.
 //! - Programs that require `/tmp` fail. This includes Apple's `diff` when it compares a pipe.
@@ -281,18 +283,19 @@ impl View {
             }
         };
         let own: String = (0..self.own.len()).map(|i| format!(" (subpath (param \"OWN{i}\"))")).collect();
+        let (git_config, secrets) = (git_config_rule(), secret_rules());
         let keys: String = (0..self.keys.len()).map(|i| format!(" (prefix (param \"KEY{i}\"))")).collect();
         format!(
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
 (allow file-read* file-test-existence{folders})
-{HIDE_GIT_CONFIG}
+{git_config}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
 {changes}
 (allow mach-lookup (global-name (param "MARK")))
 (deny file-write-flags file-write-setugid)
 (deny file-clone (vnode-type DIRECTORY))
-{SECRETS}
+{secrets}
 (deny file-read* file-test-existence file-write*{own}{keys})
 {}
 "#,
@@ -304,7 +307,7 @@ impl View {
 /// The home directories that no view can include: the one in the user database and the one in `HOME`. `HOME`
 /// can be set by anyone, so it must not replace the first.
 pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
-    let own = passwd_home()?;
+    let own = passwd()?.1;
     let named = named.filter(|h| !h.is_empty()).map_or_else(|| own.clone(), PathBuf::from);
     let real = |what: &str, home: PathBuf| {
         let has_parent_component = home.components().any(|c| c == std::path::Component::ParentDir);
@@ -316,16 +319,18 @@ pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
     Ok([real("the home directory in the user database", own)?, real("HOME", named)?])
 }
 
-fn passwd_home() -> Result<PathBuf, String> {
+/// The name and the home directory of the user, from the user database.
+fn passwd() -> Result<(String, PathBuf), String> {
     let mut buf = vec![0u8; 16_384];
     loop {
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut found: *mut libc::passwd = std::ptr::null_mut();
         let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut found) };
         match rc {
-            0 if !found.is_null() && !pwd.pw_dir.is_null() => {
-                let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
-                return Ok(PathBuf::from(OsStr::from_bytes(dir.to_bytes())));
+            0 if !found.is_null() && !pwd.pw_dir.is_null() && !pwd.pw_name.is_null() => {
+                let text = |p| unsafe { std::ffi::CStr::from_ptr(p) };
+                let name = text(pwd.pw_name).to_string_lossy().into_owned();
+                return Ok((name, PathBuf::from(OsStr::from_bytes(text(pwd.pw_dir).to_bytes()))));
             }
             0 => return Err("the user database has no home directory for this user".to_string()),
             libc::EINTR => {}
@@ -362,18 +367,13 @@ const BASE: &str = r#"(version 1)
 (deny default)
 (deny file-test-existence)
 (import "dyld-support.sb")
-(allow syscall* mach-bootstrap)
+(allow syscall*)
 (deny syscall-unix (syscall-number SYS_getfsstat SYS_getfsstat64))
 (allow sysctl-read)
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny process-info-pidinfo (target others))
 (allow process-fork process-exec file-map-executable)
 (allow signal (target same-sandbox))
-(allow mach-lookup
-  (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name "com.apple.system.opendirectoryd.membership")
-  (global-name "com.apple.system.notification_center"))
-(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow file-read* file-test-existence file-write-data
   (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd")
   (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr"))
@@ -412,8 +412,6 @@ fn for_pages() -> String {
 (allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.argmax"))
 (deny process-info*)
 (allow process-info* (target self))
-(deny mach-lookup)
-(allow mach-lookup (global-name (param "MARK")))
 (deny file-read-data (subpath "/private/etc") (subpath "/opt") (subpath "/usr/local") (subpath "/Applications")
   (subpath "/Library"))"#
     )
@@ -421,12 +419,6 @@ fn for_pages() -> String {
 
 /// Skein's directories within the home directory: settings, including keys, and threads.
 const SKEIN_FOLDERS: [&str; 2] = [".config/skein", ".local/state/skein"];
-
-/// Git configuration can contain an access token in a URL. If access were denied with a permission error,
-/// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
-/// exempt.
-const HIDE_GIT_CONFIG: &str = r#"(deny (with errno ENOENT) file-read* file-test-existence
-  (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]/.*/)?[cC][oO][nN][fF][iI][gG]$"))"#;
 
 /// Files that programs outside the sandbox execute or trust automatically: Git, hooks, editors and agents.
 /// Writing to them would allow a command to escape the sandbox. Any directory that contains `HEAD` can be a
@@ -439,7 +431,7 @@ const PROTECTED_FILES: &str = r#"(deny file-write*
   (regex #"/\.([hH][uU][sS][kK][yY]|[gG][iI][tT][hH][oO][oO][kK][sS]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[sS][kK][eE][iI][nN]|[aA][gG][eE][nN][tT][sS]|[cC][uU][rR][sS][oO][rR]|[gG][eE][mM][iI][nN][iI]|[vV][sS][cC][oO][dD][eE]|[iI][dD][eE][aA]|[zZ][eE][dD]|[dD][eE][vV][cC][oO][nN][tT][aA][iI][nN][eE][rR]|[dD][oO][cC][kK][eE][rR]|[mM][cC][pP]\.[jJ][sS][oO][nN])(/|$)"))"#;
 
 /// Whether a file or directory with this name is protected. Must include every name in `PROTECTED_FILES` and
-/// `SECRETS`, which are the rules for the sandbox.
+/// `secret_rules`, which are the rules for the sandbox.
 fn is_protected(name: &str) -> bool {
     const NAMES: [&str; 16] = [
         "head",
@@ -463,43 +455,104 @@ fn is_protected(name: &str) -> bool {
     is_secret(&name) || name.ends_with(".git") || NAMES.contains(&name.as_str())
 }
 
-/// Whether a file or directory with this name is assumed to contain a secret. Must include every name in
-/// `SECRETS`. It also includes all of `.docker`, of which the sandbox hides only `config.json`.
+/// Files that conventionally contain secrets, in any directory, without the period at the beginning. Every other
+/// file whose name begins with one of these names, followed by anything but a letter, is also hidden, because it
+/// is probably a copy or a variant, such as `.env.local`, `.env~` or `id_rsa_work`. These lists determine both
+/// the rules for the sandbox and `is_hidden`. They are described in the README. Shared beginnings are not
+/// repeated, because this makes the sandbox noticeably faster.
+const SECRET_FILES: [&str; 8] =
+    ["env", "envrc", "netrc", "npmrc", "pypirc", "pgpass", "git-credentials", "credentials.json"];
+/// The same for private SSH keys, without `id_`. The public keys, which end in `.pub`, can be read.
+const SECRET_KEYS: [&str; 4] = ["rsa", "dsa", "ecdsa", "ed25519"];
+/// Directories and extensions that indicate secrets, without the period. Many harmless names begin with these,
+/// such as `.aws-sam` or `api.key.ts`, so further names are hidden only if they are marked as a copy
+/// (`COPY_MARKS`). `Keychains` is treated like these directories.
+const SECRET_FOLDERS: [&str; 5] = ["ssh", "aws", "gnupg", "hermes", "kube"];
+const SECRET_EXTENSIONS: [&str; 4] = ["pem", "key", "p12", "pfx"];
+/// How people and programs mark a copy, after a separator: `server.key.bak`, `.ssh-old`, `server.pem copy`.
+/// A digit, `~` and `#` count as well.
+const COPY_MARKS: [&str; 15] = [
+    "bak", "backup", "old", "orig", "original", "copy", "save", "saved", "prev", "previous", "tmp", "temp", "swp",
+    "swo", "swn",
+];
+
+/// A regular expression that matches these texts in upper and lower case. The sandbox has no option for this.
+fn any_case(texts: &[&str]) -> String {
+    let one = |text: &&str| -> String {
+        text.chars()
+            .map(|c| match c {
+                c if c.is_ascii_alphabetic() => format!("[{c}{}]", c.to_ascii_uppercase()),
+                '.' => "\\.".into(),
+                c => c.into(),
+            })
+            .collect()
+    };
+    format!("({})", texts.iter().map(one).collect::<Vec<_>>().join("|"))
+}
+
+/// The end of a name that is complete or marked as a copy, as a regular expression. See `is_copy`.
+fn copy_pattern() -> String {
+    format!("(([-._ ]?[~#]|[-._ ]({}|[0-9]))([^a-zA-Z/][^/]*)?)?", any_case(&COPY_MARKS))
+}
+
+/// Whether the rest of a name, after a name that indicates a secret, is empty or marks a copy.
+fn is_copy(rest: &str) -> bool {
+    let marked = rest.strip_prefix(['-', '.', '_', ' ']);
+    let after = marked.unwrap_or(rest).strip_prefix(['~', '#']).or_else(|| {
+        let marked = marked?;
+        let word = COPY_MARKS.iter().filter_map(|mark| marked.strip_prefix(mark)).find(|rest| begins_no_word(rest));
+        word.or_else(|| marked.strip_prefix(|c: char| c.is_ascii_digit()))
+    });
+    rest.is_empty() || after.is_some_and(begins_no_word)
+}
+
+fn begins_no_word(rest: &str) -> bool {
+    !rest.starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+/// Editors put these characters before the name of a temporary copy: `.id_rsa.swp`, `#.env#`.
+const EDITOR_PREFIXES: [char; 2] = ['.', '#'];
+
+fn is_secret_key(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let key = name.trim_start_matches(EDITOR_PREFIXES).strip_prefix("id_");
+    key.is_some_and(|key| SECRET_KEYS.iter().any(|k| key.strip_prefix(k).is_some_and(begins_no_word)))
+}
+
+fn is_public_key(name: &str) -> bool {
+    is_secret_key(name) && name.to_lowercase().ends_with(".pub")
+}
+
+/// Whether a file or directory with this name is assumed to contain a secret. It also includes all of
+/// `.docker`, of which the sandbox hides only `config.json`.
 fn is_secret(name: &str) -> bool {
     let name = name.to_lowercase();
-    let names = [
-        ".ssh",
-        ".aws",
-        ".gnupg",
-        ".hermes",
-        ".netrc",
-        ".kube",
-        ".docker",
-        "keychains",
-        ".env",
-        ".envrc",
-        ".npmrc",
-        ".pypirc",
-        ".pgpass",
-        ".git-credentials",
-        ".credentials.json",
-        "id_rsa",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-    ];
-    names.contains(&name.as_str())
-        || [".env.", ".envrc."].iter().any(|s| name.starts_with(s))
-        || [".pem", ".key", ".p12", ".pfx"].iter().any(|e| name.ends_with(e))
+    let begins_with = |names: &[&str], ends: fn(&str) -> bool, text: &str| {
+        names.iter().any(|name| text.strip_prefix(name).is_some_and(ends))
+    };
+    let bare = name.trim_start_matches(EDITOR_PREFIXES);
+    let has_period = name[..name.len() - bare.len()].ends_with('.');
+    let folder = name.strip_prefix('.');
+    name == ".docker"
+        || (has_period && begins_with(&SECRET_FILES, begins_no_word, bare))
+        || folder.is_some_and(|folder| begins_with(&SECRET_FOLDERS, is_copy, folder))
+        || begins_with(&["keychains"], is_copy, &name)
+        || name.match_indices('.').any(|(at, _)| begins_with(&SECRET_EXTENSIONS, is_copy, &name[at + 1..]))
+        || (is_secret_key(&name) && !is_public_key(&name))
 }
 
 /// Whether Skein must not copy, store or name this file, because its name or that of a parent directory
-/// indicates a secret. This includes every file that `SECRETS` hides from commands.
+/// indicates a secret. This includes every file that `secret_rules` hides from commands.
 pub fn is_hidden(path: &Path) -> bool {
-    let lowercase = path.to_string_lossy().to_lowercase();
-    let of_cargo = [".cargo/credentials", ".cargo/credentials.toml"];
-    path.iter().any(|name| is_secret(&name.to_string_lossy()))
-        || of_cargo.iter().any(|f| Path::new(&lowercase).ends_with(f))
+    let names: Vec<String> = path.iter().map(|n| n.to_string_lossy().to_lowercase()).collect();
+    let of_cargo = |pair: &[String]| {
+        let is_credentials = |file: &str| pair[1].strip_prefix(file).is_some_and(is_copy);
+        pair[0] == ".cargo" && ["credentials", "credentials.toml"].into_iter().any(is_credentials)
+    };
+    let folders = &names[..names.len().saturating_sub(1)];
+    names.iter().any(|name| is_secret(name))
+        || folders.iter().any(|name| is_secret_key(name))
+        || names.windows(2).any(of_cargo)
 }
 
 /// Whether a directory contains a protected file, which a command can only have moved there, not created.
@@ -517,18 +570,45 @@ fn contains_protected(folder: &Path) -> bool {
     })
 }
 
-/// File names that conventionally indicate secrets, in any directory. They are listed in the README.
-const SECRETS: &str = r#"(deny file-read* file-test-existence file-write*
+/// The names of branches in a Git repository, which are also file names: `.git/refs/heads/fix/id_rsa-support`. If
+/// one were hidden, Git would report a wrong state. Commands can't write to `.git`, and so can't move files there.
+fn git_refs() -> String {
+    let (git, modules, refs) = (any_case(&["git"]), any_case(&["modules"]), any_case(&["refs", "logs"]));
+    format!(r##"(regex #"/\.{git}/({modules}/.*/)?{refs}/")"##)
+}
+
+/// Deny access to files with secrets. The exemption for public keys doesn't apply to directories, or the content
+/// of one could be read after renaming it.
+fn secret_rules() -> String {
+    let (files, keys, copy, refs) = (any_case(&SECRET_FILES), any_case(&SECRET_KEYS), copy_pattern(), git_refs());
+    let (folders, extensions) = (any_case(&SECRET_FOLDERS), any_case(&SECRET_EXTENSIONS));
+    let (id, public, keychains) = (any_case(&["id_"]), any_case(&["pub"]), any_case(&["keychains"]));
+    let others = any_case(&["docker/config.json", "cargo/credentials", "cargo/credentials.toml"]);
+    format!(
+        r##"(deny file-read* file-test-existence file-write*
   (subpath "/Library/Keychains")
-  (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[gG][nN][uU][pP][gG]|[hH][eE][rR][mM][eE][sS]|[nN][eE][tT][rR][cC]|[kK][uU][bB][eE])(/|$)")
-  (regex #"/\.([nN][pP][mM][rR][cC]|[pP][yY][pP][iI][rR][cC]|[pP][gG][pP][aA][sS][sS]|[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS])(/|$)")
-  (regex #"/\.[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]\.[jJ][sS][oO][nN](/|$)")
-  (regex #"/\.[dD][oO][cC][kK][eE][rR]/[cC][oO][nN][fF][iI][gG]\.[jJ][sS][oO][nN]$")
-  (regex #"/\.[cC][aA][rR][gG][oO]/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS](\.[tT][oO][mM][lL])?$")
-  (regex #"/[iI][dD]_([rR][sS][aA]|[dD][sS][aA]|[eE][cC][dD][sS][aA]|[eE][dD]25519)(/|$)")
-  (regex #"\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])(/|$)")
-  (regex #"/\.[eE][nN][vV]([rR][cC])?([./]|$)")
-  (regex #"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)"))"#;
+  (require-all (require-any
+    (regex #"/[.#]*\.{files}([^a-zA-Z/][^/]*)?(/|$)")
+    (regex #"/[.#]*{id}{keys}([^a-zA-Z/][^/]*)?/")
+    (require-all (regex #"/[.#]*{id}{keys}([^a-zA-Z/][^/]*)?$")
+      (require-any (vnode-type DIRECTORY) (require-not (regex #"\.{public}$"))))
+    (regex #"/(\.{folders}|{keychains}){copy}(/|$)")
+    (regex #"\.{extensions}{copy}(/|$)")
+    (regex #"/\.{others}{copy}(/|$)")) (require-not {refs})))"##
+    )
+}
+
+/// Git configuration can contain an access token in a URL. If access were denied with a permission error,
+/// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
+/// exempt.
+fn git_config_rule() -> String {
+    let (git, modules, config) = (any_case(&["git"]), any_case(&["modules"]), any_case(&["config"]));
+    let (others, copy, refs) = (any_case(&["lock", "worktree"]), copy_pattern(), git_refs());
+    format!(
+        r##"(deny (with errno ENOENT) file-read* file-test-existence
+  (require-all (regex #"/\.{git}/({modules}/.*/)?{config}(\.{others}|{copy})$") (require-not {refs})))"##
+    )
+}
 
 /// A temporary directory for a single command, or for Claude Code.
 pub(crate) struct PrivateFolder(pub(crate) PathBuf);
@@ -639,6 +719,10 @@ impl View {
             "GIT_PAGER=cat".into(),
             "GIT_OPTIONAL_LOCKS=0".into(),
         ];
+        // The user database can't be queried. A web helper must not learn the name.
+        if !self.pages {
+            env.push(format!("USER={}", passwd()?.0));
+        }
         if Path::new(SDK).is_dir() {
             env.push(format!("SDKROOT={SDK}"));
             env.extend(SDK.split_once("/SDKs/").map(|(tools, _)| format!("DEVELOPER_DIR={tools}")));
