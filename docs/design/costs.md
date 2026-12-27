@@ -17,6 +17,10 @@ Some providers charge a fee for each request, a higher price for long conversati
 
 The fee and the conditions are now separate fields (`request_usd` and `conditional`), and only fields are compared. `also` remains as a note by the user, which is displayed but not compared. Sentences written by older versions are recognized by a copy of the code that wrote them, and `skein refresh` replaces them with fields.
 
+## Incomplete reports
+
+If the user has stored a key of their own at OpenRouter, the reported cost contains only OpenRouter's fee, and the provider bills the rest. The response states whose key was used and what the provider charged. Until 2026-12-27, Skein counted the fee as the whole cost if the response didn't state whose key was used. Such a cost is now unknown if the response mentions a charge by the provider or states one that can't be read.
+
 ## The ledger that was removed
 
 An earlier version reserved money in a ledger before each request, enforced strict caps and reconciled the result. It was removed because no provider guarantees a maximum price for a request, so the cap could not be enforced. A ledger is also a second account besides the thread's own record, and the two can disagree. Settings that still request a strict cap are rejected, not ignored, so that nobody relies on a protection that no longer exists.

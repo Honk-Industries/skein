@@ -42,11 +42,15 @@ Undo examined the directories that a thread could write to now, not those it cou
 
 Before the first command in an empty directory, there were no files to record, so nothing was written. After a crash, Skein concluded that the thread had not changed any files. Similarly, files that Skein saw for the first time were treated as new files, and undo deleted them.
 
-*Record that there was nothing. Distinguish "seen for the first time" from "created".*
+Unknown content caused a related defect. If a file was too large to store, its content was recorded as missing. Two such records of a modified file were equal, so the change disappeared and undo reported success.
+
+*Record that there was nothing. Distinguish "seen for the first time" from "created". Two unknown values are not equal.*
 
 ## Fixes that were too broad
 
 Denying `clonefile` for directories closed a hole in the sandbox. The first fix also denied it for files, which broke `cargo` and other programs. The test had used `cp`, which has a fallback.
+
+The rule that hides copies of private keys, such as `id_rsa.bak`, also matched the Git branch `feature/id_rsa-support`, because Git stores a branch in a file of the same name. `git log --all` failed, and with that branch checked out, `git status` reported that the repository had no commits. A search of 600,000 existing file names had found no harmless name that would be hidden. It could not find names that a project may use later.
 
 *After closing a hole, test the programs that people use, not only the attack.*
 
@@ -58,8 +62,18 @@ Denying `clonefile` for directories closed a hole in the sandbox. The first fix 
 - Two tests expected incorrect behavior.
 - Simulated models don't forget anything. Helpers passed every test, but the first live run failed because of a rule of the provider's cache that the simulation didn't implement.
 - Assertions that a text is absent passed after the text had been reworded, because they could no longer fail.
+- A test verified that a command can't list the user's home directory. After a change, the command could no longer find out the user's name, so it failed before it reached the directory. The test would have passed even if the directory had been readable.
 
 *Check the number of tests, verify that a new test fails without its fix, and read the result itself, not the status of the last command.*
+ *After a change to the environment of a test, verify that old tests can still fail.*
+
+## Two lists for one rule
+
+The sandbox has rules for protected names and for names that indicate secrets, and Skein applies the same rules in its own code, for example when it copies files for undo. Each rule was written twice, and they differed in two places. `.cargo` was missing from the list that decides whether a temporary directory has to be kept, so Skein could have deleted a directory with the user's Cargo settings. Cargo's credentials were recognized only in lowercase.
+
+Both versions of the rule for secrets are now generated from one list, and a test compares their results for more than 2,000 names. The rule for protected names still exists twice.
+
+*If two parts of a program must agree, derive both from one source and compare their results. A comment that says they agree is not evidence.*
 
 ## A test that failed once
 
@@ -104,10 +118,14 @@ ChatGPT, asked by the owner for an outside reading, found one preference behind 
 
 A comment said that the sandbox can't hide the environment of other processes from a command. Two rules in the profile do exactly that. Everyone who read the comment, including reviewers, accepted it (see [Security](security.md)).
 
-*A statement that something is impossible needs evidence, like any other statement.*
+The work on the next gap contained two similar statements. Claude told the owner that public SSH keys would have to be hidden along with the copies of private ones, which would break common commands. When this was tried, the sandbox allowed an exception. After commands had been cut off from `launchd`, a comment stated that they could reach no system service. A review found that they still held a connection to the crash reporter.
+
+*A statement that something is impossible needs evidence, like any other statement. So does a statement about what a fix would cost.*
 
 ## Reviews
 
 Independent reviews found serious defects in features whose tests had all passed, because the tests shared the assumptions of the code. Reviewers also made mistakes: one proposed a fix that would have broken ordinary use, and one assumed that a local model can never cost anything. Findings are verified like code.
+
+On 2026-12-27, two reviews by a cloud service examined changes of which many had already been reviewed. They reported 12 defects, and all were confirmed. Three had consequences for the user: Skein exited on certain directory names, a cost could be reported too low, and a project on another volume was copied in full. The review of the fixes had six findings, including a regression that made an existing test fail and two cases in which undo could leave a file in the wrong state.
 
 Most of Skein was written by one language model and reviewed by other instances of the same model. A blind spot that they share would remain undetected.

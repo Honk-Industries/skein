@@ -50,6 +50,39 @@ Skein records the resource usage of its own commands. These figures can explain 
 
 Only tasks on which the agents differ provide information. With a two-sided sign test at the 5 percent level, one side must succeed on all of 6 differing tasks, 9 of 10, or 10 of 12. Each task is run three times per agent, and the majority counts as one result. Twelve tasks can reveal a large difference. They can't show that two agents are equally good, and the report must state this.
 
+## First runs with real models
+
+These runs were made on 2026-12-26. They are too small to answer the questions above, but they are the only measurements with real models so far.
+
+### Start-up size
+
+The task was to write, compile and run a "hello world" program in C. Each agent did it three times, with the same prompt, the same model within each pair, medium effort, a new directory and an alternating order. All twelve programs were correct. The table contains the median of three runs.
+
+| | Skein, Sonnet 5.6 | Claude Code, Sonnet 5.6 | Skein, Terra | Codex, Terra |
+|---|---|---|---|---|
+| Input tokens, first request | 1,969 | 19,790 | 879 | 15,013 |
+| Input tokens, total | 6,546 | 80,436 | 3,079 | 45,529 |
+| Of these, not cached | 2,423 | 8,297 | 3,055 | 3,322 |
+| Duration | 5.0 s | 6.5 s | 9.0 s | 13.3 s |
+
+Skein sends less because it has a short prompt and two tools. The difference recurs with each request, so it matters most for small tasks. With Terra, almost all of the difference was cached.
+
+The conditions were not identical. In two of its three runs, Claude Code's own permission check refused a command, which cost a request. Claude Code kept its built-in skills, and Codex read a global `AGENTS.md`. The task says nothing about the quality of work on difficult problems.
+
+### Models as helpers
+
+Sonnet 5.6 led four tasks with known answers: finding places in source code, questions of which some had no answer in the files, a log of 12,098 lines, and 160 reports with too few requests to read them all. Each combination ran once.
+
+| Helper | The helper's correct answers, of 23 | Final correct answers, of 23 | Duration | Cost at list prices |
+|---|---|---|---|---|
+| None | | 23 | 58 s | $0.41 |
+| Haiku 5.5 | 22 | 23 | 138 s | $0.24 |
+| DeepSeek V4.1 Flash | 22 | 23 | 185 s | $0.33 |
+| Luna | 9 | 23 | 206 s | $0.45 |
+| Sonnet 5.6 | 23 | 23 | 114 s | $0.67 |
+
+The lead corrected every wrong answer, so the final results don't differ. The tasks were too easy to show that helpers are needed: without one, the lead was fastest. One run per combination can exclude an unsuitable helper but can't rank similar ones. The program that scored the answers was wrong three times before a model was, which was noticed only by reading the answers.
+
 ## Energy
 
 macOS 27 reserves the chip's energy counters for Apple's own programs. Without administrator rights, two sources remain: the kernel's count for each process, and the battery meter for the whole computer. In one test with four busy processes, the kernel's count amounted to 58 to 74 percent of the additional energy measured for the whole computer. A figure from the kernel is therefore a lower bound and must be reported as one.

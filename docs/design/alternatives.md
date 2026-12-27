@@ -56,6 +56,6 @@ Each entry states the reason at the time of the decision. A reason that no longe
 A review is evidence, not an instruction. Some correct findings were not acted on:
 
 - *A follower can exit just as other work begins.* This is equivalent to work that begins a moment later.
-- *Every possible closing tag in file content should be escaped.* It would not prevent prompt injection. The protection is what commands can do.
+- *Every closing tag in file content should be escaped.* Since 2026-12-27, Skein escapes the closing tags that separate the messages in a request to Claude Code, in any spelling. It leaves other tags unchanged. Escaping doesn't prevent prompt injection. The protection is what commands can do.
 - *Claude Code should be required to report the billing status with every response.* It reports only changes, so this would interrupt ordinary turns.
 - *A changed renderer should have a new version number.* Older threads would no longer be readable.

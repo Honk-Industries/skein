@@ -61,6 +61,8 @@ The first two reviews concluded that the feature was not ready to ship. The sand
 - **Changing `.gitignore` caused undo to delete the user's files.** Files that became visible were considered new. This defect was in the published version for half an hour. A file is now considered new only if it did not exist before.
 - **In a copy with a read-only role, undo reported success without changing anything.** It examined the directories that the thread could write to at that time, instead of those it could write to when the change was made.
 - **A command requested under one role could run under another.** If a thread was stopped before a requested command ran and then copied into a role with write access, the command would have run with the new permissions. A command requested under one role is now never run under another.
+- **A change to a large file was omitted.** A command modified a file of 65 MB in place without changing its size. Skein stores no content for a file of this size, so the records from before and after the command were equal, and undo reported success. The change is now recorded, and undo refuses and names the file.
+- **A file name stopped every command.** In a Git repository with a `CACHEDIR.TAG` in a directory such as `dépôt/build`, Skein cut a path in the middle of a character and exited. The code assumed the form of path that `find` writes, but the path came from Git.
 
 ## Display
 
