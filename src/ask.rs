@@ -688,26 +688,28 @@ impl Resume {
 }
 
 /// Whether the estimated cost has reached the stop line of the role, so that no request can be sent until it is
-/// raised. As in the engine, this applies only while the thread uses a metered route.
-fn is_at_stop_line(place: &Place, t: &Thread) -> bool {
-    if !t.terms().is_some_and(|terms| terms.route.spends_money()) {
-        return false;
-    }
+/// raised. As in the engine, this applies only while the thread uses a metered route, for which `spent` is known.
+fn is_at_stop_line(place: &Place, t: &Thread, spent: &Spend) -> bool {
     let stop = || {
         let (config, terms) = (home().ok()?.join(".config/skein"), t.terms()?);
         let role = role::open(&config, &place.role, Path::new(&terms.folder)).ok()?;
-        Some(role.parts().2.amounts().ok()?.1)
+        spent.is_at_stop_line(&role.parts().2).ok()
     };
-    let spent = Spend::of_all(t, &place.dir).and_then(|s| s.estimate());
-    matches!((stop(), spent), (Some(line), Ok(Some(spent))) if spent >= line)
+    stop() == Some(true)
 }
 
 pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<Resume> {
     let last = t.records.iter().rev().find(|r| !matches!(r, Record::Terms(_) | Record::Shortened { .. }));
-    let at_the_line = matches!(last, Some(Record::End { why: Why::Limit, .. })) && is_at_stop_line(place, t);
+    let is_limited = matches!(last, Some(Record::End { why: Why::Limit, .. }));
+    // Read only if needed, because this includes the journals of all helpers.
+    let spent = OnceCell::new();
+    let spent = || {
+        let read = || t.terms().filter(|t| t.route.spends_money()).and_then(|_| Spend::of_all(t, &place.dir).ok());
+        spent.get_or_init(read).as_ref()
+    };
     if !matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }))
         || (t.next() == Next::Wait && notes::waiting(&place.dir, Some(t)).is_empty())
-        || at_the_line
+        || (is_limited && spent().is_some_and(|spent| is_at_stop_line(place, t, spent)))
         || place.path.is_some()
     {
         return None;
@@ -723,8 +725,9 @@ pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<
     if too_much && t.next() != Next::Wait && context.can_be_shortened() {
         return Some(Resume::Shorten);
     }
-    let accept_unknown_cost =
-        t.terms()?.route.spends_money() && Spend::of_all(t, &place.dir).is_ok_and(|s| s.estimate() == Ok(None));
+    // Threads from older versions may contain no terms. They need a directory first.
+    t.terms()?;
+    let accept_unknown_cost = spent().is_some_and(|spent| spent.estimate() == Ok(None));
     Some(Resume::Retry { accept_unknown_cost })
 }
 

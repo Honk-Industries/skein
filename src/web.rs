@@ -399,10 +399,10 @@ struct Reply {
     body: Vec<u8>,
 }
 
-/// Send one request. It connects to the IP address that was checked, without resolving the name again.
-fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
-    let site = address.site();
-    let numbers = resolve(site)?;
+/// The URL and the client for one request to a public address, and the IP addresses of its site. The client
+/// connects only to these addresses, which were checked, without resolving the name again.
+fn pinned_client(address: &Address, time: Duration) -> Result<(String, ureq::Agent, Vec<SocketAddr>), String> {
+    let numbers = resolve(address.site())?;
     let (url, to) = match pretend() {
         Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
         None => (address.0.clone(), numbers.clone()),
@@ -411,8 +411,15 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
         .resolver(move |_: &str| Ok(to.clone()))
         .redirects(0)
         .try_proxy_from_env(false)
-        .timeout(REQUEST_TIMEOUT.min(left))
+        .timeout(time)
         .build();
+    Ok((url, agent, numbers))
+}
+
+/// Request a page once.
+fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
+    let site = address.site();
+    let (url, agent, numbers) = pinned_client(address, REQUEST_TIMEOUT.min(left))?;
     let mut request = agent
         .get(&url)
         .set("User-Agent", "Mozilla/5.0 (compatible; skein)")
@@ -458,17 +465,7 @@ pub(crate) fn post(
 ) -> Result<Answer, (bool, String)> {
     let address = Address::parse(url).map_err(|e| (false, e))?;
     let site = address.site();
-    let numbers = resolve(site).map_err(|e| (false, e))?;
-    let (url, to) = match pretend() {
-        Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
-        None => (address.0.clone(), numbers),
-    };
-    let agent = ureq::AgentBuilder::new()
-        .resolver(move |_: &str| Ok(to.clone()))
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .timeout(left)
-        .build();
+    let (url, agent, _) = pinned_client(&address, left).map_err(|e| (false, e))?;
     let request = agent.post(&url).set("Content-Type", "application/json").set("User-Agent", "skein").set(name, key);
     let reply = match request.send_bytes(body.to_string().as_bytes()) {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,

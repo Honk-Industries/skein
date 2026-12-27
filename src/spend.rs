@@ -146,6 +146,12 @@ impl Spend {
         self.settled.is_zero() && self.unknown == 0 && self.under_way == 0 && self.searches == 0
     }
 
+    /// Whether the estimated cost has reached the stop line, so that no request can be sent.
+    pub fn is_at_stop_line(&self, stop: &StopConfig) -> Result<bool, String> {
+        let (_, line) = stop.amounts()?;
+        Ok(self.estimate()?.is_some_and(|e| e >= line))
+    }
+
     /// Whether another request can be sent. `consent`: the user accepts unknown costs for this run.
     pub fn may_send_request(&self, stop: &StopConfig, consent: bool) -> Result<(), String> {
         let (_, line) = stop.amounts()?;
@@ -156,7 +162,7 @@ impl Spend {
                  provider's records, then accept it with --accept-unknown-cost",
                 crate::engine::counted(self.unknown.into(), "earlier request")
             )),
-            Some(e) if e >= line => Err(format!(
+            Some(e) if self.is_at_stop_line(stop)? => Err(format!(
                 "the estimated cost of this thread, {e}, has reached the stop line {line} of its role. \
                  Settled: {}. Unknown costs: {}{}",
                 self.settled,

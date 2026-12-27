@@ -199,7 +199,10 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         _ if working.is_err() => ("unknown", working.clone().err()),
         Err(e) => ("damaged", Some(e.clone())),
         Ok(Tail::Torn { detail, .. } | Tail::Corrupt { detail, .. }) => ("damaged", Some(detail.clone())),
-        Ok(Tail::Clean) => events::ending(t),
+        Ok(Tail::Clean) => {
+            let ending = events::ending(t);
+            (ending.state, ending.why)
+        }
     };
     let began = t.records.iter().find_map(|r| match r {
         Record::Open { unix_ms, .. } => Some(*unix_ms),

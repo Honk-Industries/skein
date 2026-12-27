@@ -10,7 +10,7 @@ use crate::events;
 use crate::follow;
 use crate::http_client::{ReplyStatus, ToolCall};
 use crate::interrupt::{is_cancelled, sleep, wake};
-use crate::journal::{self, Effect, Outcome, Record, Speaker, Thread, ToolResult, Why};
+use crate::journal::{self, Effect, Outcome, Record, Speaker, Thread, ToolResult};
 use crate::role::check_name;
 use crate::spend::Spend;
 use crate::{search, web, words};
@@ -632,7 +632,7 @@ impl Lead<'_> {
                         "helper {name:?} read files, so its answer does not go to one that reads the web"
                     ));
                 }
-                let answer = answer(&t.records).filter(|_| events::ending(&t).0 == "finished");
+                let answer = answer(&t.records).filter(|_| events::ending(&t).state == "finished");
                 let answer = answer.ok_or(format!("helper {name:?} gave no answer"))?;
                 part("helper", &format!(" name=\"{name}\""), answer)
             });
@@ -827,12 +827,10 @@ fn result(s: &mut Sent) -> HelperResult {
     back.cost = cost(new, &t);
     back.searched = search::sent_queries(new);
     back.searches = Spend::of_records(new, &t).map_or(0, |s| s.searches);
-    let (state, why) = events::ending(&t);
-    back.state = state.into();
+    let ending = events::ending(&t);
+    back.state = ending.state.into();
     // The text is read by the model, for which "you" would refer to itself.
-    let by_user =
-        matches!(new.last(), Some(Record::End { why: Why::Stopped, detail }) if events::stopped_by_user(detail));
-    back.why = if by_user { Some("the user stopped it".into()) } else { why };
+    back.why = if ending.by_user { Some("the user stopped it".into()) } else { ending.why };
     let last = new.iter().rev().find_map(|r| match r {
         Record::Receipt { outcome: Outcome::Model(m), .. } if !m.text.trim().is_empty() => Some(m.text.trim()),
         _ => None,
@@ -849,7 +847,7 @@ fn result(s: &mut Sent) -> HelperResult {
         back.omitted_bytes = (end < text.len()).then_some((text.len() - end) as u64);
         text[..end].to_string()
     });
-    if state == "finished" {
+    if ending.state == "finished" {
         back.answer = words;
     } else {
         back.unfinished = words;

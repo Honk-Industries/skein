@@ -653,8 +653,16 @@ pub fn effort_used(t: &Thread) -> Option<String> {
     teller.effort_used
 }
 
-/// The result of a thread that isn't working: `finished`, `failed` or `stopped`, and the reason.
-pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
+/// The result of a thread that isn't working.
+pub struct Ending {
+    /// `finished`, `failed` or `stopped`.
+    pub state: &'static str,
+    pub why: Option<String>,
+    /// The user stopped it.
+    pub by_user: bool,
+}
+
+pub fn ending(t: &Thread) -> Ending {
     let mut teller = EventBuilder { brief: true, ..EventBuilder::default() };
     let mut last = None;
     for r in &t.records {
@@ -667,12 +675,13 @@ pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
         }
     }
     last = teller.rest().pop().or(last);
-    match last {
-        Some(Event::Finished) => ("finished", None),
-        Some(Event::Failed { why, .. }) => ("failed", Some(why.into_owned())),
-        Some(Event::Stopped { why, .. }) => ("stopped", Some(why.into_owned())),
-        _ => ("stopped", Some("the thread contains no question".into())),
-    }
+    let (state, why, by_user) = match last {
+        Some(Event::Finished) => ("finished", None, false),
+        Some(Event::Failed { why, .. }) => ("failed", Some(why.into_owned()), false),
+        Some(Event::Stopped { why, by_user, .. }) => ("stopped", Some(why.into_owned()), by_user),
+        _ => ("stopped", Some("the thread contains no question".into()), false),
+    };
+    Ending { state, why, by_user }
 }
 
 /// An event as sent to user interfaces.

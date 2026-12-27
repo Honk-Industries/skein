@@ -209,11 +209,12 @@ pub fn cost(g: &Given) -> Result<i32, Fail> {
         rows.entry((&c.day, &c.model, &c.through)).or_default().add(c)?;
         total.add(c)?;
     }
+    // Entries without a date are older than all others.
+    let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
+    let rows = old.into_iter().chain(dated);
     if g.has("-j") {
-        // Entries without a date are older than all others.
-        let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
         let row = |((day, model, through), sum): (&(&str, &str, &str), &Sum)| json!({"day": Some(day).filter(|d| **d != UNDATED), "model": model, "through": through, "sum": sum.fields()});
-        let rows: Vec<Value> = old.into_iter().chain(dated).map(row).collect();
+        let rows: Vec<Value> = rows.map(row).collect();
         let all = json!({"skein_cost": 1, "rows": rows, "total": total.fields(), "missing": missing});
         say(&format!("{all}\n"))?;
         return Ok(i32::from(!missing.is_empty()));
@@ -224,9 +225,7 @@ pub fn cost(g: &Given) -> Result<i32, Fail> {
         let [settled, unknown, plan] = sum.cells();
         [day.to_string(), model.to_string(), through.to_string(), settled, unknown, plan]
     };
-    // Entries without a date are older than all others.
-    let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
-    table.extend(old.into_iter().chain(dated).map(|((day, model, through), sum)| line(day, model, through, sum)));
+    table.extend(rows.map(|((day, model, through), sum)| line(day, model, through, sum)));
     table.push(line("total", "", "", &total));
     let wide = |i: usize| table.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
     let (m, t, s) = (wide(1), wide(2), wide(3));
