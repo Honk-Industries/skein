@@ -45,7 +45,7 @@ This applies to documentation, comments, identifiers, test names, commit message
 - **Use one conventional term per concept.** `DESIGN.md` defines Skein's own terms. Don't add synonyms, and don't restrict the vocabulary artificially: "plain" means clear, not free of technical terms.
 - **Clarity and accuracy take precedence over brevity.** Keep qualifications, limitations and uncertainty. If a claim is ambiguous, check the code or ask; don't guess.
 - **Identifiers** name a domain concept, a behavior or a state. If a comment only explains a name, rename the identifier and delete the comment.
-- **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it.
+- **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it, except in a list of fields whose type provides the context.
 - **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_helper_costs`.
 - **Error messages** say what failed and why, then what to do about it.
 
@@ -60,7 +60,7 @@ Match the register to the layer:
 | Errors | Direct and actionable |
 | README, everyday interface copy | Personable, occasionally dry |
 | Essays | The author's voice |
-| Gossamer, Frank and Wayne | Their own voices, also in their code, as long as it can be understood |
+| Gossamer, Frank and Wayne | Their own voices, also in `goose.rs` and `dogs.rs`, as long as the code can be understood |
 
 In technical documentation (`DESIGN.md`, `docs/` and the manual), follow the clarity principles of ASD-STE100, without its restricted vocabulary and without claiming compliance. Use the key words of BCP 14 (RFC 2119, RFC 8174) for architectural requirements, security boundaries, protocol guarantees and invariants, and ordinary prose elsewhere. Neither applies to interface copy, essays or commit messages.
 

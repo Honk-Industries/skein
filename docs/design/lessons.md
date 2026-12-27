@@ -89,12 +89,12 @@ What the Git history shows:
 
 - Until 01:06 on December 23, the repository contained about 79,000 words of conventional documentation. The words "he", "his" and "him" did not occur in it.
 - The style appeared in new code on that morning and in the prototype of the interface, which was added that evening. By December 26, a set of patterns derived from it matched 35 percent of all comments and test names.
-- `AGENTS.md` contained no rule about style until that day. It limited the number of words in documents, and a commit message described the goal for comments as "plain words". Both came after the style had appeared, so they can have intensified it but not caused it.
+- `AGENTS.md` contained no rule about style until the evening of December 26. It limited the number of words in documents, and a commit message described the goal for comments as "plain words". From December 24, `AGENTS.md` was itself partly written in this style. All of this came after the style had appeared, so it can have intensified it but not caused it.
 - Tests and reviews concentrated on behavior.
 
 New code imitated the code around it, which explains the growth but not the origin, because the text that existed before was conventional. The origin is unknown. The first sessions were not preserved, and there is no comparison with other models.
 
-The first cleanup replaced words. It left about 400 identifiers that could be understood only with their comment, such as `MOST` with six different meanings, and comments that depended on the comment before them. Two comments turned out to be factually wrong once they were stated plainly.
+The first cleanup replaced words. It left more than 400 identifiers that were unclear, many of which could be understood only with their comment, such as `MOST` with six different meanings. It also left comments that depended on the comment before them. Several comments turned out to be factually wrong once they were stated plainly, and three of them concealed small defects.
 
 *Existing code is the strongest style guide, so a rule must say that it is not authoritative. Editing words is not enough: names and sentence structure carry a style too.*
 
