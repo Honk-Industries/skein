@@ -1,9 +1,10 @@
 //! Records the changes made by commands, so that they can be displayed and undone.
 //!
 //! Before the first command of a turn that can change files, every file it could change is copied. On APFS,
-//! this takes very little time and no additional space. Differences found after a command are stored in the
-//! thread, with the contents before and after. What can be changed is determined only by the sandbox
-//! (`exec`), not by this module.
+//! this takes very little time and no additional space. If the files are on another volume, the copies need
+//! space, so their size is limited, and the remaining files can't be restored. Differences found after a
+//! command are stored in the thread, with the contents before and after. What can be changed is determined
+//! only by the sandbox (`exec`), not by this module.
 //!
 //! Not covered: files ignored by Git, files whose names mark them as secret, and empty directories. Threads
 //! take turns running commands in a directory, so their changes are kept apart. Changes made by other
@@ -21,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{symlink, DirBuilderExt, DirEntryExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,8 @@ const COPIES: &str = "before";
 const LIST: &str = "list.json";
 /// Larger files are not stored and can't be restored. Commands can't write files of this size.
 const MAX_STORED_BYTES: u64 = 64 << 20;
+/// The maximum total size of a turn's copies that take up space. Clones don't count.
+const MAX_COPIED_BYTES: u64 = 1 << 30;
 /// The maximum number of files outside a Git repository, where there is no way to tell which files matter.
 const MAX_FILES_WITHOUT_GIT: usize = 20_000;
 /// The maximum size in bytes of one recorded patch, and of all patches of one command.
@@ -47,7 +52,7 @@ const LINK: u32 = libc::S_IFLNK as u32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedFile {
-    /// `None` if the file was too large or couldn't be read.
+    /// `None` if the file was too large, wasn't copied or couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
     pub len: u64,
@@ -183,6 +188,17 @@ pub struct Before {
     thread: PathBuf,
     list: List,
     view: View,
+    /// The sizes of the copies that take up space, by their number.
+    copied: BTreeMap<u64, u64>,
+    /// Files that can't be restored, because there was no space for a copy. They have been reported.
+    not_copied: BTreeSet<String>,
+}
+
+/// Files that could not be copied before a command.
+#[derive(Default)]
+struct NotCopied {
+    files: u64,
+    bytes: u64,
 }
 
 impl Drop for Before {
@@ -239,15 +255,18 @@ struct Found {
 }
 
 impl Before {
+    fn with(thread: PathBuf, list: List, view: View) -> Self {
+        Self { thread, list, view, copied: BTreeMap::new(), not_copied: BTreeSet::new() }
+    }
+
+    /// The copies are made by `update_copies`.
     fn take(thread: &Path, folders: &[String]) -> Result<Self, String> {
         let view = reader(folders)?;
         let copies = thread.join(COPIES);
         let bad = |e: std::io::Error| format!("{}: {e}", copies.display());
         fs::DirBuilder::new().mode(0o700).create(&copies).map_err(bad)?;
         let list = List { folders: folders.to_vec(), ..List::default() };
-        let mut b = Self { thread: thread.to_path_buf(), list, view };
-        b.update_copies()?;
-        Ok(b)
+        Ok(Self::with(thread.to_path_buf(), list, view))
     }
 
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
@@ -282,7 +301,11 @@ impl Before {
                 let folder = name.strip_suffix("CACHEDIR.TAG").filter(|f| f.ends_with('/') && *f != "./");
                 folder.filter(|f| !is_followed(f)).map(str::to_string)
             };
-            let again: Vec<String> = text.split_terminator('\0').filter_map(tag).collect();
+            // Only `find` begins each name with `./`.
+            let again: Vec<String> = match text.starts_with("/\0") {
+                true => text.split_terminator('\0').filter_map(tag).collect(),
+                false => Vec::new(),
+            };
             for name in text.split_terminator('\0') {
                 match name {
                     // Neither of these can be a file name.
@@ -290,7 +313,7 @@ impl Before {
                     "//" => is_ignored = true,
                     _ => {
                         let path = Path::new(&folder).join(name.strip_prefix("./").unwrap_or(name));
-                        if let Some(f) = again.iter().find(|f| all && name.starts_with(f.as_str())) {
+                        if let Some(f) = again.iter().find(|f| name.starts_with(f.as_str())) {
                             ignored.insert(Path::new(&folder).join(&f[2..]).to_string_lossy().into_owned());
                             continue;
                         }
@@ -332,8 +355,9 @@ impl Before {
         self.thread.join(COPIES).join(number.to_string())
     }
 
-    /// Copy files that are new or have changed since the last check.
-    fn update_copies(&mut self) -> Result<(), String> {
+    /// Copy files that are new or have changed since the last check. Returns the files that could not be copied
+    /// and have not been reported yet.
+    fn update_copies(&mut self) -> Result<NotCopied, String> {
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
         // Written even if there are no files, or new files could not be identified after Skein was killed.
@@ -350,6 +374,7 @@ impl Before {
             }
             if let Some((_, number)) = old {
                 let _ = fs::remove_file(self.copy(*number));
+                self.copied.remove(number);
             }
             news = true;
             self.list.files.remove(&path);
@@ -358,33 +383,99 @@ impl Before {
                 self.list.next += 1;
             }
         }
-        let made = in_parallel(&new, |(path, number)| self.copy_one(path, *number))?;
-        let made = new.into_iter().zip(made).filter_map(|((path, number), stamp)| Some((path, (stamp?, number))));
-        self.list.files.extend(made);
+        let cloned = in_parallel(&new, |(path, number)| self.copy_one(path, *number, clone_file))?;
+        let mut rest = Vec::new();
+        for ((path, number), made) in new.into_iter().zip(cloned) {
+            match made {
+                None => {}
+                Some((stamp, true)) => drop(self.list.files.insert(path, (stamp, number))),
+                Some((stamp, false)) => rest.push((stamp.len, path, stamp, number)),
+            }
+        }
+        let mut missing = NotCopied::default();
+        let mut report = |reported: &mut BTreeSet<String>, path: &str, len: u64| {
+            if reported.insert(path.to_string()) {
+                missing.files += 1;
+                missing.bytes += len;
+            }
+        };
+        // As many files as possible.
+        rest.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut used: u64 = self.copied.values().sum();
+        let mut fitting = Vec::new();
+        for (len, path, stamp, number) in rest {
+            if len <= MAX_STORED_BYTES && used + len <= MAX_COPIED_BYTES {
+                used += len;
+                self.copied.insert(number, len);
+                fitting.push((path, number));
+                continue;
+            }
+            report(&mut self.not_copied, &path, len);
+            self.list.files.insert(path, (stamp, number));
+        }
+        let made = in_parallel(&fitting, |(path, number)| self.copy_stable(path, *number))?;
+        for ((path, number), made) in fitting.into_iter().zip(made) {
+            let Some((stamp, copied)) = made else {
+                self.copied.remove(&number);
+                continue;
+            };
+            if copied {
+                self.copied.insert(number, stamp.len);
+                self.not_copied.remove(&path);
+            } else {
+                self.copied.remove(&number);
+                report(&mut self.not_copied, &path, stamp.len);
+            }
+            self.list.files.insert(path, (stamp, number));
+        }
         if news {
             let list = serde_json::to_vec(&self.list).map_err(|e| e.to_string())?;
             let new = file.with_extension("new");
             fs::write(&new, list).and_then(|()| fs::rename(&new, &file)).map_err(|e| format!("{LIST}: {e}"))?;
         }
-        Ok(())
+        Ok(missing)
     }
 
     /// Read the metadata immediately before copying, so that later changes by the user are detected. Returns
-    /// `None` if the file no longer exists, such as an editor's temporary file.
-    fn copy_one(&self, path: &str, number: u64) -> Result<Option<Stamp>, String> {
+    /// `None` if the file no longer exists, such as an editor's temporary file, and otherwise whether it was
+    /// copied. `copy` returns this for a regular file.
+    fn copy_one(
+        &self,
+        path: &str,
+        number: u64,
+        copy: impl Fn(&str, &Path) -> io::Result<bool>,
+    ) -> Result<Option<(Stamp, bool)>, String> {
         let bad = |e: io::Error| format!("can't copy {path}: {e}");
         let Some(now) = Stamp::at(path).map_err(bad)? else { return Ok(None) };
         let to = self.copy(number);
         let made = match now.is_link() {
-            true => fs::read_link(path).and_then(|l| symlink(l, &to)),
-            // The size doesn't matter if the copy takes no space.
-            false => fs::copy(path, &to).map(|_| ()),
+            true => fs::read_link(path).and_then(|l| symlink(l, &to)).map(|()| true),
+            false => copy(path, &to),
         };
         match made {
             // Commands can't read the file either, but they could replace it.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some(now)),
-            other => Ok(none_if_unresolvable(other).map_err(bad)?.map(|()| now)),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some((now, true))),
+            other => Ok(none_if_unresolvable(other).map_err(bad)?.map(|copied| (now, copied))),
         }
+    }
+
+    /// Copy the contents of a file. Unlike cloning, this takes time, and a copy made while another program
+    /// writes to the file can be a mixture of two states. It is therefore used only if the file didn't change in
+    /// the meantime.
+    fn copy_stable(&self, path: &str, number: u64) -> Result<Option<(Stamp, bool)>, String> {
+        const MAX_ATTEMPTS: usize = 3;
+        let mut last = None;
+        for _ in 0..MAX_ATTEMPTS {
+            let made = self.copy_one(path, number, |from, to| fs::copy(from, to).map(|_| true))?;
+            let Some((stamp, _)) = made else { return Ok(None) };
+            let now = Stamp::at(path).map_err(|e| format!("can't copy {path}: {e}"))?;
+            if now.as_ref() == Some(&stamp) && stamp.len <= MAX_STORED_BYTES {
+                return Ok(Some((stamp, true)));
+            }
+            let _ = fs::remove_file(self.copy(number));
+            last = Some((stamp, false));
+        }
+        Ok(last)
     }
 
     /// The changes since the last check, why they may be incomplete, and new files ignored by Git. `until`
@@ -446,7 +537,8 @@ impl Before {
             room = room.saturating_sub(change.patch.len());
             out.push(change);
         }
-        if !out.is_empty() {
+        // The directory doesn't exist if no content has been stored in this thread.
+        if out.iter().flat_map(|c| [&c.before, &c.after]).flatten().any(|k| k.blob.is_some()) {
             durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("can't store the changes: {e}"))?;
         }
         // A path that is tracked, or a directory that contains a tracked file, already existed.
@@ -464,6 +556,25 @@ impl Before {
         let lost = self.list.ignored.iter().filter(is_gone).cloned().collect();
         Ok(Found { files: out, doubt, ignored: new, lost })
     }
+}
+
+/// Copy a file without using additional space. Returns `false` if this isn't possible between these locations.
+#[cfg(target_os = "macos")]
+fn clone_file(from: &str, to: &Path) -> io::Result<bool> {
+    let file = fs::File::open(from)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) } == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        e if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOTSUP)) => Ok(false),
+        e => Err(e),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_file(_: &str, _: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// The output of `diff -u` for a file that was created or deleted.
@@ -486,6 +597,15 @@ impl SavedFile {
 }
 
 impl Change {
+    /// Why undo can't restore the file, if its earlier content is unknown.
+    fn why_not_restorable(&self) -> Option<&'static str> {
+        match &self.before {
+            Some(k) if k.blob.is_none() && k.len > MAX_STORED_BYTES => Some("was too large to be stored"),
+            Some(k) if k.blob.is_none() => Some("could not be copied before the command"),
+            _ => None,
+        }
+    }
+
     /// A patch in the format of `diff -u`, with the path relative to `folder`.
     pub fn unified(&self, thread: &Path, folder: &str) -> String {
         // A line break in the file name would add lines to the patch.
@@ -516,6 +636,7 @@ impl Change {
         }
         let what = match (&self.before, &self.after) {
             (None, _) => "empty or binary",
+            (Some(k), _) if k.blob.is_none() => "its earlier content was not stored",
             (_, None) => "was empty or binary",
             (Some(x), Some(y)) if x.blob == y.blob && x.blob.is_some() => "permissions changed",
             _ => "binary or too large to display",
@@ -580,12 +701,18 @@ pub fn run_and_record<T>(
         None if is_cancelled() => return Ok((run().0, None)),
         None => return Err("timed out waiting for another thread that is changing files in this directory".into()),
     };
-    match before {
-        Some(b) => b.update_copies()?,
+    let b = match before {
+        Some(b) => b,
         None => {
             let thread = j.dir().ok_or("changing files requires a stored thread")?;
-            *before = Some(Before::take(thread, view.writes())?);
+            before.insert(Before::take(thread, view.writes())?)
         }
+    };
+    // After an error, the next command starts over and reports all files again. The changes of the commands so
+    // far are already recorded.
+    let NotCopied { files, bytes } = b.update_copies().inspect_err(|_| *before = None)?;
+    if files > 0 {
+        j.append(Record::NotCopied { files, bytes })?;
     }
     // Used for recovery if Skein is killed: the command starts now, not when it was requested.
     let list = j.dir().map(|d| d.join(COPIES).join(LIST)).and_then(|l| fs::File::options().write(true).open(l).ok());
@@ -634,7 +761,7 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
         match reader(&list.folders) {
             // If the comparison fails, `record` stores that the changes are unknown, and the thread can
             // continue.
-            Ok(view) => drop(record(&Before { thread, list, view }, j, id, until, Some(KILLED.into()))),
+            Ok(view) => drop(record(&Before::with(thread, list, view), j, id, until, Some(KILLED.into()))),
             Err(e) => j.append(Record::Changed {
                 id,
                 files: Vec::new(),
@@ -736,18 +863,21 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     // The user may have changed the file between two commands, and these changes must not be
                     // lost.
                     if known.after != f.before {
-                        let what = format!(
-                            "{} was also modified by something else in the meantime",
-                            relative_path(&f.path, folder)
-                        );
+                        let name = relative_path(&f.path, folder);
+                        let what = match &f.before {
+                            Some(SavedFile { blob: None, .. }) => {
+                                format!("{name} was not copied between two commands that changed it")
+                            }
+                            _ => format!("{name} was also modified by something else in the meantime"),
+                        };
                         turn.doubt.get_or_insert(what);
                     }
                     known.after.clone_from(&f.after);
                     known.added += f.added;
                     known.removed += f.removed;
                 }
-                // A file that ends up in its original state counts as unchanged.
-                turn.files.retain(|_, c| c.before != c.after);
+                // A file that ends up in its original state counts as unchanged, if both states are known.
+                turn.files.retain(|_, c| c.before != c.after || c.why_not_restorable().is_some());
             }
             Record::Undone { .. } => {
                 while let Some(turn) = turns.pop() {
@@ -807,6 +937,11 @@ fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
 }
 
 impl Work {
+    /// The first file whose earlier content is unknown, and why.
+    fn not_restorable(&self, folder: &Path) -> Option<String> {
+        self.files.iter().find_map(|c| Some(format!("{} {}", relative_path(&c.path, folder), c.why_not_restorable()?)))
+    }
+
     /// Whether the changes are still in place, based on the current files and not on the journal.
     pub fn undo_status(&self, folder: &Path) -> String {
         let (mut back, mut other) = (Vec::new(), Vec::new());
@@ -823,6 +958,9 @@ impl Work {
             _ if self.undone && all_back => "undone: the files are in their previous state".into(),
             _ if self.undone => "undone, but the files have been modified since".into(),
             Some(doubt) => format!("undo is not possible: {doubt}"),
+            None if self.not_restorable(folder).is_some() => {
+                format!("undo is not possible: {}", self.not_restorable(folder).unwrap_or_default())
+            }
             None if all_back => "no longer in place: the files are in their previous state".into(),
             None if !other.is_empty() => {
                 format!("undo is not possible, because these files have been modified since: {}", other.join(", "))
@@ -855,6 +993,9 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     let Some(_held) = lock_folders(&work.writes, None)? else {
         return refuse("another thread is changing files in this directory; try again when its command is done".into());
     };
+    if let Some(why) = work.not_restorable(&folder) {
+        return refuse(why);
+    }
     let (mut back, mut todo) = (Vec::new(), Vec::new());
     let mut done = Vec::new();
     let mut disk = Disk::new(&work.writes);
@@ -874,7 +1015,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         let content = match &c.before {
             None => None,
             Some(SavedFile { blob: Some(b), len, .. }) => Some(verify_blob_readonly(&thread, b, *len)?),
-            Some(_) => return refuse(format!("{name} was too large to be stored")),
+            Some(_) => return refuse(format!("the earlier content of {name} was not stored")),
         };
         todo.push((name, c, now, content));
     }

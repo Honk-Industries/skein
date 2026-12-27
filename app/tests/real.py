@@ -1757,6 +1757,29 @@ def editing(url):
     t.key("Enter", wait=0)
     ok("the thread lists additional readable directories after the writable one", t.until("can change files here only · can read ~/tools too"), t.screen())
     t.close()
+    # On another volume, copies need space, so large files aren't copied.
+    volume, image = h.dir + "/volume", h.dir + "/image.sparseimage"
+    os.makedirs(volume)
+    subprocess.run(["hdiutil", "create", "-quiet", "-size", "200m", "-fs", "APFS", "-type", "SPARSE", "-volname", "skein", image], check=True)
+    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", volume, image], check=True)
+    try:
+        subprocess.run(["git", "init", "-q", volume], check=True)
+        with open(volume + "/film", "w") as f:
+            f.truncate(65 << 20)
+        t = Window(h, desk=False, folder=volume)
+        t.type("/role edit")
+        t.key("Enter", wait=0.4)
+        Model.replies[:] = [{"command": "rm film"}, "Removed."]
+        t.type("Remove the film")
+        t.key("Enter", wait=0)
+        ok("the thread says before a change which files can't be restored", t.until("Removed\\.") and re.search(r"rm film(.|\n)*no undo +/undo can't restore 1 file \(65 MB\)(.|\n)*deleted +film", t.screen()), t.screen())
+        t.until("● 1 file changed")
+        t.type("/undo", wait=0.4)
+        t.key("Enter", wait=0.6)
+        ok("/undo refuses a change to a file that wasn't copied", "film was too large to be stored" in t.flat() and not os.path.exists(volume + "/film"), t.screen())
+        t.close()
+    finally:
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", volume])
 
 
 def manual(url):

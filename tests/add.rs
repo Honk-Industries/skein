@@ -232,6 +232,17 @@ fn refresh_updates_facts_and_keeps_user_settings() {
     home.write("routes/x.json", &old.to_string());
     assert_eq!(home.skein(&["refresh", "x"]), (0, "x: price unchanged\n".into()));
     assert_eq!(home.route("x")["price"], price);
+    // The provider's list can state more decimal places than a field can have.
+    home.list.lock().unwrap()["endpoints"][0]["pricing"]["request"] = json!("0.0166666666666667");
+    assert_eq!(home.skein(&["refresh", "x"]).0, 0);
+    let long = home.route("x")["price"].clone();
+    assert_eq!(long["request_usd"], "0.016666666667");
+    let note = old["price"]["also"].as_str().unwrap().replace("$0.005", "$0.0166666666666667");
+    old["price"]["also"] = json!(note);
+    home.write("routes/x.json", &old.to_string());
+    assert_eq!(home.skein(&["refresh", "x"]), (0, "x: price unchanged\n".into()));
+    assert_eq!(home.route("x")["price"], long, "the fee must not be stored twice");
+    home.list.lock().unwrap()["endpoints"][0]["pricing"]["request"] = json!("0.005");
     // A note by the user is kept and not compared.
     old["price"] = price.clone();
     old["price"]["also"] = json!("cheaper for students");

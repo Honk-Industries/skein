@@ -88,6 +88,10 @@ fn main() {
         let stop = step["stop"].as_str().unwrap_or(if calls.is_empty() { "end_turn" } else { "tool_use" });
         event(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}));
         event(json!({"type": "message_stop"}));
+        if step["hang"] == "before the result" {
+            std::fs::write(home.join(".claude/hangs"), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         // The billing type is reported shortly after the first response, and later only if it changes.
         let usage = match &step["usage"] {
             Value::Null if n == from => json!({"status": "allowed", "overageStatus": "rejected"}),

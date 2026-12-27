@@ -7,6 +7,7 @@
 //! Skein can't control the following, only document it (see `DESIGN.md`): the exact bytes that are sent, text
 //! added by Claude Code, modified retries after a refusal, and the behavior of future versions.
 
+use crate::events::stopped_by_user;
 use crate::exec::{homes, plain_path, PrivateFolder};
 use crate::follow::Live;
 use crate::helpers;
@@ -102,11 +103,21 @@ fn cache_lifetime(request: &Value) -> &str {
     request["cache"].as_str().unwrap_or("1h")
 }
 
-/// Escape text so that it can't close the enclosing tag. In JSON, `\/` is equivalent to `/`.
+/// Escape text so that it can't close the enclosing tag, in any spelling that a model might accept: with
+/// capital letters, spaces or attributes. In JSON, `\/` is equivalent to `/`.
 fn escape_tags(text: &str) -> String {
-    ["user", "assistant", "result"]
-        .iter()
-        .fold(text.to_string(), |t, tag| t.replace(&format!("</{tag}>"), &format!("<\\/{tag}>")))
+    let closes = |rest: &str| {
+        let name: String = rest.trim_start().chars().take_while(char::is_ascii_alphanumeric).collect();
+        ["user", "assistant", "result"].iter().any(|tag| name.eq_ignore_ascii_case(tag))
+    };
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if c == '/' && text[..i].trim_end().ends_with('<') && closes(&text[i + 1..]) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The conversation as text, because Claude Code accepts only user messages. New content is always appended,
@@ -583,6 +594,7 @@ impl Reading {
                 json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
             })
             .collect();
+        let is_stopped = read.as_ref().is_err_and(|e| stopped_by_user(e));
         let empty = self.text.is_empty() && calls.is_empty();
         let calls = read.and_then(|()| parse_tool_calls_value(Some(&Value::Array(calls)))).and_then(|calls| {
             if empty {
@@ -594,7 +606,7 @@ impl Reading {
         let status = match (&calls, self.http) {
             (Ok(_), _) => ReplyStatus::Completed,
             (_, Some(_)) => ReplyStatus::Refused,
-            _ if self.whole || self.stop.is_some() => ReplyStatus::Failed,
+            _ if (self.whole || self.stop.is_some()) && !is_stopped => ReplyStatus::Failed,
             _ if self.model.is_some() => ReplyStatus::Incomplete,
             _ => ReplyStatus::NoReply,
         };

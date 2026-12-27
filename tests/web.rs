@@ -882,3 +882,21 @@ fn talk_can_use_web_helpers_without_files_or_commands() {
     ask("say hello");
     assert!(seen.lock().unwrap().last().unwrap().get("tools").is_none());
 }
+
+#[test]
+fn page_conversion_ends_with_the_time_of_the_turn() {
+    let (url, _) = models();
+    let (at, _) = sites(|_, _| {
+        thread::sleep(Duration::from_millis(3400));
+        // Converting this page takes more than a second.
+        page(&"<div><p>word <a href=/a>link</a> <b>x</b>\n".repeat(95_000))
+    });
+    let home = Home::new(&url, &at, json!({}));
+    home.send("https://a.example/", "say ready");
+    // One second is reserved for the answer. The user continues the helper directly, because a lead doesn't start
+    // one if so little time is left.
+    home.role(json!({"web": true, "limits": {"max_helper_requests": 200, "max_wall_seconds": 5}}));
+    home.skein(&["reply", "t/w", "open 1; say done"]);
+    let page = &home.results("t/w")[0];
+    assert!(page["output"].is_null() && text(&page["error"]).starts_with("timed_out"), "{:.300}", page.to_string());
+}

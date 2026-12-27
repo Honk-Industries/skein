@@ -422,7 +422,19 @@ If only some of the changes can be restored,
 names both groups and can be run again.
 To make this possible, files are copied before the first command of each turn
 that can change them.
-This takes one or two seconds for 20,000 files, and no additional space on APFS.
+This takes one or two seconds for 20,000 files, and no additional space if the
+files are on the same APFS volume as your home directory.
+Files larger than 64 MB can't be restored.
+If a turn changed one of them,
+.Cm undo
+names it and restores nothing.
+.Pp
+On any other volume, the copies take up space.
+For each turn, Skein then copies at most 1 GB, smaller files first, and no file
+that is larger than 64 MB or is being modified.
+If files remain, Skein states their number and size before the command runs, and
+.Cm undo
+treats them in the same way.
 .It Cm unsend
 Withdraw the last message that has not been read yet, and print it together with
 its piped input.

@@ -303,12 +303,15 @@ pub fn parse_usage_and_billing(
         u.get("completion_tokens_details").and_then(|v| v.get("reasoning_tokens")).and_then(|v| v.as_u64());
 
     // If the user's own provider key is used, OpenRouter charges a fee and the provider bills the rest.
-    let own_key = u.get("is_byok") == Some(&Value::Bool(true));
     let rest = u.get("cost_details").and_then(|d| d.get("upstream_inference_cost")).unwrap_or(&Value::Null);
-    let rest = PicoUsd::from_json_value(rest, false);
-    // The response doesn't always state whose key was used. In that case, the provider may bill an additional
-    // amount.
-    let unsaid = u.get("is_byok").is_none_or(Value::is_null) && rest.as_ref().is_ok_and(|r| !r.is_zero());
+    let whole_cost = |fee: PicoUsd| match u.get("is_byok").unwrap_or(&Value::Null) {
+        Value::Bool(true) => fee.checked_add(PicoUsd::from_json_value(rest, false)?),
+        Value::Bool(false) => Ok(fee),
+        // The response doesn't always state whose key was used. If it states an upstream cost, even one
+        // that can't be read, the provider may bill it in addition.
+        Value::Null if rest.is_null() || PicoUsd::from_json_value(rest, false).is_ok_and(PicoUsd::is_zero) => Ok(fee),
+        _ => Err("the response doesn't state whose key was used".to_string()),
+    };
     let billing = match u.get("cost") {
         None | Some(Value::Null) => {
             if local {
@@ -323,12 +326,7 @@ pub fn parse_usage_and_billing(
                 reported_cost_picos: None,
             },
             Ok(fee) => {
-                let whole = match (own_key, unsaid) {
-                    (true, _) => rest.and_then(|rest| fee.checked_add(rest)),
-                    (false, true) => Err("the response doesn't state whose key was used".to_string()),
-                    (false, false) => Ok(fee),
-                };
-                let Ok(picos) = whole else {
+                let Ok(picos) = whole_cost(fee) else {
                     let reason = "what_the_provider_charges_beside_it_is_not_clear".to_string();
                     let billing = BillingOutcome::Unknown { reason, reported_cost_picos: None };
                     return (prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, billing);

@@ -60,6 +60,25 @@ fn amount(usd: &str) -> Option<PicoUsd> {
     PicoUsd::parse_decimal_str(usd, false).ok()
 }
 
+/// An amount in units of 1e-12 US dollars, rounded.
+pub fn picos(usd: &str) -> Option<u64> {
+    let (whole, part) = usd.split_once('.').unwrap_or((usd, ""));
+    if whole.is_empty() || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = format!("{part:0<13}");
+    let all = format!("{whole}{}", &digits[..12]).parse::<u64>().ok()?;
+    all.checked_add(u64::from(digits.as_bytes()[12] >= b'5'))
+}
+
+/// The charge for each request, rounded to the 12 decimal places that a price can have. `None` if it is free.
+pub fn per_request(usd: &str) -> Option<String> {
+    let picos = picos(usd).filter(|n| *n > 0)?;
+    let part = format!("{:012}", picos % 1_000_000_000_000);
+    let amount = format!("{}.{}", picos / 1_000_000_000_000, part.trim_end_matches('0'));
+    Some(amount.trim_end_matches('.').to_string())
+}
+
 /// Two optional amounts are equal if they have the same value, for example `4` and `4.00`.
 fn equal(a: &Option<String>, b: &Option<String>) -> bool {
     a.as_deref().map(amount) == b.as_deref().map(amount)
@@ -195,7 +214,7 @@ impl PriceConfig {
 /// files and journals, so this format must never change. It is used to recognize and compare such data, and to
 /// describe prices to a model (`PriceConfig::for_models`).
 mod legacy {
-    use super::{amount, weekdays, PriceConfig, WEEK};
+    use super::{amount, per_request, weekdays, PriceConfig, WEEK};
 
     /// The text written by an older version, if there is one, in the wording of `write`.
     pub fn note(p: &PriceConfig) -> Option<String> {
@@ -209,8 +228,10 @@ mod legacy {
     /// note by the user.
     fn charge(text: &str) -> Option<String> {
         let is_amount = |usd: &str| usd.strip_prefix('$').is_some_and(|usd| amount(usd).is_some());
-        if text.strip_suffix(" for each request").is_some_and(is_amount) {
-            return Some(text.into());
+        if let Some(usd) = text.strip_suffix(" for each request").and_then(|usd| usd.strip_prefix('$')) {
+            // It was stored as listed, which can have more decimal places than `request_usd`.
+            let usd = if amount(usd).is_some() { usd.to_string() } else { per_request(usd)? };
+            return Some(format!("${usd} for each request"));
         }
         // The first versions wrote no colon, and `another price`.
         let (when, costs) = text
@@ -320,6 +341,19 @@ mod tests {
         let higher = old(&WRITTEN.replace("$15.00", "$16.00"));
         assert!(!higher.costs_the_same(&charged()) && !higher.costs_the_same(&old(WRITTEN)));
         assert!(!PriceConfig { also: None, ..old("") }.costs_the_same(&old(WRITTEN)));
+    }
+
+    #[test]
+    fn fee_with_more_decimal_places_than_a_field_can_have_is_recognized() {
+        let stored = old("$0.0166666666666667 for each request");
+        let field = |usd: &str| PriceConfig { request_usd: Some(usd.into()), ..old("") };
+        let field = |usd: &str| PriceConfig { also: None, ..field(usd) };
+        assert!(stored.is_legacy());
+        assert!(stored.costs_the_same(&field("0.016666666667")) && field("0.016666666667").costs_the_same(&stored));
+        assert!(!stored.costs_the_same(&field("0.016666666666")));
+        // Models still receive the text as it was stored.
+        assert!(stored.for_models().contains("$0.0166666666666667 for each request"));
+        assert!(!old("$0.01666666666666x7 for each request").is_legacy());
     }
 
     #[test]

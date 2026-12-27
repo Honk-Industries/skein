@@ -48,6 +48,17 @@ pub fn note(text: &str) {
     }
 }
 
+/// Describe files that undo can't restore if the next command changes them.
+fn not_copied(files: u64, bytes: u64) -> String {
+    format!(
+        "undo can't restore {} ({} MB) if this command changes {}: from this volume, Skein copies at most 1 GB for \
+         a turn, and no file that is larger than 64 MB or is being modified",
+        counted(files, "file"),
+        bytes.div_ceil(1 << 20),
+        if files == 1 { "it" } else { "them" }
+    )
+}
+
 /// Print an answer. A closed pipe isn't an error, because the answer is stored in the thread.
 pub fn say(text: &str) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
@@ -254,6 +265,10 @@ impl TerminalOutput {
                 self.cached.add(*tokens_cached);
                 self.output.add(*tokens_out);
                 self.words = text.to_string();
+            }
+            Event::NotCopied { files, bytes } => {
+                self.name_command();
+                note(&format!("    {}", not_copied(*files, *bytes)));
             }
             Event::Changed { files, doubt, ignored, lost, .. } => {
                 const MAX_FILES_SHOWN: usize = 20;

@@ -275,6 +275,7 @@ fn kind(r: &Record) -> &'static str {
         Record::Open { .. } => "open",
         Record::Say { .. } => "say",
         Record::Terms(_) => "terms",
+        Record::NotCopied { .. } => "not_copied",
         Record::Changed { .. } => "changed",
         Record::Undone { .. } => "undone",
         Record::Shortened { .. } => "shortened",
@@ -525,6 +526,25 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     assert_eq!(own(json!({"upstream_inference_cost": 0.1})), BillingOutcome::Settled { cost_picos: whole });
     for missing in [json!({"upstream_inference_cost": null}), json!({}), Value::Null] {
         assert!(matches!(own(missing), BillingOutcome::Unknown { .. }), "the fee must not be reported as the cost");
+    }
+    // The provider's charge is stated, but can't be read or attributed.
+    for (is_byok, amount) in [
+        (Value::Null, json!(0.00030000000000000003)),
+        (Value::Null, json!(-1)),
+        (Value::Null, json!("much")),
+        (json!("true"), json!(19)),
+        (json!(1), json!(19)),
+        (json!("true"), Value::Null),
+    ] {
+        let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.0001, "is_byok": is_byok,
+            "cost_details": {"upstream_inference_cost": amount}});
+        let billing = parse_usage_and_billing(Some(&usage), false, None).4;
+        assert!(matches!(billing, BillingOutcome::Unknown { .. }), "{usage}: {billing:?}");
+    }
+    for details in [Value::Null, json!({}), json!({"upstream_inference_cost": 0})] {
+        let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.0001, "cost_details": details});
+        let billing = parse_usage_and_billing(Some(&usage), false, None).4;
+        assert!(matches!(billing, BillingOutcome::Settled { .. }), "{usage}: {billing:?}");
     }
     // If the response doesn't specify whose key was used, the provider may charge separately. If it was
     // OpenRouter's key, the cost includes that charge.

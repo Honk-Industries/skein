@@ -23,6 +23,13 @@ A role was preferred to a switch, because a switch can be left on by accident. A
 
 Before the first command of a turn, Skein copies every file that a command could change. With `clonefile` this needs almost no time or space until a file is modified. In a Git repository, these are the files that Git tracks or would add. Elsewhere, all files are copied, up to 20,000.
 
+`clonefile` works only within one volume. For a project on another volume, such as an external drive, the copies need as much space as the files. Per turn, Skein therefore copies at most 1 GB, smaller files first, and no file larger than 64 MB, which is also the largest file that a thread stores. A real copy isn't atomic, so a file that another program modifies during each of three attempts counts as not copied. If files remain, the number and size of these files are recorded and displayed before the command runs, and undo refuses if the turn changed one of them. The command itself still runs: a project that contains large media files would otherwise be unusable with a role that can change files.
+
+Two alternatives were rejected:
+
+- *APFS snapshots* contain a whole volume without copying anything, but creating one requires administrator rights and an entitlement from Apple.
+- *Clones in a hidden directory on the other volume* would need no space, but the directory would have to be protected from commands and cleaned up after a crash or when the drive is removed. Drives with other file systems would still need the limit.
+
 After each command, Skein compares the files. A file is examined if its inode, size, mode or change time differs. A program can't set the change time. The differences are recorded before the result of the command.
 
 In very large projects this is noticeable: about one second per turn for 20,000 files and three seconds for 60,000.

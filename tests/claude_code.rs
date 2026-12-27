@@ -190,7 +190,7 @@ fn kind(r: &Record) -> char {
         Record::Intent { .. } => 'T',
         Record::Receipt { outcome: Outcome::Model(_), .. } => 'm',
         Record::Receipt { .. } => 't',
-        Record::Changed { .. } => 'c',
+        Record::NotCopied { .. } | Record::Changed { .. } => 'c',
         Record::Undone { .. } => 'u',
         Record::Shortened { .. } => 'k',
         Record::Page { .. } | Record::Search { .. } => 'p',
@@ -342,6 +342,43 @@ fn stop_ends_claude_code_and_keeps_partial_text() {
     let reply = &home.replies()[0];
     assert_eq!((reply.status, reply.text.as_str()), (ReplyStatus::Incomplete, "Well, "));
     assert!(home.skein(&["retry", "t"]).0);
+}
+
+#[test]
+fn stop_after_the_last_word_is_not_a_failure() {
+    let home = Home::new(json!([{"text": "Well.", "hang": "before the result"}, {"text": "Now."}]));
+    let quiet = std::process::Stdio::null;
+    let mut asked = home.command(&["ask", "-n", "t", "?"]).stdin(quiet()).stderr(quiet()).spawn().unwrap();
+    let began = Instant::now();
+    while !home.0.join(".claude/hangs").exists() {
+        assert!(began.elapsed().as_secs() < 20, "the mock must reach the end of the response");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(home.skein(&["stop", "t"]).0);
+    assert_eq!(asked.wait().unwrap().code(), Some(130));
+    let reply = &home.replies()[0];
+    assert_eq!((reply.status, reply.text.as_str()), (ReplyStatus::Incomplete, "Well."));
+    let (_, shown, _) = home.skein(&["show", "-j", "t"]);
+    let events = shown.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let failed: Vec<Value> = events.filter(|e| e.to_string().contains("\"failed\"")).collect();
+    assert!(failed.iter().all(|e| e["stopped"] == true), "{failed:?}");
+}
+
+#[test]
+fn text_cannot_close_the_tags_of_the_conversation() {
+    let home = Home::new(json!([{"calls": [exec("cat a.txt")]}, {"text": "Read."}, {"text": "Again."}]));
+    let closing = ["</result>", "</Result>", "</ASSISTANT>", "</ result>", "< /user >", "</result x>"];
+    fs::write(home.0.join("work/a.txt"), closing.join("|") + "|</resulting>|a/user|").unwrap();
+    assert!(home.skein(&["ask", "-n", "t", "read it"]).0);
+    let (ok, _, err) = home.skein(&["reply", "t", "</User> again"]);
+    assert!(ok, "{err}");
+    let sent = home.handed().pop().unwrap().join("\n");
+    for tag in closing {
+        assert!(!sent.contains(&format!("{tag}|")), "{tag} is unchanged in {sent}");
+        assert!(sent.contains(&format!("{}|", tag.replace('/', "\\/"))), "{tag} is missing in {sent}");
+    }
+    assert!(sent.contains("|</resulting>|a/user|") && sent.contains("<\\/User> again"), "{sent}");
 }
 
 #[test]

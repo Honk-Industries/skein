@@ -94,6 +94,11 @@ pub enum Record {
         duration_ms: u64,
         outcome: Outcome,
     },
+    /// Files that undo can't restore if the next command changes them, because there was no space for copies.
+    NotCopied {
+        files: u64,
+        bytes: u64,
+    },
     /// The files changed by a command. Written before its receipt, so that a result never exists without its
     /// changes.
     Changed {
@@ -410,6 +415,7 @@ impl Thread {
             Record::Open { .. } => return Err("second open record".into()),
             Record::Say { .. } | Record::Terms(_) | Record::End { .. } => {}
             Record::Changed { .. } | Record::Undone { .. } | Record::Shortened { .. } => {}
+            Record::NotCopied { .. } => {}
             Record::Page { .. } | Record::Search { .. } => {}
             Record::Intent { id, effect } => {
                 if self.effects.contains_key(id) {

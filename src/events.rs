@@ -160,6 +160,11 @@ pub enum Event<'a> {
         /// The price according to the settings, used only for the spending threshold.
         price: PicoUsd,
     },
+    /// Files that undo can't restore if the next command changes them, because there was no space for copies.
+    NotCopied {
+        files: u64,
+        bytes: u64,
+    },
     /// The changes made by a command.
     Changed {
         /// The ID of the command.
@@ -526,6 +531,7 @@ impl EventBuilder {
                 let price = PicoUsd::parse_decimal_str(&sent.price_usd, false).unwrap_or_default();
                 self.open_search = Some((sent.by.clone(), price));
             }
+            Record::NotCopied { files, bytes } => out.push(Event::NotCopied { files: *files, bytes: *bytes }),
             Record::Changed { id, files, doubt, ignored, lost } => {
                 let files = files.iter().map(ChangedFile::of).collect();
                 out.push(Event::Changed { id, files, doubt: doubt.as_deref(), ignored, lost });

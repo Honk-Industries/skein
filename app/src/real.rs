@@ -292,7 +292,8 @@ impl Story {
                 }
             }
             "changed" => {
-                // The number of files per command that are shown as separate steps.
+                // The number of files per command that are shown as separate steps if there are others. A single
+                // additional file is shown as well.
                 const MAX_FILE_STEPS: usize = 8;
                 let at = v["id"].as_str().unwrap_or("").to_string();
                 let files = v["files"].as_array().ok_or("`skein` did not return the changed files")?;
@@ -336,6 +337,17 @@ impl Story {
                     false => "images and the output of the commands above are no longer sent. The model can read files again.",
                 };
                 self.put(Ev::Moved { what: "shorter", now: now.into(), reach: self.reach.clone(), blind: self.blind });
+            }
+            "not_copied" => {
+                let files = number(v, "files")?;
+                let (what, them) =
+                    if files == 1 { ("1 file".into(), "it") } else { (format!("{files} files"), "them") };
+                let now = format!(
+                    "/undo can't restore {what} ({} MB) if this command changes {them}. From this volume, Skein \
+                     copies at most 1 GB for a turn, and no file that is larger than 64 MB or is being modified.",
+                    number(v, "bytes")?.div_ceil(1 << 20)
+                );
+                self.put(Ev::Moved { what: "no undo", now, reach: self.reach.clone(), blind: self.blind });
             }
             "search" => self.put(Ev::Searched(number(v, "price")?)),
             "busy" => {

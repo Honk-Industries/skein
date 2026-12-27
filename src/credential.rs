@@ -3,9 +3,11 @@
 //! Keys are never read from environment variables, because child processes inherit them and they are easily
 //! disclosed by accident.
 
+use crate::durability::{durable_sync_dir, durable_sync_file};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 /// Larger than any key or token.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -53,7 +55,7 @@ pub(crate) fn begun(text: &str, key: &str) -> usize {
     (4..key.len()).rev().find(|&n| text.as_bytes().ends_with(&key.as_bytes()[..n])).unwrap_or(0)
 }
 
-/// Save a key in the file to which a route refers, replacing an existing one.
+/// Save a key in the file to which a route refers, replacing an existing one. It is on disk when this returns.
 pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     use std::io::Write;
     if !is_plain(key) {
@@ -64,7 +66,9 @@ pub fn save_key(path: &str, key: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&new);
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         writeln!(file, "{key}")?;
-        std::fs::rename(&new, path)
+        durable_sync_file(&file)?;
+        std::fs::rename(&new, path)?;
+        durable_sync_dir(Path::new(path).parent().unwrap_or(Path::new("/"))).map(|_| ())
     };
     write().map_err(|e| bad(path, &e.to_string()))
 }

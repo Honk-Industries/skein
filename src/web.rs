@@ -35,7 +35,7 @@ pub const NAME: &str = "open";
 const MAX_PAGE_BYTES: u64 = 4 << 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 4;
-/// The time limit for a page, including waiting for other helpers, redirects and conversion.
+/// The time limit for fetching a page, including redirects and waiting for other helpers.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 /// The maximum number of concurrent requests to one site, across all helpers of a thread.
 const MAX_REQUESTS_PER_SITE: u32 = 2;
@@ -785,7 +785,8 @@ pub(crate) fn open(
         return (said(false, Some(error), json!({})), None);
     };
     let (page_cache, to, time) = (Arc::clone(page_cache), address.clone(), PAGE_TIMEOUT.min(left));
-    let until = Instant::now() + time;
+    let began = Instant::now();
+    let until = began + time;
     let (got, shared) = match interrupt::run_cancellable(move || page_cache.get(&to, until), time) {
         Ok(Ok(got)) => got,
         Err(e) if left > PAGE_TIMEOUT && e.starts_with("timed_out") => {
@@ -826,10 +827,11 @@ pub(crate) fn open(
     // Conversion runs in its own thread, so that it can be canceled and is subject to the deadline, whatever
     // the page contains.
     let work = move || read_it(&got, from, known, &wanted).map(|r| (r, got));
-    let ((mut text, links, output, headings), got) = match interrupt::run_cancellable(work, left) {
-        Ok(Ok(read)) => read,
-        Ok(Err(e)) | Err(e) => return (said(true, Some(e), json!({"address": page.0})), None),
-    };
+    let ((mut text, links, output, headings), got) =
+        match interrupt::run_cancellable(work, left.saturating_sub(began.elapsed())) {
+            Ok(Ok(read)) => read,
+            Ok(Err(e)) | Err(e) => return (said(true, Some(e), json!({"address": page.0})), None),
+        };
     let mut content = json!({
         "file": format!("{number}.txt"),
         "address": page.0,

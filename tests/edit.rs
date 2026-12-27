@@ -8,10 +8,10 @@ use skein::journal::{self, Effect, Outcome, Record};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -438,6 +438,186 @@ fn ignored_file_is_reported_although_a_tracked_name_begins_with_its_name() {
     home.put("build.rs", "fn main() {}\n");
     let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
     assert!(code == 0 && err.contains("created but not tracked: build\n"), "{err}");
+}
+
+#[test]
+fn cache_directory_mark_in_a_repository_does_not_depend_on_the_directory_name() {
+    for folder in ["d\u{e9}p\u{f4}t", "\u{65e5}\u{672c}", "depot"] {
+        let (url, _) = serve(vec![runs("echo 1 > new.txt"), says("done")]);
+        let home = Home::new(&url);
+        home.git();
+        home.put(&format!("{folder}/build/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+        let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+        assert!(code == 0 && err.contains("new new.txt +1"), "{folder}: {err}");
+    }
+}
+
+#[test]
+fn deleted_file_that_is_too_large_to_store_is_recorded() {
+    let (url, _) = serve(vec![runs("rm film"), says("done")]);
+    let home = Home::new(&url);
+    home.git();
+    fs::File::create(home.0.join("work/film")).unwrap().set_len(65 << 20).unwrap();
+    let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+    assert!(code == 0 && err.contains("gone film") && !err.contains("can't"), "{err}");
+    let (code, _, err) = home.skein(&["undo", "x"]);
+    assert!(code == 1 && err.contains("film was too large to be stored"), "{err}");
+}
+
+/// A volume of its own, on which files can't be cloned from or to the thread.
+struct Volume(PathBuf);
+
+impl Volume {
+    fn new(home: &Home) -> Self {
+        Self::at(home, &home.0.join("volume"), "3g")
+    }
+    fn at(home: &Home, at: &Path, size: &str) -> Self {
+        fs::create_dir_all(at).unwrap();
+        let hdiutil = |args: &[&str]| assert!(Command::new("hdiutil").args(args).status().unwrap().success());
+        let image = home.0.join("image.sparseimage");
+        let image = image.to_str().unwrap();
+        hdiutil(&["create", "-quiet", "-size", size, "-fs", "APFS", "-type", "SPARSE", "-volname", "skein", image]);
+        hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", at.to_str().unwrap(), image]);
+        Self(at.to_path_buf())
+    }
+}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status();
+    }
+}
+
+#[test]
+fn copies_from_another_volume_are_limited_and_reported() {
+    let (url, _) = serve(vec![
+        runs("echo 2 > small.txt; rm large0; ls ../../.local 2>&1; echo 2 > new.txt"),
+        says("done"),
+        runs("echo 3 > small.txt"),
+        says("done"),
+        runs("echo x > a17"),
+        says("done"),
+    ]);
+    let home = Home::new(&url);
+    let volume = Volume::new(&home);
+    let work = volume.0.join("work");
+    fs::create_dir(&work).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&work).status().unwrap().success());
+    fs::write(work.join("small.txt"), "1\n").unwrap();
+    // One file is too large, and 15 of the others fit in addition to the small one.
+    let sized = |name: &str, megabytes: u64| {
+        fs::File::create(work.join(name)).unwrap().set_len(megabytes << 20).unwrap();
+    };
+    sized("large0", 65);
+    (1..=17).for_each(|n| sized(&format!("a{n:02}"), 64));
+    let skein = |args: &[&str]| {
+        let o = home.command(args).current_dir(&work).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let small = || fs::read_to_string(work.join("small.txt")).unwrap();
+
+    let (code, err) = skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+    assert!(code == 0 && err.contains("undo can't restore 3 files (193 MB) if this command changes them"), "{err}");
+    let (notice, change) = (err.find("undo can't restore"), err.find("gone large0"));
+    assert!(notice < change && change.is_some(), "the notice must come before the changes: {err}");
+    let (code, err) = skein(&["undo", "x"]);
+    assert!(code == 1 && err.contains("nothing was undone: large0 was too large to be stored"), "{err}");
+    assert_eq!(small(), "2\n");
+
+    // A turn that changes only copied files can be undone.
+    assert_eq!(skein(&["reply", "x", "go on"]).0, 0);
+    assert_eq!(small(), "3\n");
+    let (code, err) = skein(&["undo", "x"]);
+    assert!(code == 0, "{err}");
+    assert_eq!(small(), "2\n");
+
+    // The files are sorted by size and name, so the last one doesn't fit.
+    assert_eq!(skein(&["reply", "x", "and now"]).0, 0);
+    let (code, err) = skein(&["undo", "x"]);
+    assert!(code == 1 && err.contains("nothing was undone: a17 could not be copied before the command"), "{err}");
+    let kept = home.0.join(".local/state/skein/threads/edit/x/before");
+    assert!(!kept.exists(), "the copies must be deleted after the turn");
+}
+
+#[test]
+fn undo_names_a_large_file_that_was_modified_in_place() {
+    let modify = "printf XXXX | dd of=big.db conv=notrunc 2>&1";
+    let (url, _) = serve(vec![
+        runs("echo 1 > earlier.txt"),
+        says("done"),
+        runs(&format!("{modify}; echo 2 > small.txt")),
+        says("done"),
+        runs(modify),
+        says("done"),
+    ]);
+    let home = Home::new(&url);
+    home.git();
+    fs::File::create(home.work("big.db")).unwrap().set_len(65 << 20).unwrap();
+    assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "go"]).0, 0);
+    for _ in 0..2 {
+        let (code, _, err) = home.skein(&["reply", "x", "go on"]);
+        assert!(code == 0 && err.contains("changed big.db"), "{err}");
+        let (_, _, shown) = home.skein(&["diff", "x"]);
+        assert!(shown.contains("undo is not possible: big.db was too large to be stored"), "{shown}");
+        let (code, _, err) = home.skein(&["undo", "x"]);
+        assert!(code == 1 && err.contains("nothing was undone: big.db was too large to be stored"), "{err}");
+        assert_eq!((home.read("small.txt").as_str(), home.read("earlier.txt").as_str()), ("2\n", "1\n"));
+    }
+}
+
+#[test]
+fn file_that_changes_while_it_is_copied_is_reported_as_not_copied() {
+    let (url, _) = serve(vec![runs("echo 2 > small.txt"), says("done")]);
+    let home = Home::new(&url);
+    let volume = Volume::new(&home);
+    let work = volume.0.join("work");
+    fs::create_dir(&work).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&work).status().unwrap().success());
+    let data = work.join("data");
+    fs::write(&data, vec![b'a'; 60 << 20]).unwrap();
+    let is_done = AtomicBool::new(false);
+    let err = thread::scope(|s| {
+        s.spawn(|| {
+            let file = fs::File::options().write(true).open(&data).unwrap();
+            while !is_done.load(Ordering::SeqCst) {
+                file.write_at(b"b", 0).unwrap();
+                thread::sleep(Duration::from_micros(200));
+            }
+        });
+        let o = home.command(&["ask", "-r", "edit", "-n", "x", "go"]).current_dir(&work).output().unwrap();
+        is_done.store(true, Ordering::SeqCst);
+        String::from_utf8(o.stderr).unwrap()
+    });
+    assert!(err.contains("undo can't restore 1 file (60 MB) if this command changes it"), "{err}");
+    let o = home.command(&["undo", "x"]).current_dir(&work).output().unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(!o.status.success() && err.contains("data could not be copied before the command"), "{err}");
+}
+
+#[test]
+fn files_that_cannot_be_copied_are_reported_again_after_a_failed_copy() {
+    let work = Arc::new(Mutex::new(PathBuf::new()));
+    let data = Arc::clone(&work);
+    // The first command is refused because the disk is full. Then the file that didn't fit is deleted.
+    let free = move |n: usize| {
+        if n == 1 {
+            fs::remove_file(data.lock().unwrap().join("data")).unwrap();
+        }
+    };
+    let (url, _) = serve_and(vec![runs("rm film"), runs("rm film"), says("done")], free);
+    let home = Home::new(&url);
+    *work.lock().unwrap() = home.0.join("work");
+    home.git();
+    fs::File::create(home.work("film")).unwrap().set_len(65 << 20).unwrap();
+    // Random data, because a sparse file would need no space.
+    let mut noise = vec![0; 60 << 20];
+    fs::File::open("/dev/urandom").unwrap().read_exact(&mut noise).unwrap();
+    fs::write(home.work("data"), noise).unwrap();
+    let _volume = Volume::at(&home, &home.0.join(".local/state"), "40m");
+    let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+    assert!(code == 0 && err.contains("can't copy"), "the disk must be full: {err}");
+    let notice = err.find("undo can't restore 1 file (65 MB)");
+    assert!(notice.is_some() && notice < err.find("gone film"), "{err}");
 }
 
 #[test]

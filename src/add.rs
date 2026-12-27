@@ -14,7 +14,7 @@ use skein::claude_code;
 use skein::config::{day, Billing, PriceConfig, RouteConfig, SkeinConfig, EFFORTS};
 use skein::http_client::get_public_json;
 use skein::models::SUBSCRIPTION_MODELS;
-use skein::price::ConditionalPrice;
+use skein::price::{per_request, picos, ConditionalPrice};
 use skein::role::{self, check_name, plain, short};
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,29 +38,10 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     (serde_json::from_str::<Value>(&changed).ok()? == wanted).then_some(changed)
 }
 
-/// An amount in units of 1e-12 US dollars, rounded.
-fn picos(usd: &Value) -> Option<u64> {
-    let (whole, part) = usd.as_str()?.split_once('.').unwrap_or((usd.as_str()?, ""));
-    if whole.is_empty() || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let digits = format!("{part:0<13}");
-    let all = format!("{whole}{}", &digits[..12]).parse::<u64>().ok()?;
-    all.checked_add(u64::from(digits.as_bytes()[12] >= b'5'))
-}
-
-/// The charge for each request, rounded to the 12 decimal places that a price can have. `None` if it is free.
-fn per_request(usd: &Value) -> Option<String> {
-    let picos = picos(usd).filter(|n| *n > 0)?;
-    let part = format!("{:012}", picos % 1_000_000_000_000);
-    let amount = format!("{}.{}", picos / 1_000_000_000_000, part.trim_end_matches('0'));
-    Some(amount.trim_end_matches('.').to_string())
-}
-
 /// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
 /// display.
 fn per_million(one: &Value) -> Option<String> {
-    let millionths = picos(one)?;
+    let millionths = picos(one.as_str()?)?;
     let part = format!("{:06}", millionths % 1_000_000);
     Some(format!("{}.{:0<2}", millionths / 1_000_000, part.trim_end_matches('0')))
 }
@@ -133,7 +114,7 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
         cached_input_usd: per_million(&all["input_cache_read"]),
         cache_write_usd: per_million(&all["input_cache_write"]),
         output_usd: per_million(&all["completion"]).ok_or_else(missing)?,
-        request_usd: per_request(&all["request"]),
+        request_usd: all["request"].as_str().and_then(per_request),
         checked_on: today(),
         ..PriceConfig::default()
     };
@@ -576,7 +557,7 @@ mod tests {
             ("0.0000000000000001", None),
             ("-1", None),
         ] {
-            assert_eq!(per_request(&json!(listed)).as_deref(), stored, "{listed}");
+            assert_eq!(per_request(listed).as_deref(), stored, "{listed}");
         }
     }
 
