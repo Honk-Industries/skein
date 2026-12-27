@@ -5,8 +5,10 @@ usage: scripts/check_language.py [REVISION | --all]     default: changes since H
 
 The patterns come from the literary style that this repository had until 2026-12-26. They detect that style
 reliably, but not unclear identifiers, and only about a third of the comments that needed a rewrite after the
-first cleanup. A match is a reason to reread a sentence, not to avoid a word. See "Writing" in AGENTS.md.
+first cleanup. A match is a reason to reread a sentence, not to avoid a word. Comments at the end of a line of
+code and Python docstrings are not checked. See "Writing" in AGENTS.md.
 """
+import os
 import re
 import subprocess
 import sys
@@ -27,28 +29,27 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def added_lines(base):
-    """The lines added since `base`: {path: {line number: text}}."""
-    files, path, number = {}, None, 0
-    for line in git("diff", "-U0", "--no-ext-diff", "--no-color", base, "--", "*.rs", "*.py").splitlines():
+def changed_lines(base):
+    """The numbers of the lines added or changed since the common ancestor with `base`, by path."""
+    options = ["-U0", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--merge-base"]
+    files, path = {}, None
+    for line in git("diff", *options, base, "--", "*.rs", "*.py").splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
-        elif m := re.match(r"@@ -\S+ \+(\d+)", line):
-            number = int(m[1])
-        elif line.startswith("+") and path:
-            files.setdefault(path, {})[number] = line[1:]
-            number += 1
+        elif path and (m := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)):
+            start = int(m[1])
+            files.setdefault(path, set()).update(range(start, start + int(m[2] or 1)))
     return files
 
 
 def passages(lines, python):
-    """Yield (line number, text, patterns) for each comment, with its lines joined, and each test name."""
-    comment, start, previous = [], 0, None
-    for number, line in sorted(lines.items()):
+    """Yield (first line, last line, text, patterns) for each comment, with its lines joined, and each test name."""
+    comment, start, previous = [], 0, ""
+    for number, line in enumerate(lines, 1):
         m = re.match(r"\s*#(?!!)\s?(.*)" if python else r"\s*//[/!]?\s?(.*)", line)
         text = m[1].strip() if m else ""
-        if comment and (not text or number - 1 != previous):
-            yield start, " ".join(comment), COMMENT
+        if comment and not text:
+            yield start, number - 1, " ".join(comment), COMMENT
             comment = []
         if text:
             start = start if comment else number
@@ -56,32 +57,37 @@ def passages(lines, python):
         if python:
             test = re.match(r"\s*def test_(\w+)\(", line)
         else:
-            test = "#[test]" in lines.get(number - 1, "") and re.match(r"\s*fn (\w+)\(", line)
+            test = "#[test]" in previous and re.match(r"\s*fn (\w+)\(", line)
         if test:
-            yield number, test[1], TEST_NAME
-        previous = number
+            yield number, number, test[1], TEST_NAME
+        previous = line
     if comment:
-        yield start, " ".join(comment), COMMENT
+        yield start, len(lines), " ".join(comment), COMMENT
 
 
 def main():
     args = sys.argv[1:]
-    if len(args) > 1 or args[:1] in (["-h"], ["--help"]):
-        sys.exit(__doc__)
-    paths = git("ls-files", "-o", "--exclude-standard", "*.rs", "*.py").splitlines()
-    files = {}
+    if args in (["-h"], ["--help"]):
+        return print(__doc__.strip())
+    if len(args) > 1:
+        sys.exit("check_language.py takes at most one argument; see --help")
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
+    whole = git("ls-files", "-o", "--exclude-standard", "*.rs", "*.py").splitlines()
+    changed = {}
     if args == ["--all"]:
-        paths += git("ls-files", "*.rs", "*.py").splitlines()
+        whole += git("ls-files", "*.rs", "*.py").splitlines()
     else:
-        files = added_lines(args[0] if args else "HEAD")
-    for path in paths:
-        with open(path, encoding="utf-8") as f:
-            files[path] = dict(enumerate(f.read().splitlines(), 1))
+        changed = changed_lines(args[0] if args else "HEAD")
     total = matches = 0
-    for path, lines in sorted(files.items()):
-        if path.endswith(VOICED):
+    for path in sorted({*whole, *changed}):
+        if path.endswith(VOICED) or not os.path.exists(path):
             continue
-        for number, text, patterns in passages(lines, path.endswith(".py")):
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        for number, last, text, patterns in passages(lines, path.endswith(".py")):
+            # Read whole passages, even if only one of their lines has changed.
+            if path not in whole and changed[path].isdisjoint(range(number, last + 1)):
+                continue
             total += 1
             plain = re.sub(QUOTED, "…", text)
             if reasons := [reason for reason, pattern in patterns.items() if re.search(pattern, plain)]:

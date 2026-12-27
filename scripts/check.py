@@ -113,8 +113,10 @@ def check_style(repo_root: Path) -> str | None:
 def language_notes(repo_root: Path) -> str:
     """Comments and test names worth rereading in the changes to be pushed. They don't affect the result."""
     cmd = [sys.executable, "scripts/check_language.py", "origin/main"]
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False, timeout=60)
-    return proc.stdout if proc.returncode == 0 else f"gate: warning: check_language.py failed: {proc.stderr[-500:]}"
+    try:
+        return subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=True, timeout=60).stdout
+    except (subprocess.SubprocessError, OSError) as e:
+        return f"gate: warning: check_language.py failed: {e}\n{(getattr(e, 'stderr', None) or '')[-500:]}"
 
 
 def check_core_loc(src_dir: Path) -> dict[str, Any]:
