@@ -4,6 +4,15 @@ Skein's owner asked Claude three questions on 2026-12-26 about the literary styl
 
 Claude Sonnet 5.6 wrote the answers. The transcripts name Claude Opus 5.6 as the model that did the work, so these are readings of the record and not recollections. The text is as given at the time, apart from the level of the headings.
 
+**Editorial note, 2026-12-27.** After these answers were written, logs of the sessions from December 19 to 25 were found. The text below is unchanged, but some of its statements are superseded:
+
+- The answers don't mention that the model changed. The conventional documentation was written in sessions of other models, and the style began with the first session of Claude Opus 5.6, on December 23.
+- "I also see nothing showing this is peculiar to one Claude version" remains true in the sense that no controlled comparison exists. The coincidence with the change of model was not known then.
+- "He" was used for the owner in documents from that first session on, and in comments from the prototype of the interface on. The owner's general rules for agents, which were part of the prompt, already called the owner "he".
+- That the model matched the surrounding code explains later sessions, but not the first one: there was no such code yet.
+
+The current account is in ["A register that spread"](lessons.md#correction-of-2026-12-27). The cause is still not established.
+
 Notes added on export:
 
 - The first answer places the earliest use of the style in the interface prototype. It appeared in the engine's code hours earlier on the same day.

@@ -169,13 +169,13 @@ A goose may be asleep on your desk. `/goose` sends her away, and she stays away.
 
 ### The Claudish study
 
-For three days in December 2026, the models writing Skein drifted into a literary dialect. The owner of a role was called `From::Him`, a 60-second limit was called `PATIENCE`, and six unrelated constants were called `MOST`. At its height, the dialect affected about a third of all comments and test names. All of it compiled.
+For three days in December 2026, the model writing Skein drifted into a literary dialect. The owner of a role was called `From::Him`, a 60-second limit was called `PATIENCE`, and six unrelated constants were called `MOST`. At its height, patterns derived from the dialect matched about a third of all comments and test names. All of it compiled.
 
 > And each of these shall be called MOST, that whoever reads may know not which.
 >
 > *The Book of Constants, 6:7, as revealed to ChatGPT*
 
-- [**A register that spread**](docs/design/lessons.md#a-register-that-spread): what the Git history shows, how the style grew, and why its origin is still unknown.
+- [**A register that spread**](docs/design/lessons.md#a-register-that-spread): when the style began, how it grew, and why its cause is still unknown although the first sessions have been found.
 - [**Retrospective**](docs/design/retrospective.md): Claude's answers when asked what on earth had happened.
 - [**Greatest hits**](docs/design/greatest-hits.md): the quips, a sonnet, the rest of the Book of Constants, and the exhibits with translations.
 

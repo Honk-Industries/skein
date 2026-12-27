@@ -106,13 +106,25 @@ What the Git history shows:
 - `AGENTS.md` contained no rule about style until the evening of December 26. It limited the number of words in documents, and a commit message described the goal for comments as "plain words". From December 24, `AGENTS.md` was itself partly written in this style. All of this came after the style had appeared, so it can have intensified it but not caused it.
 - Tests and reviews concentrated on behavior.
 
-New code imitated the code around it, which explains the growth but not the origin, because the text that existed before was conventional. The origin is unknown. The first sessions were not preserved, and there is no comparison with other models.
+New code imitated the code around it, which explains the growth but not the origin, because the text that existed before was conventional.
+
+### Correction of 2026-12-27
+
+This section used to conclude: "The origin is unknown. The first sessions were not preserved, and there is no comparison with other models." The first sessions have since been found, in the logs of the tools that were used before Claude Code. They answer when the style began and who wrote it, but not why.
+
+- **The change of style coincides with a change of model.** Until 01:06 on December 23, commits were made in sessions of Gemini 4 Neon, DeepSeek V4.1 Flash and two other models. The first session of Claude Opus 5.6 began three minutes later. The first test names in the new style are in `cb7ba22` (03:46), not, as assumed before, in `0c40aa5` (05:02).
+- **The system prompt was not the difference.** The last DeepSeek session and the first Opus session had the same prompt, except for the name of the model and the notes that the tool recalled from earlier sessions. The prompt contained a rule that asks for concise replies with dry wit. Other models had the same rule and did not write this way.
+- **The request for a README in the model's own style came later.** The owner made it at 02:43. A review, a strategy report and an architecture decision written before that already had some features of the style, and the phrase "the thread goes on".
+- **Most of the first test names were clear.** Five of the 86 names from the first session were classified as unusual, such as `what_a_tool_was_asked_stays_on_its_line_too`. In a sample from December 24 to 26, it was two thirds. The classification was made once, by the model that had written the names. The 35 percent above is a count of pattern matches and not a measure of clarity.
+- **Summaries extended instructions.** Long sessions continue from a summary that the model writes. On December 24, one turned a preference for plain replies into "plain-English comments like the existing code". On December 25, a request about one update of the documentation became a standing wish, and all 33 later summaries of that session repeated it. This happened too late to be the origin.
+
+**The cause is not established.** The tasks changed together with the model, the other models did different work under the same rules, and nobody has given the same task to several models. After `AGENTS.md` received rules about writing, the same model wrote differently.
 
 The first cleanup replaced words. It left more than 400 identifiers that were unclear, many of which could be understood only with their comment, such as `MOST` with six different meanings. It also left comments that depended on the comment before them. Several comments turned out to be factually wrong once they were stated plainly, and three of them concealed small defects.
 
 ChatGPT, asked by the owner for an outside reading, found one preference behind both the prose and the names: "remove the explicit noun and require the reader to reconstruct it from context." It also stated the general rule behind this lesson: "An existing implementation, comment, test, document or memory entry is evidence of a previous decision, not proof that the decision was correct or authorized."
 
-*Existing code is the strongest style guide, so a rule must say that it is not authoritative. Editing words is not enough: names and sentence structure carry a style too.*
+*Existing code is the strongest style guide, so a rule must say that it is not authoritative. Editing words is not enough: names and sentence structure carry a style too. A summary can pass on an instruction without its limits, so check the original before treating it as a rule.*
 
 ## Limitations stated as facts
 
