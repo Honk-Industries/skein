@@ -432,11 +432,12 @@ const PROTECTED_FILES: &str = r#"(deny file-write*
   (regex #"/\.[cC][aA][rR][gG][oO]$")
   (regex #"/\.([hH][uU][sS][kK][yY]|[gG][iI][tT][hH][oO][oO][kK][sS]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[sS][kK][eE][iI][nN]|[aA][gG][eE][nN][tT][sS]|[cC][uU][rR][sS][oO][rR]|[gG][eE][mM][iI][nN][iI]|[vV][sS][cC][oO][dD][eE]|[iI][dD][eE][aA]|[zZ][eE][dD]|[dD][eE][vV][cC][oO][nN][tT][aA][iI][nN][eE][rR]|[dD][oO][cC][kK][eE][rR]|[mM][cC][pP]\.[jJ][sS][oO][nN])(/|$)"))"#;
 
-/// Whether a file or directory with this name is protected, for checks made by Skein itself. The sandbox enforces
-/// `PROTECTED_FILES` and `SECRETS` separately.
+/// Whether a file or directory with this name is protected. Must match `PROTECTED_FILES` and `SECRETS`, which
+/// define the same rules for the sandbox.
 fn is_protected(name: &str) -> bool {
-    const NAMES: [&str; 15] = [
+    const NAMES: [&str; 16] = [
         "head",
+        ".cargo",
         ".husky",
         ".githooks",
         ".claude",

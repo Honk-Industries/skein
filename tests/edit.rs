@@ -417,6 +417,19 @@ fn ignored_files_are_reported_and_secrets_are_not_stored() {
 }
 
 #[test]
+fn moved_directory_with_cargo_settings_is_kept() {
+    let (url, _) = serve(vec![runs("mv lib $TMPDIR/"), says("done")]);
+    let home = Home::new(&url);
+    home.git();
+    home.put("lib/.cargo/config.toml", "[build]\n");
+    let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+    assert_eq!(code, 0, "{err}");
+    let at = err.split("It is in ").nth(1).expect(&err).lines().next().unwrap();
+    assert_eq!(fs::read_to_string(PathBuf::from(at).join("lib/.cargo/config.toml")).unwrap(), "[build]\n");
+    fs::remove_dir_all(at).unwrap();
+}
+
+#[test]
 fn thousands_of_files_are_recorded_within_seconds() {
     let (url, _) = serve(vec![runs("for i in $(seq 8000); do echo $i > f$i; done"), says("done")]);
     let home = Home::new(&url);
