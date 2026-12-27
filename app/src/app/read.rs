@@ -1,22 +1,22 @@
-//! The keys of a page. A page has the keyboard itself, as in a pager or an editor: letters move, and nothing he types
-//! there is on its way to a model. `i` goes to the line, `:` to the commands, `/` finds.
+//! Keyboard input on pages. As in a pager, a page has focus and letter keys navigate, so nothing typed there
+//! is sent to a model. `i` moves focus to the input line, `:` starts a command and `/` searches.
 
 use super::*;
 
-/// Looking for a text on the page: what is typed, and where he was before.
+/// A search on the page: the search text and the position before it.
 pub(super) struct Seek {
     pub text: String,
     was: (usize, Option<Target>, Option<String>),
 }
 
 impl App {
-    /// Whether what he types goes to the line. In a conversation it always does.
+    /// Whether the input line has focus. This is always the case in a conversation.
     pub(super) fn typing(&self) -> bool {
         matches!(self.place(), Place::Talk(_) | Place::Start | Place::Question(_))
             || self.stack.last().is_some_and(|s| s.typing)
     }
 
-    /// To the line of this page, with this on it if it is a command.
+    /// Move focus to the input line of this page, optionally starting a command.
     pub(super) fn speak(&mut self, command: &str) {
         if let Some(s) = self.stack.last_mut() {
             s.typing = true;
@@ -32,7 +32,7 @@ impl App {
         }
     }
 
-    /// `None`: this key means the same here as in a conversation.
+    /// Returns `None` if the key has the same meaning as in a conversation.
     pub(super) fn page_key(&mut self, k: &Key) -> Result<Option<bool>, String> {
         let h = self.body_height() as isize;
         match k {
@@ -44,8 +44,9 @@ impl App {
                     if self.letter(g)? {
                         return Ok(Some(true));
                     }
-                    // What came along with a key that leads to a line was typed for that line. After any other that
-                    // led away, nobody can say what it was for.
+                    // Text that arrives together with a key that moves focus to the input line is inserted
+                    // there. After any other key that leaves the page, it is ignored, because its purpose is
+                    // unclear.
                     let to_line = matches!(g, "i" | "n" | ":" | "/") && (self.typing() || self.seek.is_some());
                     if !rest.is_empty() && to_line {
                         return self.key(Key::Text(rest.to_string())).map(Some);
@@ -55,7 +56,7 @@ impl App {
                     }
                 }
             }
-            // Nobody pastes to move around.
+            // Pasted text is never navigation.
             Key::Paste(t) => {
                 self.speak("");
                 self.editor().insert(t);
@@ -71,7 +72,7 @@ impl App {
                 self.go(to.unwrap_or(Place::Start));
             }
             Key::Esc => self.back(),
-            // These are for the line, and on a page there is none.
+            // These keys apply to the input line, which a page doesn't have.
             Key::Tab if matches!(self.place(), Place::Code(..)) => self.tab()?,
             Key::Tab | Key::Backspace | Key::Delete | Key::NewLine | Key::Ctrl('a' | 'k' | 'w') => {}
             Key::WordLeft | Key::WordRight | Key::CutWordLeft | Key::CutWordRight => {}
@@ -94,7 +95,7 @@ impl App {
             "b" => self.scroll(-(h - 2).max(1)),
             "d" => self.scroll(h / 2),
             "u" => self.scroll(-h / 2),
-            // At the root of it all, that leaves. Work goes on.
+            // In the list, this quits. Work continues.
             "q" if desk => return Ok(true),
             "q" => self.back(),
             "?" => self.go(Place::Help),
@@ -112,28 +113,28 @@ impl App {
             "i" => self.speak(""),
             "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => self.elsewhere(),
             "v" if matches!(self.place(), Place::Code(..)) => self.tab()?,
-            _ => self.note = Some(format!("{g} does nothing here. {}", self.ways())),
+            _ => self.note = Some(format!("{g} has no function here. {}", self.ways())),
         }
         Ok(false)
     }
 
-    /// What there is instead of typing right away.
+    /// The available keys, displayed if a key has no function.
     fn ways(&self) -> String {
         match self.place() {
-            Place::Desk => "n begins a thread · / finds · : a command · ? all keys".into(),
-            p if p.who().is_some() => "i writes to the thread · / finds · : a command · ? all keys".into(),
-            _ => "i writes · / finds · : a command · ? all keys".into(),
+            Place::Desk => "n new thread · / search · : command · ? all keys".into(),
+            p if p.who().is_some() => "i write to the thread · / search · : command · ? all keys".into(),
+            _ => "i write · / search · : command · ? all keys".into(),
         }
     }
 
-    // ---- finding a text on the page ----
+    // ---- searching the page ----
 
     pub(super) fn seek_key(&mut self, k: Key) {
         let Some(seek) = &mut self.seek else { return };
         match k {
             Key::Text(t) => seek.text += &t,
             Key::Paste(t) => seek.text += t.lines().next().unwrap_or(""),
-            // Back over the slash, as in vi.
+            // Deleting the slash ends the search, as in vi.
             Key::Backspace if seek.text.is_empty() => return self.unseek(),
             Key::Backspace => {
                 let to = clusters(&seek.text).next_back().map_or(0, |c| seek.text.len() - c.0.len());
@@ -144,7 +145,7 @@ impl App {
                 self.seek = None;
                 return;
             }
-            // It was a command that he meant, as in a conversation.
+            // Convert the search text to a command, as in a conversation.
             Key::Tab => {
                 if let Some(v) = self.seek.as_ref().and_then(|s| self.is_command(&s.text)) {
                     self.unseek();
@@ -161,12 +162,12 @@ impl App {
         let hits = self.hits(&text);
         let Some(s) = self.stack.last_mut() else { return };
         s.words = Some(text).filter(|t| !t.trim().is_empty());
-        // The first one from where he was, and round to the top.
+        // The next match from the initial position, continuing at the top.
         s.hit = hits.iter().find(|r| **r >= from).or(hits.first()).copied();
         self.show_hit();
     }
 
-    /// As if he had not looked.
+    /// Cancel the search and restore the position.
     fn unseek(&mut self) {
         if let (Some(seek), Some(s)) = (self.seek.take(), self.stack.last_mut()) {
             (s.scroll, s.sel, s.words) = seek.was;
@@ -174,7 +175,7 @@ impl App {
         }
     }
 
-    /// The rows with these words in them. Where they go on in the next row, it is the one they begin in.
+    /// The rows that contain the search text. If a match spans two rows, the first one is returned.
     fn hits(&self, words: &str) -> Vec<usize> {
         let Some(page) = self.page().filter(|_| !words.trim().is_empty()) else { return Vec::new() };
         let text = |l: &view::Line| l.row.iter().map(|x| x.1.as_str()).collect::<String>().to_lowercase();
@@ -189,13 +190,13 @@ impl App {
 
     fn next_hit(&mut self, by: isize) {
         let Some(words) = self.stack.last().and_then(|s| s.words.clone()) else {
-            self.note = Some("Nothing was looked for here yet. / finds a text on this page.".into());
+            self.note = Some("There is no search yet. Press / to search this page.".into());
             return;
         };
         let hits = self.hits(&words);
         let Some(s) = self.stack.last_mut() else { return };
         let at = s.hit.unwrap_or(s.scroll);
-        // Round and round.
+        // Continue at the other end.
         s.hit = match by {
             1 => hits.iter().find(|r| **r > at).or(hits.first()).copied(),
             _ => hits.iter().rev().find(|r| **r < at).or(hits.last()).copied(),
@@ -203,7 +204,7 @@ impl App {
         self.show_hit();
     }
 
-    /// Brings it onto the screen, and what can be chosen there goes along.
+    /// Scroll to the match and select the closest reference.
     fn show_hit(&mut self) {
         let Some(page) = self.page() else { return };
         let h = self.height_of(&page);
@@ -218,19 +219,23 @@ impl App {
         }
     }
 
-    /// The row where he types it, and what is to be said of it.
+    /// The row with the search text, and the hint below it.
     pub(super) fn seek_rows(&self, seek: &Seek) -> (Vec<Row>, (usize, usize)) {
         let hits = self.hits(&seek.text.to_lowercase());
         let at = self.stack.last().and_then(|s| s.hit).and_then(|h| hits.iter().position(|r| *r == h));
         let how = match (seek.text.trim().is_empty(), at) {
-            (true, _) => "Type what to find on this page · Esc goes back · Ctrl-F looks everywhere".to_string(),
+            (true, _) => "Search this page · Esc goes back · Ctrl-F searches everywhere".to_string(),
             (_, Some(i)) => {
-                format!("{} of {} · Enter stays here, and then n and N go on · Esc goes back", i + 1, hits.len())
+                format!(
+                    "{} of {} · Enter stays here, then n and N move between matches · Esc goes back",
+                    i + 1,
+                    hits.len()
+                )
             }
-            _ => "Not on this page · Esc goes back · Ctrl-F looks everywhere".into(),
+            _ => "No matches on this page · Esc goes back · Ctrl-F searches everywhere".into(),
         };
         let how = match self.is_command(&seek.text) {
-            Some(v) => format!("Tab makes it the command /{v} · {how}"),
+            Some(v) => format!("Tab turns it into the command /{v} · {how}"),
             None => how,
         };
         let line = vec![(S::Bold, "/ ".into()), (S::Plain, clean(&seek.text))];
@@ -239,16 +244,16 @@ impl App {
         (vec![line, vec![(S::Dim, format!("  {hint}"))]], (0, at))
     }
 
-    /// The command that a word he looks for could be. `/` begins one in a conversation.
+    /// The command that matches the search text, because `/` starts a command in a conversation.
     pub(super) fn is_command(&self, text: &str) -> Option<&'static str> {
         let word = text.trim();
         let fits = if word.len() < 2 { Vec::new() } else { self.fitting(word) };
         fits.iter().find(|v| v.name == word).or(fits.first()).map(|v| v.name)
     }
 
-    // ---- what was typed before ----
+    // ---- input history ----
 
-    /// What he had begun before he went back through what he typed is not lost when he goes on from there.
+    /// Save the draft that was started before navigating the history, so that it isn't lost.
     pub(super) fn keep_aside(&mut self) {
         let e = self.editor();
         e.back = 0;
@@ -258,7 +263,8 @@ impl App {
         }
     }
 
-    /// All he typed before, the latest last: in this thread or, where one would begin, what others began with.
+    /// The input history, oldest first: of this thread or, on the start page, the first messages of all
+    /// threads.
     pub(super) fn past(&self) -> Vec<String> {
         let mut out: Vec<String> = match self.place().who().and_then(|w| self.m.get(w)) {
             Some(a) => a
@@ -276,7 +282,7 @@ impl App {
             }
         };
         out.extend(self.history.iter().cloned());
-        // Each once, where it was said last.
+        // Include duplicates only once, at the most recent position.
         let mut seen = HashSet::new();
         let mut out: Vec<String> =
             out.into_iter().rev().filter(|t| !t.trim().is_empty() && seen.insert(t.clone())).collect();

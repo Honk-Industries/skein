@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// What a piece of text means. Never carried by colour alone: a word or a mark says it too.
+/// The meaning of a piece of text. It is never conveyed by color alone, but also by a word or symbol.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum S {
     Plain,
@@ -12,29 +12,29 @@ pub enum S {
     Dim,
     Bold,
     Italic,
-    /// Code inside a sentence.
+    /// Inline code.
     Code,
-    /// The one accent: the owner is needed.
+    /// The accent color, used if the user's attention is required.
     Need,
     Bad,
     Good,
-    /// Where the keyboard is.
+    /// The element that has focus.
     Here,
-    /// Words he looked for.
+    /// Matches of a search.
     Found,
-    /// The colour of one assignment, wherever it appears. Says nothing its name does not.
+    /// The color of a thread. It carries no information beyond its name.
     Yarn(u8),
     YarnBold(u8),
-    /// Something that can be opened from where it stands.
+    /// A reference that can be opened.
     Link(u8),
-    /// One character that shows two pixels, one above the other. 0 is no pixel.
+    /// One character that displays two pixels, one above the other. 0 is transparent.
     Pixel(u8, u8),
 }
 
-/// Seven quiet colours, all at least 3.4 to 1 against both a white and a dark terminal. No red,
-/// green or orange: those mean something.
+/// Seven muted colors with a contrast of at least 3.4 to 1 on both light and dark backgrounds. Red, green and
+/// orange are reserved, because they have a meaning.
 const YARN: [u8; 7] = [31, 133, 100, 98, 30, 132, 67];
-/// Apart from the text around it, and quieter than any yarn.
+/// Distinguishable from the surrounding text, and less prominent than thread colors.
 const CODE: &str = "38;5;66";
 const YARN_DARK: [u8; 7] = [24, 96, 58, 61, 23, 89, 60];
 
@@ -45,7 +45,7 @@ pub fn yarn_pair(n: u8) -> (u8, u8) {
 
 pub type Row = Vec<(S, String)>;
 
-/// Whether code in a sentence has a colour of its own. Where it has none, its backticks stay.
+/// Whether inline code is colored. Otherwise, its backticks are displayed.
 static TINTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -76,7 +76,7 @@ impl Look {
                 (t, b) => format!("\x1b[38;5;{t};48;5;{b}m▀\x1b[0m"),
             };
         }
-        // Without colour she is a silhouette, and eyes are holes in it.
+        // Without color, only the silhouette is drawn, with holes for the eyes.
         let on = |p: u8| !matches!(p, 0 | 130 | 234 | 235);
         match (on(top), on(bottom), self.ascii) {
             (false, false, _) => " ",
@@ -97,7 +97,7 @@ impl Look {
                 out += &self.pixel(top, bottom);
                 continue;
             }
-            // The last guard: whatever got this far cannot steer the terminal or start a line.
+            // A final check, so that no text can control the terminal or start a new line.
             let text = if text.chars().any(harmful) { one_line(text) } else { text.clone() };
             let text = if self.ascii { ascii(&text) } else { text };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
@@ -114,7 +114,7 @@ impl Look {
                 S::Italic => "3",
                 S::Code if self.color => CODE,
                 S::Code => "",
-                // Legible on white too: 208, the usual orange, is 2.4 to 1 there.
+                // Legible on white as well. The usual orange, 208, has a contrast of only 2.4 to 1.
                 S::Need if self.color => "1;38;5;166",
                 S::Need => "1",
                 S::Bad if self.color => "31",
@@ -133,13 +133,13 @@ impl Look {
     }
 }
 
-/// The same in ASCII, in exactly as many columns: rows are measured before this.
+/// Convert to ASCII without changing the width, because rows have already been measured.
 fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (g, w) in clusters(text) {
         let mut chars = g.chars();
         let c = chars.next().unwrap_or(' ');
-        // Content in other scripts is kept: it is the owner's text, not our drawing.
+        // Text in other scripts is preserved. Only Skein's own symbols are replaced.
         if g.is_ascii() || c.is_alphabetic() {
             out += g;
             continue;
@@ -165,7 +165,7 @@ fn ascii(text: &str) -> String {
     out
 }
 
-/// Made harmless before it is measured, since a replacement can be wider than what it replaces.
+/// Sanitize before measuring, because a replacement can be wider than the original.
 fn harmless(mut row: Row) -> Row {
     for (_, t) in row.iter_mut().filter(|x| x.1.chars().any(harmful)) {
         *t = one_line(t);
@@ -173,15 +173,15 @@ fn harmless(mut row: Row) -> Row {
     row
 }
 
-/// Characters that move the cursor, change colours, hide themselves or reorder a line.
+/// Characters that move the cursor, change colors, are invisible or reorder a line.
 fn harmful(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
-/// Text from a model, a program or a file, made harmless: it cannot move the cursor, change
-/// colours, hide itself or reorder a line.
+/// Sanitize text from a model, a program or a file, so that it can't move the cursor, change colors, hide
+/// itself or reorder a line.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -200,7 +200,7 @@ pub fn one_line(text: &str) -> String {
     clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Pieces that must stay together, with the columns each takes.
+/// Grapheme clusters with their display width.
 pub fn clusters(text: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
     text.graphemes(true).map(|g| (g, g.width()))
 }
@@ -212,8 +212,8 @@ pub fn width(text: &str) -> usize {
     text.width()
 }
 
-/// How many slips of the finger lie between two words: a letter too many, too few or wrong, or
-/// two neighbours the wrong way round.
+/// The edit distance between two words: insertions, deletions, substitutions and transpositions of adjacent
+/// letters.
 pub fn slips(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
@@ -236,7 +236,7 @@ pub fn row_width(row: &Row) -> usize {
     row.iter().map(|(_, t)| width(t)).sum()
 }
 
-/// Shortens a label and says so. Never used for text the owner is asked to agree to.
+/// Truncate a label and mark it as truncated. Never used for text that the user has to agree to.
 pub fn cut(text: &str, max: usize) -> String {
     if width(text) <= max {
         return text.to_string();
@@ -255,7 +255,7 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// The end of it, as of a path.
+/// Truncate at the beginning, for example for a path.
 pub fn cut_front(text: &str, max: usize) -> String {
     if width(text) <= max {
         return text.to_string();
@@ -265,10 +265,9 @@ pub fn cut_front(text: &str, max: usize) -> String {
     format!("…{rest}")
 }
 
-/// The last guard before the screen: a row that is too long would push everything below it down.
-/// A row that is wider than the screen, as rows that are not. The terminal must never break one by
-/// itself: what follows would begin in column 1, where only Skein's own marks stand, and would take
-/// rows nobody counted.
+/// Split a row that is wider than the screen. This is the final check before output. The terminal must never
+/// wrap a row itself, because the continuation would start in the first column, which is reserved for Skein's
+/// own symbols, and would occupy rows that were not counted.
 pub fn within(row: Row, max: usize) -> Vec<Row> {
     let row = harmless(row);
     if row_width(&row) <= max {
@@ -304,15 +303,15 @@ pub fn pad(text: &str, to: usize) -> String {
     t + &" ".repeat(gap)
 }
 
-/// Wraps styled text at words. A word may change style inside and still stays in one piece. One
-/// longer than the line is broken, never dropped.
+/// Wrap styled text at word boundaries. A word that contains several styles is kept together. A word longer
+/// than the line is split, never omitted.
 pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
     let max = max.max(4);
     let add = |line: &mut Row, s: S, t: &str| match line.last_mut() {
         Some((ls, lt)) if *ls == s => lt.push_str(t),
         _ => line.push((s, t.to_string())),
     };
-    // Runs of spaces and runs of anything else, across the borders between styles.
+    // Sequences of spaces and of other characters, regardless of style changes.
     let mut words: Vec<(bool, Row)> = Vec::new();
     for (s, text) in row {
         let mut rest = text.as_str();
@@ -355,7 +354,7 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
                         }
                     })
                     .count();
-                // Rather after a mark in its last third than in the middle of a name.
+                // Prefer to split after a punctuation mark in the last third rather than within a name.
                 let mark = |c: &(S, &str, usize)| "/.,:;(=&?|".contains(c.1);
                 let at = rest[..fits].iter().rposition(mark).map_or(0, |i| i + 1);
                 let take = if fits < rest.len() && at > fits * 2 / 3 { at } else { fits.max(usize::from(w == 0)) };
@@ -383,15 +382,15 @@ fn trim_end(line: &mut Row) {
     }
 }
 
-/// Bold is shown as bold, without its stars. Code has a colour or, where there is none, keeps its
-/// backticks, dimmed. A mark without its partner is ordinary text, and `/copy` gives back
-/// everything as it was written.
+/// Format inline Markdown. Bold text is displayed without asterisks. Code is colored or, without color,
+/// displayed with dimmed backticks. An unmatched delimiter is treated as text. `/copy` returns the original
+/// text.
 pub fn inline(text: &str, base: S) -> Row {
     let mut out: Row = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find(['*', '`', '[']) {
         if rest[i..].starts_with('[') {
-            // A link: its words, and where it leads unless they say that already.
+            // A link: its text, followed by the address unless the text already contains it.
             let link = rest[i + 1..].split_once("](").and_then(|(words, on)| {
                 let (to, on) = on.split_once(')')?;
                 let whole = !words.is_empty() && !words.contains(['[', ']', '\n']) && !to.contains(char::is_whitespace);
@@ -410,7 +409,8 @@ pub fn inline(text: &str, base: S) -> Row {
             rest = on;
             continue;
         }
-        // A single star counts only where a word begins and another ends: `2 * 3` is arithmetic.
+        // A single asterisk counts as a delimiter only at the start and end of words, so that `2 * 3` is not
+        // affected.
         let single = rest[i..].starts_with('*')
             && rest[i + 1..].starts_with(char::is_alphanumeric)
             && !rest[..i].ends_with(char::is_alphanumeric);
@@ -437,7 +437,7 @@ pub fn inline(text: &str, base: S) -> Row {
                 } else if mark == "`" {
                     out.extend([(S::Dim, "`".to_string()), (base, inner[..e].to_string()), (S::Dim, "`".to_string())]);
                 } else {
-                    // Code inside bold keeps its marks.
+                    // Code within bold text keeps its backticks.
                     out.extend(inline(&inner[..e], if mark == "*" { S::Italic } else { S::Bold }));
                 }
                 rest = &inner[e + mark.len()..];
@@ -454,7 +454,7 @@ pub fn inline(text: &str, base: S) -> Row {
     out
 }
 
-/// Prose with light Markdown: headings, lists, quotes, code blocks and tables stay readable.
+/// Format prose with basic Markdown: headings, lists, quotes, code blocks and tables.
 pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
     let mut out = Vec::new();
     let mut code = false;
@@ -493,7 +493,7 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
                 _ => S::Plain,
             };
             let room = max.saturating_sub(indent + 2).max(8);
-            // What does not fit goes on under its own beginning.
+            // Continuation lines are indented to match the first one.
             let lead = lead.min(room / 2);
             let hang = if lead + width(trimmed) > room { 2 } else { 0 };
             let whole = vec![(style, trimmed.to_string())];
@@ -541,8 +541,8 @@ fn cells(line: &str) -> Vec<String> {
     line.replace("\\|", "\u{1}").split('|').map(|c| c.trim().replace('\u{1}', "|")).collect()
 }
 
-/// Columns if they fit, the widest of them wrapped where they must be. Otherwise one block for each
-/// row, so that a narrow terminal loses nothing.
+/// Format a table in columns if it fits, wrapping the widest ones if necessary. Otherwise, format each row as
+/// a block, so that nothing is lost in a narrow terminal.
 fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
     let rule = |r: &Vec<String>| r.iter().all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' ')));
     let headed = t.len() > 1 && rule(&t[1]);
@@ -551,7 +551,7 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
     let seen = |c: &str| row_width(&inline(c, base));
     let mut wide: Vec<usize> =
         (0..n).map(|i| t.iter().filter_map(|r| r.get(i)).map(|c| seen(c)).max().unwrap_or(0)).collect();
-    // No column gets so narrow that it breaks an ordinary word, or that it is hard to read.
+    // The minimum column width, chosen so that common words aren't split and the text remains readable.
     let least = |i: usize| {
         let word = |c: &String| inline(c, base).iter().flat_map(|x| x.1.split_whitespace()).map(width).max();
         t.iter().filter_map(|r| r.get(i)).filter_map(word).max().unwrap_or(0).clamp(wide[i].min(14), wide[i].min(28))
@@ -586,7 +586,7 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
         }
         return out;
     }
-    // A table can have nothing but rules.
+    // A table can consist only of separator rows.
     let head = if headed && !t.is_empty() { t.remove(0) } else { Vec::new() };
     for r in &t {
         for (j, c) in r.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
@@ -604,8 +604,9 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
     out
 }
 
-/// The part of a reply under way whose rows will not change any more. A table is not settled
-/// until something follows it: its columns still move. Nor are empty lines, which may be the end.
+/// The part of a response being received whose rows won't change. A table is complete only when it is
+/// followed by other text, because its column widths can still change. Empty lines at the end are not
+/// included either.
 pub fn settled(t: &str) -> &str {
     let last = |end: usize| t[..end].rfind('\n').map_or(0, |i| i + 1);
     let mut end = t.rfind('\n').unwrap_or(0);
@@ -615,7 +616,7 @@ pub fn settled(t: &str) -> &str {
     &t[..end]
 }
 
-/// A label on the left, a value on the right. If both do not fit, the value goes below.
+/// A label on the left and a value on the right. If both don't fit, the value is placed below.
 pub fn spread(left: Row, right: Row, max: usize) -> Vec<Row> {
     let (l, r) = (row_width(&left), row_width(&right));
     if r == 0 {
@@ -627,7 +628,7 @@ pub fn spread(left: Row, right: Row, max: usize) -> Vec<Row> {
         row.extend(right);
         return vec![row];
     }
-    // Under it, and still at the right if there is room.
+    // Below the label, right-aligned if there is enough space.
     let mut below = vec![(S::Plain, " ".repeat(max.saturating_sub(r).max(4)))];
     below.extend(right);
     vec![left, below]
@@ -638,7 +639,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_may_still_change_is_not_settled() {
+    fn unfinished_text_is_not_final() {
         for (t, whole) in [
             ("one", ""),
             ("one\n", "one"),
@@ -654,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn a_table_keeps_its_columns_where_one_has_no_place_to_break() {
+    fn table_keeps_its_columns_with_unbreakable_text() {
         for long in ["这".repeat(75), format!("https://example.com/{}", "a".repeat(90))] {
             let text = format!("| What | Where |\n|---|---|\n| one | {long} |\n");
             let rows: Vec<String> =

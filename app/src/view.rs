@@ -1,5 +1,5 @@
-//! What things look like. Pure functions from the model to rows, used by the interface and by
-//! the commands alike. Column 1 belongs to Skein; text from anyone else is indented.
+//! The layout of all pages and conversations. Pure functions that convert the model to rows, used by the
+//! interface and by shell commands. The first column is reserved for Skein. All other text is indented.
 
 use crate::cited::{follow, Seen, Stands};
 use crate::code::Ref;
@@ -7,33 +7,33 @@ use crate::event::{Ask, Ms, Sent};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{clean, cut, one_line, pad, prose, row_width, spread, width, wrap_row, Row, S};
 
-// Everything takes the width the window has. How a page is laid out may depend on it.
+// Text uses the full width of the window. The layout of a page can depend on the width.
 
-/// From here on a window has room to spare: a row of a list has its words in the middle and its facts
-/// at the right, and source says beside a line who spoke of it.
+/// From this width on, additional information is displayed: rows of a list show text in the middle and
+/// details on the right, and source files show who referred to a line.
 pub const WIDE: usize = 140;
 
-/// What a row leads to.
+/// What a row refers to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Talk(String),
-    /// The other threads about a folder.
+    /// The other threads of a directory.
     Folder(String),
     Detail(usize),
-    /// A file, the lines of interest, and the entry that names them, if one does.
+    /// A file, the relevant lines, and the entry that refers to them, if any.
     Code(String, usize, usize, Option<usize>),
-    /// A page of the web as a helper read it: who, what it calls it, and the lines. 0: none is named.
+    /// A web page as read by a helper: helper, file name and lines. 0 means that no line was specified.
     Page(String, String, usize, usize),
-    /// A line of the file on the screen.
+    /// A line of the displayed file.
     Line(usize),
-    /// A piece of a conversation, by its first entry.
+    /// A turn of a conversation, identified by its first entry.
     Turn(usize),
-    /// A turn of a certain conversation, and the words in it that were looked for.
+    /// A turn of a specific conversation, and the search text that it contains.
     At(String, usize, String),
-    /// The n-th open place on the page, so that two that lead to the same file stay two. In a file
-    /// and in an output it is the line that names it.
+    /// The n-th reference on the page, so that two references to the same file remain distinct. In files and
+    /// command output, n is the line that contains the reference.
     Link(usize, Box<Target>),
-    /// Of a role: one of its settings, what the model is told in it, and to go by it.
+    /// For a role: one of its settings, its prompt, and using it.
     Set(String),
     Words,
     Use,
@@ -43,9 +43,9 @@ pub enum Target {
 pub struct Line {
     pub row: Row,
     pub to: Option<Target>,
-    /// Belongs to the row above it, for selecting.
+    /// Whether it belongs to the previous row, for selection.
     pub tail: bool,
-    /// Places inside the row that can be opened: which piece, and what it leads to.
+    /// References within the row: the index of the piece and its target.
     pub links: Vec<(usize, Target)>,
 }
 
@@ -55,13 +55,13 @@ fn p(s: S, t: impl Into<String>) -> (S, String) {
     (s, t.into())
 }
 
-/// The mark of an agent. A finished one is a knot in its own yarn.
+/// The symbol of a thread. A finished one is shown as a knot in the color of the thread.
 fn mark(a: &Agent) -> (S, String) {
     let s = if matches!(a.state, State::Finished | State::Working) { S::Yarn(a.yarn) } else { state_style(&a.state) };
     p(s, a.state.mark())
 }
 
-/// Work runs along the strand of its assignment.
+/// Rows of a turn are displayed next to a vertical line in the color of the thread.
 fn on_strand(rows: Vec<Row>, a: &Agent) -> Vec<Row> {
     let bar = |r: Row| [vec![p(S::Yarn(a.yarn), "│ ")], r].concat();
     rows.into_iter().map(bar).collect()
@@ -93,7 +93,8 @@ pub fn state_style(s: &State) -> S {
 
 // ---- numbers ----
 
-/// Always dollars, always at least two figures, never `$0.00` for something that cost money.
+/// Format an amount in dollars with at least two significant digits. A nonzero amount is never displayed as
+/// `$0.00`.
 pub fn money(pico: u64) -> String {
     let d = pico as f64 / 1e12;
     if pico == 0 {
@@ -123,17 +124,17 @@ fn searches(n: u64) -> String {
     format!("{} {}", count(n), if n == 1 { "search" } else { "searches" })
 }
 
-/// The same for one answer, in as few words as stay true. `/cost` has the rest.
+/// A short form for a single answer. `/cost` shows the details.
 fn brief(s: &Spend) -> String {
     let mut parts = Vec::new();
     if s.settled_n > 0 {
         parts.push(money(s.settled));
     }
     if s.unknown > 0 {
-        parts.push("an unknown cost".into());
+        parts.push("unknown cost".into());
     }
     if s.plan > 0 {
-        parts.push("on your plan".into());
+        parts.push("subscription".into());
     }
     if s.searches > 0 {
         parts.push(searches(s.searches));
@@ -145,7 +146,7 @@ fn brief(s: &Spend) -> String {
     }
 }
 
-/// Three different things, never added up.
+/// Metered, unknown and subscription costs are listed separately and never added together.
 pub fn cost(s: &Spend) -> String {
     let mut parts = Vec::new();
     if s.settled_n > 0 {
@@ -155,10 +156,10 @@ pub fn cost(s: &Spend) -> String {
         parts.push(format!("{} at unknown cost", plural(s.unknown as usize, "request")));
     }
     if s.plan > 0 {
-        parts.push(format!("{} on your plan", plural(s.plan as usize, "request")));
+        parts.push(format!("{} on your subscription", plural(s.plan as usize, "request")));
     }
     if s.searches > 0 {
-        // That no price is known stands on the page of its costs.
+        // The cost page explains that their price is unknown.
         parts.push(searches(s.searches));
     }
     if parts.is_empty() {
@@ -167,7 +168,7 @@ pub fn cost(s: &Spend) -> String {
     parts.join(" + ")
 }
 
-/// A clock time, not an age: it stays true while nobody redraws it.
+/// An absolute time rather than an age, so that it remains correct without redrawing.
 pub fn clock(at: Ms, now: Ms) -> String {
     let tm = |ms: Ms| unsafe {
         let t = (ms / 1000) as _;
@@ -206,11 +207,11 @@ pub fn dur(ms: Ms) -> String {
     }
 }
 
-/// The first paragraph, word for word. Skein never writes a summary of its own.
+/// The first paragraph, verbatim. Skein never writes its own summaries.
 fn first_words(text: &str) -> String {
     let mut parts = text.split("\n\n").map(str::trim);
     let first = parts.clone().next().unwrap_or("");
-    // A heading, a table or a code block says little in one line.
+    // A heading, table or code block isn't meaningful as a single line.
     let t = parts
         .find(|p| !p.starts_with(['|', '`', '#']))
         .unwrap_or(first)
@@ -220,7 +221,7 @@ fn first_words(text: &str) -> String {
     one_line(&t)
 }
 
-// ---- a conversation ----
+// ---- conversations ----
 
 fn labelled(label: &str, text: &str, s: S, w: usize) -> Vec<Row> {
     const L: usize = 20;
@@ -236,7 +237,7 @@ fn labelled(label: &str, text: &str, s: S, w: usize) -> Vec<Row> {
     out
 }
 
-/// A question, whole. Nothing in it is ever shortened.
+/// A complete question. No part of it is ever truncated.
 pub fn ask_rows(ask: &Ask, w: usize) -> Vec<Row> {
     let w = w - 2;
     let mut out: Vec<Row> = wrap_row(&vec![p(S::Need, one_line(&ask.title))], w);
@@ -259,7 +260,7 @@ pub fn ask_rows(ask: &Ask, w: usize) -> Vec<Row> {
     out.into_iter().enumerate().map(bar).collect()
 }
 
-/// `labelled` leaves two columns for a mark; behind a bar they are not needed.
+/// `labelled` reserves two columns for a symbol, which aren't needed next to a vertical line.
 fn outdent(mut row: Row) -> Row {
     if let Some(first) = row.first_mut() {
         first.1 = first.1.strip_prefix("  ").unwrap_or(&first.1).to_string();
@@ -281,10 +282,10 @@ fn tool_rows(
     if let Some((e, ok)) = end {
         let e = one_line(e);
         if width(&e) > 30 {
-            // A sentence has a row of its own, and the command keeps its room.
+            // A sentence is placed on its own row, so that the command isn't truncated.
             long = Some(e);
         } else {
-            // What he did himself is no failure.
+            // An action of the user is not a failure.
             let style = if ok || e.starts_with("you stopped it") { S::Dim } else { S::Bad };
             right.extend((!e.is_empty()).then(|| p(style, e)));
         }
@@ -297,7 +298,7 @@ fn tool_rows(
         right.insert(i, p(S::Dim, " · "));
     }
     let arg = one_line(arg);
-    // He types at a `%`, and the model at a `$`.
+    // Commands of the user are marked with `%`, those of the model with `$`.
     let style = if is_change(verb) { S::Plain } else { S::Dim };
     let (verb, col) = if verb == "ran" { ("$", 2) } else { (verb, 9) };
     let room = w.saturating_sub(col + 2 + row_width(&right));
@@ -325,7 +326,7 @@ fn tool_rows(
         out.extend(prose(&e, S::Bad, col, w));
     }
     if cut_bytes > 0 {
-        let t = format!("{} of the output were left out for the model. It has not seen them.", bytes(cut_bytes));
+        let t = format!("{} of the output were omitted and not sent to the model.", bytes(cut_bytes));
         out.extend(prose(&t, S::Dim, col, w));
     }
     out
@@ -339,9 +340,10 @@ fn bytes(n: u64) -> String {
     }
 }
 
-/// The number under which the output of a command can be opened.
+/// The number with which the output of a command can be opened.
 pub fn detail_no(a: &Agent, idx: usize) -> Option<usize> {
-    // Also a command too long to show in full. Files that were read open from their names.
+    // Also for commands that are too long to be displayed completely. Files that were read are opened through
+    // their names.
     let has =
         |e: &Entry| matches!(e, Entry::Tool { out, arg, .. } if !quiet(e) && (!out.is_empty() || width(arg) > 50));
     has(&a.entries[idx].1).then(|| a.entries[..=idx].iter().filter(|(_, e)| has(e)).count())
@@ -351,7 +353,8 @@ pub fn detail(a: &Agent, no: usize) -> Option<usize> {
     (0..a.entries.len()).find(|&i| detail_no(a, i) == Some(no))
 }
 
-/// `lead`: what the model that sends a helper says to it. The mark of his own words is not on it.
+/// `lead`: the message was written by the model of the lead, so it doesn't have the symbol for messages from
+/// the user.
 fn you_rows(text: &str, lead: bool, yarn: u8, w: usize) -> Vec<Row> {
     let mut out = Vec::new();
     for (i, r) in prose(text, S::Bold, 2, w).into_iter().enumerate() {
@@ -368,7 +371,7 @@ fn quiet(e: &Entry) -> bool {
     matches!(e, Entry::Tool { verb, end: Some((_, true)), cut: 0, .. } if verb == "read")
 }
 
-/// How many entries from here on are drawn as one: files read one after another are one step.
+/// The number of entries that are displayed as one: consecutive file reads are combined.
 pub fn span(a: &Agent, idx: usize) -> usize {
     a.entries[idx..].iter().take_while(|(_, e)| quiet(e)).count().max(1)
 }
@@ -382,12 +385,12 @@ pub fn rows_between(a: &Agent, from: usize, to: usize, w: usize) -> Vec<Row> {
     out
 }
 
-/// A reply that is still being written, as it will stand there when it is an entry.
+/// The response being received, formatted like a completed one.
 pub fn written(t: &str, w: usize) -> Vec<Row> {
     [vec![Row::new()], prose(t, S::Plain, 2, w)].concat()
 }
 
-/// One entry as it goes into the scrollback, with the empty line that belongs before it.
+/// An entry as written to the scrollback, with the preceding empty line.
 pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
     let (_, entry) = &a.entries[idx];
     let after_tool = idx > 0 && matches!(a.entries[idx - 1].1, Entry::Tool { .. });
@@ -396,13 +399,13 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
     if !(is_tool && after_tool) {
         out.push(Row::new());
     }
-    // Two columns belong to the strand.
+    // Two columns are reserved for the vertical line.
     let sw = w.saturating_sub(2);
     let mut steps: Vec<Row> = Vec::new();
     match entry {
         Entry::You { text, steer, lead } => {
             let mut rows = you_rows(text, *lead, a.yarn, w);
-            // The time beside what he said, for finding his way back. Real threads do not record it.
+            // The time next to the user's messages, for orientation. Older threads don't contain it.
             if a.timed && !steer {
                 let time = p(S::Dim, clock(a.entries[idx].0, a.entries[idx].0));
                 let first = rows.remove(0);
@@ -413,7 +416,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             out.extend(rows);
         }
         Entry::Lost(what) => steps.extend(headed("unknown", S::Bad, what, sw)),
-        Entry::Route(r) => steps.extend(headed("model", S::Dim, &format!("from here on {r}"), sw)),
+        Entry::Route(r) => steps.extend(headed("model", S::Dim, &format!("now {r}"), sw)),
         Entry::Differs(what) => steps.extend(headed("reported", S::Bad, what, sw)),
         Entry::Undone { what, .. } => steps.extend(headed("undone", S::Bold, what, sw)),
         Entry::Moved(what, now) => steps.extend(headed(what, S::Dim, now, sw)),
@@ -427,10 +430,10 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
         }
         Entry::Prose(t) => out.extend(prose(t, S::Plain, 2, w)),
         Entry::Tool { verb, arg, end, out: o, cut, ms, sent, .. } => {
-            // That it went well shows in what came of it.
+            // If a command succeeded, only the size of its output is shown.
             let came = if o.is_empty() { "no output".into() } else { plural(o.len(), "line") };
             let end_ref = end.as_ref().map(|(e, ok)| match () {
-                // Its rows say how each of them ended.
+                // The rows of the helpers contain their results.
                 () if sent.iter().any(|s| !s.state.is_empty()) => ("", true),
                 () if *ok && e == "exit 0" => (came.as_str(), true),
                 () => (e.as_str(), *ok),
@@ -449,7 +452,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                     row
                 }));
             } else if let Some((_, false)) = end {
-                // Other output is shown only when something went wrong.
+                // The output of other steps is displayed only if they failed.
                 let col = if verb == "ran" { 2 } else { 9 };
                 let tail = o.iter().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>();
                 for l in &tail[tail.len().saturating_sub(4)..] {
@@ -469,31 +472,31 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             }
         }
         Entry::Withdrawn(why) => {
-            steps.extend(headed("closed", S::Dim, &format!("the question is withdrawn: {why}"), sw))
+            steps.extend(headed("closed", S::Dim, &format!("the question was withdrawn: {why}"), sw))
         }
         Entry::Failed { why, way } => {
             out.extend(marked("×", S::Bad, why, w));
             if !way.is_empty() {
                 out.extend(prose(way, S::Plain, 2, w));
             }
-            // Work that breaks off leaves files as they are at that moment.
+            // Interrupted work leaves files in their current state.
             if matches!(a.entries.get(idx + 1), None | Some((_, Entry::You { steer: false, .. }))) {
                 out.extend(changed(a, idx).into_iter().flat_map(|c| prose(&format!("{c}."), S::Dim, 2, w)));
             }
             out.extend(goes_on(a, idx, w));
         }
         Entry::Stopped(by) => {
-            let say = if a.timed && !a.here && a.go_on.is_none() { " Say something to go on." } else { "" };
+            let say = if a.timed && !a.here && a.go_on.is_none() { " To continue, send a message." } else { "" };
             let (style, by) = match by.strip_prefix(crate::real::STOPPED) {
                 Some(when) => (S::Dim, format!("You stopped it{when}")),
                 None => (S::Bad, format!("Stopped: {by}")),
             };
             let seen = changed(a, idx).map_or(String::new(), |c| c + ". ");
-            out.extend(marked("–", style, &format!("{by}. {seen}Everything up to here is kept.{say}"), w));
+            out.extend(marked("–", style, &format!("{by}. {seen}Everything up to this point is kept.{say}"), w));
             out.extend(goes_on(a, idx, w));
         }
         Entry::End { ms, waited, spend } => {
-            // Time the owner took is not time the work took.
+            // The time spent waiting for the user isn't included.
             let seen = changed(a, idx).map_or(String::new(), |c| c + " · ");
             let mut t = seen + &format!("{} · {}", dur(ms.saturating_sub(*waited)), brief(spend));
             if *waited >= 1000 {
@@ -503,7 +506,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             if turn.into_iter().any(|(_, e)| matches!(e, Entry::Tool { sent, .. } if !sent.is_empty())) {
                 t += " · without its helpers";
             }
-            // The knot.
+            // The knot at the end of a turn.
             for (i, r) in wrap_row(&vec![p(S::Dim, t)], w - 2).into_iter().enumerate() {
                 out.push([vec![p(S::Yarn(a.yarn), if i == 0 { "● " } else { "  " })], r].concat());
             }
@@ -513,12 +516,12 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
     out
 }
 
-/// How to go on with work that ended without an answer.
+/// How to continue after work that ended without an answer.
 fn goes_on(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
     if idx + 1 < a.entries.len() {
         return Vec::new();
     }
-    // Here the line below says it, as long as it is true.
+    // In the application, the hint line contains this information.
     if a.here {
         return Vec::new();
     }
@@ -529,14 +532,15 @@ fn cut_line(l: &str, w: usize) -> String {
     cut(&crate::text::clean(l).replace('\n', " "), w)
 }
 
-/// The lines of a small change, whole: cut off, two that differ further on would look the same. Of a
-/// larger one there is only its size, and its number opens it with the lines around it.
+/// The lines of a small change. They are never truncated, because changes that differ only near the end would
+/// look the same. For a larger change, only the size is displayed, and its number opens the complete change
+/// with context.
 fn small_change(patch: &[String], w: usize) -> Vec<Row> {
     let lines: Vec<_> = patch.iter().filter(|l| l.starts_with(['+', '-'])).map(|l| crate::text::clean(l)).collect();
     if lines.len() > 10 {
         return Vec::new();
     }
-    // What all are indented by goes first when there is no room for it.
+    // If there isn't enough space, remove the common indentation first.
     let indent = |l: &String| l[1..].len() - l[1..].trim_start_matches(' ').len();
     let full = lines.iter().filter(|l| !l[1..].trim().is_empty());
     let shared = if lines.iter().any(|l| width(l) > w) { full.map(indent).min().unwrap_or(0) } else { 0 };
@@ -562,31 +566,31 @@ fn diff_style(verb: &str, l: &str) -> S {
     }
 }
 
-/// Whether a step says what became of a file, and not what the model did.
+/// Whether a step describes a change to a file rather than an action of the model.
 fn is_change(verb: &str) -> bool {
     matches!(verb, "created" | "edited" | "deleted")
 }
 
-/// Whether the change with this number was undone since.
+/// Whether the change made by this command has been undone.
 fn taken_back(a: &Agent, id: &str) -> bool {
     let command = id.split(' ').next().unwrap_or("");
     a.entries.iter().any(|(_, e)| matches!(e, Entry::Undone { of, .. } if of.iter().any(|c| c == command)))
 }
 
-/// How often he has taken something back.
+/// The number of times the user has undone changes.
 pub fn undone(a: &Agent) -> usize {
     a.entries.iter().filter(|(_, e)| matches!(e, Entry::Undone { .. })).count()
 }
 
-/// Lines that are new, and lines that are gone.
+/// The number of added and removed lines.
 pub fn counts(added: u64, removed: u64) -> String {
     let some = [("+", added), ("\u{2212}", removed)].into_iter().filter(|l| l.1 > 0);
     some.map(|(sign, n)| format!("{sign}{n}")).collect::<Vec<_>>().join(" ")
 }
 
-/// What Skein itself saw of the turn that ends here: how many files were changed, and if no other
-/// command ran after the one that changed them last. Whatever the answer says of tests, only that same
-/// command can have tested it then.
+/// What Skein observed during the turn that ends here: the number of changed files, and whether no other
+/// command ran after the last change. In that case, only the command that made the change could have tested
+/// it, whatever the answer claims.
 fn changed(a: &Agent, end: usize) -> Option<String> {
     let (mut files, mut ran) = (std::collections::HashSet::new(), false);
     for (_, e) in a.entries[..end].iter().rev() {
@@ -607,7 +611,7 @@ fn changed(a: &Agent, end: usize) -> Option<String> {
     }
 }
 
-/// Text behind a mark in column 1.
+/// Text with a symbol in the first column.
 pub fn marked(m: &str, s: S, text: &str, w: usize) -> Vec<Row> {
     let mut out = prose(text, S::Plain, 2, w);
     if let Some(first) = out.first_mut() {
@@ -625,7 +629,7 @@ fn headed(word: &str, s: S, text: &str, w: usize) -> Vec<Row> {
     out
 }
 
-/// What it is doing. A lead does nothing itself while its helpers work.
+/// The current activity. A lead is waiting while its helpers are working.
 fn doing(m: &Model, a: &Agent) -> String {
     let sent = a.waits_for();
     if !sent.is_empty() {
@@ -636,13 +640,12 @@ fn doing(m: &Model, a: &Agent) -> String {
     one_line(&a.doing_now())
 }
 
-/// Turns when something has arrived, and only then.
+/// The activity indicator, which changes only when there is an event.
 fn spindle(a: &Agent) -> (S, String) {
     p(S::YarnBold(a.yarn), ["╷ ", "╴ ", "╵ ", "╶ "][a.pulse as usize % 4])
 }
 
-/// What is happening right now, for the lines above the input.
-/// `most`: how many rows there are for its helpers.
+/// The current activity, displayed above the input line. `most`: the maximum number of rows for helpers.
 pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<Row>>) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     let helpers = at_work(m, a, w, most);
@@ -652,13 +655,15 @@ pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<R
     }
     match &a.state {
         State::Working => {
-            // Without news of its own the screen speaks of the moment it was asked, and says so.
+            // Without automatic updates, the display shows the state at the time of the last refresh and says
+            // so.
             let then = a.looked.unwrap_or(m.now);
             let since = match a.looked {
-                Some(at) => format!("last checked {} · Ctrl-L looks again", clock(at, m.now)),
+                Some(at) => format!("last checked {} · Ctrl-L refreshes", clock(at, m.now)),
                 None => format!("since {}", clock(a.turn, m.now)),
             };
-            // A quiet model is not a thoughtful one: after a while, say what is known.
+            // After some time without activity, report what is known instead of implying that the model is
+            // thinking.
             let quiet = then.saturating_sub(a.last) >= crate::goose::SIT_AFTER
                 && a.doing().is_none()
                 && (a.spend.open > 0 || a.partial.is_some());
@@ -666,8 +671,8 @@ pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<R
                 "writing".to_string()
             } else if quiet {
                 format!(
-                    "still waiting for {} · nothing since {}",
-                    if a.partial.is_some() { "the rest" } else { "a reply" },
+                    "still waiting for {} · no activity since {}",
+                    if a.partial.is_some() { "the rest" } else { "a response" },
                     clock(a.last, m.now)
                 )
             } else {
@@ -689,25 +694,25 @@ pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<R
             }
         }
         State::Silent => {
-            let head = format!("no sign since {} · ", clock(a.last, m.now));
+            let head = format!("no activity since {} · ", clock(a.last, m.now));
             let room = w.saturating_sub(width(&head) + 2);
             out.push(vec![p(S::Bad, format!("! {head}")), p(S::Plain, cut(&one_line(&a.doing_now()), room))]);
         }
         _ => out.extend(goose.unwrap_or_default()),
     }
-    // His words as they will stand once they are read, and where the time will be, when.
+    // Unread messages, formatted as they will appear later, with a note about when they will be read.
     if !a.pending.is_empty() && row_width(out.last().unwrap_or(&Row::new())) > 0 {
         out.push(Row::new());
     }
     for (i, (_, text, after)) in a.pending.iter().enumerate() {
         let when = match after {
-            _ if !a.busy() => "when you go on",
+            _ if !a.busy() => "when you continue",
             true => "when it is done",
             false => "before its next step",
         };
         let last = if i + 1 == a.pending.len() { " · /unsend" } else { "" };
         let when = format!("{when}{last}");
-        // In a narrow window that goes below.
+        // In a narrow window, the note is placed below the message.
         let room = w.saturating_sub(width(&when) + 4);
         let room = if room < 24 { w.saturating_sub(2) } else { room };
         out.extend(spread(vec![p(S::Dim, "% "), p(S::Plain, cut(&one_line(text), room))], vec![p(S::Dim, when)], w));
@@ -733,7 +738,7 @@ fn tally(agents: &[&Agent]) -> Row {
     row
 }
 
-// ---- the desk ----
+// ---- thread list ----
 
 fn hour(now: Ms) -> i32 {
     clock(now, now)[..2].parse().unwrap_or(12)
@@ -750,7 +755,7 @@ fn helpers_failed(n: usize) -> String {
     format!("{} failed", plural(n, "helper"))
 }
 
-/// The one line that says whether he can look away.
+/// A summary in one line, which shows whether anything needs the user's attention.
 pub fn glance(m: &Model) -> Vec<Row> {
     let hello = match hour(m.now) {
         5..=11 => "Good morning. ",
@@ -763,7 +768,7 @@ pub fn glance(m: &Model) -> Vec<Row> {
 
 fn glance_after(m: &Model, hello: &str) -> Vec<Row> {
     let asks = m.asks();
-    // What failed long ago is marked in the list, and is no news.
+    // Older failures are marked in the list but not reported here.
     let news = |a: &Agent| m.looked.is_none() || m.now.saturating_sub(a.last) < 24 * 3600 * 1000;
     let failed: Vec<&Agent> =
         m.assignments().filter(|a| a.state == State::Failed && !m.is_earlier(a) && news(a)).collect();
@@ -771,7 +776,7 @@ fn glance_after(m: &Model, hello: &str) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     let mut row = vec![p(S::Plain, hello)];
     let damaged: Vec<&Agent> = m.assignments().filter(|a| a.state == State::Damaged).collect();
-    // It would be no comfort before what went wrong.
+    // Not displayed if there are errors.
     let calm = failed.is_empty() && damaged.is_empty();
     if asks.is_empty() && calm {
         row.push(p(S::Bold, NOTHING));
@@ -801,27 +806,27 @@ fn glance_after(m: &Model, hello: &str) -> Vec<Row> {
     row.push(p(
         S::Dim,
         match busy {
-            0 if !unknown.is_empty() => "Nothing else is known to run.".into(),
+            0 if !unknown.is_empty() => "Nothing else is known to be running.".into(),
             0 => "Nothing is running.".into(),
-            n => format!("{n} at work."),
+            n => format!("{n} working."),
         },
     ));
-    // No failure of the thread, which may well do without. Said once it is known, and not in red.
+    // The thread itself hasn't failed and may not need these helpers. This is reported once and not in red.
     let short: Vec<(&Agent, usize)> =
         m.assignments().map(|a| (a, m.failed_helpers(a))).filter(|x| x.1 > 0 && !m.is_earlier(x.0)).collect();
     if !short.is_empty() {
         let leads: Vec<&Agent> = short.iter().map(|x| x.0).collect();
         row.push(p(S::Plain, format!(" {} in {}.", helpers_failed(short.iter().map(|x| x.1).sum()), names(&leads))));
     }
-    // Work goes on elsewhere, and this page does not follow it by itself.
+    // The work continues in a different process, and this page isn't updated automatically.
     if let (Some(at), true) = (m.looked, busy > 0) {
-        row.push(p(S::Dim, format!(" As of {}. Ctrl-L looks again.", clock(at, m.now))));
+        row.push(p(S::Dim, format!(" As of {}. Ctrl-L refreshes.", clock(at, m.now))));
     }
     out.push(row);
     out
 }
 
-/// The last words on the way out.
+/// The message displayed when the application quits.
 pub fn goodbye(m: &Model) -> Vec<Row> {
     let busy = m.assignments().filter(|a| m.is_busy(&a.who)).count();
     let mut out = Vec::new();
@@ -832,7 +837,7 @@ pub fn goodbye(m: &Model) -> Vec<Row> {
             18..=22 => "Enjoy the evening.",
             _ => "Sleep well.",
         };
-        out.push(vec![p(S::Bold, "Nothing needs you. "), p(S::Plain, wish)]);
+        out.push(vec![p(S::Bold, "Nothing needs your attention. "), p(S::Plain, wish)]);
     } else {
         out.push(vec![
             p(S::Need, format!("{} still need{} you: ", m.asks().len(), if m.asks().len() == 1 { "s" } else { "" })),
@@ -840,12 +845,12 @@ pub fn goodbye(m: &Model) -> Vec<Row> {
         ]);
     }
     if busy > 0 {
-        out.push(vec![p(S::Dim, format!("{busy} go{} on without you.", if busy == 1 { "es" } else { "" }))]);
+        out.push(vec![p(S::Dim, format!("{busy} continue{} without you.", if busy == 1 { "s" } else { "" }))]);
     }
     out
 }
 
-/// What matters most about an assignment, in someone's own words.
+/// The most relevant information about a thread, as a verbatim quotation.
 fn gist(m: &Model, a: &Agent) -> (S, String) {
     if let Some(q) = m.asks_of(&a.who).first() {
         let title = q.ask.as_ref().map_or(String::new(), |x| one_line(&x.title));
@@ -863,7 +868,8 @@ fn gist(m: &Model, a: &Agent) -> (S, String) {
     }
 }
 
-/// What stands above the list. In a low window only how many, as the list itself says who.
+/// The summary above the list. In a small window, only the numbers are displayed, because the list contains
+/// the names.
 fn above(m: &Model, h: usize) -> Vec<Row> {
     let all: Vec<&Agent> = m.assignments().filter(|a| !m.is_earlier(a)).collect();
     if h >= 16 || all.is_empty() {
@@ -884,12 +890,12 @@ fn above(m: &Model, h: usize) -> Vec<Row> {
     vec![row]
 }
 
-/// How many rows at the top of the desk always stay in sight.
+/// The number of rows at the top of the list that are always visible.
 pub fn pinned(m: &Model, w: usize, h: usize) -> usize {
     above(m, h).iter().map(|r| wrap_row(r, w).len()).sum::<usize>() + 1
 }
 
-/// The first rows of a text. That there is more shows at the end of the last.
+/// The first rows of a text. An ellipsis in the last row indicates that there is more.
 fn at_most(style: S, text: &str, w: usize, most: usize) -> Vec<Row> {
     if most < 2 {
         return vec![vec![p(style, cut(text, w))]];
@@ -902,8 +908,8 @@ fn at_most(style: S, text: &str, w: usize, most: usize) -> Vec<Row> {
     rows
 }
 
-/// What it said last, or what else matters most. With more than one row for it, an answer stands
-/// there as it was written.
+/// The last answer, or other more relevant information. If there are several rows, an answer keeps its
+/// formatting.
 fn last_said(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     let (s, g) = gist(m, a);
     let answer = a.last_prose().filter(|t| most > 1 && s == S::Dim && !a.busy() && first_words(t) == g);
@@ -919,7 +925,7 @@ fn last_said(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     rows
 }
 
-/// A row of a list where there is room to spare: who, what was said, and what is known of it.
+/// A row of the list in a wide window: name, text and details.
 fn across(who: [Row; 2], words: Vec<Row>, facts: Vec<String>, at: usize, w: usize) -> Vec<Row> {
     let mut who = who.into_iter();
     let (mut words, mut facts) = (words.into_iter(), facts.into_iter().filter(|f| !f.is_empty()));
@@ -938,10 +944,10 @@ fn across(who: [Row; 2], words: Vec<Row>, facts: Vec<String>, at: usize, w: usiz
     }
 }
 
-/// How much of it the facts at the right of such a row take.
+/// The width of the details on the right.
 const FACTS: usize = 30;
 
-/// A thread with all there is to say about it in a list. `most`: rows for what was said last.
+/// A thread with all available information. `most`: the maximum number of rows for the last answer.
 fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> {
     let helpers = m.helpers(&a.who);
     let asks = m.asks_of(&a.who).len();
@@ -960,15 +966,15 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
     let sent = match (helpers.len(), failed, helpers.iter().filter(|x| x.busy()).count()) {
         (0, ..) => String::new(),
         (n, 0, 0) => plural(n, "helper"),
-        (n, 0, busy) => format!("{busy} of {} at work", plural(n, "helper")),
+        (n, 0, busy) => format!("{busy} of {} working", plural(n, "helper")),
         (n, failed, 0) => format!("{}, {failed} failed", plural(n, "helper")),
-        (n, failed, busy) => format!("{}, {failed} failed, {busy} at work", plural(n, "helper")),
+        (n, failed, busy) => format!("{}, {failed} failed, {busy} working", plural(n, "helper")),
     };
     let name_s = if a.is_new() || needs { S::YarnBold(a.yarn) } else { S::Yarn(a.yarn) };
     let mark = [p(S::Plain, "  "), if needs { p(S::Need, "?") } else { mark(a) }, p(S::Plain, " ")];
     let when = clock(a.last, m.now);
     let g = gist(m, a).1;
-    // Until he can name them, his first words say more than the name does.
+    // Until the thread has been renamed, the first message is more informative than its name.
     let title = one_line(&a.title);
     let said = |w: usize| {
         let mut rows = Vec::new();
@@ -1007,14 +1013,15 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
     rows
 }
 
-/// A thread in one row: his own words say more than its name. Its answer too, if he is at it.
+/// A thread in a single row, with the user's message because it is more informative than the name. If
+/// selected, the answer is included.
 fn in_brief(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row> {
     let (asks, failed) = (!m.asks_of(&a.who).is_empty(), m.failed_helpers(a));
     let left = [
         p(S::Plain, "  "),
         if asks { p(S::Need, "?") } else { mark(a) },
         p(S::Plain, " "),
-        // Two dozen names in as many colours would be noise.
+        // Many names in different colors would be distracting.
         p(S::Dim, pad(&a.name, name_w)),
         p(S::Plain, "  "),
     ];
@@ -1024,10 +1031,10 @@ fn in_brief(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row>
     } else if a.state != State::Finished && (w >= 72 || failed == 0) {
         row.push(p(state_style(&a.state), format!("{} · ", a.state.word())));
     }
-    // Where there is little room this comes first: that it is at work shows in its mark.
+    // In a narrow window, failures take precedence. The symbol already shows that the thread is working.
     if failed > 0 {
         row.push(p(S::Plain, helpers_failed(failed)));
-        // What he asked follows if more than a word of it fits.
+        // Add the message only if a meaningful part of it fits.
         if row_width(&row) + 20 < w {
             row.push(p(S::Plain, " · "));
         } else {
@@ -1039,7 +1046,7 @@ fn in_brief(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row>
     let (s, words) = gist(m, a);
     let answered = !words.is_empty() && words != one_line(&a.title);
     if w >= WIDE && answered {
-        // Both stand side by side, for every one of them.
+        // The message and the answer are displayed side by side, aligned across all rows.
         let to = name_w + 6 + (w / 3).max(60);
         row.push(p(S::Plain, cut(&title, to.saturating_sub(row_width(&row) + 2))));
         row.push(p(S::Plain, " ".repeat(to.saturating_sub(row_width(&row)))));
@@ -1058,7 +1065,7 @@ fn in_brief(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row>
     rows
 }
 
-/// The threads about one folder, the latest last.
+/// The threads of a directory, oldest first.
 struct Pile<'a> {
     folder: Option<&'a str>,
     here: bool,
@@ -1066,8 +1073,9 @@ struct Pile<'a> {
     older: usize,
 }
 
-/// This folder comes last, next to the line to type in. Of another there are the latest few and
-/// whatever goes on or needs him, until he unfolds it.
+/// Group threads by directory. The current directory is last, closest to the input line. For the others, only
+/// the most recent threads and those that are working or need attention are listed, until the user expands
+/// them.
 fn piles<'a>(m: &'a Model, unfolded: &[String]) -> Vec<Pile<'a>> {
     const FEW: usize = 3;
     let mut out: Vec<Pile> = Vec::new();
@@ -1081,7 +1089,7 @@ fn piles<'a>(m: &'a Model, unfolded: &[String]) -> Vec<Pile<'a>> {
             }
         }
     }
-    // Where Skein is only asked now and then, nothing moves under his eyes.
+    // Without automatic updates, the order remains stable.
     if m.looked.is_some() {
         for x in &mut out {
             x.shown.sort_by_key(|a| a.last);
@@ -1091,7 +1099,7 @@ fn piles<'a>(m: &'a Model, unfolded: &[String]) -> Vec<Pile<'a>> {
     if out.len() > 1 {
         for x in out.iter_mut().filter(|x| !x.here && !unfolded.iter().any(|f| f == x.folder.unwrap_or(""))) {
             let (n, mut i) = (x.shown.len(), 0);
-            // One alone is shown, for the row that would say so.
+            // If only one thread would be hidden, display it instead of the row that says so.
             if n == FEW + 1 {
                 continue;
             }
@@ -1105,8 +1113,8 @@ fn piles<'a>(m: &'a Model, unfolded: &[String]) -> Vec<Pile<'a>> {
     out
 }
 
-/// `unfolded`: the folders of which he wants to see every thread. `sel`: where he is.
-/// The higher the window, the more of what was said.
+/// `unfolded`: the directories whose threads are all listed. `sel`: the selected entry. A taller window shows
+/// more of each answer.
 pub fn desk(m: &Model, w: usize, h: usize, goose: bool, unfolded: &[String], sel: Option<&Target>) -> Page {
     let of = |most| desk_with(m, w, h, goose, unfolded, sel, most);
     [6, 4, 2].into_iter().map(of).find(|page| page.len() + 6 <= h).unwrap_or_else(|| of(1))
@@ -1131,8 +1139,8 @@ fn desk_with(
     let headed = piles.len() > 1 || piles.iter().any(|x| !x.here && x.folder.is_some());
     let count: usize = piles.iter().map(|x| x.shown.len()).sum();
     let widest = piles.iter().flat_map(|x| &x.shown).map(|a| width(&a.name)).max().unwrap_or(0);
-    // Everything about each of them, with air between, as long as it costs nobody a place on the
-    // screen. Otherwise a row for each, and more about the one he is at.
+    // Display threads with all information and spacing if they all fit on the screen. Otherwise, use one row
+    // per thread, with details for the selected one.
     let tall = if m.looked.is_some() { 4 } else { 3 };
     let airy = page.len() + count * tall + if headed { piles.len() * 3 } else { 0 } + 5 <= h;
     let brief = !airy && m.looked.is_some();
@@ -1142,7 +1150,7 @@ fn desk_with(
             if n > 0 {
                 gap(&mut page);
             }
-            let folder = x.folder.map_or("no folder on record".into(), crate::real::short);
+            let folder = x.folder.map_or("directory not recorded".into(), crate::real::short);
             let total = plural(x.shown.len() + x.older, "thread");
             let right = vec![p(S::Dim, if narrow { String::new() } else { total })];
             let style = if x.here { S::Bold } else { S::Plain };
@@ -1151,7 +1159,7 @@ fn desk_with(
             let key = x.folder.unwrap_or("");
             let open = unfolded.iter().any(|f| f == key);
             if x.older > 0 || open && !x.here {
-                let words = if open { "    the latest only".into() } else { format!("    {} older", x.older) };
+                let words = if open { "    most recent only".into() } else { format!("    {} older", x.older) };
                 link(&mut page, vec![vec![p(S::Dim, words)]], Target::Folder(key.to_string()));
             }
         }
@@ -1175,7 +1183,7 @@ fn desk_with(
     if piles.is_empty() {
         put(&mut page, vec![vec![p(S::Plain, "    A clear desk.")]]);
         if m.looked.is_some() {
-            put(&mut page, prose("What you ask with `skein ask` in the shell is here afterwards.", S::Dim, 4, w));
+            put(&mut page, prose("Threads started with `skein ask` in the shell also appear here.", S::Dim, 4, w));
         }
     }
     if goose && h >= page.len() + 10 && m.asks().is_empty() && !m.assignments().any(|a| m.is_busy(&a.who)) {
@@ -1193,11 +1201,11 @@ fn desk_with(
 
 // ---- helpers ----
 
-/// Whoever a thread has sent: what each was told, what it does or says, and what it costs. Each
-/// opens as the conversation it is.
+/// The helpers of a thread, with their tasks, activity, answers and cost. Each can be opened as a
+/// conversation.
 pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
     let mut all = m.helpers(&a.who);
-    // As they were sent, and not as news of them came.
+    // In the order in which they were started, so that the list is stable.
     let order: Vec<&str> = steps_of(a).map(|s| s.name.as_str()).collect();
     all.sort_by_key(|x| order.iter().position(|name| *name == x.short()));
     let mut page = Page::new();
@@ -1214,7 +1222,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
         let birds = crate::goose::flock(flying, a.pulse, a.yarn, w - 4);
         put(&mut page, birds.into_iter().map(|r| [vec![p(S::Plain, "  ")], r].concat()).collect());
     }
-    // As in the list: the higher the window, the more of each.
+    // As in the list, a taller window shows more of each helper.
     let of = |x: &Agent, most: usize| {
         let words = match x.ask {
             Some(_) => p(S::Need, "needs you"),
@@ -1232,10 +1240,10 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
                     false => last_said(m, x, w, most),
                 });
             }
-            // What its answer calls 1.txt, and nobody else does.
+            // The file names used in its answer apply only to this helper.
             let last = steps_of(a).filter(|s| s.name == x.short() && !x.busy()).last();
             for (file, url) in last.iter().filter(|_| most > 1).flat_map(|s| &s.sources) {
-                let what = if url.is_empty() { "what a search showed" } else { url.trim_start_matches("https://") };
+                let what = if url.is_empty() { "search result" } else { url.trim_start_matches("https://") };
                 rows.push(vec![p(S::Dim, cut(&format!("{file}  {what}"), w))]);
             }
             rows.extend(last.into_iter().flat_map(|s| &s.wrong).map(|t| vec![p(S::Bad, cut(t, w))]));
@@ -1246,7 +1254,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
             return across(who, said(w - 28 - FACTS), vec![format!("{model} · {when}"), spent], 28, w);
         }
         let head = [&mark[..], &[name, p(S::Plain, "  "), words]].concat();
-        // Before the facts need a row of their own, the model is left out: its own page says it.
+        // If the details don't fit in one row, omit the model, which is displayed on the helper's own page.
         let facts = format!("{model} · {spent} · {when}");
         let fits = row_width(&head) + width(&facts) + 2 <= w;
         let facts = if fits { facts } else { format!("{spent} · {when}") };
@@ -1256,7 +1264,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
     };
     let room = h.saturating_sub(page.len() + 6);
     let mut each: Vec<Vec<Row>> = all.iter().map(|x| of(x, 1)).collect();
-    // More of all of them, step by step and from the first on, as long as there is room.
+    // Use the remaining space to show more of all answers, distributed evenly.
     let mut used: usize = each.iter().map(|r| r.len() + 1).sum();
     for most in [2, 3, 4, 6] {
         for (x, rows) in all.iter().zip(&mut each) {
@@ -1274,17 +1282,17 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
     page
 }
 
-/// All that this thread ever sent.
+/// All helpers that this thread has started.
 fn steps_of(a: &Agent) -> impl Iterator<Item = &Sent> {
     a.entries.iter().filter_map(|(_, e)| if let Entry::Tool { sent, .. } = e { Some(sent) } else { None }).flatten()
 }
 
-/// Without who provides it, who pays and how hard it thinks.
+/// The model name without provider, billing and effort.
 fn model_name(route: &str) -> &str {
     route.split([',', '·']).next().unwrap_or("").trim()
 }
 
-/// What came of those that a step sent, one row for each.
+/// The results of the helpers started by a step, one per row.
 fn sent_rows(sent: &[Sent], yarn: u8, w: usize) -> Vec<Row> {
     let name_w = sent.iter().map(|s| width(&s.name)).max().unwrap_or(0).min(20);
     let mut out = Vec::new();
@@ -1312,7 +1320,7 @@ fn sent_rows(sent: &[Sent], yarn: u8, w: usize) -> Vec<Row> {
     out
 }
 
-/// Those that are at work for it now, one row for each, or how many if there is no room.
+/// The helpers that are currently working, one per row, or their number if there isn't enough space.
 fn at_work(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     let sent = a.waits_for();
     let all = m.helpers(&a.who);
@@ -1352,7 +1360,7 @@ fn at_work(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     out
 }
 
-/// A question that has to be read before it is decided, whole and from its beginning.
+/// A complete question, which has to be read before it can be answered.
 pub fn question(a: &Agent, w: usize) -> Page {
     let mut page = Page::new();
     put(&mut page, vec![vec![mark(a), p(S::YarnBold(a.yarn), format!(" {}", a.name)), p(S::Need, "  needs you")]]);
@@ -1364,17 +1372,17 @@ pub fn question(a: &Agent, w: usize) -> Page {
     page
 }
 
-// ---- readers ----
+// ---- complete conversations ----
 
 pub fn all(m: &Model, a: &Agent, w: usize) -> Page {
     let mut page = Page::new();
-    // From the beginning, so with the model it began with. Later changes stand where they happened.
+    // The header shows the initial model. Later changes are displayed where they occurred.
     put(&mut page, head(m, a, &a.first_route, w));
     put(&mut page, rows_between(a, 0, a.entries.len(), w));
     page
 }
 
-/// Whose conversation this is and what it may do. Printed above it.
+/// The header of a conversation, with its name and permissions.
 pub fn head(m: &Model, a: &Agent, route: &str, w: usize) -> Vec<Row> {
     let began = clock(a.began, m.now);
     let line = "─".repeat(w.saturating_sub(width(&a.name) + width(&began) + 5));
@@ -1419,12 +1427,12 @@ pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
             hunks(&mut page, a, out.iter().map(String::as_str), (verb != "deleted").then_some(arg.as_str()), false, w);
             return page;
         }
-        // Only a line that this command is known to have shown, or a file it listed. Whatever else looks
-        // like a place may be a count, half a name, or a name in another folder.
+        // Open only lines that this command is known to have shown, or files that it listed. Other text that
+        // looks like a reference may be a number, part of a name, or a name in a different directory.
         let lists = verb == "ran" && crate::cited::lists(arg);
         for (n, l) in out.iter().enumerate() {
             let row = vec![p(diff_style(verb, l), crate::text::clean(l))];
-            // Where the row itself comes from, and not what is named in its text.
+            // The source of the row itself, not a reference in its text.
             let own = |r: &Ref| {
                 let mut at = l.splitn(3, ':');
                 let path = at.next().map(crate::cited::plain);
@@ -1455,7 +1463,7 @@ pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
                 &mut page,
                 prose(
                     &format!(
-                        "This is what the model saw. {} more were left out for it and are kept in the journal.",
+                        "This is the output sent to the model. {} more were omitted and are stored in the thread.",
                         bytes(*cut)
                     ),
                     S::Dim,
@@ -1468,7 +1476,7 @@ pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
     page
 }
 
-/// Whether the last turn names something that can be opened.
+/// Whether the last turn contains any references that can be opened.
 pub fn leads(a: &Agent) -> bool {
     let from = a.turns().last().copied().unwrap_or(0);
     let names = |t: &str| !crate::code::refs_in(t, |p| a.evidence().knows(p)).is_empty();
@@ -1479,31 +1487,28 @@ pub fn leads(a: &Agent) -> bool {
     })
 }
 
-/// What `copy` takes, exactly as it was written, and what to call it.
+/// The text for `/copy`, unchanged, and its description.
 pub fn copied(a: &Agent, what: &str) -> Result<(String, String), String> {
     if let Ok(n) = what.parse::<usize>() {
         return match detail(a, n).map(|i| &a.entries[i].1) {
             Some(Entry::Tool { arg, out, .. }) => {
                 Ok((if out.is_empty() { arg.clone() } else { out.join("\n") }, format!("the output of number {n}")))
             }
-            _ => Err("There is no output with that number here.".into()),
+            _ => Err("There is no output with that number.".into()),
         };
     }
-    let t = a.last_prose().ok_or("There is no answer to copy here.")?;
+    let t = a.last_prose().ok_or("There is no answer to copy.")?;
     match what {
-        "" => Ok((
-            t.to_string(),
-            "the last answer as it was written · /copy code takes only its code · /copy 2 an output".into(),
-        )),
+        "" => Ok((t.to_string(), "the last answer · /copy code copies only its code · /copy 2 an output".into())),
         "code" => match code_of(t) {
             c if c.is_empty() => Err("The last answer has no code block.".into()),
             c => Ok((c, "the code in the last answer".into())),
         },
-        _ => Err("/copy, /copy code or /copy and a number".into()),
+        _ => Err("Usage: /copy, /copy code or /copy N".into()),
     }
 }
 
-/// The fenced parts of a text, without the fences.
+/// The fenced code blocks of a text, without the fences.
 fn code_of(text: &str) -> String {
     let mut code = false;
     let mut out = Vec::new();
@@ -1517,15 +1522,15 @@ fn code_of(text: &str) -> String {
     out.join("\n")
 }
 
-/// The model that answers and what the thread has cost, always in sight, and how full its context is
-/// where no seam shows that. `rows`: how many there is room for.
+/// The status rows: the model, the cost of the thread and, if there is no separator line for it, the context
+/// usage. `rows`: the number of available rows.
 pub fn standing(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> Vec<Row> {
-    // Where there is little room: the model, and the effort with its pin.
+    // In a small window, only the model and the effort.
     let short = |(i, part): &(usize, &str)| *i == 0 || part.starts_with("effort ");
     let some: Vec<&str> = a.route.split(" · ").enumerate().filter(|p| rows > 2 || short(p)).map(|p| p.1).collect();
     let used = a.effort_used.as_ref().map_or(String::new(), |e| format!(" · provider reports effort {e}"));
     let s = m.total(&a.who);
-    // Who pays stands before it.
+    // The type of billing is part of the preceding text.
     let cost = match (s.plan, s.settled_n + s.unknown + s.searches) {
         (1.., 0) => plural(s.plan as usize, "request"),
         _ => cost(&s),
@@ -1539,19 +1544,20 @@ pub fn standing(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> Vec<
         wrap_row(&vec![who, p(S::Dim, format!(" · {cost}"))], w)
     };
     if let Some((c, limit, why)) = a.context.and_then(|(c, limit)| Some((c, limit, c.warning(limit)?))) {
-        // Rather this than all of the names.
+        // The warning takes precedence over the names.
         let what = match seam {
-            true => format!("! {why}. /shorten makes room."),
+            true => format!("! {why}. /shorten frees up context."),
             false if why == crate::context::OVER => {
-                format!("! context {}. {why}. /shorten makes room.", c.brief(limit))
+                format!("! context {}. {why}. /shorten frees up context.", c.brief(limit))
             }
-            false => format!("! context {}: when it is full, requests fail. /shorten makes room.", c.brief(limit)),
+            false => format!("! context {}: requests fail once it is full. /shorten frees up context.", c.brief(limit)),
         };
-        // It must not push the model and the cost out of a small window, nor be cut before the way out.
+        // The warning must not displace the model and cost in a small window, and its suggestion must not be
+        // truncated.
         let what = match why == crate::context::OVER {
             _ if rows > 2 || width(&what) <= w => what,
-            true => "! Too full to ask. /shorten makes room.".into(),
-            false => "! Nearly full. /shorten makes room.".into(),
+            true => "! Context full. Use /shorten to continue.".into(),
+            false => "! Context nearly full. Use /shorten.".into(),
         };
         out.splice(0..0, wrap_row(&vec![p(S::Need, what)], w));
     }
@@ -1559,13 +1565,13 @@ pub fn standing(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> Vec<
     out
 }
 
-/// Between what was said and what he types: a thread, wound as far as the context is full. Without
-/// colour the used part is the heavier one.
+/// The separator between the conversation and the input line, which shows the context usage as a line in the
+/// color of the thread. Without color, the used part is drawn with a heavier line.
 pub fn seam(a: Option<&Agent>, left: &str, w: usize) -> Row {
     let (context, yarn) = (a.and_then(|a| a.context), a.map_or(0, |a| a.yarn));
     let mut right = context.map_or(String::new(), |(c, limit)| format!("context {}", c.brief(limit)));
     let head = if left.is_empty() { String::new() } else { format!("{left} ") };
-    // What it holds, and how much of that the provider had ready. Neither is a cost.
+    // The context usage and the proportion read from the provider's cache. Neither is a cost.
     let cache = a.and_then(|a| a.cache).filter(|_| !right.is_empty()).map(|p| format!(" · cache {p}%"));
     let cache = cache.filter(|c| width(&head) + width(&right) + width(c) + 16 <= w).unwrap_or_default();
     if width(&head) + width(&right) + 8 > w {
@@ -1575,7 +1581,7 @@ pub fn seam(a: Option<&Agent>, left: &str, w: usize) -> Row {
     let room = w.saturating_sub(width(&head) + if right.is_empty() { 0 } else { width(&right) + 1 });
     let part = context.and_then(|(c, limit)| c.part(limit)).unwrap_or(0.0).clamp(0.0, 1.0);
     let full = context.is_some_and(|(c, limit)| c.is_nearly_full(limit));
-    // Something is something, however little.
+    // Display any nonzero usage, however small.
     let wound = if part > 0.0 { ((room as f64 * part).round() as usize).clamp(1, room.max(1)) } else { 0 };
     let mut row = vec![
         p(S::Dim, head),
@@ -1588,7 +1594,7 @@ pub fn seam(a: Option<&Agent>, left: &str, w: usize) -> Row {
     row
 }
 
-/// A row whose second piece opens a file, unless there is none any more.
+/// A row whose second piece opens a file, provided that the file exists.
 fn opens_file(page: &mut Page, a: &Agent, row: Row, file: Option<&str>, line: usize) {
     let mut row = Line { row, ..Line::default() };
     if let Some(path) = file {
@@ -1599,7 +1605,8 @@ fn opens_file(page: &mut Page, a: &Agent, row: Row, file: Option<&str>, line: us
     page.push(row);
 }
 
-/// Where a line of a patch is now, if that is certain: still in its place, or the only one like it.
+/// The current position of a line from a patch, if it is unambiguous: either unchanged or the only identical
+/// line.
 fn is_at(file: &[String], n: usize, text: &str) -> Option<usize> {
     if file.get(n.checked_sub(1)?).is_some_and(|l| l == text) {
         return Some(n);
@@ -1611,9 +1618,9 @@ fn is_at(file: &[String], n: usize, text: &str) -> Option<usize> {
     }
 }
 
-/// The lines of a patch behind its names, numbered as they were after the change. In each part of it
-/// the number where the change begins opens the file there, wherever that line is by now. The first
-/// of them is returned; under the name of the file (`named`) it is no link, as the name leads there.
+/// The lines of a patch without its headers, numbered as after the change. In each hunk, the first changed
+/// line number opens the file at the current position of that line. The first position is returned. If the
+/// file name is displayed (`named`), it is linked instead of the first line number.
 fn hunks<'a>(
     page: &mut Page,
     a: &Agent,
@@ -1623,7 +1630,7 @@ fn hunks<'a>(
     w: usize,
 ) -> Option<usize> {
     const NO: usize = 5;
-    // The number of the next line, and whether the way to the file is still to be shown.
+    // The number of the next line, and whether the link to the file is still to be added.
     let (mut n, mut first, mut to_come) = (0, true, false);
     let there = file.and_then(crate::code::read);
     let mut top = None;
@@ -1656,12 +1663,14 @@ fn hunks<'a>(
     top
 }
 
-/// What `skein diff` says, and then prints. `undone`: since it said so.
+/// The output of `skein diff`: a description followed by the patch. `undone`: whether the changes have been
+/// undone since.
 pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
-    /// A file of a patch: its name, what became of it, and its lines.
+    /// A file in a patch: its name, the type of change, and its lines.
     type File<'a> = (String, &'static str, Vec<&'a str>);
     let (mut about, mut files): (Vec<&str>, Vec<File>) = Default::default();
-    // How many lines of the old and of the new file are still to come. Only then a name can begin.
+    // The remaining number of lines of the old and the new file. A new file header can start only after
+    // these.
     let (mut old, mut new) = (0, 0);
     let mut lines = text.lines().peekable();
     while let Some(l) = lines.next() {
@@ -1702,12 +1711,12 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
     }
     put(&mut page, vec![vec![p(S::Bold, "Last change"), p(S::Dim, title)]]);
     if undone {
-        // Of what it said, only what it was for still holds.
+        // After an undo, only the message that started the turn is still relevant.
         about.retain(|l| l.starts_with("for "));
         about.push("undone since");
     }
     for l in about {
-        // Whether it still stands is what he comes for.
+        // Whether the changes are still in place is the most important information.
         let style = if l.starts_with("for ") { S::Dim } else { S::Plain };
         put(&mut page, prose(l, style, 0, w));
     }
@@ -1730,17 +1739,17 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
     page
 }
 
-/// What `skein cost` prints, as it stands there.
+/// The output of `skein cost`.
 pub fn costs(text: &str, w: usize) -> Page {
     let mut page = Page::new();
     let table = text.lines().take_while(|l| !l.is_empty());
     let narrow = table.clone().any(|l| width(l) > w);
     let mut day = "";
-    // Cells stand two blanks apart. Where they do not fit side by side, each row becomes two.
+    // Columns are separated by two spaces. If they don't fit, each row is split into two.
     for l in table.filter(|_| narrow).skip(1) {
         let cells: Vec<&str> = l.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect();
         let [head @ .., settled, unknown, plan] = &cells[..] else { continue };
-        let counts = [(unknown, "unknown"), (plan, "on your plan")];
+        let counts = [(unknown, "unknown"), (plan, "on your subscription")];
         let more = counts.iter().filter(|c| *c.0 != "-").map(|c| format!("{} {}", c.0, c.1));
         let settled = if *settled == "-" { "" } else { settled };
         let (name, through) = match head {
@@ -1764,21 +1773,21 @@ pub fn costs(text: &str, w: usize) -> Page {
         put(&mut page, wrap_row(&vec![p(style, crate::text::clean(l))], w));
     }
     gap(&mut page);
-    let what = "THROUGH is who was asked. SETTLED is what providers reported. UNKNOWN counts requests whose cost nobody reported. PLAN counts requests on your plan. /cost and a name shows one thread.";
-    let brief = "The sums are what providers reported. Unknown are requests whose cost nobody reported. /cost and a name shows one thread.";
+    let what = "THROUGH is the provider. SETTLED is the cost reported by providers. UNKNOWN is the number of requests without a reported cost. PLAN is the number of requests on your subscription. /cost NAME shows one thread.";
+    let brief = "The amounts were reported by providers. Unknown is the number of requests without a reported cost. /cost NAME shows one thread.";
     let what = if narrow { brief } else { what };
     put(&mut page, prose(what, S::Dim, 0, w));
     page
 }
 
-/// What a role can do, each of it to be changed where it stands, and what the model is told in it. `used`: what it
-/// would do to go by it, or nothing if that is so already.
+/// The permissions and settings of a role, which can be changed here, and its prompt. `used`: the effect of
+/// using it, or `None` if it is already in use.
 pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: usize) -> Page {
     let two = w >= WIDE;
     let whole = w;
     let w = if two { w / 2 - 2 } else { w };
     let mut page = Page::new();
-    put(&mut page, vec![vec![p(S::Bold, format!("The role {name}"))]]);
+    put(&mut page, vec![vec![p(S::Bold, format!("Role {name}"))]]);
     let fact = |what: &str| role.facts.iter().filter(|f| f.0 == what).map(|f| clean(&f.1)).collect::<Vec<_>>();
     for about in fact("for") {
         put(&mut page, prose(&about, S::Plain, 2, w));
@@ -1786,7 +1795,7 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
     gap(&mut page);
     match used {
         Some(what) => link(&mut page, vec![vec![p(S::Plain, "  "), p(S::Bold, what)]], Target::Use),
-        None => put(&mut page, vec![vec![p(S::Dim, "  This is the one in use here.")]]),
+        None => put(&mut page, vec![vec![p(S::Dim, "  This role is in use.")]]),
     }
     let mut group = "";
     for s in &role.settings {
@@ -1823,13 +1832,12 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
     }
     if !role.project && !role.settings.is_empty() {
         gap(&mut page);
-        put(&mut page, vec![vec![p(S::Dim, "  What it is told")]]);
+        put(&mut page, vec![vec![p(S::Dim, "  Prompt")]]);
         let row = vec![p(S::Plain, "  "), p(S::Plain, "words"), p(S::Dim, format!("{}in your editor", " ".repeat(19)))];
         link(&mut page, vec![row], Target::Words);
     }
     let mut rest = Page::new();
-    let told =
-        if role.told.is_empty() { "The model is told nothing before your words" } else { "What the model is told" };
+    let told = if role.told.is_empty() { "This role has no prompt" } else { "Prompt" };
     put(&mut rest, vec![vec![p(S::Dim, format!("  {told}"))]]);
     gap(&mut rest);
     put(&mut rest, prose(&clean(&role.told), S::Plain, 2, w));
@@ -1846,14 +1854,14 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
         known("changes with it", vec![role.followers.join(", ")]);
     }
     if role.project {
-        known("changed by", vec!["the files of this project, which cannot give it more than your own role has".into()]);
+        known("changed by", vec!["the files of this project, which can't grant more than your own role".into()]);
     }
     if !two {
         gap(&mut page);
         page.extend(rest);
         return page;
     }
-    // Side by side: what can be set, and what it is told.
+    // Settings and prompt side by side.
     let at = whole / 2 + 2;
     let mut rest: Vec<Option<Line>> =
         [vec![Line::default(), Line::default()], rest].concat().into_iter().map(Some).collect();
@@ -1870,7 +1878,7 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
 pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
     let s = m.total(&a.who);
     let mut page = Page::new();
-    put(&mut page, vec![vec![p(S::Bold, format!("What {} has used", a.name))]]);
+    put(&mut page, vec![vec![p(S::Bold, format!("Usage of {}", a.name))]]);
     gap(&mut page);
     let exact = |n: u64| {
         format!(
@@ -1887,19 +1895,22 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
     say(
         "Settled",
         if s.settled_n > 0 {
-            format!("{} for {}, as the provider reported", exact(s.settled), plural(s.settled_n as usize, "request"))
+            format!("{} for {}, as reported by the provider", exact(s.settled), plural(s.settled_n as usize, "request"))
         } else {
             "nothing".into()
         },
     );
     if s.open > 0 {
-        let paid = if s.owed > 0 { ". What they cost is known when they are answered" } else { "" };
-        say("Under way", format!("{}{paid}", plural(s.open as usize, "request")));
+        let paid = if s.owed > 0 { ". Their cost is known once a response has been received" } else { "" };
+        say("In progress", format!("{}{paid}", plural(s.open as usize, "request")));
     }
     say(
         "Unknown",
         if s.unknown > 0 {
-            format!("{}. No price was reported, so the real total is higher than what is settled by an amount nobody here knows", plural(s.unknown as usize, "request"))
+            format!(
+                "{}. No cost was reported, so the actual total may be higher than the settled amount",
+                plural(s.unknown as usize, "request")
+            )
         } else {
             "none".into()
         },
@@ -1908,29 +1919,29 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
         say(
             "Searches",
             format!(
-                "{}. The service reports no price; by your settings they come to about {}, which is in no other figure but the estimate",
+                "{}. The service doesn't report a cost. According to your settings, it is about {}, which is included only in the estimate",
                 searches(s.searches),
                 money(s.searched)
             ),
         );
     }
-    // Where all is settled, that is the sum, and there is nothing to estimate.
+    // If all costs are settled, an estimate isn't necessary.
     if s.unknown + s.searches > 0 {
         say("Estimate", match s.estimate() {
-            Some(e) => format!("~{}: settled, plus the largest settled cost for each unknown one and what searches come to by your settings. Skein compares this with the stop line; it bounds nothing", money(e)),
-            None => "not possible: no cost has been settled yet".into(),
+            Some(e) => format!("~{}: the settled cost, plus the highest settled cost for each unknown one and the price of searches according to your settings. Skein compares this with the spending threshold. It is not an upper bound", money(e)),
+            None => "not available, because there is no settled cost yet".into(),
         });
     }
     if s.plan > 0 {
         say(
-            "On your plan",
-            format!("{}, not metered. How much of the plan that used is unknown", plural(s.plan as usize, "request")),
+            "Subscription",
+            format!("{}, not metered. The subscription usage is unknown", plural(s.plan as usize, "request")),
         );
     }
     let (mut theirs, sent) = (Spend::default(), m.helpers(&a.who));
     sent.iter().for_each(|x| theirs.add(&x.spend));
     if !sent.is_empty() {
-        say("Of that, helpers", format!("{}. /helpers shows each", cost(&theirs)));
+        say("Helpers", format!("{} of this. /helpers shows each one", cost(&theirs)));
     }
     let some = |c: crate::model::Count| match (c.reported, c.missing) {
         (0, 1..) => "an unknown number".to_string(),
@@ -1940,15 +1951,14 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
     say("Text", format!("{} tokens in · {} out", some(s.tin), some(s.tout)));
     if s.cached.reported > 0 {
         let whole = s.tin.missing + s.cached.missing == 0 && s.tin.sum > 0;
-        let part = if whole { format!(", {}% of what went in", s.cached.sum * 100 / s.tin.sum) } else { String::new() };
-        let written =
-            if s.written.reported > 0 { format!(" · {} written to it", some(s.written)) } else { String::new() };
+        let part = if whole { format!(", {}% of the input", s.cached.sum * 100 / s.tin.sum) } else { String::new() };
+        let written = if s.written.reported > 0 { format!(" · {} written", some(s.written)) } else { String::new() };
         let rest = s.tin.sum.checked_sub(s.cached.sum + s.written.sum).filter(|_| whole && s.written.missing == 0);
         let rest = rest.map_or(String::new(), |n| format!(" · {} neither", count(n)));
-        say("Cache", format!("{} tokens read from it{part}{written}{rest}, as the provider counted", some(s.cached)));
+        say("Cache", format!("{} tokens read{part}{written}{rest}, as counted by the provider", some(s.cached)));
     }
     if let Some((c, limit)) = a.context {
-        // Here what was counted and what is estimated stand apart.
+        // The counted and the estimated part are listed separately.
         say("Context", c.words(limit).trim_start_matches("context ").into());
     }
     if let Some(all) = commands(m, a) {
@@ -1958,7 +1968,7 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
     page
 }
 
-/// What the commands of a thread and its helpers used together. What was refused is none.
+/// The resource usage of all commands of a thread and its helpers. Rejected commands aren't included.
 fn commands(m: &Model, a: &Agent) -> Option<String> {
     let (mut n, mut unknown, mut cpu, mut peak) = (0, 0, 0, None);
     for (_, e) in m.helpers(&a.who).into_iter().chain([a]).flat_map(|a| &a.entries) {
@@ -1974,15 +1984,15 @@ fn commands(m: &Model, a: &Agent) -> Option<String> {
     }
     let time = match (n - unknown, unknown) {
         (0, 0) => return None,
-        (0, _) => "how much processor time is not known".to_string(),
-        (_, 0) => format!("{} of processor time", dur(cpu)),
-        _ => format!("at least {} of processor time, as it is not known for {unknown}", dur(cpu)),
+        (0, _) => "CPU time unknown".to_string(),
+        (_, 0) => format!("{} CPU time", dur(cpu)),
+        _ => format!("at least {} CPU time, unknown for {unknown}", dur(cpu)),
     };
-    let peak = peak.map_or(String::new(), |b| format!(" · one process held {}", bytes(b)));
+    let peak = peak.map_or(String::new(), |b| format!(" · peak memory of one process {}", bytes(b)));
     Some(format!("{n} · {time}{peak}"))
 }
 
-/// Rows beside others that begin in column `at`.
+/// Place rows next to others, starting at column `at`.
 pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
     let n = left.len().max(right.len());
     let (mut left, mut right) = (left.into_iter(), right.into_iter());
@@ -1997,54 +2007,58 @@ pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
     (0..n).map(row).collect()
 }
 
-/// `steers`: whether work can be hurried, has helpers and can ask back.
-/// `here`: the keys and commands that matter where he came from. They stand first.
+/// `steers`: whether messages can be sent while a thread is working, and helpers and questions are supported.
+/// `here`: the keys and commands relevant to the current page, which are listed first.
 pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Page {
-    // Side by side, where both can be read: the keys, and the commands.
+    // Keys and commands side by side, if there is enough space.
     let two = w >= WIDE;
     let w = if two { (w - 4) / 2 } else { w };
     let mut page = Page::new();
-    let first = "In a conversation you type. On a page the letters are keys, as in a pager. The bottom row says what Enter does.";
+    let first = "In a conversation, you type messages. On a page, letters are keys, as in a pager. The bottom row describes what Enter does.";
     let mut rows = wrap_row(&vec![p(S::Bold, first)], w);
     rows.push(Row::new());
     let (mut near, mut rest) = (Vec::new(), Vec::new());
-    // What is said of a key, and what is left of it where work under way cannot be steered.
+    // The description of a key, and the alternative if messages can't be sent while a thread is working.
     type Keys = &'static [(&'static str, &'static str, &'static str)];
     let talk: Keys = &[
-        ("Enter", "whatever the line below says. Twice while it works: stop the step and read this now", "whatever the line below says"),
-        ("↑ ↓", "what you said before, and back to what you are writing. Ctrl-R shows all of it, to search", "="),
-        ("→", "on an empty line: into the last answer, to choose what it names. While helpers work, to them", "on an empty line: into the last answer, to choose what it names"),
-        ("←", "on an empty line: back, and in the end to the list", "="),
-        ("PageUp", "the whole thread, from its end up. Ctrl-T has only its turns, in your own words", "="),
-        ("Tab", "send, but only once the work is done. Completes a /command, a path, or a file's name after @", "completes a /command, a path, or a file's name after @"),
-        ("Ctrl-C", "clears the line. On an empty one it offers to stop the work or, if nothing works, to leave. Again confirms", "clears the line. On an empty one, twice: leave"),
-        ("Ctrl-D", "on an empty line: leave. Work goes on", "on an empty line: leave"),
-        ("Ctrl-J", "a new line in your text", "="),
-        ("Ctrl-O", "the whole output of the last command", "="),
-        ("Alt-← →", "by whole words. Ctrl-A, E, W, U and K do as in a shell, and Ctrl-Y puts back what was cut", "="),
+        ("Enter", "the action described below the input line. Twice while a thread is working: stop the current step and read your message now", "the action described below the input line"),
+        ("↑ ↓", "navigate the input history. Ctrl-R searches it", "="),
+        ("→", "on an empty line: select references in the last answer or, while helpers are working, a helper", "on an empty line: select references in the last answer"),
+        ("←", "on an empty line: go back, and finally to the list", "="),
+        ("PageUp", "the whole thread, starting at its end. Ctrl-T lists its turns by your messages", "="),
+        ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
+        ("Ctrl-C", "clears the line. On an empty line, it offers to stop the work or, if there is none, to quit. Press it again to confirm", "clears the line. Twice on an empty line: quit"),
+        ("Ctrl-D", "on an empty line: quit. Work continues", "on an empty line: quit"),
+        ("Ctrl-J", "insert a line break", "="),
+        ("Ctrl-O", "the complete output of the last command", "="),
+        ("Alt-← →", "move by words. Ctrl-A, E, W, U, K and Y work as in a shell", "="),
     ];
     let page_keys: Keys = &[
-        ("j k  ↑ ↓", "choose or, where there is nothing to choose, scroll", "="),
-        ("l  → Enter", "open what is chosen. From a line of source, → goes to where it came up", "="),
-        ("q  Esc h ←", "back. In the list, q leaves Skein, and Esc goes to the conversation you came from", "="),
-        ("Space b", "a page down, and up. d and u go half of one, g and G to the beginning and the end", "="),
-        ("/", "find on this page. In the list, in everything", "="),
-        ("n N", "the next one found, and the one before", "="),
+        ("j k  ↑ ↓", "select or, if there is nothing to select, scroll", "="),
+        ("l  → Enter", "open the selection. In a source file, → shows where the line was mentioned", "="),
+        ("q  Esc h ←", "go back. In the list, q quits Skein, and Esc returns to the previous conversation", "="),
+        ("Space b", "page down and up. d and u move by half a page, g and G to the beginning and end", "="),
+        ("/", "search this page or, in the list, everything", "="),
+        ("n N", "next and previous match", "="),
         ("n i", "in the list: a new thread", "="),
-        ("i", "write, about what is chosen. Esc gives the keys back to the page", "="),
+        ("i", "write a message about the selection. Esc returns to the page", "="),
         (":", "a command", "="),
-        ("e", "your own editor, $VISUAL or $EDITOR, for a file at its line or for a role", "="),
-        ("v", "marks lines of a file, to ask about them", "="),
-        ("│ ┊", "beside a line of source: it came up in this thread. Broken: only its number did, and nothing shows that it is the same line", "="),
+        ("e", "open the file or role in your editor, $VISUAL or $EDITOR", "="),
+        ("v", "mark lines of a file to ask about them", "="),
+        ("│ ┊", "next to a source line: it was mentioned in this thread. Dashed: only the line number matches, and it may be a different line", "="),
     ];
     let everywhere: Keys = &[
-        ("Ctrl-F", "find anything: what was said, helpers, files, lines of the open file", "="),
-        ("Ctrl-N", "what needs you, or what ended after you left it", "what ended after you left it"),
-        ("Ctrl-G", "your own editor, also for what you are writing", "="),
-        ("Ctrl-L", "", "look again: the list is as it was when you came. The open thread follows by itself"),
+        ("Ctrl-F", "search everything: messages, helpers, files, lines of the open file", "="),
+        (
+            "Ctrl-N",
+            "go to a thread that needs your attention, or that ended after you left it",
+            "go to a thread that ended after you left it",
+        ),
+        ("Ctrl-G", "open your editor, also for the message you are writing", "="),
+        ("Ctrl-L", "", "refresh the list. The open thread is updated automatically"),
     ];
     let menus: Keys = &[
-        ("type", "only what has these letters stays. ↑ ↓ choose, Enter takes, Esc closes and changes nothing", "="),
+        ("type", "filter the list. ↑ ↓ select, Enter confirms, Esc closes without changes", "="),
         ("Tab", "in /model: keeps a favorite", "="),
     ];
     for (head, keys) in
@@ -2086,7 +2100,7 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
         rows.append(&mut commands);
     }
     rows.push(Row::new());
-    rows.push(vec![p(S::Dim, "What Skein does with threads, the shell can do by the same names. See skein(1).")]);
+    rows.push(vec![p(S::Dim, "The commands for threads are also available in the shell. See skein(1).")]);
     rows.push(Row::new());
     rows.push(vec![p(S::Bold, "Marks")]);
     let marks: Vec<String> = [
@@ -2107,29 +2121,29 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
     page
 }
 
-// ---- a conversation, closer ----
+// ---- references ----
 
-/// A reference, and what can be said about it now.
+/// A reference and its current status.
 #[derive(Clone, Debug)]
 pub struct Cite {
     pub line: usize,
     pub end: usize,
     pub stands: Stands,
-    /// Those of its lines that had been shown when it was written, by their numbers then. `stands`
-    /// speaks of these and of no others.
+    /// The lines that had been shown to the model when the reference was written, by their numbers at that
+    /// time. `stands` applies only to these.
     pub seen: Vec<usize>,
-    /// How many had not, and of how many that cannot be told. Only a model's own claims are held
-    /// to that.
+    /// The number of lines that had not been shown, and of those for which this can't be determined. Applies
+    /// only to references written by a model.
     pub unseen: usize,
     pub vague: usize,
     /// When the lines were last shown.
     pub when: Option<Ms>,
 }
 
-/// The entry before which something must have been shown to count.
+/// The entry before which a line must have been shown.
 fn until(a: &Agent, by: usize) -> usize {
     match a.entries.get(by) {
-        // The owner points at lines, and they are read after that.
+        // The user can refer to lines that the model reads afterwards.
         Some((_, Entry::You { .. })) => a.turns().into_iter().find(|&t| t > by).unwrap_or(a.entries.len()),
         Some((_, Entry::Tool { .. })) => by + 1,
         _ => by,
@@ -2144,7 +2158,7 @@ pub fn cite(a: &Agent, path: &str, line: usize, end: usize, by: usize) -> Cite {
     let stands = match crate::code::read(path) {
         _ if seen.is_empty() => Stands::Unseen,
         Some(now) => match follow(&around, line, end, &now) {
-            // Read once more after that, and nobody can tell what stood there then.
+            // The lines were read again later, and their content at that time is unknown.
             Stands::Changed if last.is_some_and(|l| a.evidence().reread(path, (line, end), l, until(a, by))) => {
                 Stands::Unsure
             }
@@ -2161,7 +2175,7 @@ pub fn cite(a: &Agent, path: &str, line: usize, end: usize, by: usize) -> Cite {
 }
 
 impl Cite {
-    /// Where the lines that were shown stand now, first and last.
+    /// The current position of the lines, first and last.
     pub fn now(&self) -> Option<(usize, usize)> {
         let Stands::Here(by) = self.stands else { return None };
         Some((self.seen.first()?.checked_add_signed(by)?, self.seen.last()?.checked_add_signed(by)?))
@@ -2171,7 +2185,7 @@ impl Cite {
         self.seen.len() == (self.end + 1).saturating_sub(self.line)
     }
 
-    /// Whether it meant the line that stands at `no` now. Nothing, if it did not.
+    /// Whether the reference refers to the current line `no`. `None` if it doesn't.
     fn means(&self, no: usize) -> Option<bool> {
         let then = match self.stands {
             Stands::Here(by) => no.checked_add_signed(-by)?,
@@ -2192,7 +2206,7 @@ fn at_lines(line: usize, end: usize) -> String {
     }
 }
 
-/// What to say about a reference. Nothing, if it stands where it was and was shown in full.
+/// The status of a reference as text. Empty if the lines were shown completely and are unchanged.
 pub fn cite_words(c: &Cite, now: Ms) -> Vec<String> {
     let (it, was) =
         (at_lines(c.line, c.end), c.when.map_or("when the model read it".into(), |t| format!("at {}", clock(t, now))));
@@ -2201,14 +2215,14 @@ pub fn cite_words(c: &Cite, now: Ms) -> Vec<String> {
         Stands::Here(0) => {}
         Stands::Here(_) => {
             let (from, to) = c.now().unwrap_or((c.line, c.end));
-            out.push(if c.whole() { format!("This was {it} {was}. The same text is now at {}.", at_lines(from, to)) } else { format!("What was shown of {it} is now at {}.", at_lines(from, to)) });
+            out.push(if c.whole() { format!("This was {it} {was}. The same text is now at {}.", at_lines(from, to)) } else { format!("The part of {it} shown to the model is now at {}.", at_lines(from, to)) });
         }
-        Stands::Changed => out.push(format!("What stood at {it} {was} is not in this file any more as it was shown.")),
-        Stands::Unsure => out.push(format!("Cannot tell whether this is still what {it} meant. Only the number led here.")),
-        Stands::Unseen if c.vague > 0 => out.push(format!("It cannot be told from the outputs here whether they show {it}, so nothing confirms it. Only the number led here.")),
-        Stands::Unseen => out.push(format!("No output here shows {it}, so nothing confirms it. Only the number led here.")),
-        Stands::Absent => out.push("This file is not here, so there is nothing to compare.".into()),
-        Stands::Closed => out.push("Skein does not open this file itself, so it cannot tell whether it has changed.".into()),
+        Stands::Changed => out.push(format!("The text at {it} {was} is no longer in this file.")),
+        Stands::Unsure => out.push(format!("It is unclear whether this is still the text of {it}. Only the line number matches.")),
+        Stands::Unseen if c.vague > 0 => out.push(format!("The output in this thread may or may not show {it}, so this is not verified. Only the line number matches.")),
+        Stands::Unseen => out.push(format!("No output in this thread shows {it}, so this is not verified. Only the line number matches.")),
+        Stands::Absent => out.push("The file was not found, so it can't be compared.".into()),
+        Stands::Closed => out.push("Skein doesn't open this file, so it can't determine whether it has changed.".into()),
     }
     if c.stands != Stands::Unseen {
         let all = c.end - c.line + 1;
@@ -2220,10 +2234,7 @@ pub fn cite_words(c: &Cite, now: Ms) -> Vec<String> {
             ));
         }
         if c.vague > 0 {
-            out.push(format!(
-                "Whether the model was shown {} of these {all} lines cannot be told from the outputs.",
-                c.vague
-            ));
+            out.push(format!("It is unclear whether {} of these {all} lines were shown to the model.", c.vague));
         }
     }
     out
@@ -2234,16 +2245,16 @@ pub fn cite_rows(c: &Cite, now: Ms, w: usize) -> Vec<Row> {
     cite_words(c, now).iter().flat_map(|t| prose(t, style, 2, w)).collect()
 }
 
-/// What Enter does with a place that a text names.
+/// The effect of pressing Enter on a reference.
 pub fn opens(a: Option<&Agent>, path: &str, line: usize, end: usize, by: Option<usize>) -> String {
     let c = a.zip(by).map(|(a, by)| cite(a, path, line, end, by));
     match c {
         Some(Cite { stands: Stands::Changed | Stands::Absent | Stands::Closed, .. }) => {
-            format!("Enter shows what the model saw of {path}:{line}")
+            format!("Enter shows {path}:{line} as sent to the model")
         }
-        Some(_) if crate::code::read(path).is_none() => format!("Enter says what is known of {path}:{line}"),
+        Some(_) if crate::code::read(path).is_none() => format!("Enter shows details of {path}:{line}"),
         Some(c) => match (c.now(), c.seen.first()) {
-            (Some((to, _)), Some(&from)) if to != from => format!("Enter opens {path} at {to}, where {from} is now"),
+            (Some((to, _)), Some(&from)) if to != from => format!("Enter opens {path} at {to}, previously {from}"),
             (Some((to, _)), _) => format!("Enter opens {path} at {to}"),
             _ => format!("Enter opens {path} at {line}"),
         },
@@ -2252,12 +2263,12 @@ pub fn opens(a: Option<&Agent>, path: &str, line: usize, end: usize, by: Option<
     }
 }
 
-/// Every place in a file that this conversation names, and what is known of each.
+/// All references of a conversation to a file, with their status.
 fn named(a: &Agent, path: &str) -> Vec<(usize, Ref, Cite)> {
     let mut out = Vec::new();
     for (i, (_, e)) in a.entries.iter().enumerate() {
         let (Entry::Prose(t) | Entry::You { text: t, .. }) = e else { continue };
-        // Its last part, however the rest is written.
+        // Compare the last component, because the rest of the path can be written differently.
         if !t.contains(path.rsplit('/').next().unwrap_or(path)) {
             continue;
         }
@@ -2269,13 +2280,13 @@ fn named(a: &Agent, path: &str) -> Vec<(usize, Ref, Cite)> {
     out
 }
 
-/// The references of a conversation as text, all or only those that do not hold any more, and
-/// whether each was found again.
+/// The references of a conversation, either all or only those that are outdated. Also returns whether all
+/// were found.
 pub fn refs_page(a: &Agent, now: Ms, w: usize, all: bool) -> (Page, bool) {
     refs_with(a, now, w, all, None)
 }
 
-/// The pages that answers name, as they were read. `None`: there is no such page.
+/// The pages cited by answers, as they were read. `None`: the page doesn't exist.
 pub type Pages = std::collections::HashMap<(String, String), Option<Bare>>;
 
 fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> (Page, bool) {
@@ -2294,7 +2305,7 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
             let words = cite_words(&c, now);
             let lines = if r.end > r.line { format!("{}-{}", r.line, r.end) } else { r.line.to_string() };
             if c.stands == Stands::Unseen && !all {
-                // One sentence for all of them: it is the same for each.
+                // Combined into one sentence, because the explanation is the same.
                 never.push(format!("{}:{lines}", r.path));
                 continue;
             }
@@ -2303,7 +2314,7 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
             put(
                 &mut page,
                 prose(
-                    &if words.is_empty() { "The same text stands there.".into() } else { words.join(" ") },
+                    &if words.is_empty() { "The text is unchanged.".into() } else { words.join(" ") },
                     if holds { S::Dim } else { S::Plain },
                     2,
                     w,
@@ -2314,26 +2325,22 @@ fn refs_with(a: &Agent, now: Ms, w: usize, all: bool, pages: Option<&Pages>) -> 
     n += pages_read(&mut page, a, w, all, pages);
     if !never.is_empty() {
         never.dedup();
-        let words =
-            format!("No output here is certain to show these, so there is nothing to compare: {}.", never.join(", "));
+        let words = format!(
+            "These can't be verified, because no output in this thread is certain to show them: {}.",
+            never.join(", ")
+        );
         put(&mut page, prose(&words, S::Plain, 0, w));
     }
     if n == 0 && all {
-        put(
-            &mut page,
-            vec![vec![p(
-                S::Plain,
-                "No answer here names a line of a file that is here or was read, or a page of the web.",
-            )]],
-        );
+        put(&mut page, vec![vec![p(S::Plain, "The answers contain no references to source lines or web pages.")]]);
     } else if !sound && !a.timed {
         gap(&mut page);
-        put(&mut page, prose("A recorded thread does not say which folder it read. Start this where it was, or files of the same name are compared.", S::Dim, 0, w));
+        put(&mut page, prose("The directory of this thread was not recorded. Run this command in that directory, because files are compared by relative path.", S::Dim, 0, w));
     }
     (page, sound)
 }
 
-/// The same with a margin, where the one that is chosen gets its mark.
+/// The same page with a margin for the selection.
 pub fn refs_in_app(a: &Agent, now: Ms, w: usize, pages: Option<&Pages>) -> Page {
     let mut page = refs_with(a, now, w.saturating_sub(2), true, pages).0;
     for l in page.iter_mut().filter(|l| !l.row.is_empty()) {
@@ -2343,7 +2350,7 @@ pub fn refs_in_app(a: &Agent, now: Ms, w: usize, pages: Option<&Pages>) -> Page 
     page
 }
 
-/// The pages of the web behind a conversation: those its answers name, and those its helpers rest on.
+/// The web pages related to a conversation: those cited in its answers, and those on which its helpers rely.
 fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pages>) -> usize {
     let own = reaches(a).then_some(a.who.as_str());
     let said: Vec<&String> =
@@ -2355,12 +2362,12 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
     for s in steps_of(a) {
         for (file, url) in &s.sources {
             let who = format!("{}/{}", a.who, s.name);
-            let by = if named.iter().any(|t| is(t, &who, file)) { "" } else { ", and no answer here names it" };
+            let by = if named.iter().any(|t| is(t, &who, file)) { "" } else { ", but no answer cites it" };
             named.retain(|t| !is(t, &who, file));
             let what = if url.is_empty() { format!("{file} of {}", s.name) } else { url.clone() };
             let words = match url.is_empty() {
-                true => format!("What a search showed to {}, and no page that was opened.", s.name),
-                false => format!("{} read it as {file}{by}.", s.name),
+                true => format!("A search result of {}, not a page that was opened.", s.name),
+                false => format!("Read by {} as {file}{by}.", s.name),
             };
             found.push((what, words, Target::Page(who, file.clone(), 0, 0)));
         }
@@ -2370,25 +2377,25 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
             let lines = if end > line { format!("{line}-{end}") } else { line.to_string() };
             let (what, words) = match line {
                 0 => (file.clone(), "It was read."),
-                _ => (format!("{file}:{lines}"), "It was read, and has that line."),
+                _ => (format!("{file}:{lines}"), "It was read and contains that line."),
             };
             let page = pages.and_then(|p| p.get(&(a.who.clone(), file.clone())));
             match page.map(|t| t.as_ref().map(|t| t.ends.len())) {
-                None => found.push((what, "Not looked up here.".into(), t)),
-                Some(None) if file.starts_with('s') => wrong.push(format!("{file}: it made no such search.")),
-                Some(None) => wrong.push(format!("{file}: it opened no such page.")),
+                None => found.push((what, "Not checked.".into(), t)),
+                Some(None) if file.starts_with('s') => wrong.push(format!("{file}: there is no such search.")),
+                Some(None) => wrong.push(format!("{file}: there is no such page.")),
                 Some(Some(n)) if *end.max(line) > n => {
-                    wrong.push(format!("{file}:{lines}: that page ends with line {n}."))
+                    wrong.push(format!("{file}:{lines}: the last line of that page is {n}."))
                 }
                 Some(_) => found.push((what, words.into(), t)),
             }
         }
     }
     found.dedup_by(|a, b| a.2 == b.2);
-    // Where helpers were on the web, an address that none of them cites came from somewhere else.
+    // If helpers used the web, report addresses that none of them cited.
     if steps_of(a).any(|s| !s.sources.is_empty() || !s.wrong.is_empty()) {
         for url in said.iter().flat_map(|t| addresses(t)).flatten().filter(|x| read_there(a, x).is_none()) {
-            loose.push(format!("{}: no helper cites it as a page it read.", url.trim_end_matches(CLOSING)));
+            loose.push(format!("{}: not cited by any helper as a page it read.", url.trim_end_matches(CLOSING)));
         }
     }
     for t in pages.iter().flat_map(|p| said.iter().map(move |t| (t, p))) {
@@ -2408,15 +2415,16 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
     for t in wrong.iter().filter(|_| all) {
         put(page, prose(t, S::Bad, 0, w));
     }
-    // That may still be a good one: his own, or one that a helper cites by its address.
+    // Such an address may still be valid, for example if it was provided by the user.
     for t in loose.iter().filter(|_| all) {
         put(page, prose(t, S::Plain, 0, w));
     }
     n
 }
 
-/// Says where words like those that an answer quotes stand on a page it names in the same paragraph. Whether they are
-/// the same, and that they stand nowhere, is not said: `C` and `C++` or `[T]he` and `the` are for a reader to compare.
+/// For quotations in an answer, find similar text on a page cited in the same paragraph. Whether the wording
+/// is identical is left to the reader, for example `C` and `C++` or `[T]he` and `the`. A missing match isn't
+/// reported.
 fn check_quotes(t: &str, a: &Agent, own: Option<&str>, pages: &Pages, found: &mut [(String, String, Target)]) {
     for t in t.split("\n\n") {
         let named: Vec<_> = pages_in(t, a, own)
@@ -2431,15 +2439,15 @@ fn check_quotes(t: &str, a: &Agent, own: Option<&str>, pages: &Pages, found: &mu
             let its =
                 |x: &&mut (String, String, Target)| matches!(&x.2, Target::Page(w, f, ..) if w == who && f == file);
             if let Some(x) = found.iter_mut().find(its).filter(|x| !x.1.contains(" quoted ")) {
-                x.1 += &format!(" Words like those quoted stand at line {line}.");
+                x.1 += &format!(" Text similar to the quotation is at line {line}.");
             }
         }
     }
 }
 
-/// The places named from `from` on that do not have the text any more that the model was shown there.
-/// What only moved is found by itself, and what was never shown was no evidence.
-pub fn gone(a: &Agent, from: usize) -> Vec<String> {
+/// The references from entry `from` on whose text no longer exists in the file. Lines that only moved are
+/// found automatically, and lines that were never shown are not evidence.
+pub fn missing_references(a: &Agent, from: usize) -> Vec<String> {
     let mut named = Vec::new();
     for (i, (_, e)) in a.entries.iter().enumerate().skip(from) {
         let Entry::Prose(t) = e else { continue };
@@ -2454,7 +2462,7 @@ pub fn gone(a: &Agent, from: usize) -> Vec<String> {
     named
 }
 
-/// What the model was shown of some lines, for when the file does not have them any more.
+/// The lines as shown to the model, for use if the file no longer contains them.
 pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w: usize) -> Page {
     let c = cite(a, path, line, end, by);
     let (seen, _): (Seen, _) = a.evidence().before(path, line, end, until(a, by));
@@ -2466,7 +2474,7 @@ pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w
                 p(S::Plain, "  "),
                 p(S::Bold, format!("{path}:{}", if end > line { format!("{line}-{end}") } else { line.to_string() })),
             ],
-            vec![p(S::Dim, "what the model was shown")],
+            vec![p(S::Dim, "as sent to the model")],
             w,
         ),
     );
@@ -2475,7 +2483,7 @@ pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w
         put(
             &mut page,
             prose(
-                "A recorded thread does not say which folder it read. This may be another file of that name.",
+                "The directory of this thread was not recorded. This may be a different file with the same name.",
                 S::Dim,
                 2,
                 w,
@@ -2510,29 +2518,30 @@ pub fn saw(a: &Agent, path: &str, line: usize, end: usize, by: usize, now: Ms, w
     page
 }
 
-/// Whether this thread went to the web. Then the names of files in it are those of pages.
+/// Whether the thread used the web, so that file names in it refer to web pages.
 fn reaches(a: &Agent) -> bool {
     a.entries.iter().any(|(_, e)| matches!(e, Entry::Tool { verb, .. } if verb == "opened" || verb == "searched"))
 }
 
-/// Whether that is a line of a file here, and not of a page.
+/// Whether a reference is to a local file and not to a web page.
 fn is_file(a: &Agent, r: &Ref) -> bool {
     !r.file && !(is_page(&r.path) && reaches(a))
 }
 
-/// A page of the web that is open, as it was when it was read.
+/// An open web page, as it was read.
 #[derive(Default)]
 pub struct Read {
     what: Vec<String>,
     lines: Vec<String>,
     at: (usize, usize),
-    /// Words that an answer quotes stand there.
+    /// The line contains text quoted in an answer.
     quoted: bool,
     yarn: u8,
 }
 
 impl Read {
-    /// `near`: who gave the answer that led here, and that answer. Where it names no line, its quotations say which.
+    /// `near`: the thread and the answer that cited this page. If no line is specified, its quotations
+    /// determine the position.
     pub fn of(what: &str, text: &str, at: (usize, usize), near: Option<(&Agent, String)>) -> Self {
         let lines: Vec<String> = text.lines().map(crate::text::clean).collect();
         let what = what.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
@@ -2547,14 +2556,14 @@ impl Read {
     }
 }
 
-/// Without what differs between two ways to set the same words.
+/// Normalize typographic differences.
 fn even(t: &str) -> String {
     let t = t.replace(['“', '”'], "\"").replace(['‘', '’'], "'").to_lowercase();
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What a text has in quotation marks and is long enough to be found again. A mark opens before a word and closes
-/// behind one: the one in `14" wide` does neither.
+/// The quotations in a text that are long enough to be found. An opening quotation mark precedes a word and a
+/// closing one follows it, so the inch mark in `14" wide` is neither.
 fn quotes(t: &str) -> Vec<String> {
     let mut out = Vec::new();
     for t in t.split("\n\n").map(even) {
@@ -2575,7 +2584,7 @@ fn quotes(t: &str) -> Vec<String> {
     out
 }
 
-/// The answer that names a page: in the turn that begins at `turn`, or else the last one that does.
+/// The answer that cites a page: in the turn that begins at `turn` or, if there is none, the last one.
 pub fn names_page(a: &Agent, turn: Option<usize>, who: &str, file: &str) -> Option<String> {
     let (from, to) =
         turn.map_or((0, a.entries.len()), |t| (t, a.turns().into_iter().find(|&x| x > t).unwrap_or(a.entries.len())));
@@ -2587,7 +2596,7 @@ pub fn names_page(a: &Agent, turn: Option<usize>, who: &str, file: &str) -> Opti
     })
 }
 
-/// The pages that the answers here name: whose, and what that one calls it.
+/// The pages cited in the answers of a thread, as helper and file name.
 pub fn rests_on(a: &Agent) -> Vec<(String, String)> {
     let own = reaches(a).then_some(a.who.as_str());
     let said = a.entries.iter().filter_map(|(_, e)| if let Entry::Prose(t) = e { Some(t) } else { None });
@@ -2600,15 +2609,15 @@ pub fn rests_on(a: &Agent) -> Vec<(String, String)> {
     out
 }
 
-/// The words of a text, one blank between two and small, and not where a link leads. Marks that only set a sentence are
-/// left out. Every other sign stays, as it can make something else of a word or a number.
+/// Normalize a text for comparison: lowercase, single spaces, without link targets and formatting. All other
+/// characters are kept, because they can change the meaning of a word or number.
 fn bare(t: &str) -> String {
     let t = t.to_lowercase();
     let mut plain = String::new();
     for (i, part) in t.split("](").enumerate() {
         plain.push_str(if i == 0 { part } else { part.split_once(')').map_or(part, |x| x.1) });
     }
-    // `⟦3⟧` is what Skein writes behind a link.
+    // `⟦3⟧` is a link number added by Skein.
     let mut parts = plain.split('⟦');
     let mut text = parts.next().unwrap_or("").to_string();
     for part in parts {
@@ -2651,7 +2660,7 @@ fn bare(t: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A page to look for words in: its words, and where each line of it ends among them.
+/// A page prepared for searching: its words, and the index of the last word of each line.
 pub struct Bare {
     all: String,
     ends: Vec<usize>,
@@ -2671,7 +2680,7 @@ impl Bare {
         b
     }
 
-    /// The line at which these words begin, if they stand there, whole: each part between two `…`, one after the other.
+    /// The line at which a quotation starts, if all parts separated by `…` occur in order.
     fn line_of(&self, words: &str) -> Option<usize> {
         let (mut first, mut from) = (None, 0);
         for part in words.split('…').map(bare).filter(|p| !p.is_empty()) {
@@ -2684,18 +2693,18 @@ impl Bare {
     }
 }
 
-/// The page, and the row at which the cited lines begin.
+/// The page, and the row at which the cited lines start.
 pub fn read_page(r: &Read, w: usize) -> (Page, usize) {
     let mut page = Page::new();
     for (i, t) in r.what.iter().enumerate() {
         put(&mut page, prose(t, if i == 0 { S::Bold } else { S::Dim }, 2, w));
     }
     if r.at.0 > r.lines.len() {
-        let t = format!("There is no line {} here: it ends with line {}.", r.at.0, r.lines.len());
+        let t = format!("There is no line {}. The last line is {}.", r.at.0, r.lines.len());
         put(&mut page, prose(&t, S::Bad, 2, w));
     }
     if r.quoted {
-        let t = format!("Words like those that the answer quotes stand at line {}.", r.at.0);
+        let t = format!("Text similar to the quotation is at line {}.", r.at.0);
         put(&mut page, prose(&t, S::Plain, 2, w));
     }
     gap(&mut page);
@@ -2717,27 +2726,27 @@ pub fn read_page(r: &Read, w: usize) -> (Page, usize) {
 
 pub fn opens_page(file: &str, line: usize) -> String {
     match (file.starts_with('s'), line) {
-        (true, _) => "Enter shows what the search brought".into(),
-        (_, 0) => "Enter opens the page as it was read".into(),
-        (_, n) => format!("Enter opens line {n} of the page as it was read"),
+        (true, _) => "Enter shows the search results".into(),
+        (_, 0) => "Enter opens the stored page".into(),
+        (_, n) => format!("Enter opens line {n} of the stored page"),
     }
 }
 
-/// Whether a helper calls a page or a search that: `7.txt`, `s2.txt`.
+/// Whether this is a file name that a helper uses for a page or search: `7.txt`, `s2.txt`.
 fn is_page(file: &str) -> bool {
     let n = file.strip_suffix(".txt").map(|n| n.strip_prefix('s').unwrap_or(n));
     n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The addresses in a text as it was written, each whole, with whatever closes behind it. One that stands within
-/// something else belongs to that, and is nothing by itself: an archive names what it keeps.
+/// The addresses in a text, with any closing punctuation. An address within another one, as in a web archive,
+/// isn't returned separately.
 fn addresses(t: &str) -> Vec<Option<&str>> {
     let mut out: Vec<Option<&str>> = Vec::new();
     for (at, _) in t.match_indices("https://") {
         let begin = t[..at].rfind(char::is_whitespace).map_or(0, |n| n + 1);
         let end = t[at..].find(char::is_whitespace).map_or(t.len(), |n| at + n);
         let (before, said) = (&t[begin..at], &t[at..end]);
-        // `[address](address)` is shown once.
+        // Display `[address](address)` only once.
         let linked = before.ends_with("](");
         if linked && out.last().is_some_and(|x| x.is_some_and(|x| said.starts_with(&format!("{x})")))) {
             continue;
@@ -2748,8 +2757,8 @@ fn addresses(t: &str) -> Vec<Option<&str>> {
     out
 }
 
-/// The page behind an address, if a helper of this thread read that very one, and the address without what closes
-/// behind it.
+/// The page for an address, if a helper of this thread read exactly this address, and the address without
+/// closing punctuation.
 fn read_there<'t>(a: &Agent, mut said: &'t str) -> Option<(Target, &'t str)> {
     let read: Vec<_> = steps_of(a).flat_map(|s| s.sources.iter().map(move |(f, url)| (&s.name, f, url))).collect();
     loop {
@@ -2763,7 +2772,7 @@ fn read_there<'t>(a: &Agent, mut said: &'t str) -> Option<(Target, &'t str)> {
 
 const CLOSING: fn(char) -> bool = |c| ".,:;!?)]>*_`'\"”’…".contains(c);
 
-/// The pages a text names: by address, or by the name a helper has for it, if `own` read pages.
+/// The pages cited in a text, by address or, if `own` read pages, by file name.
 fn pages_in(t: &str, a: &Agent, own: Option<&str>) -> Vec<Target> {
     let there = addresses(t).into_iter().flatten().filter_map(|said| read_there(a, said)).map(|x| x.0);
     own_pages(t, own).into_iter().map(|x| x.0).chain(there).collect()
@@ -2776,18 +2785,18 @@ fn own_pages(t: &str, own: Option<&str>) -> Vec<(Target, std::ops::Range<usize>)
     named.map(|(r, at)| (Target::Page(who.to_string(), r.path.clone(), lines(&r).0, lines(&r).1), at)).collect()
 }
 
-/// The addresses of one entry, while its rows go by. A row may have only a part of one, and half an address is
-/// another, so each is taken from the text as it was written.
+/// The addresses in an entry, matched to its rows. A row may contain only part of an address, which would be
+/// a different one, so addresses are taken from the original text.
 #[derive(Default)]
 struct Named {
     all: Vec<(String, Option<Target>)>,
-    /// In a table they need not come in the order in which they were written.
+    /// In a table, the order may differ from that in the text.
     table: bool,
     next: usize,
 }
 
 impl Named {
-    /// `shown`: how many begin in its rows. If that is another number, nothing is certain.
+    /// `shown`: the number of addresses that start in its rows. If it differs, no addresses are linked.
     fn of(a: &Agent, e: &Entry, shown: usize) -> Self {
         let (Entry::Prose(t) | Entry::You { text: t, .. }) = e else { return Self::default() };
         let all = addresses(t).into_iter().map(|said| match said.map(|said| (said, read_there(a, said))) {
@@ -2806,7 +2815,7 @@ impl Named {
             let same = |url: &str| -> usize {
                 t[from..].chars().zip(url.chars()).take_while(|(x, y)| x == y).map(|x| x.0.len_utf8()).sum()
             };
-            // It goes on to its end, or to the end of the row.
+            // The address continues to its end or to the end of the row.
             let fits = |url: &str| {
                 let n = same(url);
                 let rest = &t[from + n..];
@@ -2828,18 +2837,17 @@ impl Named {
     }
 }
 
-/// Makes the places a text names, and the numbered outputs beside its steps, open where they stand.
-/// A link can only show something. Nothing that a model writes can become an action. `from`: the
-/// entry each row belongs to.
+/// Add links to references and numbered output in the rows of a page. A link can only display something, so
+/// text written by a model can never trigger an action. `from`: the entry to which each row belongs.
 fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
     let mut named: Vec<Target> = Vec::new();
     let mut link = |t: Target| {
-        // The n-th time this very place is named: it stays the same when others appear around it.
+        // Number identical references, so that they remain stable when others are added.
         let n = named.iter().filter(|x| **x == t).count();
         named.push(t.clone());
         Target::Link(n, Box::new(t))
     };
-    // A file that was changed need not have been read.
+    // A changed file may not have been read before.
     let is_now = |e: &'_ Entry| match e {
         Entry::Tool { verb, arg, .. } if is_change(verb) && verb != "deleted" => Some(arg.clone()),
         _ => None,
@@ -2847,7 +2855,7 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
     let changed: std::collections::HashSet<String> = a.entries.iter().filter_map(|(_, e)| is_now(e)).collect();
     let refs_at = |t: &str| crate::code::refs_at(t, |p| changed.contains(p) || a.evidence().knows(p));
     let own = reaches(a).then_some(a.who.as_str());
-    // Files read one after another stand in one row. Each name belongs to its own step.
+    // Consecutive file reads are combined in one row. Each name belongs to a separate step.
     let mut taken = std::collections::HashSet::new();
     let mut step = |by: usize, r: &Ref| {
         let own = |j: &usize| matches!(&a.entries[*j].1, Entry::Tool { arg, .. } if crate::code::refs_in(arg, |p| a.evidence().knows(p)).contains(r));
@@ -2856,7 +2864,7 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
         taken.insert(j);
         j
     };
-    // A list of lines that goes on in the next row: `a.rs:3-5,` and there `9-12`.
+    // A list of line numbers can continue in the next row: `a.rs:3-5,` followed by `9-12`.
     let mut open: Option<(String, usize)> = None;
     let mut shown = std::collections::HashMap::<usize, usize>::new();
     for (l, &by) in page.iter().zip(from) {
@@ -2868,7 +2876,7 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
         let mut out = Row::new();
         for (s, t) in std::mem::take(&mut line.row) {
             let mut done = 0;
-            // The text of a change names nothing for him.
+            // The content of a change contains no references.
             let mut refs = if matches!(s, S::Good | S::Bad) { Vec::new() } else { refs_at(&t) };
             if !t.trim().is_empty() {
                 if let Some((path, _)) = open.take().filter(|o| o.1 == by) {
@@ -2902,7 +2910,7 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
                     continue;
                 }
                 out.push((s, t[done..at.start].to_string()));
-                // A file named without a line is only a file.
+                // Without a line number, the reference is only to the file.
                 let by = (!r.file).then(|| if quiet(&a.entries[by].1) { step(by, &r) } else { by });
                 line.links.push((out.len(), link(Target::Code(r.path, r.line, r.end, by))));
                 out.push((S::Link(a.yarn), t[at.clone()].to_string()));
@@ -2915,7 +2923,7 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
                 done = at.end;
             }
             let rest = &t[done..];
-            // ` · /3` at the right of a step.
+            // ` · /3` at the right edge of a step.
             let output = rest
                 .rfind("· /")
                 .and_then(|at| Some((at + "· ".len(), rest[at + "· /".len()..].parse::<usize>().ok()?)));
@@ -2931,8 +2939,8 @@ fn come_alive(page: &mut Page, a: &Agent, from: &[usize]) {
     }
 }
 
-/// A line of text that nobody wrote as an answer, wrapped, with the places it names open. They are
-/// looked for before it is wrapped: half a name is another name. `place` says what one leads to.
+/// A row that isn't part of an answer, wrapped, with links to its references. They are determined before
+/// wrapping, because a truncated name could refer to something else. `place`: the target of a reference.
 fn alive(row: Row, a: &Agent, w: usize, place: impl Fn(&Ref) -> Option<Target>) -> Vec<Line> {
     let (mut whole, mut to) = (Row::new(), Vec::new());
     for (s, t) in row {
@@ -2955,7 +2963,7 @@ fn alive(row: Row, a: &Agent, w: usize, place: impl Fn(&Ref) -> Option<Target>) 
             if !matches!(s, S::Link(_)) {
                 continue;
             }
-            // The rest of a name that did not fit into the row above belongs to it.
+            // The rest of a name that started in the previous row.
             if left == 0 {
                 if let Some((len, target)) = to.next() {
                     left = len;
@@ -2970,17 +2978,17 @@ fn alive(row: Row, a: &Agent, w: usize, place: impl Fn(&Ref) -> Option<Target>) 
     .collect()
 }
 
-/// A file. The strand runs beside the lines this conversation has touched, where they stand now.
-/// It is broken where only the number says so.
+/// A source file. A vertical line marks the lines to which this conversation refers, at their current
+/// position. It is dashed if only the line number matches.
 pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Option<&Cite>, now: Ms, w: usize) -> Page {
     let Some(lines) = crate::code::read(path) else {
-        return vec![Line { row: vec![p(S::Bad, format!("{path} cannot be read"))], ..Line::default() }];
+        return vec![Line { row: vec![p(S::Bad, format!("can't read {path}"))], ..Line::default() }];
     };
     let (mut touched, mut spoke) = (std::collections::HashMap::new(), std::collections::HashMap::new());
     let turns = a.turns();
     for (i, r, c) in named(a, path) {
         let by = if let Stands::Here(by) = c.stands { by } else { 0 };
-        // Beside the first line of what was named, what he had asked then. → leads there.
+        // Next to the first line of a reference, display the user's question from that turn. → opens it.
         let first = r.line.checked_add_signed(by).filter(|n| c.means(*n) == Some(true));
         if let (true, Some(n), Some(&t)) = (w >= WIDE, first, turns.iter().rev().find(|&&t| t <= i)) {
             if let Entry::You { text, .. } = &a.entries[t].1 {
@@ -3000,7 +3008,7 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
         &mut page,
         spread(
             vec![p(S::Plain, "  "), p(S::Bold, path.to_string())],
-            vec![p(S::Dim, format!("{} · as it is now", plural(n, "line")))],
+            vec![p(S::Dim, format!("{} · current version", plural(n, "line")))],
             w,
         ),
     );
@@ -3023,8 +3031,8 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
         let indent = (l.len() - t.len()).min(24) + 2;
         let room = w.saturating_sub(digits + 4);
         let mut first = true;
-        // Named from the folder of the thread. Where a folder on the way to this file has one too, nobody
-        // can tell.
+        // The path is relative to the thread's directory. If a parent directory contains a file with the same
+        // relative path, the reference is ambiguous.
         let place = |r: &Ref| {
             let mut nearer = path.match_indices('/').map(|(i, _)| format!("{}/{}", &path[..i], r.path));
             let sure = r.path != path && !nearer.any(|n| crate::code::is_here(&n));
@@ -3054,7 +3062,7 @@ pub fn source(a: &Agent, path: &str, marked: Option<(usize, usize)>, cited: Opti
     page
 }
 
-/// The way back through a long conversation: his own words, never a summary.
+/// An overview of a long conversation, using the user's own messages and not summaries.
 pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page {
     let mut page = Page::new();
     let starts = a.turns();
@@ -3063,9 +3071,11 @@ pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page 
         (Some(v), Some((path, line))) => {
             let times = |n: usize| if n == 1 { "once".to_string() } else { format!("{n} times") };
             match (v.iter().filter(|x| x.sure).count(), v.iter().filter(|x| x.doubt).count()) {
-                (sure, 0) => format!("  {path}:{line} came up {}", times(sure)),
-                (0, n) => format!("  {path}:{line} came up {}, by its number only", times(n)),
-                (sure, n) => format!("  {path}:{line} came up {}, and {} by its number only", times(sure), times(n)),
+                (sure, 0) => format!("  {path}:{line} was mentioned {}", times(sure)),
+                (0, n) => format!("  {path}:{line} was mentioned {}, by line number only", times(n)),
+                (sure, n) => {
+                    format!("  {path}:{line} was mentioned {}, and {} by line number only", times(sure), times(n))
+                }
             }
         }
         _ => format!("  {}", plural(starts.len(), "turn")),
@@ -3079,7 +3089,7 @@ pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page 
             continue;
         }
         let end = starts.get(k + 1).copied().unwrap_or(a.entries.len());
-        // A long pause is a landmark.
+        // Display long pauses for orientation.
         if k > 0 && about.is_none() {
             let quiet = at.saturating_sub(a.entries[i - 1].0);
             if a.timed && quiet > 20 * 60 * 1000 {
@@ -3108,8 +3118,8 @@ pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page 
             .find_map(|(_, e)| if let Entry::Prose(t) = e { Some(first_words(t)) } else { None })
             .unwrap_or_default();
         let says = match came.flatten() {
-            Some(x) if !x.sure => format!("cannot tell whether it meant this line · {says}"),
-            Some(x) if x.doubt => format!("one place meant this line, of another it cannot be told · {says}"),
+            Some(x) if !x.sure => format!("may refer to a different line · {says}"),
+            Some(x) if x.doubt => format!("one reference is to this line, another is unclear · {says}"),
             _ => says,
         };
         let rows = vec![
@@ -3121,7 +3131,7 @@ pub fn turns(a: &Agent, now: Ms, w: usize, only: Option<(&str, usize)>) -> Page 
     page
 }
 
-/// One turn as a page to walk around in: the same text as in the scrollback, but alive.
+/// A single turn as a page with links. The text is the same as in the scrollback.
 pub fn one_turn(a: &Agent, from: usize, w: usize) -> Page {
     let turns = a.turns();
     let at = turns.iter().position(|&t| t == from).unwrap_or(0);
@@ -3138,20 +3148,20 @@ pub fn one_turn(a: &Agent, from: usize, w: usize) -> Page {
     come_alive(&mut page, a, &belongs);
     for (line, &i) in page.iter_mut().zip(&belongs) {
         let Entry::Tool { sent, .. } = &a.entries[i].1 else { continue };
-        // Its name stands behind the mark of how it ended.
+        // The name follows the symbol for its state.
         let at = line.row.iter().position(|x| !x.1.trim().is_empty() && sent.iter().any(|s| s.name == x.1.trim()));
         if let (Some(at), false) = (at, a.is_helper()) {
             let to = Target::Talk(format!("{}/{}", a.who, line.row[at].1.trim()));
             line.links = vec![(at, Target::Link(i, Box::new(to)))];
             line.row[at].0 = S::Link(a.yarn);
-            // What only fills the column is no part of the name.
+            // Padding isn't part of the name.
             let name = line.row[at].1.trim_end().len();
             let fill = line.row[at].1.split_off(name);
             line.row.insert(at + 1, p(S::Plain, fill));
         }
     }
     gap(&mut page);
-    // Neighbours, for reading on without going back.
+    // Links to the previous and next turns.
     let near = |i: usize, word: &str| -> (Vec<Row>, Target) {
         let text = if let Entry::You { text, .. } = &a.entries[turns[i]].1 { one_line(text) } else { String::new() };
         (
@@ -3170,14 +3180,14 @@ pub fn one_turn(a: &Agent, from: usize, w: usize) -> Page {
     page
 }
 
-/// A turn in which a line came up: for certain, by its number only, or both.
+/// A turn that refers to a line: either verified, by line number only, or both.
 pub struct Came {
     pub turn: usize,
     pub sure: bool,
     pub doubt: bool,
 }
 
-/// The turns in which a line came up, as it stands now.
+/// The turns that refer to a line at its current position.
 pub fn about_line(a: &Agent, path: &str, line: usize) -> Vec<Came> {
     let turns = a.turns();
     let mut out: Vec<Came> = Vec::new();
@@ -3192,12 +3202,12 @@ pub fn about_line(a: &Agent, path: &str, line: usize) -> Vec<Came> {
     out
 }
 
-/// The conversation he was last in, for going on with.
+/// The most recently used conversation, for continuing it.
 pub fn last_talk(m: &Model) -> Option<&Agent> {
     last_talk_of(m, |_| true)
 }
 
-/// The one he would go on with where he is.
+/// The most recently used conversation in the current directory.
 pub fn last_talk_here(m: &Model) -> Option<&Agent> {
     last_talk_of(m, |a| a.folder.as_deref().is_none_or(crate::code::starts_in))
 }
@@ -3207,11 +3217,11 @@ pub fn last_talk_of(m: &Model, fits: impl Fn(&Agent) -> bool) -> Option<&Agent> 
     m.assignments().filter(|a| !a.away && fits(a)).max_by_key(|a| said(a))
 }
 
-const NOTHING: &str = "Nothing needs you.";
+const NOTHING: &str = "Nothing needs your attention.";
 
-/// `lacks`: why nothing could be asked yet. `role`: the one he chose, of which more is said below the line.
-/// `writes`: whether a new thread may change files. `blind`: it sees none, and whether it
-/// reaches the web.
+/// `lacks`: why a new thread can't be started. `role`: the selected role, which is described further below
+/// the input line. `writes`: whether a new thread can change files. `blind`: set if it has no file access,
+/// and whether it can use the web.
 pub fn welcome(
     m: &Model,
     lacks: Option<&str>,
@@ -3222,7 +3232,7 @@ pub fn welcome(
 ) -> Vec<Row> {
     let mut all = glance(m);
     if lacks.is_some() {
-        // It would be true of the threads, and no help.
+        // Not helpful if no question can be asked.
         all.iter_mut().for_each(|r| r.retain(|part| part.1 != NOTHING));
     }
     let mut out: Vec<Row> = all.iter().flat_map(|r| wrap_row(r, w)).collect();
@@ -3232,31 +3242,31 @@ pub fn welcome(
         } else {
             out.push(Row::new());
         }
-        out.push(vec![p(S::Need, "Skein cannot ask yet.")]);
+        out.push(vec![p(S::Need, "Skein is not ready yet.")]);
         let mut why = why.to_string();
         if let Some(first) = why.get_mut(..1) {
             first.make_ascii_uppercase();
         }
-        out.extend(prose(&format!("{why}."), S::Plain, 0, w));
+        let end = if why.ends_with('?') { "" } else { "." };
+        out.extend(prose(&format!("{why}{end}"), S::Plain, 0, w));
     } else if m.agents.is_empty() {
         out.truncate(1);
         if writes {
             out.extend(prose(
-                "Say what to do in this folder. Its files can be changed, except .git, keys and the settings of editors and agents. /undo takes a change back.",
+                "Describe what to do in this directory. Its files can be changed, except .git, keys and the settings of editors and agents. /undo reverts changes.",
                 S::Dim,
                 0,
                 w,
             ));
         } else if let Some(web) = blind {
             let words = if web {
-                "Say or ask anything. It sees no files, and can have things looked up on the web."
+                "Ask anything. This role has no file access, but can use the web."
             } else {
-                "Say or ask anything. It sees no files. With /role you can let it have things looked up on the web."
+                "Ask anything. This role has no file access. To allow web access, use /role."
             };
             out.extend(prose(words, S::Dim, 0, w));
         } else if role.is_none() {
-            let words =
-                "Ask something about this folder. It is read, and not changed unless you choose that with /role.";
+            let words = "Ask about this directory. Its files can be read but not changed. To allow changes, use /role.";
             out.extend(prose(words, S::Dim, 0, w));
         }
     }
@@ -3277,10 +3287,10 @@ pub fn welcome(
     out
 }
 
-/// Everything whose words fit, nearest first: this file, this conversation, other names, what was
-/// said elsewhere, files by name. It answers while he types.
+/// All matches for a search, closest first: this file, this conversation, names, other conversations, and
+/// file names. Results are updated while the user is typing.
 pub fn jump(m: &Model, here: Option<&str>, file: Option<&str>, query: &str, w: usize) -> Vec<(Row, Target)> {
-    // As `skein search` looks for it.
+    // The same comparison as in `skein search`.
     let wanted = query.trim().to_lowercase();
     if wanted.is_empty() {
         return Vec::new();
@@ -3310,14 +3320,14 @@ pub fn jump(m: &Model, here: Option<&str>, file: Option<&str>, query: &str, w: u
     for a in &m.agents {
         let mine = a.who.split('/').next() == top;
         let near = if mine { 0 } else { 2 };
-        // It is on the screen already.
+        // The open conversation is already visible.
         let open = file.is_none() && here == Some(a.who.as_str());
         if fits(&a.name) && !open {
             out.push((1 + u32::from(a.is_helper()), row(Some(a), &a.name, &a.title), Target::Talk(a.who.clone())));
         }
         let turns = a.turns();
         if turns.len() == 1 && fits(&a.name) && !open {
-            // It is all there is of it, and stands above.
+            // This is the complete text, which is already displayed above.
             continue;
         }
         for (k, &t) in turns.iter().enumerate().rev() {
@@ -3352,7 +3362,7 @@ mod tests {
             Vec::new()
         }
         fn act(&mut self, _: Act) -> Result<Did, String> {
-            Err("nothing happens here".into())
+            Err("not supported here".into())
         }
     }
 
@@ -3364,7 +3374,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_helper_is_said_in_a_row_of_every_width() {
+    fn failed_helper_is_shown_at_every_width() {
         let mut m = swarm("Yes.");
         for a in &mut m.agents {
             a.state = if a.is_helper() { State::Failed } else { State::Working };
@@ -3381,7 +3391,7 @@ mod tests {
         }
     }
 
-    /// A thread, and `kernel`, a helper of it that read a page.
+    /// A thread with `kernel`, a helper that read a page.
     fn swarm(answer: &str) -> Model {
         let url = "https://docs.example/landlock.html";
         let open = |title: &str, lead| Ev::Open {
@@ -3397,7 +3407,7 @@ mod tests {
             task: "Look".into(),
             state: "finished".into(),
             sources: vec![("1.txt".into(), url.into()), ("s1.txt".into(), String::new())],
-            wrong: vec!["7.txt: it opened no such page".into()],
+            wrong: vec!["7.txt: there is no such page".into()],
             ..Sent::default()
         };
         let mut all = vec![("t", open("Is it inherited?", false)), ("t", Ev::Turn)];
@@ -3429,26 +3439,26 @@ mod tests {
     }
 
     #[test]
-    fn what_an_answer_calls_a_page_opens_that_page() {
+    fn page_names_in_an_answer_link_to_that_page() {
         let m = swarm(
             "Yes: \"a child inherits  them\" (https://docs.example/landlock.html). See https://other.example/x too.",
         );
         let (lead, kernel) = (m.get("t").unwrap(), m.get("t/kernel").unwrap());
-        // By its address, where a helper read it. An address that nobody read leads nowhere.
+        // Linked by address if a helper read it. An address that was never read isn't linked.
         let page = one_turn(lead, lead.turns()[0], 100);
         let to = Target::Page("t/kernel".into(), "1.txt".into(), 0, 0);
         assert_eq!(pages(&page), [("https://docs.example/landlock.html".to_string(), &to)]);
-        // And by the name that the helper has for it.
+        // Linked by the file name that the helper uses.
         let page = one_turn(kernel, kernel.turns()[0], 100);
         let to = Target::Page("t/kernel".into(), "1.txt".into(), 5, 5);
         assert_eq!(pages(&page), [("1.txt:5".to_string(), &to)]);
-        // It is a page, so no file is looked for that could have changed since.
-        assert_eq!(gone(kernel, 0), Vec::<String>::new());
+        // This is a web page, so it isn't compared with a local file.
+        assert_eq!(missing_references(kernel, 0), Vec::<String>::new());
         assert!(leads(lead));
     }
 
     #[test]
-    fn a_long_address_is_found_in_the_first_of_its_rows() {
+    fn wrapped_address_is_linked_in_its_first_row() {
         let m = swarm("It is https://docs.example/landlock.html.");
         let lead = m.get("t").unwrap();
         for w in [24, 34, 40, 80] {
@@ -3457,7 +3467,7 @@ mod tests {
     }
 
     #[test]
-    fn what_all_threads_used_is_read_in_a_narrow_window_too() {
+    fn cost_table_fits_a_narrow_window() {
         let table = "DAY         MODEL       THROUGH                  SETTLED  UNKNOWN   PLAN\n\
                      2026-12-25  luna        openrouter.ai              $0.12        2      -\n\
                      2026-12-26  luna        openrouter.ai              $0.01        -      -\n\
@@ -3472,7 +3482,7 @@ mod tests {
     }
 
     #[test]
-    fn a_table_of_nothing_but_rules_is_no_reason_to_stop() {
+    fn table_with_only_separators_does_not_crash() {
         for text in ["|---|\n|---|", "|---|---|\n|---|---|\n|---|---|", "|\n|---|"] {
             let m = swarm(text);
             let a = m.get("t").unwrap();
@@ -3483,7 +3493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quotation_is_looked_for_on_the_page_beside_it() {
+    fn quotation_is_searched_on_the_page_cited_next_to_it() {
         let page =
             "# Rules\n\nA child [inherits](https://docs.example/x) *all* of these rules,\nand cannot undo them.\n";
         let its = |answer: &str| {
@@ -3492,26 +3502,26 @@ mod tests {
             all_of(&refs_in_app(m.get("t").unwrap(), 1000, 100, Some(&pages)))
         };
         let url = "https://docs.example/landlock.html";
-        // However it is set, over two lines, and with something left out.
+        // Regardless of formatting and line breaks, and with omissions.
         for q in [
             "a child inherits all of these rules, and cannot undo them",
             "A child inherits all of … rules, and cannot undo them.",
         ] {
             let rows = its(&format!("It says “{q}” ({url})."));
-            assert!(rows.contains("Words like those quoted stand at line 3."), "{rows}");
+            assert!(rows.contains("Text similar to the quotation is at line 3."), "{rows}");
         }
-        // Of what stands there in no such words, nothing is said. Each part of a quotation counts.
+        // Text that isn't on the page is not reported. All parts of a quotation have to match.
         for q in ["a child can undo all of these rules", "a child inherits all of these rules … unless it is root"] {
-            assert!(!its(&format!("It says \"{q}\" ({url}).")).contains("quoted"), "{q}");
+            assert!(!its(&format!("It says \"{q}\" ({url}).")).contains("similar"), "{q}");
         }
-        // Words, and not only their letters: half a word, another number and another sign are something else.
+        // Compare complete words: parts of words, different numbers and different symbols don't match.
         let page = "A child is unable to write to files in this folder.\nThe limit is 15 GB for each process.\nSet the value to 20 before you start it.\nEvery rule of its parent⟦3⟧ holds for a child too.\nThe cafe\u{301} is open for every child on that day.\nIt was –20 °C on that day in the north.\nThey had a net income of -$5.2 million.\nThe price rose by .5 percent in a year.\nThe tool was written in C# for that day.\n";
         let says = |answer: &str| {
             let m = swarm(answer);
             let pages: Pages = [(("t/kernel".to_string(), "1.txt".to_string()), Some(Bare::of(page)))].into();
             all_of(&refs_in_app(m.get("t").unwrap(), 1000, 100, Some(&pages)))
         };
-        assert!(says(&format!("\"every rule of its parent holds for a child\" ({url})")).contains("stand at line 4."));
+        assert!(says(&format!("\"every rule of its parent holds for a child\" ({url})")).contains("is at line 4."));
         for q in [
             "able to write to files in this folder",
             "the limit is 1.5 GB for each process",
@@ -3525,13 +3535,13 @@ mod tests {
         ] {
             assert!(!says(&format!("\"{q}\" ({url})")).contains("stand at"), "{q}");
         }
-        assert!(says(&format!("\"it was -20 °C on that day in the north\" ({url})")).contains("stand at line 6."));
-        // In another paragraph it may be quoted from anywhere.
-        assert!(!its(&format!("\"A child inherits all of these rules\".\n\nSee {url}.")).contains("quoted"));
+        assert!(says(&format!("\"it was -20 °C on that day in the north\" ({url})")).contains("is at line 6."));
+        // In a different paragraph, the source of the quotation is unknown.
+        assert!(!its(&format!("\"A child inherits all of these rules\".\n\nSee {url}.")).contains("similar"));
     }
 
     #[test]
-    fn half_an_address_leads_nowhere() {
+    fn partial_address_is_not_linked() {
         let base = "https://docs.example/landlock.html";
         for more in [
             "https://web.archive.org/web/2020/{U}",
@@ -3566,7 +3576,8 @@ mod tests {
                 }
             }
         }
-        // What only closes behind it is no part of it, and a link that is written twice is one.
+        // Closing punctuation isn't part of the address, and a link with identical text and address counts
+        // once.
         for text in [
             "({U}).",
             "**{U}**",
@@ -3587,29 +3598,25 @@ mod tests {
     }
 
     #[test]
-    fn a_page_opens_at_the_words_that_are_quoted() {
+    fn page_opens_at_the_quoted_text() {
         let m = swarm("Another page: \"a short line and nothing more\".\n\nA 14\" screen. Yes: “a child\ninherits these, and it cannot undo them” (https://docs.example/landlock.html).");
         let a = m.get("t").unwrap();
         let text = "# Title\n\nA short line.\nA child inherits these,   and it cannot undo them. Ever.\n";
         let near = || Some((a, names_page(a, None, "t/kernel", "1.txt").unwrap()));
         let r = Read::of("  https://a.example/\n  as it was\n", text, (0, 0), near());
         let (page, at) = read_page(&r, 80);
-        assert!(
-            all_of(&page).contains("Words like those that the answer quotes stand at line 4."),
-            "{}",
-            all_of(&page)
-        );
+        assert!(all_of(&page).contains("Text similar to the quotation is at line 4."), "{}", all_of(&page));
         assert!(all_of(&page[at..].to_vec()).starts_with(" │ 4  A child inherits"), "{}", all_of(&page));
-        // Where a line is named, that counts, and nothing is said of quotations.
+        // If a line is specified, it takes precedence and quotations are ignored.
         let (page, at) = read_page(&Read::of("https://a.example/", text, (3, 3), near()), 80);
         assert!(all_of(&page[at..].to_vec()).starts_with(" │ 3  A short line."));
         assert!(!all_of(&page).contains("quotes"));
-        // And one that is not there is said not to be.
+        // A line that doesn't exist is reported.
         let page = read_page(&Read::of("https://a.example/", text, (99, 99), near()), 80).0;
-        assert!(all_of(&page).contains("There is no line 99 here: it ends with line 4."), "{}", all_of(&page));
-        // An answer that does not name this page quotes something else.
+        assert!(all_of(&page).contains("There is no line 99. The last line is 4."), "{}", all_of(&page));
+        // An answer that doesn't cite this page has quotations from elsewhere.
         assert_eq!(names_page(a, None, "t/kernel", "2.txt"), None);
-        // The mark of an inch opens nothing.
+        // An inch mark isn't an opening quotation mark.
         assert!(quotes(
             "Screens of 14\" are common. It said \"no\" and a child inherits these rights always, \"yes\"."
         )
@@ -3617,12 +3624,12 @@ mod tests {
     }
 
     #[test]
-    fn what_a_helper_names_and_never_read_is_said() {
+    fn cited_page_that_was_never_read_is_reported() {
         let m = swarm("Yes.");
         let lead = m.get("t").unwrap();
         let rows = all_of(&helpers(&m, lead, 100, 40));
         assert!(
-            rows.contains("1.txt  docs.example/landlock.html") && rows.contains("7.txt: it opened no such page"),
+            rows.contains("1.txt  docs.example/landlock.html") && rows.contains("7.txt: there is no such page"),
             "{rows}"
         );
         let kernel = m.get("t/kernel").unwrap();
@@ -3636,15 +3643,15 @@ mod tests {
                 Some(&[(("t/kernel".to_string(), "1.txt".to_string()), text)].into()),
             ))
         };
-        assert!(its(9).contains("1.txt:5\n    It was read, and has that line."), "{}", its(9));
-        assert!(its(3).contains("1.txt:5: that page ends with line 3."));
-        assert!(its(0).contains("1.txt: it opened no such page."));
+        assert!(its(9).contains("1.txt:5\n    It was read and contains that line."), "{}", its(9));
+        assert!(its(3).contains("1.txt:5: the last line of that page is 3."));
+        assert!(its(0).contains("1.txt: there is no such page."));
         let m = swarm("Also https://docs.example/never-read says so.");
         let rows = all_of(&refs_page(m.get("t").unwrap(), 1000, 100, true).0);
-        assert!(rows.contains("https://docs.example/never-read: no helper cites it as a page it read."), "{rows}");
+        assert!(rows.contains("https://docs.example/never-read: not cited by any helper as a page it read."), "{rows}");
         let rows = all_of(&refs_page(lead, 1000, 100, true).0);
-        assert!(rows.contains("kernel read it as 1.txt, and no answer here names it."), "{rows}");
-        assert!(rows.contains("What a search showed to kernel, and no page that was opened."), "{rows}");
-        assert!(rows.contains("kernel names 7.txt: it opened no such page."), "{rows}");
+        assert!(rows.contains("Read by kernel as 1.txt, but no answer cites it."), "{rows}");
+        assert!(rows.contains("A search result of kernel, not a page that was opened."), "{rows}");
+        assert!(rows.contains("kernel names 7.txt: there is no such page."), "{rows}");
     }
 }

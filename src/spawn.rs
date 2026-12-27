@@ -1,4 +1,4 @@
-//! Starting confined children on macOS: descriptors, process groups and their end.
+//! Starting and terminating sandboxed processes on macOS, including descriptors and process groups.
 
 use crate::exec::{End, Finished, Output};
 use crate::journal::Used;
@@ -66,8 +66,8 @@ impl Drop for SpawnAttr {
     }
 }
 
-/// Create a pipe whose endpoints are guaranteed `FD_CLOEXEC` and `>= 3` so `adddup2` onto
-/// stdio descriptors `1`/`2` never aliases `fildes == newfildes`.
+/// Create a pipe whose descriptors are close-on-exec and at least 3, so that duplicating them onto standard
+/// output or standard error never uses the same number for source and target.
 pub(crate) fn create_cloexec_pipe_above_stdio() -> Result<(File, RawFdGuard), String> {
     let mut fds = [-1 as libc::c_int; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -108,9 +108,9 @@ fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
     all.iter().map(|s| CString::new(s.as_str()).map_err(|_| "a NUL byte in a command".to_string())).collect()
 }
 
-/// Run a program in a process group of its own. Only three descriptors are open: output and error
-/// share one stream, and standard input never delivers anything, but closes if Skein dies.
-/// Returns once the group is gone.
+/// Run a program in its own process group. Only three descriptors are open. Standard output and standard
+/// error share one pipe. Standard input never provides data, but is closed if Skein exits. Returns after all
+/// processes started by the command have ended.
 pub(crate) fn run_group(
     argv: &[String],
     env: &[String],
@@ -139,8 +139,8 @@ pub(crate) fn run_group(
         check("connect input", libc::posix_spawn_file_actions_adddup2(a, lifeline.as_raw_fd(), 0))?;
         check("connect output", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 1))?;
         check("connect errors", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 2))?;
-        check("enter the folder", libc::posix_spawn_file_actions_addchdir_np(a, folder[0].as_ptr()))?;
-        // Rust ignores SIGPIPE, and a child would inherit that: `yes | head` would never end well.
+        check("change the directory", libc::posix_spawn_file_actions_addchdir_np(a, folder[0].as_ptr()))?;
+        // Rust ignores SIGPIPE, and a child process would inherit this, so that `yes | head` would fail.
         let mut signals: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut signals);
         check("clear the signal mask", libc::posix_spawnattr_setsigmask(&mut attr.raw, &signals))?;
@@ -169,7 +169,7 @@ pub(crate) fn run_group(
     let (status, own) = group.reap();
     let left = mark.end_all().err();
     let used = own.zip(others.ok()).map(|(own, (others, all))| add(&own, &others, all));
-    // What was already printed. This never waits for more.
+    // Read the output that is already available, without waiting for more.
     let mut chunk = [0u8; 65_536];
     for _ in 0..16 {
         match out.read(&mut chunk) {
@@ -187,16 +187,16 @@ pub(crate) fn run_group(
 }
 
 extern "C" {
-    /// Whether the sandbox of a process allows something: 0 yes, 1 no. Not in Apple's documentation,
-    /// like the rest of the sandbox, and used by every browser.
+    /// Whether the sandbox of a process allows an operation: 0 if allowed, 1 if denied. Like the rest of the
+    /// sandbox API, this isn't documented by Apple, but all major browsers use it.
     fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;
 }
 
-/// A name nobody else knows, which only the sandbox of one command may look up. A process can leave
-/// its group, its session and its environment, but not its sandbox.
+/// A unique service name that only the sandbox of one command is allowed to look up. A process can leave its
+/// process group and session and change its environment, but it can't leave its sandbox.
 pub(crate) struct Mark {
     pub(crate) name: CString,
-    /// Another such name, which nobody may look up.
+    /// A second name, which no sandbox allows.
     other: CString,
 }
 
@@ -206,9 +206,10 @@ impl Mark {
         Ok(Self { name: name()?, other: name()? })
     }
 
-    /// The other name comes first, and that matters. What may not look it up is in a sandbox for
-    /// good, and if it then may look up this one, the sandbox is ours. The other way round, a
-    /// stranger that enters a sandbox of its own between the two questions would look the same.
+    /// Whether a process runs in this sandbox. The order of the two checks is important. If the second name
+    /// is denied, the process is permanently sandboxed, and if the first name is then allowed, the sandbox is
+    /// this one. In the reverse order, an unrelated process that enters its own sandbox between the two
+    /// checks would give the same result.
     fn is_on(&self, pid: libc::pid_t) -> bool {
         const GLOBAL_NAME: libc::c_int = 2;
         const NO_REPORT: libc::c_int = 0x4000_0000;
@@ -218,14 +219,14 @@ impl Mark {
         asked(&self.other) == 1 && asked(&self.name) == 0
     }
 
-    /// What the leader did not wait for, and so is not in its count: each with what it waited for itself.
-    /// Read before they are ended, as it is gone with them. And how many there were, with those that
-    /// ended before they could be read.
+    /// The resource usage of processes that the leader didn't wait for and that are therefore not included in
+    /// its own usage. It has to be read before they are terminated. Also returns the number of these
+    /// processes, including those that exited before their usage could be read.
     fn others(&self, leader: libc::pid_t) -> Result<(Vec<libc::rusage_info_v2>, usize), String> {
         let mut pids = own_processes()?;
         pids.retain(|&p| p != leader && self.is_on(p));
-        // Parents first, but for when the numbers begin again: one that ends meanwhile is then missed,
-        // and not counted twice.
+        // Parents first, except after process IDs have wrapped around. A process that exits in the meantime
+        // is then missed rather than counted twice.
         pids.sort_unstable();
         let read = |&pid: &libc::pid_t| unsafe {
             let mut u: libc::rusage_info_v2 = std::mem::zeroed();
@@ -234,14 +235,14 @@ impl Mark {
         Ok((pids.iter().filter_map(read).collect(), pids.len()))
     }
 
-    /// End every process that bears this mark, one by one, until there is none.
+    /// Terminate all processes in this sandbox, repeating until none are left.
     fn end_all(&self) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(5);
-        // One that forks and exits while the list is gone through can be missed, so look again.
+        // A process that forks and exits during the iteration can be missed, so check again.
         let mut none = 0;
         while none < 3 {
             if Instant::now() > until {
-                return Err("a process it started could not be ended".to_string());
+                return Err("failed to terminate a process started by the command".to_string());
             }
             let ours: Vec<_> = own_processes()?.into_iter().filter(|&p| self.is_on(p)).collect();
             none = if ours.is_empty() { none + 1 } else { 0 };
@@ -249,7 +250,7 @@ impl Mark {
                 unsafe { libc::kill(*pid, libc::SIGKILL) };
             }
             if !ours.is_empty() {
-                // One that was killed is still there for a moment.
+                // A process still exists for a short time after it was killed.
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -257,8 +258,8 @@ impl Mark {
     }
 }
 
-/// The count of the leader and of all it waited for, and that of the others. One of them is the
-/// companion of `exec::START`. How much memory any more of them held at most is not known.
+/// Add the resource usage of the leader, including processes it waited for, and that of all others. One of
+/// these is the helper process of `exec::START`. If there are more, peak memory usage is unknown.
 fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used {
     let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
     #[allow(deprecated)] // The other way is one more dependency.
@@ -271,12 +272,12 @@ fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used 
     Used {
         user_us: us(own.ru_utime) + ticks(|u| u.ri_user_time + u.ri_child_user_time),
         system_us: us(own.ru_stime) + ticks(|u| u.ri_system_time + u.ri_child_system_time),
-        // In bytes here, in kilobytes elsewhere.
+        // macOS reports bytes, other systems kilobytes.
         peak_rss_bytes: (all <= 1).then_some(own.ru_maxrss as u64),
     }
 }
 
-/// Every process of this user but this one.
+/// All processes of this user except the current one.
 fn own_processes() -> Result<Vec<libc::pid_t>, String> {
     const OF_USER: u32 = 4;
     let list = |all: &mut [libc::pid_t]| {
@@ -287,7 +288,7 @@ fn own_processes() -> Result<Vec<libc::pid_t>, String> {
             _ => Err(format!("list the processes: {}", Error::last_os_error())),
         }
     };
-    // Some may start between the two calls.
+    // Allow for processes that start between the two calls.
     let mut all = vec![0; list(&mut [])? + 256];
     let n = list(&mut all)?;
     all.truncate(n);
@@ -295,14 +296,15 @@ fn own_processes() -> Result<Vec<libc::pid_t>, String> {
     Ok(all)
 }
 
-/// A started process group. Its leader is not reaped until `reap`, so the number stays its own.
+/// A running process group. The leader isn't reaped until `reap`, so its process ID can't be reused.
 struct Group {
     pid: libc::pid_t,
 }
 
 impl Group {
-    /// By its number, as it may have left its own group. From here on it waits for nobody, so its count
-    /// is final. When a command is stopped, the rest of its group lives 2 or 3 ms longer than it.
+    /// Terminate the leader by process ID, because it may have left the group. From then on it can't wait for
+    /// other processes, so its resource usage is final. When a command is stopped, the rest of its group
+    /// exits 2 to 3 ms later.
     fn end_leader(&self) {
         unsafe {
             libc::kill(self.pid, libc::SIGKILL);
@@ -318,7 +320,7 @@ impl Group {
         unsafe { libc::kill(-self.pid, libc::SIGKILL) };
     }
 
-    /// How it ended, and what it and all it waited for used, if the system says so.
+    /// The exit status, and the resource usage of the leader and all processes it waited for, if available.
     fn reap(&self) -> (libc::c_int, Option<libc::rusage>) {
         let mut status = 0;
         let mut used: libc::rusage = unsafe { std::mem::zeroed() };
@@ -332,8 +334,8 @@ impl Group {
     }
 }
 
-/// Collect output until the leader exits (`None`), time runs out or the operator stops it.
-/// The kernel wakes this for each event; it never polls.
+/// Collect output until the leader exits (`None`), the time limit is reached or the user stops the command.
+/// Events are delivered by the kernel, without polling.
 fn watch(
     out: &mut File,
     pid: libc::pid_t,
@@ -367,7 +369,7 @@ fn watch(
     }
     add(event(fd, libc::EVFILT_READ, libc::EV_ADD, 0)).map_err(watching)?;
     match add(event(pid as usize, libc::EVFILT_PROC, libc::EV_ADD, libc::NOTE_EXIT)) {
-        // It has already exited.
+        // The process has already exited.
         Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
         added => added.map_err(watching)?,
     }
@@ -395,7 +397,7 @@ fn watch(
         match got.filter {
             libc::EVFILT_PROC => return Ok(None),
             libc::EVFILT_READ => match out.read(&mut chunk) {
-                // Closed early. The command may still run.
+                // The output was closed, but the command may still be running.
                 Ok(0) => add(event(fd, libc::EVFILT_READ, libc::EV_DELETE, 0)).map_err(watching)?,
                 Ok(n) => output.push(&chunk[..n], max_output),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}

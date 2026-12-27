@@ -1,42 +1,42 @@
-//! Whether a source reference still names what it named. Judged by the text the model was shown,
-//! never by the number alone. Nothing here says that a line supports a claim.
+//! Determines whether a source reference still refers to the same text. This is based on the text that the
+//! model received, not on the line number alone. It doesn't verify whether a line supports a claim.
 
 use crate::model::{Entry, Ms};
 use crate::text::clean;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Neighbours asked on each side, and how far away they may stand.
+/// The number of adjacent lines to compare on each side, which is also their maximum distance.
 const NEAR: usize = 2;
 pub const REACH: usize = 6;
-/// No file that is read here has more lines, so a larger number is no line.
+/// Larger numbers aren't line numbers, because no file read here has more lines.
 pub const MOST_LINES: usize = 10_000_000;
 
-/// Lines of one file by their number, as they were shown.
+/// Lines of a file by number, as shown to the model.
 pub type Seen = BTreeMap<usize, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stands {
-    /// The same text, this many lines further down.
+    /// The same text was found, moved by this number of lines.
     Here(isize),
-    /// The text that was shown does not stand in the file any more.
+    /// The text no longer exists in the file.
     Changed,
-    /// More than one place fits, or too little was shown to tell.
+    /// There are several possible positions, or not enough text was shown.
     Unsure,
-    /// No output shows any of these lines.
+    /// None of these lines were shown in any output.
     Unseen,
-    /// There is no such file here.
+    /// The file doesn't exist.
     Absent,
-    /// It may well be there, but the application does not open it.
+    /// The file may exist, but the application doesn't open it.
     Closed,
 }
 
-/// Every line of a file that an output showed, each with the entries that showed it.
+/// All lines of files that were shown in output, with the entries that contain them.
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     lines: HashMap<String, BTreeMap<usize, Vec<(usize, String)>>>,
-    /// Lines beside a cut: shown, but perhaps not whole.
+    /// Lines adjacent to omitted output, which may be incomplete.
     partly: HashMap<String, Vec<(usize, usize)>>,
-    /// Entries whose output may have shown lines that cannot be told from it.
+    /// Entries whose output may contain lines that can't be identified.
     hazy: Vec<(usize, Hazy)>,
 }
 
@@ -66,26 +66,26 @@ impl Evidence {
         all
     }
 
-    /// Whether entry `by` itself showed this line of this file, and whole.
+    /// Whether entry `by` showed this line completely.
     pub fn shown_by(&self, by: usize, path: &str, line: usize) -> bool {
         self.lines.get(path).and_then(|f| f.get(&line)).is_some_and(|v| v.iter().any(|(i, _)| *i == by))
     }
 
-    /// Whether a file of this name was read, as far as anything says so.
+    /// Whether a file with this name was read, according to the available evidence.
     pub fn knows(&self, path: &str) -> bool {
         self.lines.contains_key(path) || self.partly.contains_key(path) || self.hazy.iter().any(|h| h.1.names(path))
     }
 
-    /// Whether lines `a` to `b` were, or may have been, read between two entries in a way that
-    /// cannot be compared.
+    /// Whether lines `a` to `b` were or may have been read between two entries in a way that can't be
+    /// compared.
     pub fn reread(&self, path: &str, (a, b): (usize, usize), after: usize, by: usize) -> bool {
         let between = |i: &usize| (after + 1..by).contains(i);
         self.hazy.iter().any(|(i, h)| between(i) && h.names(path))
             || self.partly.get(path).into_iter().flatten().any(|(i, n)| between(i) && (a..=b).contains(n))
     }
 
-    /// Of the `missing` lines between `a` and `b` that are not in `seen`: how many may have been
-    /// shown before entry `by` all the same.
+    /// The number of `missing` lines between `a` and `b`, not contained in `seen`, that may nevertheless have
+    /// been shown before entry `by`.
     pub fn vague(&self, path: &str, (a, b): (usize, usize), seen: &[usize], missing: usize, by: usize) -> usize {
         if self.hazy.iter().any(|(i, h)| *i < by && (matches!(h, Hazy::Any(_)) || h.names(path))) {
             return missing;
@@ -99,8 +99,8 @@ impl Evidence {
         lines.map(|x| x.1).collect::<HashSet<_>>().len().min(missing)
     }
 
-    /// What had been shown of the lines `a` to `b` and around them before entry `by`, and the
-    /// last entry that showed one of the lines themselves.
+    /// The content shown for lines `a` to `b` and adjacent ones before entry `by`, and the last entry that
+    /// showed one of these lines.
     pub fn before(&self, path: &str, a: usize, b: usize, by: usize) -> (Seen, Option<usize>) {
         let (mut seen, mut last) = (Seen::new(), None);
         for (n, v) in
@@ -117,14 +117,14 @@ impl Evidence {
     }
 }
 
-/// Follows lines `a` to `b` to where they stand `now`.
+/// Find the current position of lines `a` to `b`.
 pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
     if a == 0 || a > b || b > MOST_LINES {
         return Stands::Unsure;
     }
     let telling = |t: &str| t.trim().chars().count() > 8;
     let want: Vec<(usize, &str)> = seen.range(a..=b).map(|(n, t)| (*n, t.as_str())).collect();
-    // The longest line first: it stands in the fewest places.
+    // Start with the longest line, because it has the fewest matches.
     let Some(&(n0, t0)) = want.iter().rev().max_by_key(|w| w.1.chars().count()) else { return Stands::Unseen };
     if !want.iter().any(|w| w.1.contains(|c: char| c.is_alphanumeric() || c == '_')) {
         return Stands::Unsure;
@@ -146,7 +146,7 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
     let (score, by) = best[0];
     let tie = best.get(1).is_some_and(|b| b.0 == score);
     let few = want.iter().filter(|w| telling(w.1)).count() + score < 2;
-    // Most of the neighbours that were shown must agree, not only one of them.
+    // The majority of the adjacent lines shown must match, not just one.
     let doubted = !near.is_empty() && 2 * score <= near.len();
     if tie || few || doubted {
         Stands::Unsure
@@ -155,32 +155,32 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> Stands {
     }
 }
 
-// ---- What an output showed ----
+// ---- analyzing output ----
 
-/// What one part of a command prints, as far as that is certain.
+/// The output of one part of a command, as far as it can be determined.
 #[derive(Debug, PartialEq)]
 enum Piece {
-    /// Numbered lines of a file, from the first to the last if there is one.
+    /// Numbered lines of a file, from the first to the last, if specified.
     Lines(String, usize, Option<usize>),
-    /// The same lines without their numbers, all of them or fewer.
+    /// The same lines without numbers, possibly fewer.
     Span(String, usize, usize),
-    /// Matches with their numbers, in this file or folder or, without one, in any.
+    /// Matches with line numbers in this file or directory or, if `None`, in any.
     Hits(Option<String>),
-    /// These files, without numbers.
+    /// The content of these files without line numbers.
     Raw(Vec<String>),
-    /// Its own words, which are known.
+    /// Fixed text.
     Words(String),
-    /// Names of files. Harmless alone, but a name can look like anything.
+    /// File names. These are harmless by themselves, but a name can look like any other output.
     Names,
     Other,
 }
 
-/// Which files an output may have shown lines of that cannot be told from it.
+/// The files from which an output may have shown lines that can't be identified.
 #[derive(Clone, Debug, PartialEq)]
 enum Hazy {
     Nothing,
     Files(HashSet<String>),
-    /// Any file. What ran, because it may name one.
+    /// Any file. Contains the command, because it may name one.
     Any(String),
 }
 
@@ -194,8 +194,8 @@ impl Hazy {
     }
 }
 
-/// What an output showed: whole lines whose file and number are certain, `(file, number, text)`,
-/// lines that may not be whole, and what else there may have been.
+/// The lines shown by an output: complete lines whose file and number are certain, as `(file, number, text)`,
+/// lines that may be incomplete, and other possible content.
 #[derive(Debug, PartialEq)]
 struct Shown {
     lines: Vec<(String, usize, String)>,
@@ -203,13 +203,14 @@ struct Shown {
     hazy: Hazy,
 }
 
-/// `./src//a.rs` and `src/a.rs` are one file.
+/// Normalize a path: `./src//a.rs` and `src/a.rs` are the same file.
 pub fn plain(path: &str) -> String {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     format!("{}{}", if path.starts_with('/') { "/" } else { "" }, parts.join("/"))
 }
 
-/// The words of a command, with `;`, `|` and `&` apart. Nothing if it holds more than plain words.
+/// The words of a command, with `;`, `|` and `&` as separate entries. `None` if it contains any other shell
+/// syntax.
 fn words(command: &str) -> Option<Vec<String>> {
     let (mut out, mut word, mut chars) = (Vec::new(), None::<String>, command.chars().peekable());
     while let Some(c) = chars.next() {
@@ -221,7 +222,7 @@ fn words(command: &str) -> Option<Vec<String>> {
                 while let Some(m) = chars.next_if(|m| ";|&".contains(*m)) {
                     mark.push(m);
                 }
-                // Not to be taken for the same characters in quotes.
+                // Distinguish operators from the same characters in quotes.
                 out.push(format!("\0{mark}"));
             }
             '\'' => {
@@ -248,7 +249,7 @@ fn words(command: &str) -> Option<Vec<String>> {
                 }
             }
             '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
-            // What these print, or where it goes, cannot be read off the command.
+            // The output of these can't be determined from the command.
             '#' | '<' | '>' | '`' | '(' | ')' => return None,
             c => word.get_or_insert_with(String::new).push(c),
         }
@@ -258,7 +259,7 @@ fn words(command: &str) -> Option<Vec<String>> {
 }
 
 fn pieces(command: &str) -> Vec<Piece> {
-    // After a change of folder no file name is certain.
+    // After changing the directory, file names are ambiguous.
     let mut names = command.split(|c: char| !c.is_alphanumeric() && c != '_');
     if names.any(|w| ["cd", "pushd", "popd"].contains(&w)) {
         return vec![Piece::Other];
@@ -276,12 +277,12 @@ fn pieces(command: &str) -> Vec<Piece> {
     out
 }
 
-/// Whether all that a command prints are names of files, from the folder it began in.
+/// Whether a command prints only file names, relative to its initial directory.
 pub fn lists(command: &str) -> bool {
     pieces(command).iter().all(|p| *p == Piece::Names)
 }
 
-/// `head`, `head -40` or `head -n 40`: whole lines from the start. How many, if it says.
+/// `head`, `head -40` or `head -n 40`: complete lines from the beginning. Returns the number, if specified.
 fn head(stage: &[&str]) -> Option<Option<usize>> {
     match stage {
         ["head"] => Some(Some(10)),
@@ -298,11 +299,11 @@ fn ranges(spans: &str) -> Option<Vec<(usize, usize)>> {
         let s = s.strip_suffix('p')?;
         let (a, b) = s.split_once(',').unwrap_or((s, s));
         let (a, b) = (number(a)?, number(b)?);
-        // It prints in the order of the file, whatever the order of the ranges.
+        // `sed` prints lines in file order, regardless of the order of the ranges.
         if a > b || a <= out.last().map_or(0, |l| l.1) {
             return None;
         }
-        // Ranges that touch are printed as one.
+        // Adjacent ranges are printed as one.
         match out.last_mut() {
             Some(last) if last.1 + 1 == a => last.1 = b,
             _ => out.push((a, b)),
@@ -338,12 +339,12 @@ fn piece(stages: &[Vec<&str>]) -> Option<Vec<Piece>> {
                         "line-number" => numbered = true,
                         "files-with-matches" => listed = true,
                         "hidden" | "no-ignore" | "ignore-case" | "fixed-strings" | "no-heading" => {}
-                        // Others may print something else than whole lines.
+                        // Other options may print something other than complete lines.
                         _ => return None,
                     }
                 } else if let Some(short) = w.strip_prefix('-').filter(|s| !s.is_empty()) {
                     let (plain, valued) = if *program == "rg" { ("nliFwSsPx", "egt") } else { ("nliFwExPrRHI", "e") };
-                    // One that takes a value may stand last, and its value next.
+                    // The last short option may take a value, which is the next argument.
                     let last = short.chars().last().filter(|c| valued.contains(*c));
                     if !short[..short.len() - usize::from(last.is_some())].chars().all(|c| plain.contains(c)) {
                         return None;
@@ -387,7 +388,7 @@ fn piece(stages: &[Vec<&str>]) -> Option<Vec<Piece>> {
     }
 }
 
-/// `   12<tab>text`, as `nl` prints it.
+/// `   12<tab>text`, as printed by `nl`.
 fn numbered(l: &str) -> Option<(usize, &str)> {
     let (n, text) = l.split_once('\t')?;
     Some((number(n.trim_start())?, text))
@@ -405,8 +406,8 @@ pub fn is_cut(l: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Lines without numbers, if every one that was asked for is there: with one missing, nobody knows
-/// where. An error of `sed` would be a line as well.
+/// Lines without numbers, provided that all requested ones are present. If one is missing, the position of
+/// the others is unknown. An error message of `sed` would also count as a line.
 fn counted(plan: &[Piece], out: &[String]) -> Option<Vec<(String, usize, String)>> {
     let (mut got, mut left) = (Vec::new(), out);
     for p in plan {
@@ -453,13 +454,13 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             Shown { hazy: Hazy::Files(raw.into_iter().collect()), ..nothing }
         };
     }
-    // Numbers and matches count only if nothing else in the command can print what looks like one.
+    // Numbers and matches count only if no other part of the command can print something similar.
     let forged = |mark: char| words.iter().any(|w| w.contains(mark));
     if names || !raw.is_empty() || searches.len() > 1 || forged('\t') || (!searches.is_empty() && forged(':')) {
         return any();
     }
     let cuts: Vec<usize> = (0..out.len()).filter(|&i| is_cut(&out[i])).collect();
-    // The lines beside a cut may be parts of lines.
+    // Lines adjacent to omitted output may be incomplete.
     let (head, tail, beside) = match cuts.as_slice() {
         [] if !cut => (out, &out[..0], Vec::new()),
         [at] => (
@@ -472,7 +473,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     let mut got = nothing;
     let mut hazy = HashSet::new();
 
-    // Each numbered line, and whether it follows right after the one before it.
+    // Each numbered line, and whether it immediately follows the previous one.
     let mut lines: Vec<(usize, &str, bool)> = Vec::new();
     let mut behind = usize::MAX;
     for (l, first) in head.iter().map(|l| (l, false)).chain(tail.iter().enumerate().map(|(i, l)| (l, i == 0))) {
@@ -488,8 +489,8 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             }
         }
     }
-    // A line belongs to a file only if every way to give the lines to the parts of the command, in
-    // their order, gives it to that file. A part may print nothing, or stop early.
+    // A line is assigned to a file only if every possible assignment of the lines to the parts of the
+    // command, in order, results in that file. A part may print nothing or end early.
     let begins =
         |l: usize, p: usize| lines[l].0 <= nl[p].2 && (lines[l].0 == nl[p].1 || (l == behind && lines[l].0 > nl[p].1));
     let goes_on = |l: usize, p: usize| {
@@ -533,7 +534,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             match hit(l, *place) {
                 Some((path, n, t)) => got.lines.push((path, n, text(t))),
                 None if l.trim().is_empty() || own(l) => {}
-                // Something was printed that is not understood.
+                // The output contains something that can't be interpreted.
                 None => return Shown { hazy: Hazy::Any(command.to_string()), ..got },
             }
         }
@@ -549,7 +550,7 @@ fn text(t: &str) -> String {
     clean(t).trim_end().to_string()
 }
 
-/// A match with its number: `12:text` from one file, or `src/a.rs:12:text`.
+/// A match with a line number: `12:text` for a single file, or `src/a.rs:12:text`.
 fn hit<'a>(l: &'a str, place: Option<&str>) -> Option<(String, usize, &'a str)> {
     let (name, rest) = l.split_once(':')?;
     if let (Some(file), Some(n)) = (place, number(name)) {
@@ -562,7 +563,7 @@ fn hit<'a>(l: &'a str, place: Option<&str>) -> Option<(String, usize, &'a str)> 
     (inside && named).then_some((path, number(n)?, t))
 }
 
-/// A file that was read as it is: `src/a.rs`, or `src/a.rs:20-40`.
+/// A file that was read directly: `src/a.rs`, or `src/a.rs:20-40`.
 fn whole(arg: &str, out: &[String], cut: bool) -> Shown {
     let (path, part) = match arg.rsplit_once(':') {
         None => (arg, Some((1, MOST_LINES))),
@@ -571,7 +572,7 @@ fn whole(arg: &str, out: &[String], cut: bool) -> Shown {
             (path, number(a).zip(number(b)))
         }
     };
-    // More lines than were asked for are something else.
+    // If there are more lines than requested, this is different output.
     match part.filter(|(a, b)| !cut && a <= b && out.len() <= b - a + 1) {
         Some((from, _)) => Shown {
             lines: out.iter().enumerate().map(|(i, l)| (plain(path), from + i, text(l))).collect(),
@@ -597,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_followed_when_the_file_grows_above_it() {
+    fn line_is_found_after_insertions_above_it() {
         let now = lines(&format!("// one\n// two\n// three\n{FILE}"));
         assert_eq!(follow(&seen(1..=15), 4, 4, &now), Stands::Here(3));
         assert_eq!(follow(&seen(1..=15), 3, 8, &now), Stands::Here(3));
@@ -605,14 +606,14 @@ mod tests {
     }
 
     #[test]
-    fn the_same_words_in_another_function_are_not_the_line() {
-        // `lock` is gone. `if rc == 0 {` still stands in `sync`, for something else.
+    fn identical_text_in_another_function_is_not_a_match() {
+        // `lock` was removed. `if rc == 0 {` still occurs in `sync`, with a different meaning.
         let now: Vec<String> = lines(FILE).split_off(8);
         assert_eq!(follow(&seen(1..=8), 4, 4, &now), Stands::Unsure);
     }
 
     #[test]
-    fn a_changed_line_is_not_looked_for_elsewhere() {
+    fn changed_line_is_not_matched_elsewhere() {
         let now = lines(&FILE.replace("last_error", "first_error"));
         assert_eq!(follow(&seen(1..=15), 7, 7, &now), Stands::Changed);
         assert_eq!(follow(&seen(1..=15), 3, 8, &now), Stands::Changed);
@@ -620,16 +621,16 @@ mod tests {
     }
 
     #[test]
-    fn too_little_to_go_by_is_said_and_not_guessed() {
+    fn insufficient_context_is_reported_as_unclear() {
         assert_eq!(follow(&seen(8..=8), 8, 8, &lines(FILE)), Stands::Unsure, "a brace");
-        assert_eq!(follow(&seen(7..=7), 7, 7, &lines(FILE)), Stands::Unsure, "one line without neighbours");
+        assert_eq!(follow(&seen(7..=7), 7, 7, &lines(FILE)), Stands::Unsure, "a line without context");
         assert_eq!(follow(&seen(1..=2), 7, 7, &lines(FILE)), Stands::Unseen);
         let twice = lines(&format!("{FILE}{FILE}"));
-        assert_eq!(follow(&seen(1..=15), 4, 6, &twice), Stands::Unsure, "a copy with its surroundings");
+        assert_eq!(follow(&seen(1..=15), 4, 6, &twice), Stands::Unsure, "a copy with its surrounding lines");
     }
 
     #[test]
-    fn numbered_output_is_told_apart_by_file() {
+    fn numbered_output_is_attributed_to_the_right_file() {
         let out = lines("    20\tlet a;\n    21\tlet b;\n     5\tfn c() {}\nREADME\nsrc/z.rs:9:not from a search");
         let got =
             shown("nl -ba src/x.rs | sed -n '20,21p'; nl -ba ./src/y.rs | sed -n '5,5p'; echo README", &out, false)
@@ -647,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn lines_without_numbers_count_if_none_is_missing() {
+    fn unnumbered_output_counts_only_if_complete() {
         let two = some(&[("a.rs", 3, "three"), ("a.rs", 4, "four"), ("a.rs", 9, "nine"), ("b.rs", 1, "one")]);
         let cmd = "sed -n '3,4p;9p' a.rs; echo ----; sed -n 1p ./b.rs";
         assert_eq!(all(cmd, "three\nfour\nnine\n----\none", false), two);
@@ -661,13 +662,17 @@ mod tests {
             let got = shown(cmd, &lines(out), cut);
             assert!(got.lines.is_empty() && got.hazy.names("a.rs"), "{cmd}: {got:?}");
         }
-        assert_eq!(all("sed -n 3,4p a.rs | cat -n", "     1\tthree\n     2\tfour", false), [], "not its numbers");
+        assert_eq!(
+            all("sed -n 3,4p a.rs | cat -n", "     1\tthree\n     2\tfour", false),
+            [],
+            "the numbers belong to a different file"
+        );
     }
 
     #[test]
-    fn beside_a_cut_nothing_counts() {
+    fn lines_next_to_a_truncation_do_not_count() {
         let out = "     1\tone\n     2\ttwo\n     3\tthr\n[900 bytes omitted]\new\n     8\teight\n     1\tother\n     2\tlast";
-        // Three runs and two files: only one way to share them out.
+        // Three sequences and two files, with only one possible assignment.
         assert_eq!(
             all("nl -ba a.rs; nl -ba b.rs", out, true),
             some(&[
@@ -678,8 +683,8 @@ mod tests {
                 ("b.rs", 2, "last")
             ])
         );
-        assert_eq!(all("nl -ba a.rs", "     1\tone\n     2\ttw", true), [], "cut, and nobody knows where");
-        // They may be whole all the same, so it is not said that they were never shown.
+        assert_eq!(all("nl -ba a.rs", "     1\tone\n     2\ttw", true), [], "output truncated at an unknown position");
+        // They may be complete, so they aren't reported as never shown.
         let beside = "     1\tone\n     2\ttwo\n[9 bytes omitted]\n     7\tseven\n     8\teight";
         assert_eq!(
             shown("nl -ba a.rs", &lines(beside), true).partly,
@@ -693,26 +698,22 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_printed_nothing_does_not_lend_its_name() {
+    fn empty_file_is_not_credited_with_output() {
         assert_eq!(all("nl -ba empty.rs; nl -ba b.rs", "     1\tone\n     2\ttwo", false), []);
         assert_eq!(
             all("nl -ba empty.rs; nl -ba b.rs", "     1\tone\n     2\tt\n[900 bytes omitted]\nx\n     9\tnine", true),
             []
         );
         assert_eq!(all("nl -ba gone.rs; nl -ba b.rs", "nl: gone.rs: No such file\n     1\tone", false), []);
-        // Beyond the end of the first file, but only one of them can begin at 5.
+        // Beyond the end of the first file, but only one of the parts can start at 5.
         assert_eq!(
             all("nl -ba a.rs | sed -n '900,950p'; nl -ba b.rs | sed -n '5,6p'", "     5\tfive\n     6\tsix", false),
             some(&[("b.rs", 5, "five"), ("b.rs", 6, "six")])
         );
         for spans in ["3,4p;1,2p", "1,4p;2,6p", "4,2p"] {
-            assert_eq!(
-                pieces(&format!("nl -ba a.rs | sed -n '{spans}'")),
-                [Piece::Other],
-                "sed prints in the order of the file"
-            );
+            assert_eq!(pieces(&format!("nl -ba a.rs | sed -n '{spans}'")), [Piece::Other], "sed prints in file order");
         }
-        // One unbroken row of numbers can still be two files.
+        // An uninterrupted sequence of numbers can still come from two files.
         let row = "     2\ta\n     3\tb\n     4\tc\n     5\td\n     6\te";
         assert_eq!(
             all("nl -ba a.rs | sed -n '2,10p'; nl -ba b.rs | sed -n '5,6p'", row, false),
@@ -730,31 +731,31 @@ mod tests {
     }
 
     #[test]
-    fn matches_keep_their_file() {
+    fn search_matches_are_attributed_to_their_file() {
         let at = |cmd: &str, out: &str| all(cmd, out, false);
         assert_eq!(at("rg -n 'a|b' src", "src/x.rs:12:13:35 a"), some(&[("src/x.rs", 12, "13:35 a")]));
         assert_eq!(at("grep -n a call.log", "7:13:35:14 a"), some(&[("call.log", 7, "13:35:14 a")]));
         assert_eq!(at("rg -n a . | head -5", "./src/x.rs:12:a"), some(&[("src/x.rs", 12, "a")]));
-        assert_eq!(at("rg -n a src", "lib/x.rs:12:a"), [], "outside what was searched");
-        assert_eq!(at("rg -n a .; printf 'x.rs:9:a'", "x.rs:9:a"), [], "somebody else may have printed it");
+        assert_eq!(at("rg -n a src", "lib/x.rs:12:a"), [], "outside the searched path");
+        assert_eq!(at("rg -n a .; printf 'x.rs:9:a'", "x.rs:9:a"), [], "a second command may have printed the line");
         assert_eq!(at("rg -n a .; cat notes.txt", "x.rs:9:a"), []);
         assert_eq!(at("rg -n a x.rs; echo '9:a'", "9:a"), []);
         assert_eq!(at("nl -ba a.rs; echo '2\ttwo'", "     1\tone\n2\ttwo"), []);
         assert_eq!(at("nl -ba a.rs; cat b.rs", "     1\tone\n2\ttwo"), []);
         assert_eq!(at("nl -ba a.rs; du .", "     1\tone\n2\t./src"), []);
         assert_eq!(at("rg -n -g '*.rs' a x.rs", "9:a"), some(&[("x.rs", 9, "a")]));
-        assert_eq!(at("rg -tpy -n a x.rs", "9:a"), [], "an option that is not understood");
+        assert_eq!(at("rg -tpy -n a x.rs", "9:a"), [], "an unknown option");
         assert_eq!(at("grep -n -e a -e b x.rs", "9:a"), some(&[("x.rs", 9, "a")]));
         assert_eq!(at("wc -l x.rs; rg -n a x.rs", "      12 x.rs\n9:a"), some(&[("x.rs", 9, "a")]));
         assert_eq!(
             shown("rg -n a lib", &lines("src/x.rs:9:a"), false).hazy,
             Hazy::Any("rg -n a lib".into()),
-            "not understood is not denied"
+            "an unknown option makes the result uncertain"
         );
     }
 
     #[test]
-    fn what_cannot_be_traced_is_left_out_and_not_denied() {
+    fn unattributable_output_is_unclear_rather_than_unseen() {
         for cmd in [
             "cd src && nl -ba a.rs",
             "nl -ba a.rs > b",
@@ -781,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_beyond_any_file_are_no_lines() {
+    fn implausible_line_numbers_are_ignored() {
         assert_eq!(
             all("nl -ba a.rs | sed -n '9223372036854775808,9223372036854775809p'", "9223372036854775808\tone", false),
             []

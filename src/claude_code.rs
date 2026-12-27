@@ -1,11 +1,11 @@
-//! Claude on the owner's plan, through the Claude Code he installed and signed in to.
+//! Requests on a Claude subscription, sent through the user's installation of Claude Code.
 //!
-//! Claude Code only carries requests here. It gets the conversation from the journal, has no tool
-//! but Skein's `exec`, which Skein runs, and is gone when the turn is over. Skein never sees the
-//! sign-in. One process serves one turn: each step hands it the results that are on record by then.
+//! Claude Code is used only as a transport. It receives the conversation from the journal, has no tools
+//! except those provided by Skein, and exits at the end of the turn. Skein never sees the sign-in
+//! credentials. One process serves one turn, and receives the recorded tool results before each step.
 //!
-//! What Skein can't hold it to, and only says (`DESIGN.md`): the bytes it sends, that it adds lines
-//! of its own, that it asks again in another form after a refusal, and what its next version does.
+//! Skein can't control the following, only document it (see `DESIGN.md`): the exact bytes that are sent, text
+//! added by Claude Code, modified retries after a refusal, and the behavior of future versions.
 
 use crate::exec::{homes, plain_path, PrivateFolder};
 use crate::follow::Live;
@@ -25,18 +25,19 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError}
 use std::time::{Duration, Instant};
 
 pub const BASE_URL: &str = "https://api.anthropic.com";
-/// What `--effort` knows.
+/// The values accepted by `--effort`.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-/// How Claude Code calls the tools that Skein gives it.
+/// The prefix Claude Code adds to the names of Skein's tools.
 const OURS: &str = "mcp__skein__";
 const SIGN_IN: &str = "sign in with: skein login claude";
-/// The plans with an allowance, as Claude Code names them. Any other may be billed by use.
+/// The subscriptions that include usage, as named by Claude Code. Any other account type may be billed by
+/// usage.
 const PLANS: [&str; 3] = ["Claude Pro", "Claude Max", "Claude Team"];
-const ENDED: &str = "Claude Code ended without a reply";
+const ENDED: &str = "Claude Code exited without a response";
 
-/// It starts nothing but Apple's Keychain tool, opens nothing in a home folder but its own files,
-/// and writes nowhere else. What is allowed names `file-read-data` because the `deny` does: a rule
-/// for all of `file-read*` would not take that back.
+/// The sandbox profile for Claude Code. It can start only Apple's Keychain tool, read only its own files in
+/// the home directory, and write nowhere else. The `allow` rules name `file-read-data` because the `deny`
+/// rule does: a rule for `file-read*` would not override it.
 const PROFILE: &str = r#"(version 1)
 (allow default)
 (deny process-exec*)
@@ -47,7 +48,7 @@ const PROFILE: &str = r#"(version 1)
 (allow file-read-data file-write* (prefix (param "OWN")) (subpath (param "KEYCHAINS")) (subpath (param "TMP")))
 (allow file-write* (subpath "/dev"))"#;
 
-/// One request for each step, nothing left out, nothing on its own initiative.
+/// Ensure one request per step, complete requests, and no activity initiated by Claude Code.
 const SWITCHES: [&str; 19] = [
     "CLAUDE_CODE_MAX_RETRIES=0",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1",
@@ -63,17 +64,17 @@ const SWITCHES: [&str; 19] = [
     "CLAUDE_CODE_DISABLE_ULTRATHINK=1",
     "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
     "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0",
-    // As long as the longest turn: a lead waits in one call for all its helpers.
+    // As long as the longest turn, because a lead waits for all its helpers within a single call.
     "MCP_TOOL_TIMEOUT=28800000",
-    // And it hears nothing until they are done.
+    // No output is sent while the helpers are working.
     "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=28800000",
     "CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT=28800000",
-    // Otherwise a long result is cut, and the whole of it kept in a file.
+    // Otherwise long results are truncated, and the full text is saved to a file.
     "MAX_MCP_OUTPUT_TOKENS=1000000",
     "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=100000",
 ];
 
-/// What does not depend on the conversation. `tools` are in the chat completions form.
+/// The request parameters that don't depend on the conversation. `tools` uses the chat completions format.
 pub fn params(model: &str, effort: Option<&str>, tools: &[Value]) -> Value {
     let mut p = json!({"model": model});
     if let Some(effort) = effort {
@@ -90,26 +91,26 @@ pub fn params(model: &str, effort: Option<&str>, tools: &[Value]) -> Value {
     p
 }
 
-/// The names of the tools it is given, as it calls them.
+/// The names of the tools, as used by Claude Code.
 fn names(tools: &Value) -> Vec<String> {
     let all = tools.as_array().into_iter().flatten();
     all.filter_map(|t| Some(format!("{OURS}{}", t["name"].as_str()?))).collect()
 }
 
-/// How long the provider keeps the conversation. A helper is done soon.
+/// The lifetime of the provider's prompt cache. Helpers are short-lived.
 fn keeps(request: &Value) -> &str {
     request["cache"].as_str().unwrap_or("1h")
 }
 
-/// Text that cannot close what it stands in. In JSON, `\/` still means `/`.
+/// Escape text so that it can't close the enclosing tag. In JSON, `\/` is equivalent to `/`.
 fn inside(text: &str) -> String {
     ["user", "assistant", "result"]
         .iter()
         .fold(text.to_string(), |t, tag| t.replace(&format!("</{tag}>"), &format!("<\\/{tag}>")))
 }
 
-/// The conversation as text, because Claude Code takes only messages of a user. What a turn adds
-/// comes after everything before it, so the provider's cache holds.
+/// The conversation as text, because Claude Code accepts only user messages. New content is always appended,
+/// so that the prompt cache remains valid.
 pub fn content(turns: &[Turn], params: &Value) -> Value {
     let words = |t: String| json!({"type": "text", "text": t});
     let mut blocks = vec![words(
@@ -149,41 +150,41 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
     Value::Array(blocks)
 }
 
-/// This file is there from when extra usage is found on until the owner deletes it, which is how he
-/// says that he has looked at his account. It shuts every route through Claude Code.
-fn shut_by() -> Result<PathBuf, String> {
+/// The file that disables all routes through Claude Code. It is created when extra usage is detected, and the
+/// user deletes it after checking their account.
+fn lockout_file() -> Result<PathBuf, String> {
     Ok(homes(std::env::var_os("HOME").as_deref())?[1].join(".local/state/skein/claude-extra-usage"))
 }
 
-/// Whether extra usage was found on and he has not cleared it.
-pub fn refuse_if_shut() -> Result<(), String> {
-    let file = shut_by()?;
+/// Return an error if extra usage was detected and the user hasn't cleared it.
+pub fn check_lockout() -> Result<(), String> {
+    let file = lockout_file()?;
     match file.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(format!("extra usage was on for this Claude account; {}", how_to_open(&file))),
+        _ => Err(format!("extra usage was reported for this Claude account; {}", how_to_open(&file))),
     }
 }
 
 fn how_to_open(file: &Path) -> String {
-    format!("nothing goes to Claude until you turn it off on claude.ai and then run: rm '{}'", file.display())
+    format!("nothing is sent to Claude until you turn it off on claude.ai and then run: rm '{}'", file.display())
 }
 
-/// Claude Code at work on one turn. Dropping it ends it.
+/// A Claude Code process working on one turn. It is terminated when this is dropped.
 pub struct Session {
     child: Child,
     input: Sender<String>,
     lines: Receiver<String>,
-    /// Calls it waits for: the call's id, and what the answer has to name.
+    /// Pending tool calls: call ID, and the values that the response has to contain.
     waiting: HashMap<String, (Value, Value)>,
-    /// It has said who pays. After that it says so only when something changes.
-    told_who_pays: bool,
-    /// Its temporary folder, deleted after it has ended.
+    /// Whether the billing status was reported. After the first report, only changes are reported.
+    billing_reported: bool,
+    /// The temporary directory, deleted after the process has exited.
     _tmp: PrivateFolder,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // It may be renewing the sign-in, so it gets a moment to put that away.
+        // The process may be renewing the sign-in, so give it time to store the result.
         let group = -(self.child.id() as libc::pid_t);
         unsafe { libc::kill(group, libc::SIGTERM) };
         let until = Instant::now() + Duration::from_secs(1);
@@ -199,13 +200,13 @@ impl Drop for Session {
 impl Session {
     fn start(program: &str, request: &Value) -> Result<Self, String> {
         if !crate::exec::POSSIBLE {
-            return Err("a route through Claude Code needs macOS for now".into());
+            return Err("routes through Claude Code currently require macOS".into());
         }
         let real = |p: &Path| plain_path(&p.canonicalize().unwrap_or(p.to_path_buf()));
         let home = &homes(std::env::var_os("HOME").as_deref())?[1];
         let program = real(program.as_ref())?;
         if !Path::new(&program).is_file() {
-            return Err(format!("Claude Code is not at {program}, where route.claude_code says"));
+            return Err(format!("Claude Code was not found at {program}, the path in route.claude_code"));
         }
         let folder = PrivateFolder::new()?;
         let tmp = plain_path(&folder.0)?;
@@ -231,12 +232,12 @@ impl Session {
         if let Some(effort) = request["effort"].as_str() {
             c.args(["--effort", effort]);
         }
-        // No key in the environment can take the place of the plan.
+        // Clear the environment, so that an API key can't take precedence over the subscription.
         c.env_clear().env("HOME", home).env("TMPDIR", tmp).env("PATH", "/usr/bin:/bin").env("LANG", "en_US.UTF-8");
         c.envs(std::env::var_os("USER").map(|u| ("USER", u)));
         c.envs(SWITCHES.iter().filter_map(|s| s.split_once('=')));
-        // As the mark in `content`: a longer one may not come after it. Left to itself it takes the
-        // hour on a plan and five minutes elsewhere.
+        // Must match the cache marker in `content`, because a longer lifetime can't follow a shorter one. By
+        // default, Claude Code uses one hour for subscriptions and five minutes otherwise.
         c.env(if keeps(request) == "1h" { "ENABLE_PROMPT_CACHING_1H" } else { "FORCE_PROMPT_CACHING_5M" }, "1");
         c.current_dir("/var/empty").process_group(0);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -253,11 +254,11 @@ impl Session {
             drop(heard);
             wake();
         });
-        Ok(Self { child, input, lines, waiting: HashMap::new(), told_who_pays: false, _tmp: folder })
+        Ok(Self { child, input, lines, waiting: HashMap::new(), billing_reported: false, _tmp: folder })
     }
 
     fn send(&self, v: &Value) {
-        // If it is gone, the next read says so.
+        // If the process has exited, the next read reports it.
         let _ = self.input.send(v.to_string());
     }
 
@@ -266,7 +267,7 @@ impl Session {
             "response": {"subtype": "success", "request_id": request, "response": response}}));
     }
 
-    /// Give it the results it waits for, as far as there are any.
+    /// Pass on the pending tool results, as far as they are available.
     fn give(&mut self, results: &[(String, String)]) {
         for (id, content) in results {
             if let Some((request, message)) = self.waiting.remove(id) {
@@ -275,7 +276,7 @@ impl Session {
         }
     }
 
-    /// What it said already.
+    /// The next message that has already been received, if any.
     fn queued(&self) -> Option<Value> {
         self.lines.try_recv().ok().map(|line| serde_json::from_str(&line).unwrap_or_default())
     }
@@ -286,17 +287,17 @@ impl Session {
                 Ok(line) => return Ok(serde_json::from_str(&line).unwrap_or_default()),
                 Err(TryRecvError::Disconnected) => return Err(ENDED.to_string()),
                 Err(TryRecvError::Empty) if is_cancelled() => {
-                    return Err("you stopped it while the reply was on its way".to_string())
+                    return Err("you stopped it during the response".to_string())
                 }
                 Err(TryRecvError::Empty) => match deadline.saturating_duration_since(Instant::now()) {
-                    Duration::ZERO => return Err("Claude Code took longer than the route allows".to_string()),
+                    Duration::ZERO => return Err("Claude Code exceeded the timeout of the route".to_string()),
                     left => sleep(left)?,
                 },
             }
         }
     }
 
-    /// Before it is told anything, it says whose account it would use. Only a plan will do.
+    /// Before anything is sent, verify that Claude Code would use a subscription.
     fn check_account(&self, tools: &Value, deadline: Instant) -> Result<(), String> {
         let servers = if tools.is_array() { json!(["skein"]) } else { json!([]) };
         self.send(&json!({"type": "control_request", "request_id": "skein",
@@ -304,7 +305,7 @@ impl Session {
         let reply = loop {
             match self.next(deadline) {
                 Ok(v) if v["type"] == "control_response" => break v,
-                // It may ask about the tools already.
+                // Claude Code may already ask for the tool list.
                 Ok(v) => self.answer_about_tools(&v, tools),
                 Err(e) if e == ENDED => {
                     return Err(
@@ -329,7 +330,7 @@ impl Session {
         Ok(())
     }
 
-    /// Its questions about the tools, except the calls themselves.
+    /// Answer requests about the tools, except for actual tool calls.
     fn answer_about_tools(&self, v: &Value, tools: &Value) {
         let message = &v["request"]["message"];
         let result = match message["method"].as_str() {
@@ -348,8 +349,8 @@ impl Session {
     }
 }
 
-/// Make one step: hand over the conversation, or in a turn under way the results it waits for, and
-/// take one reply. The session stays only while a clean reply waits for commands.
+/// Perform one step: send the conversation or, within a turn, the pending tool results, and receive one
+/// response. The session is kept only if a complete response is waiting for tool results.
 pub fn step(
     kept: &mut Option<Session>,
     program: &str,
@@ -364,7 +365,7 @@ pub fn step(
     if is_cancelled() {
         return ModelReply::not_sent("you stopped it before anything was sent".to_string());
     }
-    if let Err(shut) = refuse_if_shut() {
+    if let Err(shut) = check_lockout() {
         return ModelReply::not_sent(shut);
     }
     let mut session = match kept.take() {
@@ -384,13 +385,14 @@ pub fn step(
     };
     let mut reading = Reading::default();
     let mut read = reading.read(&mut session, tools, results, deadline, live);
-    if read.is_ok() && !session.told_who_pays {
+    if read.is_ok() && !session.billing_reported {
         reading.unknown_cost = Some("payer_not_reported");
-        read = Err("Claude Code did not say who pays for this reply".to_string());
+        read = Err("Claude Code did not report how this request is billed".to_string());
     }
     let waits = !reading.on_its_own;
     let reply = reading.finish(read);
-    // What it would refuse by itself, Skein answers: the next step then starts from the journal.
+    // Claude Code would reject these arguments itself, so Skein answers the call. The next step then starts
+    // from the journal.
     let runs = |args: &str| serde_json::from_str(args).is_ok_and(|v: Value| v["command"].is_string());
     let clean = reply.tool_calls.iter().all(|c| match c.function.name.as_str() {
         "exec" => runs(&c.function.arguments),
@@ -405,23 +407,23 @@ pub fn step(
     reply
 }
 
-/// One reply on its way in.
+/// A response that is being received.
 #[derive(Default)]
 struct Reading {
     raw: String,
     model: Option<String>,
     id: Option<String>,
     text: String,
-    /// By their place in the reply: id, name, arguments.
+    /// Tool calls by position in the response: ID, name and arguments.
     calls: BTreeMap<u64, [String; 3]>,
     stop: Option<String>,
     usage: serde_json::Map<String, Value>,
     whole: bool,
-    /// It refused a call and went on by itself, so it does not wait for Skein's result.
+    /// Claude Code rejected a call and continued by itself, so it isn't waiting for a result from Skein.
     on_its_own: bool,
-    /// The provider's refusal, if it gave one.
+    /// The HTTP status of a refusal by the provider, if any.
     http: Option<u16>,
-    /// Why the plan may not have paid for it.
+    /// Why the request may not have been covered by the subscription.
     unknown_cost: Option<&'static str>,
 }
 
@@ -435,12 +437,13 @@ impl Reading {
         live: &mut Live,
     ) -> Result<(), String> {
         loop {
-            // All it has said counts before it is given what makes it go on.
+            // Process all messages received so far before sending the results that let it continue.
             let v = match session.queued() {
                 Some(v) => v,
-                // Who pays is said just after the reply, and has to be known before a command runs.
+                // The billing status is reported right after the response, and must be known before a command
+                // runs.
                 None if self.whole && !self.calls.is_empty() => {
-                    let wait = Duration::from_millis(if session.told_who_pays { 500 } else { 5000 });
+                    let wait = Duration::from_millis(if session.billing_reported { 500 } else { 5000 });
                     match session.next(deadline.min(Instant::now() + wait)) {
                         Ok(v) => v,
                         Err(_) => return Ok(()),
@@ -452,7 +455,8 @@ impl Reading {
                 }
             };
             match v["type"].as_str().unwrap_or_default() {
-                // Its next request, which nobody asked for. This reply is whole, and the process ends here.
+                // Claude Code has started another request that Skein didn't ask for. This response is
+                // complete, so the process is terminated here.
                 "stream_event" if self.whole && !self.calls.is_empty() => {
                     self.on_its_own = true;
                     return Ok(());
@@ -479,18 +483,17 @@ impl Reading {
                     has.sort_unstable();
                     own.sort_unstable();
                     if !v["tools"].is_array() || has != own {
-                        return Err(format!("Claude Code has other tools than Skein gave it: {}", v["tools"]));
+                        return Err(format!("Claude Code has tools that Skein didn't provide: {}", v["tools"]));
                     }
                 }
-                // It is told not to. Then the model would no longer know all that the thread says it does.
+                // Compaction is disabled. If it happened anyway, the model would no longer have the context
+                // recorded in the journal.
                 "system" if v["subtype"] == "compact_boundary" => {
-                    return Err(
-                        "Claude Code replaced the conversation with a summary, which Skein does not allow".into()
-                    )
+                    return Err("Claude Code compacted the conversation, which Skein doesn't allow".into())
                 }
                 "rate_limit_event" => {
-                    session.told_who_pays = true;
-                    self.check_who_pays(&v["rate_limit_info"])?;
+                    session.billing_reported = true;
+                    self.check_billing(&v["rate_limit_info"])?;
                     if self.whole && !self.calls.is_empty() {
                         return Ok(());
                     }
@@ -503,28 +506,29 @@ impl Reading {
                         if matches!(self.http, Some(401 | 403)) { format!("; {SIGN_IN}") } else { String::new() };
                     return Err(format!("Claude Code: {why}{help}"));
                 }
-                "" => return Err("Claude Code wrote something that is no message".to_string()),
+                "" => return Err("Claude Code sent an invalid message".to_string()),
                 _ => {}
             }
         }
     }
 
-    /// Extra usage is money. The owner said it is off, and here the provider says whether it is.
-    fn check_who_pays(&mut self, info: &Value) -> Result<(), String> {
+    /// Extra usage costs money. The user confirmed that it is turned off, and this verifies it from the
+    /// provider's report.
+    fn check_billing(&mut self, info: &Value) -> Result<(), String> {
         let paid = info["isUsingOverage"] == true || info["overageInUse"] == true || info["rateLimitType"] == "overage";
         self.unknown_cost = paid.then_some("extra_usage");
         let on = matches!(info["overageStatus"].as_str(), Some("allowed" | "allowed_warning"));
         if paid || on {
-            let file = shut_by()?;
+            let file = lockout_file()?;
             let kept = std::fs::write(&file, "Extra usage was on. Delete this file once it is off.\n");
-            let kept = kept.map_or_else(|e| format!(" (this could not be written down: {e})"), |()| String::new());
-            let paid = if paid { " and may have paid for this request" } else { "" };
+            let kept = kept.map_or_else(|e| format!(" (failed to record this: {e})"), |()| String::new());
+            let paid = if paid { " and may have been charged for this request" } else { "" };
             return Err(format!("extra usage is on for this Claude account{paid}; {}{kept}", how_to_open(&file)));
         }
         Ok(())
     }
 
-    /// `tools`: those it was given.
+    /// `tools`: the tools provided by Skein.
     fn event(&mut self, e: &Value, tools: &[String]) -> Result<(), String> {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
@@ -532,7 +536,9 @@ impl Reading {
         self.usage.extend(counts.map(|(k, v)| (k.clone(), v.clone())));
         let at = e["index"].as_u64().unwrap_or_default();
         match e["type"].as_str().unwrap_or_default() {
-            "message_start" if self.model.is_some() => return Err("a second reply came for one request".to_string()),
+            "message_start" if self.model.is_some() => {
+                return Err("received a second response to one request".to_string())
+            }
             "message_start" => {
                 self.model = Some(text(&e["message"]["model"]));
                 self.id = Some(text(&e["message"]["id"]));
@@ -557,7 +563,7 @@ impl Reading {
             "message_delta" => self.stop = e["delta"]["stop_reason"].as_str().map(str::to_string),
             "message_stop" => match self.stop.as_deref() {
                 Some("end_turn" | "tool_use" | "stop_sequence") => self.whole = true,
-                other => return Err(format!("reply was cut short: {}", other.unwrap_or("no reason given"))),
+                other => return Err(format!("the response is incomplete: {}", other.unwrap_or("no reason given"))),
             },
             _ => {}
         }
@@ -576,7 +582,7 @@ impl Reading {
         let empty = self.text.is_empty() && calls.is_empty();
         let calls = read.and_then(|()| parse_tool_calls_value(Some(&Value::Array(calls)))).and_then(|calls| {
             if empty {
-                Err("the answer came back empty".to_string())
+                Err("the response is empty".to_string())
             } else {
                 Ok(calls)
             }

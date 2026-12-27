@@ -1,36 +1,38 @@
-//! Parallel, as a search service: only how it is asked and how its replies are read. All that holds for any
-//! service is in `search`.
+//! The Parallel search service: request format and response parsing. Everything that applies to all services
+//! is in `search`.
 //!
-//! From its published API description of 2026-12-26. A reply says how many units were counted and no price.
+//! Based on the published API description as of 2026-12-26. Responses contain a usage count but no price.
 
 use crate::search::{Found, Question, Reply, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// So many wordings go in one request, which is paid once. Those after the fifth it drops.
+/// The maximum number of wordings per request, which is billed as one search. The service ignores any after
+/// the fifth.
 pub const WORDINGS: usize = 3;
 pub const KEY: &str = "x-api-key";
-/// The only addresses the key is sent to, and what becomes of the words there, by the terms of that day.
+/// The only addresses to which the key is sent, with their data retention policy according to the terms on
+/// that date.
 const PLACES: [(&str, &str); 2] = [
-    ("https://eu.parallel.ai/v1/search", "says it keeps neither queries nor results"),
-    ("https://api.parallel.ai/v1/search", "may keep queries and results and train on them"),
+    ("https://eu.parallel.ai/v1/search", "states that it stores neither queries nor results"),
+    ("https://api.parallel.ai/v1/search", "may store queries and results and use them for training"),
 ];
 const MODES: [&str; 4] = ["fast", "turbo", "basic", "advanced"];
-/// More than ten cost more.
+/// Requesting more than ten results costs extra.
 const MOST: usize = 10;
-/// Of all excerpts together, in letters.
+/// The maximum length of all excerpts together, in characters.
 const EXCERPTS: usize = 12_000;
 
 pub fn check(s: &Service) -> Result<(), String> {
     if !PLACES.iter().any(|p| p.0 == s.url) {
-        return Err(format!("\"url\" has to be {} or {}", PLACES[0].0, PLACES[1].0));
+        return Err(format!("\"url\" must be {} or {}", PLACES[0].0, PLACES[1].0));
     }
     if !MODES.contains(&s.mode.as_str()) {
-        return Err(format!("there is no mode {:?}; there is {}", s.mode, MODES.join(", ")));
+        return Err(format!("unknown mode {:?}; use one of: {}", s.mode, MODES.join(", ")));
     }
-    // It would refuse each request.
+    // The service would reject every request.
     if s.mode == "advanced" && s.url == PLACES[0].0 {
-        return Err("mode \"advanced\" is not offered at the address in the EU".into());
+        return Err("mode \"advanced\" is not available at the EU address".into());
     }
     Ok(())
 }
@@ -40,7 +42,7 @@ pub fn keeps(s: &Service) -> &'static str {
 }
 
 pub fn body(s: &Service, q: &Question) -> Value {
-    // Without a mode it takes the slowest and dearest.
+    // The default mode is the slowest and most expensive.
     let mut body = json!({
         "search_queries": q.queries,
         "mode": s.mode,
@@ -77,7 +79,7 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
         message: String,
     }
     let all: Whole = serde_json::from_slice(raw).map_err(|e| {
-        // Not in the words of the reader of JSON, which would repeat what stands there.
+        // Don't include the JSON parser's message, which would quote the response.
         format!("its reply cannot be read, from line {}, column {}", e.line(), e.column())
     })?;
     let one = |r: One| Found { url: r.url, title: r.title, dated: r.publish_date, words: r.excerpts.join("\n\n") };
@@ -89,7 +91,8 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
     })
 }
 
-/// What it says to a request it refuses. A wrong key is answered in another form than all else.
+/// The reason given for a rejected request. The response to an invalid key has a different format from all
+/// others.
 pub fn why(raw: &[u8]) -> Option<String> {
     let v: Value = serde_json::from_slice(raw).ok()?;
     v["error"]["message"].as_str().or(v["message"].as_str()).map(str::to_string)

@@ -1,5 +1,5 @@
-//! Stands in for Claude Code in the tests: it speaks as `claude -p` does and sends nothing.
-//! `.claude/script` in the home folder says what it answers. What it was given goes to `.claude/heard`.
+//! A mock of Claude Code for the tests. It implements the protocol of `claude -p` and sends nothing.
+//! `.claude/script` in the home directory defines its responses. Its input is written to `.claude/heard`.
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -26,8 +26,8 @@ fn main() {
     say(json!({"type": "control_response", "response": {"request_id": id, "subtype": "success",
         "response": {"account": script["account"]}}}));
     let message = read();
-    // On a plan it has its own part kept for an hour, unless it is told otherwise, and the provider
-    // refuses that after a part that is kept for five minutes.
+    // On a subscription, Claude Code caches its own part of the prompt for an hour unless configured
+    // otherwise. The provider rejects this after a part that is cached for five minutes.
     let blocks = message["message"]["content"].as_array().unwrap();
     if blocks.iter().any(|b| b["cache_control"]["ttl"] == "5m") && std::env::var_os("FORCE_PROMPT_CACHING_5M").is_none()
     {
@@ -35,17 +35,17 @@ fn main() {
             a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block."}));
         return;
     }
-    // It has those it was given, unless the script says otherwise.
+    // Report the tools it was given, unless the script specifies others.
     let args: Vec<String> = std::env::args().collect();
     let given = args.windows(2).find(|w| w[0] == "--allowedTools").map_or("", |w| &w[1]);
     let given: Vec<&str> = given.split(',').collect();
     let tools = Some(script["tools"].clone()).filter(|t| !t.is_null()).unwrap_or(json!(given));
     say(json!({"type": "system", "subtype": "init", "tools": tools}));
-    // Where the last process stopped: a new one goes on from there.
+    // Continue where the previous process stopped.
     let at = home.join(".claude/at");
     let next = || std::fs::read_to_string(&at).map_or(0, |n| n.parse().unwrap());
     let from: usize = next();
-    // A helper takes its steps between two of the lead's.
+    // A helper's steps occur between two steps of the lead.
     while let Some((n, step)) = script["steps"].get(next()).map(|s| (next(), s)) {
         std::fs::write(&at, (n + 1).to_string()).unwrap();
         let event = |e: Value| say(json!({"type": "stream_event", "event": e}));
@@ -64,7 +64,7 @@ fn main() {
         event(json!({"type": "message_start", "message": {"id": "msg", "model": model,
             "usage": {"input_tokens": 10, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 10}}}));
         if let Some(file) = step["try"].as_str() {
-            // What a changed or misled Claude Code would do on its own.
+            // Actions that a modified or manipulated Claude Code might perform on its own.
             let ran = std::process::Command::new("/bin/ls").output().is_ok_and(|o| o.status.success());
             let wrote = std::fs::write(format!("{file}.new"), "x").is_ok();
             let text = format!("ran {ran} read {} wrote {wrote}", std::fs::read(file).is_ok());
@@ -88,7 +88,7 @@ fn main() {
         let stop = step["stop"].as_str().unwrap_or(if calls.is_empty() { "end_turn" } else { "tool_use" });
         event(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}));
         event(json!({"type": "message_stop"}));
-        // It says who pays a moment after its first reply, and later only when that changes.
+        // The billing type is reported shortly after the first response, and later only if it changes.
         let usage = match &step["usage"] {
             Value::Null if n == from => json!({"status": "allowed", "overageStatus": "rejected"}),
             usage => usage.clone(),
@@ -103,11 +103,11 @@ fn main() {
             None => false,
         };
         if !calls.iter().all(knows) {
-            // It refuses such a call itself and asks again at once.
+            // Claude Code rejects such a call itself and immediately sends another request.
             event(json!({"type": "message_start", "message": {"id": "own", "model": model, "usage": {}}}));
             read();
         }
-        // One call at a time, as it does.
+        // One call at a time, as in Claude Code.
         for (i, call) in calls.iter().enumerate() {
             say(json!({"type": "control_request", "request_id": format!("r{i}"), "request": {"subtype": "mcp_message",
                 "server_name": "skein", "message": {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params":

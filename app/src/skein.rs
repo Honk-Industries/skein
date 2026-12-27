@@ -1,9 +1,9 @@
-//! The real world: what `skein` prints when it is asked, and what it does when it is told. Nothing
-//! here opens a thread's files.
+//! The real implementation of `World`, which runs `skein` and reads its output. It never accesses the files
+//! of a thread directly.
 //!
-//! The desk is as it was when it was looked at. Only the open conversation is followed, and the helpers
-//! it has at work: each by one `skein show -fj` that ends with the work, with the conversation or with
-//! this program.
+//! The thread list reflects its state when it was last read. Only the open conversation and its working
+//! helpers are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
+//! the conversation or this program is closed.
 
 use crate::event::{now, Act, Choice, Did, Ev, Event, Fact, Ms, Pick, RolePage, Setting, World};
 use crate::picture;
@@ -18,15 +18,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Duration;
 
-/// What can be done here. The other words of `VERBS` come when Skein can do them.
+/// The commands that are supported here. The other entries in `VERBS` are not implemented in Skein yet.
 const KNOWN: &[&str] = &[
     "ask", "show", "list", "search", "stop", "retry", "model", "role", "effort", "cost", "diff", "undo", "refs",
     "shorten", "copy", "helpers", "name", "fork", "put-away", "rm", "with", "later", "unsend", "goose", "help", "quit",
 ];
-const OTHER_VERSION: &str = "this `skein` is another version than its application";
+const OTHER_VERSION: &str = "this `skein` and its application have different versions";
 
 struct Assignment {
-    /// Stays the same when the name changes. Empty if the record cannot be read.
+    /// Unaffected by renaming. Empty if the journal can't be read.
     id: String,
     name: String,
     role: String,
@@ -35,28 +35,28 @@ struct Assignment {
     answer: String,
     began: Ms,
     fact: Fact,
-    /// The whole of it, once it was needed.
+    /// The complete conversation, once it has been requested.
     all: Option<Story>,
 }
 
-/// One `skein show -fj`.
+/// A `skein show -fj` process.
 struct Follower {
     name: String,
     child: Child,
     heard: Receiver<Result<Value, String>>,
-    /// What has come of a helper that is still being told from its beginning.
+    /// The events of a helper whose history is still being read.
     told: Option<Vec<Value>>,
 }
 
 impl Drop for Follower {
-    /// That ends the following, not the work.
+    /// Stops following the thread. Its work continues.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-/// A thread's name, what was known when it was asked for, and what came.
+/// The name of a thread, its state when it was requested, and the result.
 type Coming = (String, Fact, Result<Assignment, String>);
 
 pub struct Skein {
@@ -64,50 +64,50 @@ pub struct Skein {
     asked_at: Ms,
     all: Vec<Assignment>,
     follower: Option<Follower>,
-    /// The same for each helper it has at work.
+    /// The processes that follow its working helpers.
     helpers: Vec<Follower>,
     coming: Option<Receiver<Coming>>,
-    /// Work that he left while it went on, with the last that was heard of how it stands.
+    /// Threads that were still working when the user left them, with their last known state.
     away: Vec<(Follower, String)>,
-    /// What of that has ended since, and how, until he looks.
+    /// The threads among them that have ended since, with their result, until the user views them.
     ended: Vec<(String, String)>,
-    /// Those that could not be read for a search, with the reason.
+    /// Threads that could not be read for a search, with the reason.
     unread: HashMap<String, String>,
-    /// The models a new thread can begin with, and the one he chose for the next.
+    /// The models available for a new thread, and the one selected.
     fresh: Result<Vec<Choice>, String>,
     chosen: Option<String>,
     pinned: Option<String>,
     role: Option<String>,
     roles: Vec<Choice>,
-    /// What a new thread may read and is told, as he was last shown its beginning.
+    /// The role of a new thread, as last displayed to the user.
     may: Option<(String, Choice)>,
-    /// Those of the thread for which he is choosing.
+    /// The routes of the thread for which the model menu is open.
     routes: (String, Vec<Choice>),
 }
 
-/// As in Skein: the word for no effort of one's own.
+/// The value that clears a pinned effort, as in the engine.
 pub const UNPINNED: &str = "default";
 
-/// What he has typed and not sent, one file for each thread, and what he chose for a new one.
+/// The directory for unsent drafts, one file per thread, and for the settings chosen for new threads.
 const DRAFTS: &str = ".local/state/skein/drafts";
 const NEW: &str = "new";
 const NEW_MODEL: &str = "new.model";
 const NEW_EFFORT: &str = "new.effort";
 const NEW_ROLE: &str = "new.role";
-/// The models he keeps at the top, one in a line.
+/// The user's favorite models, one per line.
 const FAVORITES: &str = "favorite.models";
-/// What a thread is in if he says nothing else, as in Skein.
+/// The default role, as in the engine.
 const ROLE: &str = "look";
 
 fn drafts() -> Result<PathBuf, String> {
     Ok(PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(DRAFTS))
 }
 
-fn kept(file: &str) -> String {
+fn read_draft(file: &str) -> String {
     drafts().ok().and_then(|d| std::fs::read_to_string(d.join(file)).ok()).unwrap_or_default()
 }
 
-/// Whole or not at all. Nothing to keep leaves no file.
+/// Write a file atomically. If the text is empty, delete it.
 fn keep(file: &str, text: &str) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let (dir, private) = (drafts()?, 0o600);
@@ -122,15 +122,15 @@ fn keep(file: &str, text: &str) -> Result<(), String> {
             std::fs::rename(&part, &to)
         })
     };
-    done.map_err(|e| format!("What you typed could not be kept: {}: {e}", to.display()))
+    done.map_err(|e| format!("Failed to save your draft: {}: {e}", to.display()))
 }
 
-/// For a new thread, `role` and `pinned` are the role and the effort he chose for it.
+/// For a new thread, `role` and `pinned` are the selected role and effort.
 fn choices(program: &Path, who: &str, role: Option<&str>, pinned: Option<&str>) -> Result<Vec<Choice>, String> {
     models(program, "-j", who, role, pinned).map(|all| all.0)
 }
 
-/// With `-aj` also those that the role may not use yet, and the role that would have to allow them.
+/// With `-aj`, also includes routes that the role doesn't allow yet, and the role that has to allow them.
 fn models(
     program: &Path,
     how: &str,
@@ -172,7 +172,7 @@ fn models(
     Ok((all, some(&v["in"]).ok_or(OTHER_VERSION)?))
 }
 
-/// Names and what is to be said of each, as `skein add -j` lists them.
+/// Names with descriptions, as listed by `skein add -j`.
 fn named(program: &Path, args: &[&str], what: &str) -> Result<Vec<(String, String)>, String> {
     let all = ask(program, args)?;
     let v = all.first().filter(|v| v["skein_add"] == 1).ok_or(OTHER_VERSION)?;
@@ -186,7 +186,7 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
     let list = v["roles"].as_array().filter(|_| v["skein_role"] == 1).ok_or(OTHER_VERSION)?;
     let some = |v: &Value| v.as_str().map(str::to_string);
     let one = |r: &Value| {
-        // One that can be read and not used in this folder.
+        // A role that is valid but can't be used in this directory.
         let stuck = some(&r["stuck"]).map(|why| format!("Not here: {why}."));
         let (trouble, about) = (some(&r["trouble"]).or(stuck), some(&r["about"]));
         Some(Choice {
@@ -204,10 +204,11 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
 }
 
 impl Skein {
-    /// `skein` stands beside this program. Another one from the PATH could be another version.
+    /// Use the `skein` next to this program, because one found through PATH could have a different version.
     pub fn open() -> Result<Self, String> {
         let mut s = Self::empty()?;
-        // He chose it elsewhere. If a project here has a role by that name, he never saw that one.
+        // The role was selected in a different directory. If this project defines a role with the same name,
+        // the user hasn't seen that one.
         if s.role.is_some() && roles(&s.program, None)?.iter().any(|r| r.project && Some(&r.name) == s.role.as_ref()) {
             s.role = None;
         }
@@ -216,7 +217,9 @@ impl Skein {
     }
 
     fn empty() -> Result<Self, String> {
-        let me = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| format!("where am I: {e}"))?;
+        let me = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| format!("failed to determine the path of this program: {e}"))?;
         Ok(Self {
             program: me.with_file_name("skein"),
             asked_at: 0,
@@ -228,21 +231,21 @@ impl Skein {
             coming: None,
             unread: HashMap::new(),
             fresh: Ok(Vec::new()),
-            chosen: Some(kept(NEW_MODEL)).filter(|m| !m.is_empty()),
-            pinned: Some(kept(NEW_EFFORT)).filter(|m| !m.is_empty()),
-            role: Some(kept(NEW_ROLE)).filter(|m| !m.is_empty()),
+            chosen: Some(read_draft(NEW_MODEL)).filter(|m| !m.is_empty()),
+            pinned: Some(read_draft(NEW_EFFORT)).filter(|m| !m.is_empty()),
+            role: Some(read_draft(NEW_ROLE)).filter(|m| !m.is_empty()),
             roles: Vec::new(),
             may: None,
             routes: Default::default(),
         })
     }
 
-    /// What a new thread can begin with, in the role he chose.
+    /// The models available for a new thread in the selected role.
     fn begins(&self) -> Result<Vec<Choice>, String> {
         choices(&self.program, "", self.role.as_deref(), self.pinned.as_deref())
     }
 
-    /// The role that a new thread begins in here if he chooses none, and the one it does begin in.
+    /// The default role for a new thread in this directory, and the role that will be used.
     fn may(&self) -> Option<(String, Choice)> {
         let all = roles(&self.program, None).ok()?;
         let usual = all.iter().find(|r| r.goes_by).map_or(ROLE, |r| &r.name).to_string();
@@ -274,7 +277,7 @@ impl Skein {
         }
     }
 
-    /// One thread and no other, for whoever wants it as text. `on`: and what follows. Its name.
+    /// Load a single thread, for text output. `on`: continue to follow it. Returns its name.
     pub fn one(who: &str, on: bool) -> Result<(Self, String), String> {
         let mut s = Self::empty()?;
         let mut a = if on {
@@ -284,15 +287,14 @@ impl Skein {
         } else {
             read(&s.program, who)?
         };
-        // In the shell, the way on is a command.
+        // In the shell, suggest a command to continue.
         a.fact.here = false;
         let name = a.name.clone();
         s.put(a);
         Ok((s, name))
     }
 
-    /// Waits for more about the one that is followed. At the end, the exit code that says how it
-    /// went.
+    /// Wait for more events of the followed thread. When its work ends, returns the exit status.
     pub fn wait_for_more(&mut self) -> Result<Option<i32>, String> {
         let Some(f) = &self.follower else { return Ok(Some(0)) };
         let (name, first) = (f.name.clone(), f.heard.recv());
@@ -307,8 +309,8 @@ impl Skein {
         Ok(None)
     }
 
-    /// Whoever tells of a conversation from its beginning and goes on until its work is over.
-    fn hearken(&self, who: &str) -> Result<Follower, String> {
+    /// Start a process that reports a conversation from the beginning until its work has ended.
+    fn start_follower(&self, who: &str) -> Result<Follower, String> {
         let mut child = Command::new(&self.program)
             .args(["show", "-fj", who])
             .stdin(Stdio::null())
@@ -321,8 +323,7 @@ impl Skein {
             std::thread::spawn(move || {
                 for line in BufReader::new(out).split(b'\n') {
                     let line = line.map_err(|e| e.to_string()).and_then(|l| {
-                        serde_json::from_slice(&l)
-                            .map_err(|e| format!("`skein show` did not print what this program understands: {e}"))
+                        serde_json::from_slice(&l).map_err(|e| format!("`skein show` returned invalid output: {e}"))
                     });
                     if tx.send(line).is_err() {
                         return;
@@ -340,14 +341,16 @@ impl Skein {
         Ok(Follower { name: who.to_string(), child, heard, told: None })
     }
 
-    /// Everything of a conversation so far, and whoever tells what follows.
+    /// The conversation so far, and the process that follows it.
     fn listen_to(&self, who: &str) -> Result<(Assignment, Follower), String> {
-        let mut f = self.hearken(who)?;
-        // Up to where it says how things stand, there is nothing worth showing.
+        let mut f = self.start_follower(who)?;
+        // Wait for the first state, because the events before it are incomplete.
         let mut told = Vec::new();
         loop {
-            let v =
-                f.heard.recv().map_err(|_| format!("`skein show {who}` ended before it said how things stand"))??;
+            let v = f
+                .heard
+                .recv()
+                .map_err(|_| format!("`skein show {who}` ended before returning the state of the thread"))??;
             let last = v["event"] == "state";
             told.push(v);
             if last {
@@ -360,7 +363,7 @@ impl Skein {
         Ok((a, f))
     }
 
-    /// The one that is open from here on.
+    /// Follow the thread that is now open.
     fn follow(&mut self, who: &str) -> Result<(), String> {
         self.leave();
         self.away.retain(|(f, _)| f.name != who);
@@ -373,14 +376,16 @@ impl Skein {
         Ok(())
     }
 
-    /// Follows the one on the screen again after something was done to another. One with a new name is there already.
+    /// Resume following the thread on screen after an action on a different one. A renamed thread is already
+    /// being followed.
     fn go_on_with(&mut self, open: Option<&str>) {
         if let Some(open) = open.filter(|o| self.get(o).is_some()) {
             let _ = self.follow(open);
         }
     }
 
-    /// What its helpers did and cost, as far as it is not known yet. Without that, no sum is one.
+    /// Read the activity and cost of helpers that are not known yet. Without them, the total would be
+    /// incomplete.
     fn read_helpers(&mut self, who: &str) -> Result<(), String> {
         let its = |a: &&Assignment| a.all.is_none() && a.name.strip_prefix(who).is_some_and(|n| n.starts_with('/'));
         let names: Vec<String> = self.all.iter().filter(its).map(|a| a.name.clone()).collect();
@@ -391,15 +396,15 @@ impl Skein {
                 all.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
             });
             for (name, a) in some.iter().zip(read) {
-                self.put(a.map_err(|e| format!("What {name} did and cost could not be read: {e}"))?);
+                self.put(a.map_err(|e| format!("Failed to read the activity and cost of {name}: {e}"))?);
             }
         }
         Ok(())
     }
 
-    /// The same for one thread in the shell. Whether it has any.
+    /// The same for a single thread in the shell. Returns whether it has helpers.
     pub fn with_helpers(&mut self, who: &str) -> Result<bool, String> {
-        // A helper has none, and a folder of his own is not on the list.
+        // A helper has no helpers, and a thread given by its path isn't in the list.
         if who.contains('/') {
             return Ok(false);
         }
@@ -416,22 +421,22 @@ impl Skein {
         self.read_helpers(who).map(|()| any)
     }
 
-    /// Those that the open conversation has just sent. One of which nothing comes is spoken of in
-    /// what its lead gets back.
+    /// Follow the helpers that the open conversation has just started. If a helper produces no output, its
+    /// failure is reported in the result for its lead.
     fn follow_helpers(&mut self) {
         let Some(lead) = self.follower.as_ref().map(|f| f.name.clone()) else { return };
         let story = self.all.iter_mut().find(|a| a.name == lead).and_then(|a| a.all.as_mut());
         for name in story.map(|s| std::mem::take(&mut s.sent)).unwrap_or_default() {
             let who = format!("{lead}/{name}");
             self.helpers.retain(|f| f.name != who);
-            if let Ok(mut f) = self.hearken(&who) {
+            if let Ok(mut f) = self.start_follower(&who) {
                 f.told = Some(Vec::new());
                 self.helpers.push(f);
             }
         }
     }
 
-    /// What has come from them. `patience`: how long to wait for what is on its way.
+    /// Process the events received from helpers. `patience`: how long to wait for pending ones.
     fn hear_helpers(&mut self, patience: Duration) {
         let until = std::time::Instant::now() + patience;
         for mut f in std::mem::take(&mut self.helpers) {
@@ -472,7 +477,7 @@ impl Skein {
         }
     }
 
-    /// One line of the conversation that is followed.
+    /// Process one event line of the followed conversation.
     fn hear(&mut self, who: &str, v: &Value) -> Result<(), String> {
         let Some(old) = self.all.iter_mut().find(|a| a.name == who) else { return Ok(()) };
         if v["event"] == "reply" {
@@ -495,7 +500,7 @@ impl Skein {
         Ok(())
     }
 
-    /// `patience`: wait that long for each line. Without it, only what is there already.
+    /// `patience`: how long to wait for each line. `None`: process only lines that are already available.
     fn listen(&mut self, patience: Option<Duration>) -> Result<(), String> {
         self.hear_helpers(Duration::ZERO);
         while let Some(f) = &self.follower {
@@ -513,7 +518,7 @@ impl Skein {
             };
             self.follow_helpers();
             if done != Ok(false) {
-                // They ended before it, and their last words are on their way.
+                // The helpers ended before their lead, and their last events are still pending.
                 self.hear_helpers(Duration::from_millis(300));
                 self.leave();
                 return done.map(|_| ());
@@ -522,7 +527,7 @@ impl Skein {
         Ok(())
     }
 
-    /// Whether something that he left has ended. Whoever follows it says so and is gone.
+    /// Check whether a thread that the user left has ended. Its process reports the state and exits.
     fn listen_away(&mut self) {
         let ended = &mut self.ended;
         self.away.retain_mut(|(f, state)| loop {
@@ -534,7 +539,7 @@ impl Skein {
                 }
                 Err(TryRecvError::Empty) => return true,
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                    // The end of a helper is news to who sent it.
+                    // Only the lead is informed when a helper ends.
                     if !f.name.contains('/') && ["finished", "failed", "stopped"].contains(&state.as_str()) {
                         ended.push((f.name.clone(), state.clone()));
                     }
@@ -544,8 +549,8 @@ impl Skein {
         });
     }
 
-    /// The provider and the new price he was shown, for Skein to compare with what holds now.
-    fn told<'a>(&'a self, who: &str) -> impl Iterator<Item = &'a str> {
+    /// The provider and price displayed to the user, which the engine compares with the current ones.
+    fn told_arguments<'a>(&'a self, who: &str) -> impl Iterator<Item = &'a str> {
         let shown = self.fact(who).into_iter().flat_map(|f| [f.new_provider.as_deref(), f.new_price.as_deref()]);
         shown.flatten().flat_map(|what| ["--told", what])
     }
@@ -559,8 +564,8 @@ impl Skein {
         }
     }
 
-    /// The name of the thread that has it now. The words go through a pipe, so they are in no list
-    /// of processes.
+    /// Run a command with text and return the current name of the thread. The text is sent through a pipe, so
+    /// that it doesn't appear in the process list.
     fn tell(&self, args: &[&str], words: &str) -> Result<String, String> {
         let mut child = Command::new(&self.program)
             .args(args)
@@ -570,7 +575,7 @@ impl Skein {
             .spawn()
             .map_err(|e| format!("{}: {e}", self.program.display()))?;
         if let Some(mut to) = child.stdin.take() {
-            // If it did not want them, it says why.
+            // If the command didn't read its input, it reports the reason.
             let _ = to.write_all(words.as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -581,7 +586,7 @@ impl Skein {
     }
 }
 
-/// The pictures that he names, for `skein` to read.
+/// The images named in a message, to be read by `skein`.
 fn along(text: &str) -> Vec<String> {
     picture::named(text).into_iter().filter_map(|p| p.into_os_string().into_string().ok()).collect()
 }
@@ -594,9 +599,9 @@ fn pictures(along: &[String]) -> impl Iterator<Item = &str> {
     along.iter().flat_map(|p| ["-p", p])
 }
 
-/// What an error of `skein` says. What it suggests after that is for the shell.
+/// The error message of `skein`, without the suggested command, which applies to the shell.
 fn reason(said: &str) -> String {
-    let said = one_line(said.trim().lines().last().unwrap_or("`skein` failed and did not say why"));
+    let said = one_line(said.trim().lines().last().unwrap_or("`skein` failed without an error message"));
     let said = said.strip_prefix("skein: ").unwrap_or(&said);
     said.rsplit_once("; try: ").map_or(said, |(why, _)| why).to_string()
 }
@@ -605,7 +610,7 @@ fn ask(program: &Path, args: &[&str]) -> Result<Vec<Value>, String> {
     ask_in(None, program, args)
 }
 
-/// As if he stood in that folder.
+/// Run a command in this directory.
 fn at(folder: Option<&str>, program: &Path) -> Command {
     let mut c = Command::new(program);
     if let Some(f) = folder.filter(|f| Path::new(f).is_dir()) {
@@ -624,17 +629,15 @@ fn ask_in(folder: Option<&str>, program: &Path, args: &[&str]) -> Result<Vec<Val
         return Err(reason(&String::from_utf8_lossy(&out.stderr)));
     }
     let lines = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>();
-    lines
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("skein {} did not print what this program understands: {e}", args.join(" ")))
+    lines.collect::<Result<_, _>>().map_err(|e| format!("skein {} returned invalid output: {e}", args.join(" ")))
 }
 
-/// All of a conversation as it is now.
+/// Read a complete conversation in its current state.
 fn read(program: &Path, name: &str) -> Result<Assignment, String> {
     conversation(ask(program, &["show", "-j", name])?)
 }
 
-/// From the lines that tell of it. The last one says how it stands.
+/// Build a conversation from its events. The last line contains the state.
 fn conversation(mut told: Vec<Value>) -> Result<Assignment, String> {
     let state = told.pop().filter(|v| v["v"] == real::VERSION && v["event"] == "state").ok_or(OTHER_VERSION)?;
     let mut a = assignment(&state)?;
@@ -650,16 +653,17 @@ fn conversation(mut told: Vec<Value>) -> Result<Assignment, String> {
     Ok(a)
 }
 
-/// What the state says that no event does.
+/// Add information from the state that isn't part of any event.
 fn remark(story: &mut Story, fact: &Fact) {
     story.settle();
     story.seq = fact.records;
     let (why, way) = match fact.state.as_str() {
-        "damaged" => (format!("The record is damaged: {}", fact.detail), "What stands above could still be read."),
-        // It may be going on, so nothing here says that it ended.
-        "unknown" => {
-            (format!("Unknown: {}", fact.detail), "What stands above is recorded so far. It may still be going on.")
-        }
+        "damaged" => (format!("The thread is damaged: {}", fact.detail), "The part shown above is still readable."),
+        // The thread may still be working, so don't report that it ended.
+        "unknown" => (
+            format!("Unknown: {}", fact.detail),
+            "The conversation above is complete so far. The thread may still be working.",
+        ),
         _ => return,
     };
     story.put(Ev::Failed { why, way: way.into() });
@@ -667,9 +671,9 @@ fn remark(story: &mut Story, fact: &Fact) {
 
 const STATES: &[&str] = &["working", "finished", "failed", "stopped", "damaged", "unknown"];
 
-/// Everything has to be there. What is missing would otherwise be shown as something it is not.
+/// All fields are required. If a missing one were ignored, the display would be misleading.
 fn assignment(v: &Value) -> Result<Assignment, String> {
-    let bad = |k: &str| format!("`skein` said nothing this program understands about {k:?} of a thread");
+    let bad = |k: &str| format!("`skein` returned a thread with a missing or invalid field {k:?}");
     let text = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| bad(k));
     let or_null = |k: &str| match v.get(k) {
         Some(Value::Null) => Ok(String::new()),
@@ -684,7 +688,7 @@ fn assignment(v: &Value) -> Result<Assignment, String> {
     let some = |k: &str| or_null(k).map(|t| Some(t).filter(|t| !t.is_empty()));
     let (go_on, needs) = (some("go_on")?, some("needs")?);
     let folder = Some(or_null("folder")?).filter(|f| !f.is_empty());
-    // What needs a word about a folder or about money is said in the shell, where it is explained.
+    // Decisions about directories or costs are made in the shell, where they are explained.
     let here =
         folder.is_some() && needs.is_none() && ["finished", "failed", "stopped", "damaged"].contains(&state.as_str());
     let resend = v["resend"].as_bool().ok_or_else(|| bad("resend"))?;
@@ -736,13 +740,13 @@ fn assignment(v: &Value) -> Result<Assignment, String> {
     })
 }
 
-/// Whether two looks at one thread saw the same.
+/// Whether two states of a thread are the same.
 fn same(a: &Fact, b: &Fact) -> bool {
     (&a.state, &a.detail, a.changed) == (&b.state, &b.detail, b.changed)
 }
 
 impl Assignment {
-    /// What he said and nobody has read.
+    /// The user's messages that have not been read yet.
     fn waits(&self) -> impl Iterator<Item = Event> + '_ {
         let of = |(id, text, after): &(String, String, bool)| Event {
             at: self.fact.changed,
@@ -752,7 +756,7 @@ impl Assignment {
         self.fact.waiting.iter().map(of)
     }
 
-    /// What the desk knows of it, as long as nobody has asked for more.
+    /// The information available from the list, before the conversation has been requested.
     fn known(&self) -> Vec<Event> {
         let role = format!("role {}", self.role);
         let mut out = vec![
@@ -773,8 +777,8 @@ impl Assignment {
     }
 }
 
-/// What a second route to one model is called: the model, who serves it, and its pace where that is not the usual one.
-/// A name has only lower-case letters, digits and hyphens, and at most 40 of them.
+/// The name for an additional route to the same model, consisting of the model, the provider and any
+/// non-default tier. Only lowercase letters, digits and hyphens are allowed, with a maximum length of 40.
 fn route_name(model: &str, whom: &str, tier: Option<&str>) -> String {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
     let end = tier.map_or(String::new(), |t| format!("-{t}"));
@@ -785,7 +789,7 @@ fn route_name(model: &str, whom: &str, tier: Option<&str>) -> String {
 
 impl World for Skein {
     fn events(&self) -> Vec<Event> {
-        let told = |a: &Assignment| a.all.as_ref().map_or_else(|| a.known(), Story::told);
+        let told = |a: &Assignment| a.all.as_ref().map_or_else(|| a.known(), Story::all_events);
         self.all.iter().flat_map(|a| told(a).into_iter().chain(a.waits())).collect()
     }
 
@@ -796,23 +800,24 @@ impl World for Skein {
         let seen = |s: &Self, who: &str| s.get(who).and_then(|a| a.all.as_ref()).map_or(0, |s| s.seq).to_string();
         let (done, who) = match &act {
             Act::Start { name, text, with } => {
-                // His files may say something else by now than what he was shown.
+                // The settings files may have changed since they were displayed.
                 let (fresh, may) = (self.begins(), self.may());
                 if (&fresh, &may) != (&self.fresh, &self.may) {
                     (self.fresh, self.may) = (fresh, may);
                     if self.lacks().is_none() {
                         return Err(
-                            "Your settings have changed since. What counts now stands below. Enter again sends it."
+                            "Your settings have changed. The current ones are shown below. Press Enter again to send."
                                 .into(),
                         );
                     }
                 }
                 let (along, role) = (along(text), self.role());
-                // The same words as above the line. `skein ask` would name what it meets first.
+                // Use the message displayed above the input line. `skein ask` might report a different
+                // problem first.
                 if let Some(why) = self.lacks() {
                     return Err(why);
                 }
-                // By name, so that it is the one he was shown.
+                // Specify the route by name, so that it is the one displayed to the user.
                 let shown = self.routes("").into_iter().find(|c| c.goes_by).map(|c| c.name);
                 let effort = self.pinned.iter().flat_map(|e| ["-e", e]);
                 let role = role.iter().flat_map(|r| ["-r", r]);
@@ -826,7 +831,7 @@ impl World for Skein {
             }
             Act::Tell { who, text, after, with } => {
                 let along = along(text);
-                let (seen, told) = (seen(self, who), self.told(who));
+                let (seen, told) = (seen(self, who), self.told_arguments(who));
                 let later = after.then_some("--later");
                 let args = ["reply", "-d", "--typed", "--after", &seen]
                     .into_iter()
@@ -837,7 +842,7 @@ impl World for Skein {
                 (self.tell(&args.chain([who, "-"]).collect::<Vec<_>>(), text), who)
             }
             Act::Again { who } => {
-                let (seen, told) = (seen(self, who), self.told(who));
+                let (seen, told) = (seen(self, who), self.told_arguments(who));
                 let args = ["retry", "-d", "--after", &seen].into_iter().chain(told);
                 (self.tell(&args.chain([who.as_str()]).collect::<Vec<_>>(), ""), who)
             }
@@ -854,7 +859,8 @@ impl World for Skein {
             }
             Act::Role { role } => {
                 self.role = (role != self.usual()).then(|| role.clone());
-                // One of a project means something else, or nothing, wherever he starts next.
+                // A project role may be different or missing in the directory of the next thread, so it isn't
+                // saved.
                 let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
                 (self.fresh, self.may) = (self.begins(), self.may());
@@ -875,7 +881,7 @@ impl World for Skein {
             Act::Name { who, name } => {
                 let done = self.tell(&["name", who, name], "").map(|_| name.clone());
                 if let (Ok(_), Some(a)) = (&done, self.all.iter_mut().find(|a| a.name == *who)) {
-                    // Where it stood in the list, it stays.
+                    // Keep its position in the list.
                     a.name.clone_from(name);
                     self.unread.remove(who);
                     let away = self.away.iter_mut().map(|x| &mut x.0.name);
@@ -918,7 +924,7 @@ impl World for Skein {
             }
             Act::Untell { id } => {
                 let holds = |a: &&Assignment| a.fact.waiting.iter().any(|w| w.0 == *id);
-                let who = &self.all.iter().find(holds).ok_or("It was read already.")?.name.clone();
+                let who = &self.all.iter().find(holds).ok_or("The message has already been read.")?.name.clone();
                 return match self.tell(&["unsend", "--note", id, who], "") {
                     Ok(_) => {
                         if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
@@ -937,7 +943,8 @@ impl World for Skein {
         let who = who.clone();
         let open = self.follower.as_ref().map(|f| f.name.clone());
         let name = done.map_err(|e| {
-            // Something is not as it stands on the screen. If that is why, it is said for here.
+            // The error may be caused by a change that isn't displayed yet. Refresh, so that it can be
+            // explained in terms of the current state.
             let _ = self.look();
             let _ = self.need(&who, true);
             self.go_on_with(open.as_deref().filter(|o| *o != who));
@@ -945,20 +952,21 @@ impl World for Skein {
             self.refuses(&act).filter(|_| asks && self.fact(&who).is_some_and(|f| f.new_route.is_some())).unwrap_or(e)
         })?;
         if matches!(act, Act::Stop { .. }) && self.follower.as_ref().is_some_and(|f| f.name == who) {
-            // The last words of the work are on their way.
+            // The last events are still pending.
             self.listen(Some(Duration::from_secs(1)))?;
         } else if matches!(act, Act::Stop { .. }) && self.helpers.iter().any(|f| f.name == who) {
-            // One helper of the open conversation, which goes on.
+            // A helper of the open conversation was stopped, while the conversation continues.
             self.hear_helpers(Duration::from_millis(300));
         } else {
-            // It is on record. If it cannot be shown just now, looking again will say why.
+            // The action has been recorded. If it can't be displayed now, the next refresh reports the
+            // reason.
             let _ = self.follow(&name);
-            // Where nothing else is opened by it, the one on the screen is followed as before.
+            // If the action doesn't open a different thread, continue to follow the one on screen.
             let goes = matches!(act, Act::Start { .. } | Act::Tell { .. } | Act::Again { .. } | Act::Fork { .. });
             self.go_on_with(open.as_deref().filter(|o| !goes && *o != name));
         }
         let act = if let Act::Start { text, with, .. } = act {
-            // They were chosen for this one.
+            // The selection applied only to this thread.
             if self.chosen.take().is_some() {
                 let _ = keep(NEW_MODEL, "");
             }
@@ -985,7 +993,7 @@ impl World for Skein {
         self.listen_away();
         while let Some(coming) = &self.coming {
             match coming.try_recv() {
-                // It was asked for a while ago. What is known by now may be newer.
+                // The request was sent earlier, so newer information may be available.
                 Ok((name, asked_for, got)) => {
                     if !self.all.iter().any(|o| o.name == name && o.all.is_none() && same(&o.fact, &asked_for)) {
                         continue;
@@ -1013,12 +1021,12 @@ impl World for Skein {
         let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
         self.leave();
         for a in &mut all {
-            // What was read stays, if nothing has changed since.
+            // Keep the conversation if the thread hasn't changed.
             if let Some(old) = self.all.iter_mut().find(|o| o.name == a.name && same(&o.fact, &a.fact)) {
                 a.all = old.all.take();
             }
         }
-        // The list tells it now.
+        // The list now shows these results.
         self.ended.clear();
         (self.all, self.asked_at) = (all, now());
         (self.fresh, self.may) = (self.begins(), self.may());
@@ -1049,7 +1057,8 @@ impl World for Skein {
             }
         }
         self.helpers.clear();
-        // Whoever follows it sleeps until it ends. More at once than this he will look up himself.
+        // Following is inexpensive, because the process sleeps. If there are more threads than this, the user
+        // has to check them.
         if let Some(f) = open.filter(|_| goes_on && self.away.len() < 8) {
             self.away.push((f, String::new()));
         }
@@ -1099,38 +1108,38 @@ impl World for Skein {
             | Act::Effort { who, .. }
             | Act::Name { who, .. } => {
                 let busy = self.fact(who).is_some_and(|f| f.state == "working");
-                return busy.then(|| format!("{who} is at work. This can be changed once it is done."));
+                return busy.then(|| format!("{who} is working. This can be changed when it is done."));
             }
             Act::Untell { .. } => return None,
             Act::Tell { who, .. } | Act::Again { who } => who,
-            _ => return Some("That cannot be done from here yet.".into()),
+            _ => return Some("This is not supported here yet.".into()),
         };
         let fact = self.fact(who)?;
-        // While it works, his words wait beside it.
+        // While the thread is working, messages are queued.
         if let ("working", Act::Tell { with, .. }) = (fact.state.as_str(), act) {
             return (!with.is_empty())
-                .then(|| format!("{who} is at work. Helpers go with a question once it is done."));
+                .then(|| format!("{who} is working. Helpers can be added to a question when it is done."));
         }
-        // `skein` would refuse it too, but only once he has pressed Enter.
+        // `skein` would reject this as well, but only after the message was sent.
         if let Some((name, what)) = &fact.new_route {
-            return Some(format!("{name} has changed since: {what}. /model {name} accepts that."));
+            return Some(format!("{name} has changed: {what}. To accept this: /model {name}"));
         }
         if fact.here {
             return None;
         }
         Some(match (fact.state.as_str(), fact.needs.as_deref(), act) {
-            ("working", ..) => format!("{who} is at work."),
-            ("unknown", ..) => "Something may be working on it now.".into(),
+            ("working", ..) => format!("{who} is working."),
+            ("unknown", ..) => "The thread may still be working.".into(),
             (_, Some("folder"), _) => {
-                format!("It is not on record which folder {who} is about. In the shell, reply -C names one.")
+                format!("The directory of {who} was not recorded. Specify one in the shell with reply -C.")
             }
             (_, Some("cost"), Act::Tell { text, .. }) => format!(
-                "What it cost is unknown. In the shell: skein reply --accept-unknown-cost {who} '{}'",
+                "Its cost is unknown. In the shell: skein reply --accept-unknown-cost {who} '{}'",
                 text.replace('\'', "'\\''")
             ),
             _ => match &fact.go_on {
-                Some(command) => format!("Not from here. In the shell: {command}"),
-                None => "Nothing can be added to it any more.".into(),
+                Some(command) => format!("This is only possible in the shell: {command}"),
+                None => "This thread can't be continued.".into(),
             },
         })
     }
@@ -1140,7 +1149,7 @@ impl World for Skein {
             return if self.routes.0 == who { self.routes.1.clone() } else { Vec::new() };
         }
         let mut all = self.fresh.clone().unwrap_or_default();
-        // Another role may not have the model he chose.
+        // The selected model may not be available in a different role.
         if let Some(chosen) = self.chosen.as_ref().filter(|m| all.iter().any(|c| c.name == **m)) {
             for c in &mut all {
                 c.goes_by = c.name == *chosen;
@@ -1156,15 +1165,16 @@ impl World for Skein {
             Ok(_) => self.routes(""),
         };
         let Some(why) = all.iter().find(|c| c.goes_by)?.trouble.clone() else {
-            // The model could answer, and the role can do nothing here. Which one he wants instead is his to say.
+            // The model is available, but the role can't be used here. Selecting a different role is up to
+            // the user.
             let (_, role) = self.may.as_ref()?;
             let why = role.trouble.as_ref()?.trim_start_matches("Not here: ").trim_end_matches('.');
             return Some(format!("role {} cannot work here: {why}. For a conversation: /role talk", role.name));
         };
-        // He has another one, and perhaps wants that.
+        // Suggest a different model that is available.
         Some(match all.iter().find(|c| c.trouble.is_none()) {
-            Some(c) => format!("{why}. Or choose another: /model {}", c.name),
-            // Signing in is something else he can do about it.
+            Some(c) => format!("{why}. Or choose a different model: /model {}", c.name),
+            // If there is none, a sign-in may also solve the problem.
             None => {
                 match all.iter().filter_map(|c| c.trouble.as_ref()).find(|t| t.starts_with("sign in") && **t != why) {
                     Some(way) => format!("{why}. Or {way}"),
@@ -1272,10 +1282,11 @@ impl World for Skein {
         let paces = tier.iter().flat_map(|t| ["-t", t]);
         let args: Vec<&str> = ["add", "-r", role].into_iter().chain(paces).collect();
         let first = self.tell(&[args.as_slice(), &[model]].concat(), "");
-        if !first.as_ref().is_err_and(|e| e.contains("name this one with -n")) {
+        if !first.as_ref().is_err_and(|e| e.contains("choose another name with -n")) {
             return first.map(|_| ());
         }
-        // The same model is there already, from someone else or at another pace: this one says from whom.
+        // A route for this model already exists with a different provider or tier, so the name of the new one
+        // includes the provider.
         let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
         let name = route_name(what, whom, tier);
         self.tell(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ())
@@ -1290,7 +1301,7 @@ impl World for Skein {
     }
 
     fn favorites(&self) -> Vec<String> {
-        kept(FAVORITES).lines().map(str::to_string).collect()
+        read_draft(FAVORITES).lines().map(str::to_string).collect()
     }
 
     fn favor(&mut self, model: &str, on: bool) -> Result<(), String> {
@@ -1329,7 +1340,7 @@ impl World for Skein {
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("{}: {e}", self.program.display()))?;
-        // What could not be counted is said below what could.
+        // Report what could not be included below the usage.
         let said = String::from_utf8_lossy(&out.stderr);
         let table = String::from_utf8_lossy(&out.stdout);
         if table.is_empty() {
@@ -1343,7 +1354,7 @@ impl World for Skein {
     }
 
     fn blind(&self) -> Option<bool> {
-        // As Skein has it. The words about a role can be anybody's.
+        // Based on the engine's description of permissions, because the text of a role is arbitrary.
         let reach = &self.may.as_ref()?.1.reach;
         reach.starts_with("no files").then(|| reach.contains("the web"))
     }
@@ -1364,22 +1375,22 @@ impl World for Skein {
         let out = skein.args(["diff", who]).stdin(Stdio::null()).output();
         let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
         match out.status.success() {
-            // What it is about comes first.
+            // The heading comes first.
             true => Ok(format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))),
             false => Err(reason(&String::from_utf8_lossy(&out.stderr))),
         }
     }
 
     fn draft(&self, who: &str) -> String {
-        self.draft_file(who).map_or(String::new(), kept)
+        self.draft_file(who).map_or(String::new(), read_draft)
     }
 
     fn keep_draft(&self, who: &str, text: &str) -> Result<(), String> {
-        // Words for a thread that was deleted elsewhere are deleted with it.
+        // Drafts of threads that were deleted elsewhere are deleted as well.
         let state = drafts()?.with_file_name("");
         let file = match self.draft_file(who) {
             None if who.is_empty() || self.get(who).is_some() => {
-                return Err("What you type here is not kept: the record cannot be read.".into())
+                return Err("Your draft is not saved, because the thread can't be read.".into())
             }
             None => return Ok(()),
             Some(id) => id,
@@ -1406,7 +1417,7 @@ mod tests {
     use super::route_name;
 
     #[test]
-    fn a_second_route_to_a_model_gets_a_name_that_skein_takes() {
+    fn suggested_name_for_a_second_route_is_valid() {
         assert_eq!(route_name("acme/swift-2.5", "acme/flex", None), "swift-2-5-acme-flex");
         for tier in [None, Some("priority")] {
             let name = route_name("acme/a-very-long.name-of-a-model-with-a-date-2026", "Some/Provider.eu", tier);

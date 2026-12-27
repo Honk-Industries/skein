@@ -1,19 +1,20 @@
-//! Whose words a task is made of, before it goes to a helper that reads the web.
+//! Checks the origin of the text in a task before it is passed to a web helper.
 //!
-//! What a helper is told can get out: to whoever answers for its model, and a little of it by the pages
-//! it picks. So a word the lead has only seen in what commands printed, in what was piped in or in
-//! what another helper told of files stays here, and the lead is told which. The owner lets it go by
-//! writing it. This holds back what is copied, as a lead does without thinking of it. Common words pass, unless
-//! several stand in a row as they do there, and so does what a lead says in other words or spells apart.
+//! A task can be disclosed to the provider of the helper's model and, to a small extent, through the pages
+//! the helper chooses to open. Therefore, words that the lead has seen only in command output, piped input or
+//! the answers of helpers with file access are rejected, and the lead is told which. The user can allow them
+//! by including them in a message. This detects copied text, which a lead tends to include without
+//! considering it. It doesn't detect common words (unless several appear in the same order as in the source),
+//! paraphrases, or words that are deliberately split.
 
 use crate::helpers;
 use crate::journal::{Effect, Outcome, Record, Speaker, Thread};
 use std::collections::HashSet;
 use std::fs;
 
-/// Words anybody could have. Those with a capital are mostly names, and left out.
+/// Common words, which are always allowed. Capitalized entries are mostly names and are ignored.
 const DICTIONARY: &str = "/usr/share/dict/words";
-/// What it lacks, and what tells nobody anything.
+/// Words missing from the dictionary that reveal nothing.
 const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven hadn couldn wouldn shouldn won ain \
     january february march april june july august september october november december monday tuesday wednesday \
     thursday friday saturday sunday english german french spanish italian dutch chinese japanese arabic russian \
@@ -24,9 +25,10 @@ const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven had
     ram readme repo rfc rust sandbox sdk sha256 sql sqlite ssd ssh stdin stdout sudo svg swift tcp timeout tls tokenizer \
     toml typescript udp ui unicode unix uri url urls usb username utf uuid ux vs web webpage website wifi wikipedia \
     windows workflow xml yaml zip";
-/// From this length on a word is also looked for inside of others, and others in it.
+/// Words of at least this length are also detected as part of other words, and vice versa.
 const LONG: usize = 8;
-/// So many words that stand in the same order there are a copy, however common each is.
+/// A sequence of this many words that also appears in private material counts as copied, even if each word is
+/// common.
 const RUN: usize = 4;
 
 fn split(text: &str) -> impl Iterator<Item = &str> {
@@ -37,12 +39,12 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     split(text).map(str::to_lowercase)
 }
 
-/// What stands on the letter before it: the same word can be written with it or as one letter.
+/// Combining marks: the same character can be written with one or precomposed.
 fn is_mark(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
 
-/// Numbers in a row, as those of a card or a telephone, are one.
+/// Consecutive groups of digits, as in card or phone numbers, are treated as one number.
 fn long_numbers(text: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut apart = 0;
@@ -61,16 +63,16 @@ fn long_numbers(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether a number says nothing: a round one, or a day.
+/// Whether a number reveals nothing, such as a round number or a date.
 fn is_plain(number: &str) -> bool {
     let day = number.len() == 8 && (number.starts_with("19") || number.starts_with("20"));
     number.len() <= 4 || number.trim_end_matches('0').len() <= 2 || day
 }
 
-/// What a lead had before it when it wrote its last words, besides the owner's words and what was public. `None`:
-/// nothing, so what it wrote can hold nothing of that. This is what a search goes by: not how a task looks, but
-/// what whoever wrote it could know. The words of its role and the names of its folders are left, and `private`
-/// looks for those.
+/// The private material the lead had seen when it wrote its last message, apart from the user's messages and
+/// public information, or `None`. Search relies on this rather than on the text of the task, because it
+/// covers everything the lead could disclose. The role's prompt and directory names are not included;
+/// `private` checks for those.
 pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
     let wrote = |r: &Record| matches!(r, Record::Receipt { outcome: Outcome::Model(_), .. });
     let until = t.records.iter().rposition(wrote).unwrap_or(t.records.len());
@@ -83,7 +85,7 @@ pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
             sends = id;
             None
         }
-        // Also a command that did not run may say what a file is called. A refusal to send says nothing new.
+        // A command that didn't run can still reveal a file name. A rejected delegation reveals nothing new.
         Record::Receipt { id, outcome: Outcome::Tool(result), .. } if result.ran || id != sends => {
             let all = helpers::backs(&result.content);
             let public = !all.is_empty() && all.iter().all(|b| b.requests == 0 || b.outside);
@@ -93,7 +95,7 @@ pub(crate) fn seen(t: &Thread) -> Option<&'static str> {
     })
 }
 
-/// Whether these are the owner's own words, in a row and to the letter.
+/// Whether the task is a verbatim excerpt from the user's messages.
 pub(crate) fn of_owner(t: &Thread, task: &str) -> bool {
     let plain = |s: &str| format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "));
     let task = plain(task);
@@ -102,9 +104,9 @@ pub(crate) fn of_owner(t: &Thread, task: &str) -> bool {
         .any(|r| matches!(r, Record::Say { text, by: Some(Speaker::Owner), .. } if plain(text).contains(&task)))
 }
 
-/// The words of this task that stand only in what is private, as the lead wrote them.
+/// The words of a task that occur only in private material, as written by the lead.
 pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
-    // What nobody can see would only part a word.
+    // Remove invisible characters, which could be used to split a word.
     let task: &str = &task.chars().filter_map(crate::page::plain).collect::<String>();
     let mut own: HashSet<String> = HashSet::new();
     let (mut hidden, mut said) = (String::new(), String::new());
@@ -124,20 +126,20 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 }
                 piped.iter().for_each(|p| hide(p));
             }
-            // The model is told these too, but not of a folder where it sees no files.
+            // The model knows these as well, except for the directory if it has no file access.
             Record::Terms(t) => {
                 let folder = (!t.reads.is_empty()).then_some(&t.folder);
                 folder.into_iter().chain(&t.system).chain(&t.reads).chain(&t.writes).for_each(|w| hide(w));
             }
             Record::Receipt { outcome: Outcome::Tool(result), .. } => match helpers::backs(&result.content) {
                 all if all.is_empty() => {
-                    // As it was printed, not as it is written down.
+                    // Use the decoded output, not its JSON encoding.
                     let v: serde_json::Value = serde_json::from_str(&result.content).unwrap_or_default();
                     hide(v["output"].as_str().unwrap_or(&result.content));
                 }
                 all => {
                     for b in all {
-                        // Answers of those that reached the world are public, and of nobody else.
+                        // Answers of web helpers are based on public information. All others are private.
                         for text in [&b.answer, &b.unfinished].into_iter().flatten() {
                             if b.outside {
                                 own.extend(words(text));
@@ -157,7 +159,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
     dictionary.extend(COMMON.split_whitespace());
     let is_common = |w: &str| forms(w).iter().any(|f| dictionary.contains(f.as_str()));
     let known: HashSet<String> = words(&hidden).collect();
-    // Of these also what holds one of them is held back.
+    // For these, words that contain them are rejected as well.
     let long: Vec<&String> = known.iter().filter(|w| w.len() >= LONG && !own.contains(*w) && !is_common(w)).collect();
     let all: Vec<&str> = split(task).collect();
     let low: Vec<String> = all.iter().map(|w| w.to_lowercase()).collect();
@@ -168,7 +170,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         }
     };
     for (i, w) in low.iter().enumerate() {
-        // One taken apart. Two common words that also make one are no such thing.
+        // A private word that was split. Two common words that happen to form one are allowed.
         for n in 2..=4.min(low.len() - i) {
             let whole = low[i..i + n].concat();
             if whole.len() > 5
@@ -185,27 +187,27 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             continue;
         }
         let inside = w.len() >= LONG && (hidden.contains(w.as_str()) || long.iter().any(|l| w.contains(*l)));
-        // The same letter can be written in two ways, and only one of them would be found.
+        // Characters can be encoded in two ways, only one of which would be found.
         if known.contains(w) || inside || w.contains(is_mark) {
             hold(all[i].to_string());
         }
     }
-    let theirs: String = long_numbers(&hidden).join(" ");
-    let his: String = long_numbers(&said).join(" ");
+    let private: String = long_numbers(&hidden).join(" ");
+    let own: String = long_numbers(&said).join(" ");
     for n in long_numbers(task).into_iter().filter(|n| !is_plain(n)) {
-        if theirs.contains(&n) && !his.contains(&n) {
+        if private.contains(&n) && !own.contains(&n) {
             hold(n);
         }
     }
-    // The words of a sentence, a verse or a pass phrase: each is common, and the row of them is not.
+    // Detect sentences and passphrases, which consist of common words in a specific order.
     let line = |words: &mut dyn Iterator<Item = String>| {
         " ".to_string() + &words.filter(|w| w.len() > 3).collect::<Vec<_>>().join(" ") + " "
     };
-    let (theirs, his) = (line(&mut words(&hidden)), line(&mut words(&said)));
+    let (private, own) = (line(&mut words(&hidden)), line(&mut words(&said)));
     let of_task: Vec<&String> = low.iter().filter(|w| w.len() > 3).collect();
     let copied = |run: &&[&String]| {
         let run = format!(" {} ", run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "));
-        theirs.contains(&run) && !his.contains(&run)
+        private.contains(&run) && !own.contains(&run)
     };
     if let Some(run) = of_task.windows(RUN).find(copied) {
         hold(run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "));
@@ -213,13 +215,13 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
     found
 }
 
-/// A dictionary has a word in one form only.
+/// The dictionary contains only the base form of each word.
 fn forms(word: &str) -> Vec<String> {
     let mut out = vec![word.to_string()];
     for end in ["s", "es", "d", "ed", "ing", "er", "ly"] {
         if let Some(stem) = word.strip_suffix(end).filter(|s| s.len() > 1) {
             out.extend([stem.to_string(), format!("{stem}e")]);
-            // As in `running`.
+            // For doubled consonants, as in `running`.
             let mut letters = stem.chars().rev();
             if letters.next().is_some_and(|l| letters.next() == Some(l)) {
                 out.push(stem[..stem.len() - stem.chars().next_back().map_or(0, char::len_utf8)].to_string());

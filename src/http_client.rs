@@ -1,11 +1,12 @@
-//! Accepted synchronous HTTP/1.1 + TLS inference client (`ureq` + `rustls`, zero Tokio).
+//! Synchronous HTTP/1.1 client for inference requests, based on `ureq` and `rustls`.
 //!
 //! Guarantees:
-//! - `1 invoke = 1 HTTP request` (zero implicit retries, zero redirects, zero ambient proxies).
-//! - Optional provider routing and post-response checks, not proof of provider billing bounds.
-//! - Supports both non-streaming JSON and SSE streaming (`stream: true`, `include_usage: true`).
-//! - Exact `BillingOutcome` extraction: distinguishes verified `$0.00`, positive settled
-//!   `usage.cost`, and nullable `Unknown` (never substitutes `0.0` for missing/malformed cost).
+//! - One call sends at most one HTTP request. There are no implicit retries, redirects or proxies.
+//! - Provider routing is requested and the response is checked, but this doesn't prove what the provider
+//!   bills.
+//! - Both JSON responses and SSE streams are supported.
+//! - `BillingOutcome` distinguishes a verified cost of zero, a settled cost and an unknown cost. A missing or
+//!   malformed cost is never treated as zero.
 
 use crate::claude_code;
 use crate::config::{Billing, RouteConfig};
@@ -37,7 +38,7 @@ pub struct ToolCall {
 pub struct ChatMessage {
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    /// Text, or text and pictures in parts.
+    /// Text, or a list of text and image parts.
     pub content: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
@@ -45,10 +46,10 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// A model's reasoning as it came, for the same model (OpenRouter).
+    /// The model's reasoning in its original form, for the same model (OpenRouter).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
-    /// The same in plain words, as DeepSeek and llama.cpp write it.
+    /// Reasoning as plain text, as used by DeepSeek and llama.cpp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
 }
@@ -102,14 +103,14 @@ impl ChatMessage {
     }
 }
 
-/// The wire format of a request. It follows from how the route is paid for.
+/// The wire format of a request. It is determined by the type of route.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Api {
     #[default]
     Chat,
     Responses,
-    /// What Skein hands to Claude Code, which makes the request itself.
+    /// The input passed to Claude Code, which sends the request itself.
     ClaudeCode,
 }
 
@@ -122,7 +123,7 @@ impl Api {
         }
     }
 
-    /// The request body without its messages. The same input always gives the same bytes.
+    /// The request body without its messages. Identical input always produces identical bytes.
     pub fn params(self, route: &RouteConfig, tools: &[Value]) -> Value {
         match self {
             Self::Chat => request_params(route, tools),
@@ -135,21 +136,21 @@ impl Api {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplyStatus {
-    /// A usable reply. The only status the model sees again later.
+    /// A usable response. Only responses with this status are included in later requests.
     Completed,
-    /// The provider answered, but the reply cannot be used.
+    /// The provider responded, but the response can't be used.
     Failed,
-    /// The provider refused the request.
+    /// The provider rejected the request.
     Refused,
-    /// The reply stopped before its end.
+    /// The response ended prematurely.
     Incomplete,
-    /// Nothing came back.
+    /// No response was received.
     NoReply,
-    /// Nothing was sent: Skein stopped before that, or there was no connection.
+    /// Nothing was sent, because Skein was stopped first or no connection could be established.
     NotSent,
 }
 
-/// What came back from one model call, whatever it was.
+/// The result of a model request, whether or not it succeeded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelReply {
@@ -157,7 +158,7 @@ pub struct ModelReply {
     pub http_status: Option<u16>,
     pub response_provider: Option<String>,
     pub response_model: Option<String>,
-    /// What the provider says it used, where it says so.
+    /// The effort and tier used, if reported by the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,17 +173,17 @@ pub struct ModelReply {
     pub billing: BillingOutcome,
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
-    /// What goes back to the same model as it came: the output items of the Responses API, or the
-    /// reasoning beside a chat message.
+    /// Data that has to be returned to the same model unchanged: the output items of the Responses API, or
+    /// the reasoning that accompanies a chat message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Value>,
-    /// The provider's id for the request, for support questions.
+    /// The request ID assigned by the provider, for support requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    /// The provider was only busy, and Skein asks again after so many seconds.
+    /// The provider was busy, and Skein will retry after this number of seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again_in: Option<u64>,
-    /// The reply as received. Empty if there was none, or if it was discarded.
+    /// The response as received. Empty if there was none or if it was discarded.
     pub raw: String,
     pub error: Option<String>,
 }
@@ -213,7 +214,7 @@ impl ModelReply {
         }
     }
 
-    /// What was never sent cost nothing.
+    /// A request that was never sent has no cost.
     pub fn not_sent(error: String) -> Self {
         Self::without_reply(ReplyStatus::NotSent, BillingOutcome::VerifiedZero { reason: "not_sent".into() }, error)
     }
@@ -223,11 +224,11 @@ impl ModelReply {
     }
 }
 
-/// Largest reply Skein will read.
+/// The maximum size of a response.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The request body without its messages. Identical input always gives identical JSON, because a
-/// provider's prompt cache only helps while the beginning stays the same byte for byte.
+/// The request body without its messages. Identical input always produces identical JSON, because prompt
+/// caching requires an identical prefix.
 pub fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
     let mut p = json!({"model": route.model, "stream": route.stream});
     if !tools.is_empty() {
@@ -241,11 +242,11 @@ pub fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
     }
     if !route.provider_only.is_empty() {
         p["provider"] = json!({"only": route.provider_only, "allow_fallbacks": false});
-        // For small models OpenRouter cuts out the middle of what is too long, unless told not to.
+        // By default, OpenRouter removes the middle of long conversations for models with a small context.
         p["plugins"] = json!([{"id": "context-compression", "enabled": false}]);
     }
     if route.prompt_cache {
-        // The provider moves the mark to the end of each longer conversation by itself.
+        // The provider automatically moves the cache breakpoint to the end of the conversation.
         p["cache_control"] = json!({"type": "ephemeral"});
     }
     if let Some(tier) = &route.service_tier {
@@ -256,7 +257,7 @@ pub fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
             p["reasoning_effort"] = json!(effort);
         } else {
             p["reasoning"] = json!({"effort": effort});
-            // Otherwise a provider that does not know it may ignore it without a word.
+            // Without this, a provider that doesn't support a parameter may silently ignore it.
             p["provider"]["require_parameters"] = json!(true);
         }
     }
@@ -280,7 +281,7 @@ pub fn request_body(params: &Value, key: &str, history: Value) -> Result<Vec<u8>
     serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("encode request: {e}"))
 }
 
-/// Extract token counts and exact `BillingOutcome` from an OpenAI/OpenRouter `usage` object.
+/// Extract token counts and the `BillingOutcome` from the `usage` object of an OpenAI-compatible response.
 pub fn parse_usage_and_billing(
     usage: Option<&Value>,
     local: bool,
@@ -301,11 +302,12 @@ pub fn parse_usage_and_billing(
     let reasoning_tokens =
         u.get("completion_tokens_details").and_then(|v| v.get("reasoning_tokens")).and_then(|v| v.as_u64());
 
-    // With a provider's key of his own, OpenRouter charges a fee and the provider the rest.
+    // If the user's own provider key is used, OpenRouter charges a fee and the provider bills the rest.
     let own_key = u.get("is_byok") == Some(&Value::Bool(true));
     let rest = u.get("cost_details").and_then(|d| d.get("upstream_inference_cost")).unwrap_or(&Value::Null);
     let rest = PicoUsd::from_json_value(rest, false);
-    // It does not always say whose key it was. Then a charge by the provider could come on top.
+    // The response doesn't always state whose key was used. In that case, the provider may bill an additional
+    // amount.
     let unsaid = u.get("is_byok").is_none_or(Value::is_null) && rest.as_ref().is_ok_and(|r| !r.is_zero());
     let billing = match u.get("cost") {
         None | Some(Value::Null) => {
@@ -323,7 +325,7 @@ pub fn parse_usage_and_billing(
             Ok(fee) => {
                 let whole = match (own_key, unsaid) {
                     (true, _) => rest.and_then(|rest| fee.checked_add(rest)),
-                    (false, true) => Err("whose key it was is not said".to_string()),
+                    (false, true) => Err("the response doesn't state whose key was used".to_string()),
                     (false, false) => Ok(fee),
                 };
                 let Ok(picos) = whole else {
@@ -392,28 +394,28 @@ pub fn parse_usage_and_billing(
     (prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, billing)
 }
 
-/// How Skein reaches whoever answers for a model, and its price lists: no redirect, no proxy, no retry.
-/// Public pages have a way of their own (`web`).
+/// The HTTP client for providers and price lists, without redirects, proxies or retries. Public web pages are
+/// requested separately (`web`).
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().redirects(0).try_proxy_from_env(false).timeout(timeout).build()
 }
 
-/// Something public, asked for without a key. `None`: there is no such thing.
+/// Retrieve public JSON without a key. `None` if it doesn't exist.
 pub fn look_up(url: &str) -> Result<Option<Value>, String> {
     let asked = agent(Duration::from_secs(20)).get(url).set("Accept", "application/json");
     let reply = match asked.set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION"))).call() {
         Ok(r) if (200..300).contains(&r.status()) => r,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
-        Ok(r) | Err(ureq::Error::Status(_, r)) => return Err(format!("look up {url}: HTTP {}", r.status())),
+        Ok(r) | Err(ureq::Error::Status(_, r)) => return Err(format!("failed to retrieve {url}: HTTP {}", r.status())),
         Err(ureq::Error::Transport(t)) => return Err(unreached(url, &t)),
     };
     let mut raw = Vec::new();
     let most = 8 << 20;
-    reply.into_reader().take(most).read_to_end(&mut raw).map_err(|e| format!("look up {url}: {e}"))?;
-    serde_json::from_slice(&raw).map(Some).map_err(|e| format!("look up {url}: {e}"))
+    reply.into_reader().take(most).read_to_end(&mut raw).map_err(|e| format!("failed to retrieve {url}: {e}"))?;
+    serde_json::from_slice(&raw).map(Some).map_err(|e| format!("failed to retrieve {url}: {e}"))
 }
 
-/// What OpenRouter adds to a refusal for its own books, beside what the provider said.
+/// Fields that OpenRouter adds to an error for its own purposes, in addition to the provider's message.
 const THEIRS: [&str; 11] = [
     "raw",
     "provider_name",
@@ -428,8 +430,8 @@ const THEIRS: [&str; 11] = [
     "failed_routing_step",
 ];
 
-/// The words of a refusal, out of the form most providers put them in, with what a provider behind
-/// the first one said. Where anything else is said, all of it is shown as it came.
+/// Extract the message from an error response, including that of the upstream provider if there is one.
+/// Responses in an unknown format are returned unchanged.
 fn refusal(raw: &str) -> String {
     let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let only = |v: &Value, known: &[&str]| {
@@ -443,7 +445,8 @@ fn refusal(raw: &str) -> String {
     match (said, &error["metadata"]["raw"]) {
         (Some(said), Value::Null) => said.to_string(),
         (Some(said), Value::String(more)) => format!("{said}: {more}"),
-        // A gateway's own page. A name of one word, such as "Error", says less than the page.
+        // An HTML error page from a gateway. A one-word title such as "Error" is less informative than the
+        // page itself.
         _ => ["title", "h1"]
             .iter()
             .filter(|_| raw.trim_start().starts_with('<'))
@@ -454,23 +457,23 @@ fn refusal(raw: &str) -> String {
     }
 }
 
-/// Theirs leads to a page where nothing has to be changed: it is the route that asks for this.
+/// OpenRouter's message refers to its account settings, but the restriction comes from the route.
 pub fn kept_out(route: &RouteConfig, said: &str) -> &'static str {
     let deny = || route.request.get("provider").is_some_and(|p| p["data_collection"] == "deny");
     match route.is_openrouter() && said.contains("data policy") && deny() {
-        true => " (this route allows no provider that collects data: data_collection in its file)",
+        true => " (this route excludes providers that collect data; see data_collection in its file)",
         false => "",
     }
 }
 
 fn key_refused(file: &str, said: &str) -> String {
     match file.ends_with("/.config/skein/openrouter.key") {
-        true => format!("the key was refused ({said}); save another with: skein login openrouter"),
-        false => format!("the key in {file} was refused ({said})"),
+        true => format!("the key was rejected ({said}); save a new one with: skein login openrouter"),
+        false => format!("the key in {file} was rejected ({said})"),
     }
 }
 
-/// The cost of a request nobody reported anything about.
+/// The cost of a request for which none was reported.
 pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
     match api {
         Api::Chat => BillingOutcome::Unknown { reason: reason.to_string(), reported_cost_picos: None },
@@ -478,8 +481,8 @@ pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
     }
 }
 
-/// What a refused request cost. OpenRouter says that it charges nothing where no answer began (its
-/// page "Zero Completion Insurance"). A provider that broke down or ran out of time may have begun.
+/// The cost of a rejected request. OpenRouter doesn't charge if no response was started (see "Zero Completion
+/// Insurance" in its documentation). After a provider error or a timeout, a response may have been started.
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
     let turned_away = status == 503 || ((400..500).contains(&status) && status != 408);
     match route.is_openrouter() && turned_away {
@@ -488,28 +491,29 @@ pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
     }
 }
 
-/// How many seconds a busy provider wants to be left alone, 0 if it does not say. `None`: it is not
-/// that, or it says that asking again is no use.
+/// The delay in seconds requested by a busy provider, or 0 if it didn't specify one. `None` if this is a
+/// different error or the provider indicates that a retry won't help.
 fn busy(status: u16, resp: &ureq::Response) -> Option<u64> {
     if !matches!(status, 429 | 503) || resp.header("x-should-retry") == Some("false") {
         return None;
     }
     const YEAR: f64 = 31_536_000.0;
     let read = |s: &str| s.trim().parse::<f64>().ok().filter(|n| *n >= 0.0);
-    // A date, or whatever else is not understood, is no leave to ask again.
+    // If the value is a date or can't be parsed, don't retry.
     let after = match resp.header("retry-after") {
         Some(s) => Some(read(s)?.max(1.0)),
         None => None,
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    // The one counts from now, the other is a time in milliseconds.
+    // The first value is relative, the second is a Unix time in milliseconds.
     let until = || Some(read(resp.header("x-ratelimit-reset")?)? / 1000.0 - now).filter(|s| *s > 0.0);
     Some(after.or_else(until).map_or(0, |s| s.min(YEAR).ceil() as u64))
 }
 
-/// So that he can tell Skein's requests from others in his own figures at OpenRouter. An address is
-/// needed for that, and this one leads nowhere. `hidden` asks for no public page. OpenRouter makes
-/// one all the same once several accounts use one name: it then shows how much Skein is used, by nobody in particular.
+/// Identifies Skein's requests in the user's OpenRouter statistics. OpenRouter requires a URL for this, and
+/// the one used here doesn't resolve. `hidden` requests that no public page is created. OpenRouter creates
+/// one anyway once several accounts use the same name; it then shows Skein's total usage, but not that of
+/// individual users.
 pub fn attribution(route: &RouteConfig) -> &'static [(&'static str, &'static str)] {
     match route.is_openrouter() {
         true => &[
@@ -521,9 +525,9 @@ pub fn attribution(route: &RouteConfig) -> &'static [(&'static str, &'static str
     }
 }
 
-/// Send ONE request and wait for its reply: no retry, no redirect, no proxy.
-/// Every failure is a reply too, so the caller always has something to record.
-/// `line` hears each line of a stream as it comes in, before anything about it is known.
+/// Send one request and wait for the response, without retries, redirects or proxies. Every failure is also
+/// returned as a reply, so that the caller always has something to record. `line` receives each line of a
+/// stream as it arrives, before it has been validated.
 pub fn dispatch(
     route: &RouteConfig,
     api_key: Option<&str>,
@@ -555,12 +559,13 @@ pub fn dispatch(
         req = req.set("X-OpenRouter-Cache", "false");
     }
     if api == Api::Responses && !session.is_empty() {
-        // Undocumented. It only improves caching, and nothing may depend on it.
+        // Undocumented. It only improves caching, so nothing may depend on it.
         req = req.set("session-id", session);
     }
 
     let request_id = |resp: &ureq::Response| resp.header("x-oai-request-id").map(str::to_string);
-    // The client reports an unfollowed redirect as success. Only 2xx can carry an answer.
+    // The client reports a redirect that it didn't follow as success. Only a 2xx response can contain an
+    // answer.
     let sent = match req.send_bytes(body) {
         Ok(r) if !(200..300).contains(&r.status()) => Err(ureq::Error::Status(r.status(), r)),
         sent => sent,
@@ -570,10 +575,11 @@ pub fn dispatch(
             let status = resp.status();
             let id = request_id(&resp);
             let sse = route.stream && resp.content_type().to_ascii_lowercase().contains("text/event-stream");
-            // Only chat streams end with [DONE]. A Responses stream is read to its real end.
-            let mut nobody = |_: &[u8]| {};
+            // Only chat streams end with [DONE]. A Responses API stream is read until the connection is
+            // closed.
+            let mut ignore = |_: &[u8]| {};
             let (raw, cut) =
-                read_reply(resp.into_reader(), sse && api == Api::Chat, if sse { line } else { &mut nobody });
+                read_reply(resp.into_reader(), sse && api == Api::Chat, if sse { line } else { &mut ignore });
             let mut reply = match api {
                 Api::Chat => parse_reply(&raw, sse, cut, route.billing == Billing::Local, max_sane_picos),
                 _ => responses::parse(&raw, cut),
@@ -590,7 +596,7 @@ pub fn dispatch(
             let error = match api {
                 Api::Chat => {
                     let said: String = refusal(&raw).chars().take(400).collect();
-                    // Theirs may be no more than "User not found."
+                    // The provider's message may be as short as "User not found."
                     match &route.credential_file {
                         Some(file) if status == 401 => key_refused(file, &said),
                         _ => format!("{said}{}", kept_out(route, &said)),
@@ -606,8 +612,8 @@ pub fn dispatch(
             reply
         }
         Err(ureq::Error::Transport(t)) => match t.kind() {
-            // No address, no connection or no TLS on it: the request had not begun. Every other
-            // failure, a timeout too, may have come after it.
+            // If name resolution, the connection or the TLS handshake failed, the request had not been sent.
+            // All other failures, including timeouts, may have occurred after it was sent.
             ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed => {
                 ModelReply::not_sent(format!("nothing was sent: {}", unreached(&route.base_url, &t)))
             }
@@ -623,30 +629,29 @@ pub fn dispatch(
             ..ModelReply::without_reply(
                 if reply.is_2xx() { ReplyStatus::Failed } else { reply.status },
                 reply.billing,
-                "the reply repeated the provider key, so Skein discarded it".to_string(),
+                "the response contained the API key, so Skein discarded it".to_string(),
             )
         },
         _ => reply,
     }
 }
 
-/// Who could not be reached, and why, without the client's own words around it.
+/// Describe which host could not be reached and why, without the client library's wording.
 fn unreached(url: &str, t: &ureq::Transport) -> String {
     let host = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
     let why = std::error::Error::source(t).map_or_else(|| t.to_string(), |e| e.to_string());
     let why = why.split(" (os error").next().unwrap_or_default();
     match crate::config::is_loopback_base_url(url) && why.contains("refused") {
-        true => format!("no model answers at {host}: {why}"),
-        false => format!("{host} cannot be reached: {why}"),
+        true => format!("no model server is reachable at {host}: {why}"),
+        false => format!("can't reach {host}: {why}"),
     }
 }
 
-/// Providers can repeat a key, usually in an error message. No record may hold it.
-/// This is for honest mistakes: a hostile provider can disguise a key it already has.
-/// Looks at the parsed parts, where chunks are joined, and at the body or each event of a stream
-/// with escapes decoded.
-/// A key has no characters that JSON escapes, so plain searches are enough.
-/// A reply that was cut short may have been cut in the middle of the key.
+/// Whether a response contains the API key. Providers sometimes include it, usually in an error message, and
+/// it must never be stored. This protects against mistakes. It can't stop a malicious provider, which already
+/// has the key and could encode it. The parsed fields are checked, in which chunks have been joined, and the
+/// body or each event of a stream after decoding escapes. A key contains no characters that JSON escapes, so
+/// a plain search is sufficient. A truncated response may end in the middle of the key.
 fn repeats_key(reply: &ModelReply, key: &str) -> bool {
     let cut = |s: &str| begun(s.trim_end(), key) > 0;
     fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
@@ -671,7 +676,7 @@ fn repeats_key(reply: &ModelReply, key: &str) -> bool {
         || reply.raw.lines().filter_map(|l| l.trim().strip_prefix("data:")).any(decoded_holds)
 }
 
-/// Read a reply to its end, or to `[DONE]` for a stream. Keeps what arrived before an error.
+/// Read a response to its end, or a stream until `[DONE]`. Data received before an error is kept.
 fn read_reply(reader: impl Read, sse: bool, line: &mut dyn FnMut(&[u8])) -> (String, Option<String>) {
     let mut lines = BufReader::new(reader.take(MAX_REPLY_BYTES));
     let mut raw = Vec::new();
@@ -681,10 +686,10 @@ fn read_reply(reader: impl Read, sse: bool, line: &mut dyn FnMut(&[u8])) -> (Str
             Ok(0) => break None,
             Ok(_) if sse && raw[start..].trim_ascii() == b"data: [DONE]" => break None,
             Ok(_) => line(&raw[start..]),
-            Err(e) => break Some(format!("reply interrupted: {e}")),
+            Err(e) => break Some(format!("the response was interrupted: {e}")),
         }
     };
-    let cut = cut.or_else(|| (raw.len() as u64 >= MAX_REPLY_BYTES).then(|| "reply exceeds 16 MiB".to_string()));
+    let cut = cut.or_else(|| (raw.len() as u64 >= MAX_REPLY_BYTES).then(|| "the response exceeds 16 MiB".to_string()));
     (String::from_utf8_lossy(&raw).into_owned(), cut)
 }
 
@@ -737,8 +742,8 @@ pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<To
     Ok(out)
 }
 
-// Preserve the decimal token on the wire: a Value round-trip through f64
-// can turn a sub-pico remainder into an apparently exact settled amount.
+// Preserve the decimal number as sent. Conversion to f64 could turn an amount with more than 12 decimal
+// places into one that appears exact.
 pub(crate) fn reply_object(raw: &str) -> Result<Value, String> {
     #[derive(Deserialize)]
     struct Envelope<'a> {
@@ -763,7 +768,7 @@ pub(crate) fn reply_object(raw: &str) -> Result<Value, String> {
     Ok(val)
 }
 
-/// The parts of a reply, from one JSON object or from the chunks of a stream.
+/// The parts of a response, from a JSON object or from the chunks of a stream.
 #[derive(Default)]
 struct Parts {
     provider: Option<String>,
@@ -774,12 +779,12 @@ struct Parts {
     text: Option<String>,
     tool_calls: Vec<ToolCall>,
     reasoning: Vec<Value>,
-    /// Reasoning in plain words, which some send beside the other.
+    /// Reasoning as plain text, which some providers send in addition.
     thought: String,
     finish: Option<String>,
 }
 
-/// A string that may be absent. Anything else is malformed, never ignored.
+/// An optional string. Any other type is an error and never ignored.
 pub(crate) fn optional_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, String> {
     match v {
         Value::Null => Ok(""),
@@ -788,7 +793,7 @@ pub(crate) fn optional_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, Stri
     }
 }
 
-/// Later chunks may repeat a value but not change it.
+/// Later chunks may repeat a value but must not change it.
 pub(crate) fn keep_first(slot: &mut Option<String>, v: &Value, what: &str) -> Result<(), String> {
     let new = optional_str(v, what)?;
     if !new.is_empty() && slot.get_or_insert_with(|| new.to_string()) != new {
@@ -797,12 +802,12 @@ pub(crate) fn keep_first(slot: &mut Option<String>, v: &Value, what: &str) -> Re
     Ok(())
 }
 
-/// Whether a reply that ended this way is whole.
+/// Whether a response with this finish reason is complete.
 fn ended_well(finish: Option<&str>) -> bool {
     matches!(finish, None | Some("stop" | "tool_calls"))
 }
 
-/// One tool call of a stream, by its index: its id and name arrive once, its arguments in pieces.
+/// A tool call in a stream, identified by its index. Its ID and name are sent once, its arguments in parts.
 #[derive(Default)]
 struct CallPieces {
     id: Option<String>,
@@ -825,7 +830,7 @@ impl CallPieces {
     }
 }
 
-/// Pieces of reasoning belong together by their index and kind. Texts go on, other fields stand.
+/// Combine reasoning chunks with the same index and type. Text is appended, other fields are kept.
 fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
     let pieces = match pieces {
         Value::Null => return Ok(()),
@@ -854,7 +859,8 @@ fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
 }
 
 impl Parts {
-    /// Take the fields that any reply object can carry. Reports an error sent inside a 200.
+    /// Read the fields that can occur in any response object. Returns an error if the response contains one
+    /// despite status 200.
     fn absorb(&mut self, obj: &Value) -> Result<(), String> {
         keep_first(&mut self.provider, &obj["provider"], "provider")?;
         keep_first(&mut self.model, &obj["model"], "model")?;
@@ -895,7 +901,7 @@ impl Parts {
         Ok(())
     }
 
-    /// Returns whether the stream reached `[DONE]`.
+    /// Returns whether the stream ended with `[DONE]`.
     fn read_sse(&mut self, raw: &str) -> Result<bool, String> {
         let mut calls: BTreeMap<u64, CallPieces> = BTreeMap::new();
         for line in raw.lines() {
@@ -929,7 +935,7 @@ impl Parts {
                 let index = piece["index"].as_u64().ok_or("invalid tool_calls: missing index")?;
                 calls.entry(index).or_default().add(piece)?;
             }
-            // A bad ending is never replaced by a good one.
+            // Once a chunk has reported an error as the finish reason, a later one can't replace it.
             let finish = optional_str(&choice["finish_reason"], "finish_reason")?;
             if !finish.is_empty() && ended_well(self.finish.as_deref()) {
                 self.finish = Some(finish.to_string());
@@ -939,28 +945,28 @@ impl Parts {
     }
 }
 
-/// The kind of a reply's item that holds its reasoning in plain words.
+/// The type of an item that contains reasoning as plain text.
 pub(crate) const THOUGHT: &str = "reasoning_content";
 
-/// Why the cost of a local reply that is no answer is unknown.
+/// The reason code for the unknown cost of a local response that isn't a usable answer.
 pub const NO_ANSWER: &str = "local_reply_is_no_answer";
 
 fn parse_reply(raw: &str, sse: bool, cut: Option<String>, local: bool, max_sane_picos: Option<PicoUsd>) -> ModelReply {
     let mut p = Parts::default();
     let read = if sse { p.read_sse(raw) } else { p.read_json(raw).map(|()| true) };
-    // Trust a cost only from a reply that was read to its proper end.
+    // Accept a cost only from a response that was received completely.
     let whole = cut.is_none() && (matches!(read, Ok(true)) || (!sse && p.usage.is_some()));
     let (status, error) = match (cut, read) {
         (Some(e), _) => (ReplyStatus::Incomplete, Some(e)),
-        (None, Ok(false)) => (ReplyStatus::Incomplete, Some("the answer broke off before its end".into())),
+        (None, Ok(false)) => (ReplyStatus::Incomplete, Some("the response ended prematurely".into())),
         (None, Err(e)) => (ReplyStatus::Failed, Some(e)),
-        // Cut short by a limit or a filter. The text stays in the record but is not an answer.
+        // Truncated by a limit or a filter. The text is stored in the journal but isn't treated as an answer.
         (None, Ok(true)) if !ended_well(p.finish.as_deref()) => {
             let why = p.finish.as_deref().unwrap_or_default();
-            (ReplyStatus::Failed, Some(format!("reply was cut short: {why}")))
+            (ReplyStatus::Failed, Some(format!("the response was truncated: {why}")))
         }
         (None, Ok(true)) if p.text.as_deref().is_none_or(|t| t.trim().is_empty()) && p.tool_calls.is_empty() => {
-            (ReplyStatus::Failed, Some("the answer came back empty".into()))
+            (ReplyStatus::Failed, Some("the response was empty".into()))
         }
         (None, Ok(true)) => (ReplyStatus::Completed, None),
     };
@@ -971,7 +977,8 @@ fn parse_reply(raw: &str, sse: bool, cut: Option<String>, local: bool, max_sane_
         parse_usage_and_billing(p.usage.as_ref(), local, max_sane_picos);
     let named = p.usage.as_ref().is_some_and(|u| !u["cost"].is_null());
     if local && !named && status != ReplyStatus::Completed {
-        // Nobody named a cost, and it is no answer. Whether it was free is for the thread to say.
+        // No cost was reported and there is no usable answer. Whether the request was free is determined by
+        // the thread.
         billing = BillingOutcome::Unknown { reason: NO_ANSWER.into(), reported_cost_picos: None };
     } else if !whole && billing.reported_cost_picos().is_some() {
         billing = BillingOutcome::Unknown {

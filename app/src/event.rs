@@ -1,5 +1,5 @@
-//! What happens to an assignment, as the interface is told it, and what the owner can do. Skein does
-//! not send all of these events yet; the pretend world of the checks does.
+//! The events of a thread and the actions of the user, as used by the interface. Skein doesn't send all of
+//! these events yet, but the simulated `World` used by the tests does.
 
 use crate::context::Context;
 use std::path::PathBuf;
@@ -10,10 +10,10 @@ pub fn now() -> Ms {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as Ms)
 }
 
-/// How a step ended of which nothing was recorded, neither its end nor how long it took.
+/// The result of a step for which nothing was recorded.
 pub const UNKNOWN_END: &str = "outcome unknown";
 
-/// What a reply cost, as recorded. In trillionths of a dollar, as Skein keeps it.
+/// The recorded cost of a response, in pico-dollars.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cost {
     Settled(u64),
@@ -23,11 +23,11 @@ pub enum Cost {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    /// More reach. Only a numbered choice can grant it.
+    /// Additional permissions. They can be granted only by a numbered choice.
     Reach,
-    /// Something was sent and no receipt came back.
+    /// A request was sent, but no result was received.
     Unknown,
-    /// The owner's preference. Words are as good as a number.
+    /// A preference of the user, which can also be expressed in a message.
     Choice,
 }
 
@@ -36,25 +36,25 @@ pub struct Ask {
     pub id: String,
     pub kind: Kind,
     pub title: String,
-    /// Label and full text. Never shortened anywhere.
+    /// Label and full text. Never truncated.
     pub facts: Vec<(String, String)>,
-    /// What the choice is called, and what it does.
+    /// The name of each choice and its effect.
     pub choices: Vec<(String, String)>,
-    /// What waits for this, and what does not.
+    /// What is blocked by this question, and what isn't.
     pub waits: String,
 }
 
-/// A helper, as a step of its lead tells of it. Until it is done only its name, its task and perhaps
-/// the model that was asked for are known.
+/// A helper, as described by the events of its lead. While it is working, only its name, its task and
+/// possibly the requested model are known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sent {
-    /// The pages its answer names: what it calls them, and the address, or none if it is what a search showed.
+    /// The pages cited in its answer: the name used and the address, which is empty for a search result.
     pub sources: Vec<(String, String)>,
-    /// What it names and never read.
+    /// Cited pages that the helper never read.
     pub wrong: Vec<String>,
     pub name: String,
     pub task: String,
-    /// In the words of Skein. Empty while it is under way.
+    /// The state as reported by Skein. Empty while the helper is working.
     pub state: String,
     pub why: Option<String>,
     pub model: String,
@@ -62,7 +62,7 @@ pub struct Sent {
     pub cost: String,
 }
 
-/// What a command used, if that is on record: processor time, and the most memory one process held.
+/// The resource usage of a command, if recorded: CPU time and the peak memory usage of a single process.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Used {
     pub cpu: Ms,
@@ -71,8 +71,8 @@ pub struct Used {
 
 #[derive(Clone, Debug)]
 pub enum Ev {
-    /// `lead`: these are the words of the model that sends it, and not his.
-    /// `timed`: whether the times of what follows are when it happened.
+    /// `lead`: the message was written by the model of the lead, not by the user. `timed`: whether the times
+    /// of the following events are the actual ones.
     Open {
         title: String,
         role: String,
@@ -81,35 +81,35 @@ pub enum Ev {
         lead: bool,
         timed: bool,
     },
-    /// Begins a piece of work: `Open`, or a later message from the owner.
+    /// Starts a turn: `Open`, or a later message from the user.
     Turn,
-    /// The owner's words arrived at Skein. `after` waits for the end of the work.
+    /// A message was received by Skein. `after`: to be read only when the current work is done.
     Queued {
         id: String,
         text: String,
         after: bool,
     },
-    /// The agent has been given them.
+    /// The message was passed on to the model.
     Heard {
         id: String,
         text: String,
         lead: bool,
     },
-    /// Not in the journal yet. May vanish.
+    /// Text that is still being received. Not stored in the journal and may be discarded.
     Partial(String),
-    /// Only in a recording: what the owner is typing.
+    /// Used only in recordings: the text being typed by the user.
     Draft(String),
-    /// The provider reports something else than was asked of it.
+    /// The provider reports a deviation from the request.
     Differs(String),
-    /// He took back what a turn had changed. `of`: the commands that had changed it.
+    /// The user reverted the changes of a turn. `of`: the commands that made them.
     Undone {
         what: String,
         of: Vec<String>,
     },
-    /// From here on another model answers.
+    /// A different model is used from this point on.
     Route(String),
-    /// From here on it is about another folder, may do other things there, or sends less. `what` changed, and how
-    /// it is `now`.
+    /// From this point on, the thread has a different directory, different permissions, or sends less.
+    /// `what`: the setting that changed. `now`: its new value.
     Moved {
         what: &'static str,
         now: String,
@@ -130,17 +130,17 @@ pub enum Ev {
         ms: Ms,
         used: Option<Used>,
     },
-    /// Who was sent in that step or, once it is over, what came of each.
+    /// The helpers started in this step or, once it has ended, their results.
     Sent {
         id: String,
         all: Vec<Sent>,
     },
     Request {
         id: String,
-        /// Whether money may be owed for it, however it ends.
+        /// Whether the request may be billed, regardless of its result.
         owed: bool,
     },
-    /// `None`: nobody reported how much text it was.
+    /// `None`: the number of tokens was not reported.
     Reply {
         id: String,
         cost: Cost,
@@ -149,9 +149,10 @@ pub enum Ev {
         written: Option<u64>,
         tout: Option<u64>,
     },
-    /// A search was sent to a service, which says no price. What the settings say it is.
+    /// A query was sent to a search service, which doesn't report a price. Contains the price according to
+    /// the settings.
     Searched(u64),
-    /// Sent, and nothing came back. Not repeated by Skein.
+    /// A request was sent, but no response was received. Skein doesn't repeat it.
     Lost(String),
     Refused {
         what: String,
@@ -185,7 +186,7 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// `with`: the models that work on it first, as helpers.
+    /// `with`: the models that first work on the question as helpers.
     Start {
         name: String,
         text: String,
@@ -200,21 +201,21 @@ pub enum Act {
     Untell {
         id: String,
     },
-    /// Do not finish the step: read what I said now.
+    /// Read the user's message now instead of finishing the current step.
     Hurry {
         who: String,
     },
-    /// `effort`: with it, or as it is pinned already.
+    /// `effort`: the effort to pin, or `None` to keep the current setting.
     Route {
         who: String,
         route: String,
         effort: Option<String>,
     },
-    /// What the next new thread is: what it may read and is told.
+    /// Set the role of the next new thread.
     Role {
         role: String,
     },
-    /// Pin the thread to an effort, or take the pin off with `default`.
+    /// Pin an effort for the thread, or remove the pin with `default`.
     Effort {
         who: String,
         level: String,
@@ -222,11 +223,11 @@ pub enum Act {
     Stop {
         who: String,
     },
-    /// Send no more of what its commands printed.
+    /// Stop sending the output of previous commands.
     Shorten {
         who: String,
     },
-    /// Bring back the files that its last work changed.
+    /// Revert the most recent changes to files.
     Undo {
         who: String,
     },
@@ -238,7 +239,7 @@ pub enum Act {
         pick: Option<usize>,
         words: String,
     },
-    /// Looked at. Quiets an alert, resolves nothing.
+    /// Mark as seen. This removes the highlight but doesn't resolve anything.
     Seen {
         who: String,
     },
@@ -246,7 +247,8 @@ pub enum Act {
         who: String,
         name: String,
     },
-    /// Go on in a copy, perhaps in another role. Its name is known once it is there.
+    /// Continue in a copy, optionally with a different role. The name of the copy is known once it has been
+    /// created.
     Fork {
         who: String,
         name: String,
@@ -263,96 +265,96 @@ pub enum Act {
 #[derive(Clone, Debug)]
 pub struct Did {
     pub at: Ms,
-    /// Chosen by the client. The same id never takes effect twice.
+    /// Assigned by the client. An action with the same ID is never performed twice.
     pub id: String,
     pub act: Act,
 }
 
-/// What Skein itself says about an assignment. Where there is none, its events say it all.
+/// The state of a thread as reported by Skein. If there is none, the state is derived from the events.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fact {
     pub state: String,
     pub detail: String,
-    /// The command that goes on with it as it stands.
+    /// The command that continues the thread in its current state.
     pub go_on: Option<String>,
-    /// What he has to say first: which folder, or that an unknown cost is accepted.
+    /// A decision required from the user before the thread can continue, such as a directory or accepting an
+    /// unknown cost.
     pub needs: Option<String>,
     pub changed: Ms,
-    /// When Skein was asked.
+    /// When the state was read.
     pub asked: Ms,
-    /// What it is about, if that is on record.
+    /// The directory of the thread, if recorded.
     pub folder: Option<String>,
-    /// It can go on from here, without the shell.
+    /// Whether the thread can be continued in the application, without the shell.
     pub here: bool,
-    /// Going on without new words sends the last request once more.
+    /// Whether continuing without a new message repeats the last request.
     pub resend: bool,
-    /// How many records it has. Whoever goes on from here has seen this many.
+    /// The number of records. Used to detect whether the thread has changed since it was displayed.
     pub records: u64,
-    /// News of it comes by itself.
+    /// Whether updates arrive automatically.
     pub live: bool,
-    /// How often some of a reply has come.
+    /// The number of updates of the response being received.
     pub beats: u32,
-    /// Taken off the list.
+    /// Whether the thread was removed from the list.
     pub away: bool,
-    /// Who gets the next words, if he was not sent this thread before.
+    /// The provider that will receive the next message, if it hasn't received this thread before.
     pub new_provider: Option<String>,
-    /// What to say if they cost something else than the last ones here.
+    /// The notice to display if the price differs from that of the previous requests.
     pub new_price: Option<String>,
-    /// The name of its route and what is different, if he has to accept that first.
+    /// The name of the route and its changes, if the user has to accept them first.
     pub new_route: Option<(String, String)>,
-    /// The effort the provider says it used, where none was asked for.
+    /// The effort reported by the provider if none was requested.
     pub effort_used: Option<String>,
-    /// What he said while it worked and nobody has read: its id, the words, and whether they wait
-    /// for the end of the work.
+    /// The user's unread messages: ID, text, and whether they are to be read only after the work is done.
     pub waiting: Vec<(String, String, bool)>,
     pub context: Context,
-    /// How much its model takes in, if its route says so.
+    /// The context size of the model, if set in the route.
     pub limit: Option<u64>,
 }
 
-/// A model that can answer, with everything that belongs to the choice, as Skein says it.
+/// A model that can be selected, with all information relevant to the decision, as reported by Skein.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub name: String,
-    /// The model, the provider, the effort, the tier, who pays and the price.
+    /// The model, provider, effort, tier, billing and price.
     pub about: String,
-    /// The same in a few words, for where it stands all the time.
+    /// A short form for the status line.
     pub brief: String,
-    /// The thread goes by it, just as it is now.
+    /// Whether the thread uses this route with exactly these settings.
     pub current: bool,
-    /// The thread goes by this name, whatever has become of it.
+    /// Whether the thread uses a route with this name, even if its settings have changed.
     pub goes_by: bool,
-    /// The efforts to choose from, what is to be said of each, and which one counts.
+    /// The available efforts with a description, and which one is active.
     pub levels: Vec<(String, String, bool)>,
     pub new_provider: Option<String>,
-    /// The thread goes by this name, and its file says something else since: what.
+    /// How the settings of the route have changed since the thread last used it.
     pub changed: Option<String>,
-    /// Why it cannot be used.
+    /// Why it can't be used.
     pub trouble: Option<String>,
-    /// A role that belongs to the project he stands in.
+    /// Whether the role is defined in the current project.
     pub project: bool,
-    /// What it calls the model, and who pays with how much, for a column each.
+    /// The model name and the billing, for separate columns.
     pub model: String,
     pub payer: String,
-    /// This role may not use it yet. What it is allowed by.
+    /// The name with which it can be added, if the role doesn't allow it yet.
     pub add: Option<String>,
-    /// Another effort than the pinned one is all it needs.
+    /// Whether it can be used after removing the pinned effort.
     pub only_effort: bool,
-    /// Of a role: what it is for, and what it does with files.
+    /// For a role: its purpose and permissions for files.
     pub purpose: String,
     pub reach: String,
 }
 
-/// One thing that can be set in a role, as Skein says it.
+/// A setting of a role, as reported by Skein.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setting {
     pub group: String,
     pub key: String,
     pub label: String,
-    /// What holds now, in words.
+    /// The current value as text.
     pub is: String,
     pub choices: Vec<Pick>,
-    /// Any number of them hold, each by itself.
+    /// Whether several values can be selected independently.
     pub many: bool,
 }
 
@@ -361,26 +363,27 @@ pub struct Pick {
     pub value: String,
     pub means: String,
     pub on: bool,
-    /// The role could do, reach or spend more with it than now.
+    /// Why this value would give the role additional permissions or a higher limit.
     pub grows: Option<String>,
 }
 
-/// All of a role.
+/// All information about a role.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RolePage {
     pub facts: Vec<(String, String)>,
     pub told: String,
     pub settings: Vec<Setting>,
-    /// The roles that change with it.
+    /// The roles that inherit from it and change with it.
     pub followers: Vec<String>,
-    /// It stands in a file of his. Otherwise a change makes it his, unless it is the project's.
+    /// Whether it is defined in one of the user's own files. Otherwise, changing it creates such a file,
+    /// except for project roles, which can't be changed.
     pub his: bool,
     pub project: bool,
 }
 
-/// Where assignments come from and where what the owner does goes to.
+/// The source of all data and the recipient of all actions.
 pub trait World {
-    /// Everything that is known to have happened, in the order of time.
+    /// All known events in chronological order.
     fn events(&self) -> Vec<Event>;
     fn act(&mut self, act: Act) -> Result<Did, String>;
 
@@ -390,107 +393,108 @@ pub trait World {
     fn fact(&self, _who: &str) -> Option<&Fact> {
         None
     }
-    /// A file that grows when something new has happened.
+    /// A file that grows when there are new events.
     fn log(&self) -> Option<PathBuf> {
         None
     }
-    /// It has grown, or something that was asked for has come. `true`: what was told before may
-    /// have been replaced, and not only added to.
+    /// The file has grown, or requested data has arrived. Returns `true` if previous events may have been
+    /// replaced.
     fn wake(&mut self) -> Result<bool, String> {
         Ok(false)
     }
-    /// Ask how everything stands now. For a world that does not say it by itself.
+    /// Refresh the state of all threads, if they aren't updated automatically.
     fn look(&mut self) -> Result<(), String> {
         Ok(())
     }
-    /// When it was asked. `None`: it says by itself when something happens.
+    /// The time of the last refresh. `None` if updates are automatic.
     fn looked(&self) -> Option<Ms> {
         None
     }
-    /// All of one conversation is about to be shown. With `anew`, as it is now.
+    /// Load a conversation before it is displayed. `anew`: load it again.
     fn need(&mut self, _who: &str, _anew: bool) -> Result<(), String> {
         Ok(())
     }
-    /// No conversation is open any more.
+    /// No conversation is open any longer.
     fn leave(&mut self) {}
-    /// Work that he left while it went on and that has ended since, and how.
+    /// Threads that have ended since the user left them, with their result.
     fn ended(&self) -> &[(String, String)] {
         &[]
     }
-    /// All of all conversations is about to be searched. Wakes the interface when it is there.
+    /// Load all conversations before a search. Wakes the interface when they are available.
     fn need_all(&mut self) {}
     fn is_reading(&self) -> bool {
         false
     }
-    /// How many conversations a search cannot look into.
+    /// The number of conversations that can't be searched.
     fn unread(&self) -> usize {
         0
     }
-    /// Whether a new thread may change files.
+    /// Whether a new thread can change files.
     fn changes(&self) -> bool {
         false
     }
-    /// For a new thread that sees no files: whether it may have things looked up on the web.
+    /// For a new thread without file access: whether it can use the web.
     fn blind(&self) -> Option<bool> {
         None
     }
-    /// A page as a helper read it: what it is, and its text.
+    /// The title and text of a web page as read by a helper.
     fn page(&self, _who: &str, _file: &str) -> Result<(String, String), String> {
-        Err("There are no pages here.".into())
+        Err("Pages are not available here.".into())
     }
 
-    /// What `Act::Undo` would take back, as a patch.
+    /// The changes that `Act::Undo` would revert, as a patch.
     fn diff(&self, _who: &str) -> Result<String, String> {
-        Err("There are no changes here.".into())
+        Err("Changes are not available here.".into())
     }
-    /// Why an act cannot be done here at all, and what can.
+    /// Why an action isn't possible here, and what to do instead.
     fn refuses(&self, _act: &Act) -> Option<String> {
         None
     }
-    /// Whether a word of `VERBS` does something here.
+    /// Whether a command from `VERBS` is supported.
     fn knows(&self, _verb: &str) -> bool {
         true
     }
-    /// The folder a new assignment will be about.
+    /// The directory of a new thread.
     fn folder(&self) -> Option<String> {
         None
     }
-    /// The models he can choose from, for a thread or, without a name, for a new one.
+    /// The models that can be selected for a thread or, without a name, for a new one.
     fn routes(&self, _who: &str) -> Vec<Choice> {
         Vec::new()
     }
-    /// The roles a new thread can have. The one he chose goes by.
+    /// The roles available for a new thread. `goes_by` marks the selected one.
     fn roles(&self) -> Vec<Choice> {
         Vec::new()
     }
-    /// The role of a thread, if this world has roles.
+    /// The role of a thread, if roles are supported.
     fn role_of(&self, _who: &str) -> Option<String> {
         None
     }
-    /// The one he chose for the next, if it is not the usual one.
+    /// The role selected for the next thread, if it isn't the default one.
     fn role(&self) -> Option<String> {
         None
     }
-    /// `folder`: where the work would be, if that is not where he stands.
+    /// Load the roles before they are displayed. `folder`: the directory of the thread, if it isn't the
+    /// current one.
     fn need_roles(&mut self, _folder: Option<&str>) -> Result<(), String> {
         Ok(())
     }
-    /// Why no new thread could begin.
+    /// Why a new thread can't be started.
     fn lacks(&self) -> Option<String> {
         None
     }
-    /// They are about to be shown.
+    /// Load the routes before they are displayed.
     fn need_routes(&mut self, _who: &str) -> Result<(), String> {
         Ok(())
     }
-    /// What all threads have used, as text.
+    /// The usage of all threads as text.
     fn costs(&self) -> Result<String, String> {
-        Err("That cannot be told here.".into())
+        Err("This information is not available here.".into())
     }
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
-        Err("That cannot be told here.".into())
+        Err("This information is not available here.".into())
     }
-    /// Change settings of a role, each as `key=value`. `like`: there is none by that name yet, and it begins as that one.
+    /// Change settings of a role, each as `key=value`. `like`: create the role, based on this one.
     fn set_role(
         &mut self,
         _name: &str,
@@ -498,40 +502,40 @@ pub trait World {
         _like: Option<&str>,
         _changes: &[String],
     ) -> Result<(), String> {
-        Err("That cannot be done here.".into())
+        Err("This is not supported here.".into())
     }
-    /// His other models, which the role of that thread may not use yet, and the role that would have to allow them.
+    /// Models that the role of a thread doesn't allow yet, and the role that has to allow them.
     fn others(&self, _who: &str) -> Result<(Vec<Choice>, String), String> {
         Ok(Default::default())
     }
-    /// Let a role use a model, by the name of a route or as `model@provider`, in that tier.
+    /// Allow a role to use a model, specified as a route name or `model@provider`, with an optional tier.
     fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {
-        Err("That cannot be done here.".into())
+        Err("This is not supported here.".into())
     }
-    /// Every model at OpenRouter: its name, and what it costs. The list is public.
+    /// All models at OpenRouter with their prices, from the public list.
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
-        Err("That cannot be told here.".into())
+        Err("This information is not available here.".into())
     }
-    /// Who serves one of them, and for how much.
+    /// The providers of a model with their prices.
     fn providers(&self, _model: &str) -> Result<Vec<(String, String)>, String> {
-        Err("That cannot be told here.".into())
+        Err("This information is not available here.".into())
     }
-    /// The models he keeps at the top.
+    /// The user's favorite models.
     fn favorites(&self) -> Vec<String> {
         Vec::new()
     }
     fn favor(&mut self, _model: &str, _on: bool) -> Result<(), String> {
         Ok(())
     }
-    /// The models that answered last, the latest first.
+    /// The most recently used models, latest first.
     fn recent(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Hand it to his editor, who has the terminal meanwhile. One that is not his yet is made from it.
+    /// Open a role in the user's editor. If it isn't one of the user's own roles, a copy is created first.
     fn write_role(&self, _name: &str, _folder: Option<&str>) -> Result<(), String> {
-        Err("That cannot be done here.".into())
+        Err("This is not supported here.".into())
     }
-    /// What he had typed for a thread, or for a new one, and not sent.
+    /// The unsent draft for a thread, or for a new one.
     fn draft(&self, _who: &str) -> String {
         String::new()
     }

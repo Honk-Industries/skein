@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """The skein gate: every test, plus size, dependencies and licences (Python 3 stdlib only).
 
-First, so that they fail within seconds: `cargo fmt --check` and Clippy, warnings as errors. If a Rust
-update brings new lints, fix them in a commit of their own.
+`cargo fmt --check` and Clippy run first, because they fail within seconds. Warnings are errors. If a Rust
+update adds new lints, fix them in a separate commit.
 
 Checks:
-1. Handwritten core runtime LOC. Above 10,000 in all, or 1,000 in a file, it asks for a review and
-   an explanation; it does not fail (owner, 2026-12-24). Plus whole-system maintenance metrics.
+1. Lines of code in the core. Above 10,000 in total, or 1,000 in a file, the gate asks for a review and
+   an explanation but does not fail (decided by the owner on 2026-12-24). Also reports metrics for the
+   whole system.
 2. Explicit Cargo.toml direct dependency allowlist, Cargo.lock banned-crate audit,
    active host `cargo tree --offline` count, and local-cache SPDX license audit.
 3. One run of every test Cargo discovers. Fails on a failed, ignored or filtered test,
    on a test binary that reports no result, on an empty run, or if one of the five
    tests it requires by name did not pass.
-4. The application: its own line threshold and dependencies, and its two checks in a real
-   terminal. They need `tmux`; without it the gate fails.
+4. The application: its own line threshold and dependencies, and its two test programs, which use a real
+   terminal. They require `tmux`; without it the gate fails.
 
-Limits: it guards against accidents, not a hostile author.
-- A doc example marked `no_run` is only compiled, yet counts as passed.
-- A test that prints a fake result line could hide a missing dedicated test.
-- Code for other operating systems is not compiled, so run it on each platform.
-- It is run by hand. Nothing stops a push without it.
+Limitations: the gate protects against accidents, not against a malicious author.
+- A documentation example marked `no_run` is only compiled but counts as passed.
+- A test that prints a fake result line could hide a missing required test.
+- Code for other operating systems is not compiled, so run the gate on each platform.
+- The gate is run manually. Nothing prevents a push without it.
 """
 from __future__ import annotations
 
@@ -85,20 +86,20 @@ ALLOWED_SPDX_TOKENS = frozenset({
     "0BSD",
 })
 
-# Five things that must never break: cost accounting, unasked requests, writes by what is
-# switched off, refusal of bad settings, and recovery after a kill. Named here so that none of
-# these tests can disappear unnoticed. The gate runs everything else Cargo discovers too.
+# Five critical properties: cost accounting, no unsolicited requests, no writes by disabled components,
+# rejection of invalid settings, and recovery after a kill. They are named here so that none of these tests can
+# disappear unnoticed. The gate also runs all other tests that Cargo discovers.
 REQUIRED_SUITE_TESTS = {
-    "1_accounting": "test_b5_exact_pico_usd_conservation_and_rounding",
-    "2_idle_and_unsolicited_inference": "test_zero_tolerance_idle_and_unsolicited_inference",
-    "3_disabled_component_init_zero_storage_io": "test_zero_tolerance_disabled_component_zero_storage_io",
-    "4_policy_enforcement_fail_closed": "test_zero_tolerance_policy_enforcement_fail_closed",
-    "5_interrupted_mutation_recovery": "test_real_sigkill_crash_matrix",
+    "1_accounting": "pico_usd_amounts_are_exact_and_conserved",
+    "2_idle_and_unsolicited_inference": "no_request_is_sent_without_user_input",
+    "3_disabled_component_init_zero_storage_io": "disabled_storage_performs_no_io",
+    "4_policy_enforcement_fail_closed": "invalid_settings_fail_closed",
+    "5_interrupted_mutation_recovery": "sigkill_at_every_step_is_recoverable",
 }
 
 
 def check_style(repo_root: Path) -> str | None:
-    """Formatting, then lints in every target, the pretend world included. What is wrong, if anything."""
+    """Check formatting and lints for all targets, including the demo. Returns the errors, if any."""
     for cmd in (
         ["cargo", "fmt", "--all", "--check"],
         ["cargo", "clippy", "--offline", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
@@ -160,7 +161,7 @@ def _host_triple() -> str | None:
 
 
 def load_cargo_metadata(repo_root: Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Use Cargo's own resolver as the authoritative active-host dependency inventory."""
+    """Use Cargo's resolver to list the dependencies for this platform."""
     cargo_toml = repo_root / "Cargo.toml"
     host = _host_triple()
     if not host:
@@ -378,7 +379,7 @@ def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
 
 
 def run_all_tests(repo_root: Path) -> dict[str, Any]:
-    """Run every test Cargo discovers, once, and require the five that are named above."""
+    """Run every test that Cargo discovers once, and require the five named above."""
     proc = subprocess.run(
         [
             "cargo",
@@ -452,7 +453,7 @@ def run_all_tests(repo_root: Path) -> dict[str, Any]:
 
 
 def check_app(repo_root: Path) -> dict[str, Any]:
-    """The application's size and dependencies, and what it does in a terminal."""
+    """The size and dependencies of the application, and its tests in a terminal."""
     violations: list[str] = []
     lines = sum(len(f.read_text(encoding="utf-8").splitlines()) for f in (repo_root / "app/src").rglob("*.rs"))
     review = [f"application: {lines} lines, review threshold {MAX_APP_LOC}"] if lines >= MAX_APP_LOC else []
@@ -466,7 +467,7 @@ def check_app(repo_root: Path) -> dict[str, Any]:
     if set(deps) - ALLOWED_APP_DEPS or any(not d.get("source") for p in own for d in p["dependencies"]):
         violations.append(f"application: dependencies not allowed: {deps}")
 
-    # Always what stands in the tree now, and never where CARGO_TARGET_DIR points.
+    # Always the current working tree, regardless of CARGO_TARGET_DIR.
     env = {**os.environ, "CARGO_TARGET_DIR": str(repo_root / "target")}
     build = ["cargo", "build", "--release", "--offline", "--locked"]
     builds = [
@@ -479,7 +480,7 @@ def check_app(repo_root: Path) -> dict[str, Any]:
     def run(step: tuple[list[str], dict[str, str]]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(step[0], cwd=repo_root, env=step[1], capture_output=True, text=True, check=False, timeout=1800)
 
-    # Side by side: neither needs anything of the other. The checks only once both are built.
+    # In parallel, because they are independent. The tests start only once both are built.
     for steps in (builds, checks):
         with ThreadPoolExecutor(2) as pool:
             done = list(pool.map(run, steps))
@@ -495,7 +496,7 @@ def check_app(repo_root: Path) -> dict[str, Any]:
 
 
 def run_login_tests(repo_root: Path) -> dict[str, Any]:
-    """Run every test of the sign-in program, which lives outside the core."""
+    """Run all tests of the sign-in program, which is separate from the core."""
     proc = subprocess.run(
         [sys.executable, "-B", "-W", "ignore", str(repo_root / "login" / "test_login.py")],
         capture_output=True, text=True, check=False, timeout=300,
@@ -516,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
     args = ap.parse_args(argv)
 
-    # Whatever a killed Skein leaves behind goes with it.
+    # Also removes anything left behind by a killed Skein process.
     with tempfile.TemporaryDirectory(prefix="skein-gate-", ignore_cleanup_errors=True) as room:
         os.environ["TMPDIR"] = room
         return gate(args)
@@ -567,7 +568,7 @@ def gate(args: argparse.Namespace) -> int:
     for violation in loc["violations"] + deps["violations"] + invs["violations"] + login["violations"] + app["violations"]:
         print(f"gate: {violation}", file=sys.stderr)
     for notice in loc["review"] + app["review"]:
-        print(f"gate: needs a look, not a failure: {notice}", file=sys.stderr)
+        print(f"gate: warning: {notice}", file=sys.stderr)
     if invs["tests_not_ok"]:
         print(f"gate: not ok: {', '.join(invs['tests_not_ok'])}", file=sys.stderr)
     if app["output_tail"]:

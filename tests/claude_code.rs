@@ -1,5 +1,5 @@
-//! Claude through Claude Code, with a program in its place that sends nothing (`examples/claude.rs`).
-//! What the real one does is checked by hand after it changes: see AGENTS.md.
+//! Claude through Claude Code, using a mock that sends nothing (`examples/claude.rs`). The behavior of the
+//! real program is checked manually after updates, see AGENTS.md.
 
 use serde_json::{json, Value};
 use skein::http_client::{ModelReply, ReplyStatus};
@@ -41,7 +41,7 @@ impl Home {
     fn write(&self, file: &str, v: &Value) {
         fs::write(self.0.join(file), v.to_string()).unwrap();
     }
-    /// A signed-in plan and the tools it is given, unless a test says otherwise.
+    /// A signed-in subscription and the provided tools, unless a test specifies otherwise.
     fn script(&self, key: &str, value: Value) {
         let file = self.0.join(".claude/script");
         let plan = json!({"subscriptionType": "Claude Max", "apiProvider": "firstParty"});
@@ -77,12 +77,12 @@ impl Home {
         };
         self.records().into_iter().filter_map(of).collect()
     }
-    /// What the program was given: how it was started, then each line.
+    /// The input of the program: its arguments, then each line.
     fn heard(&self) -> Vec<Value> {
         let raw = fs::read_to_string(self.0.join(".claude/heard")).unwrap_or_default();
         raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
-    /// The conversations it was handed, one for each process.
+    /// The conversations sent to it, one per process.
     fn handed(&self) -> Vec<Vec<String>> {
         let blocks = |v: &Value| {
             let blocks = v["message"]["content"].as_array()?;
@@ -106,7 +106,7 @@ fn exec(command: &str) -> Value {
 }
 
 #[test]
-fn skein_keeps_the_conversation_and_runs_every_command() {
+fn skein_stores_the_conversation_and_runs_all_commands() {
     let home = Home::new(json!([
         {"text": "Let me look.", "calls": [exec("cat a.txt"), exec("touch b.txt || echo refused")]},
         {"text": "It is forty-two."},
@@ -114,20 +114,20 @@ fn skein_keeps_the_conversation_and_runs_every_command() {
     ]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "/compact what is in @a.txt?"]);
     assert!(ok && out == "It is forty-two.\n", "{out}{err}");
-    assert!(err.contains("your Claude plan, through Claude Code") && err.contains("plan allowance used"), "{err}");
+    assert!(err.contains("your Claude plan, through Claude Code") && err.contains("subscription usage"), "{err}");
 
-    // Both commands ran in Skein's view and are on record, each before it was handed over.
+    // Both commands ran in Skein's view and were recorded before the results were returned.
     let results = home.results();
     assert!(results[0].contains("forty-two") && results[1].contains("refused"), "{results:?}");
     let order: String = home.records().iter().map(kind).collect();
-    assert_eq!(order, "otsMmTtTtMm", "the next request is on record before the results leave");
+    assert_eq!(order, "otsMmTtTtMm", "the next request must be recorded before the results are sent");
     let given: Vec<Value> = home.heard().iter().map(|v| v["response"]["response"]["mcp_response"].clone()).collect();
     let given: Vec<&str> = given.iter().filter_map(|v| v["result"]["content"][0]["text"].as_str()).collect();
-    assert_eq!(given, results, "exactly what is on record");
+    assert_eq!(given, results, "the content sent must match the journal");
     let replies = home.replies();
     assert!(replies.iter().all(|r| r.billing == BillingOutcome::NotMetered && r.prompt_tokens == Some(100)));
 
-    // It is started without tools, memory or sessions of its own, and never sees a key.
+    // It is started without its own tools, memory or sessions, and never receives a key.
     let start = &home.heard()[0];
     let args: Vec<&str> = start["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     let has = |pair: [&str; 2]| args.windows(2).any(|w| w == pair);
@@ -135,17 +135,20 @@ fn skein_keeps_the_conversation_and_runs_every_command() {
     assert!(args.contains(&"--no-session-persistence") && args.contains(&"--strict-mcp-config"), "{args:?}");
     assert!(!start["env"].to_string().contains("ANTHROPIC"), "{start}");
 
-    // The next question brings all of it again from the journal, after the same beginning.
+    // The next question sends the complete conversation again from the journal, with the same prefix.
     assert!(home.skein(&["reply", "t", "Sure?"]).0);
     let handed = home.handed();
     assert_eq!(handed[0].len(), 2);
     assert_eq!(handed[1][..2], handed[0][..]);
     assert!(handed[1][2].contains("forty-two") && handed[1][3] == "<user>\nSure?\n</user>", "{handed:?}");
-    assert!(handed.iter().flatten().all(|b| !b.starts_with('/')), "nothing can be taken for a command of its own");
+    assert!(
+        handed.iter().flatten().all(|b| !b.starts_with('/')),
+        "a message must not be interpreted as a Claude Code command"
+    );
 }
 
 #[test]
-fn a_helper_through_claude_code_is_a_process_of_its_own() {
+fn claude_code_helper_runs_in_a_separate_process() {
     let send = json!({"name": "mcp__skein__delegate", "input": {"helpers": [{"name": "one", "task": "Read a.txt"}]}});
     let home = Home::new(json!([
         {"calls": [send, exec("echo beside")]},
@@ -158,8 +161,12 @@ fn a_helper_through_claude_code_is_a_process_of_its_own() {
     assert!(home.results()[0].contains("It says forty-two.") && home.results()[0].contains("on a plan"));
     let starts: Vec<Value> = home.heard().into_iter().filter(|v| v["args"].is_array()).collect();
     let tools = |v: &Value| v["args"].to_string().contains("mcp__skein__exec,mcp__skein__delegate");
-    assert_eq!((starts.len(), tools(&starts[0]), tools(&starts[1])), (2, true, false), "it sends nobody itself");
-    // What is over in a minute is not kept for an hour, which costs more of the plan.
+    assert_eq!(
+        (starts.len(), tools(&starts[0]), tools(&starts[1])),
+        (2, true, false),
+        "a helper must not have the delegate tool"
+    );
+    // A short conversation isn't cached for an hour, which would use more of the subscription.
     let told = |v: &Value, what| v["env"].to_string().contains(what);
     assert!(told(&starts[0], "ENABLE_PROMPT_CACHING_1H") && told(&starts[1], "FORCE_PROMPT_CACHING_5M"));
     let handed: Vec<String> = home.heard().iter().filter(|v| v["message"].is_object()).map(Value::to_string).collect();
@@ -168,10 +175,10 @@ fn a_helper_through_claude_code_is_a_process_of_its_own() {
 }
 
 #[test]
-fn a_summary_in_the_place_of_the_conversation_is_no_answer() {
+fn compacted_conversation_is_rejected() {
     let home = Home::new(json!([{"compacts": true, "text": "As we said."}]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "go on"]);
-    assert!(!ok && out.is_empty() && err.contains("replaced the conversation with a summary"), "{out}{err}");
+    assert!(!ok && out.is_empty() && err.contains("compacted the conversation"), "{out}{err}");
 }
 
 fn kind(r: &Record) -> char {
@@ -192,7 +199,7 @@ fn kind(r: &Record) -> char {
 }
 
 #[test]
-fn only_a_plan_pays() {
+fn claude_code_runs_only_on_the_subscription() {
     for account in [
         json!({"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"}),
         json!({"subscriptionType": "Claude Max", "apiKeySource": "/login managed key", "apiProvider": "firstParty"}),
@@ -206,7 +213,7 @@ fn only_a_plan_pays() {
         let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
         assert!(!ok && out.is_empty() && err.contains("skein login claude"), "{account}: {out}{err}");
         assert_eq!(home.replies()[0].status, ReplyStatus::NotSent);
-        assert!(home.handed().is_empty(), "it is told nothing");
+        assert!(home.handed().is_empty(), "the model must receive no message");
     }
     for (usage, cost) in [
         (json!({"overageStatus": "allowed"}), "not_metered"),
@@ -215,27 +222,28 @@ fn only_a_plan_pays() {
         let home = Home::new(json!([{"calls": [exec("ls")], "usage": usage}, {"text": "More."}]));
         let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
         assert!(!ok && err.contains("extra usage is on") && err.contains("rm '"), "{err}");
-        // It counts against the request it was about, and the command does not run.
+        // It is attributed to the current request, and the command isn't run.
         let replies = home.replies();
         let billing = serde_json::to_string(&replies[0].billing).unwrap();
         assert!(billing.contains(cost), "{billing}");
-        assert_eq!((replies.len(), home.results().len(), home.steps_begun()), (1, 0, 1), "it goes no further");
+        assert_eq!((replies.len(), home.results().len(), home.steps_begun()), (1, 0, 1), "the turn must not continue");
 
-        // Nor does anything else, in any thread, until he has looked at his account and says so.
+        // Nothing else is sent either, in any thread, until the user has checked the account and confirmed
+        // it.
         for words in [&["ask", "-n", "new", "?"][..], &["reply", "t", "?"], &["retry", "t"]] {
             let (ok, _, err) = home.skein(words);
-            assert!(!ok && err.contains("extra usage was on"), "{words:?}: {err}");
+            assert!(!ok && err.contains("extra usage was reported"), "{words:?}: {err}");
         }
-        assert!(home.skein(&["config"]).1.contains("extra usage was on"));
-        assert_eq!((home.handed().len(), home.steps_begun()), (1, 1), "nothing more was sent");
+        assert!(home.skein(&["config"]).1.contains("extra usage was reported"));
+        assert_eq!((home.handed().len(), home.steps_begun()), (1, 1), "nothing more may be sent");
         fs::remove_file(home.0.join(".local/state/skein/claude-extra-usage")).unwrap();
         let (ok, out, err) = home.skein(&["retry", "t"]);
         assert!(ok && out == "More.\n", "{err}");
     }
-    // Without a word about who pays, no command runs. Later silence means that nothing changed.
+    // If the billing type isn't reported, no command is run. A later omission means that it is unchanged.
     let home = Home::new(json!([{"calls": [exec("ls")], "usage": false}, {"text": "More."}]));
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-    assert!(!ok && err.contains("did not say who pays") && home.results().is_empty(), "{err}");
+    assert!(!ok && err.contains("did not report how this request is billed") && home.results().is_empty(), "{err}");
     let billing = serde_json::to_string(&home.replies()[0].billing).unwrap();
     assert!(billing.contains("payer_not_reported") && home.steps_begun() == 1, "{billing}");
     let home = Home::new(json!([{"text": "Fine.", "usage": {"status": "allowed", "overageStatus": "rejected"}}]));
@@ -243,13 +251,13 @@ fn only_a_plan_pays() {
 }
 
 #[test]
-fn no_tool_is_its_own() {
+fn builtin_claude_code_tools_are_rejected() {
     let home = Home::new(json!([{"text": "Hm."}]));
     home.script("tools", json!(["mcp__skein__exec", "mcp__skein__delegate", "Bash"]));
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-    assert!(!ok && err.contains("other tools than Skein gave it"), "{err}");
+    assert!(!ok && err.contains("tools that Skein didn't provide"), "{err}");
 
-    // A call Skein cannot run is answered by Skein, and the turn goes on from the journal.
+    // Skein answers a call that it can't run, and the turn continues from the journal.
     for (call, why) in [
         (json!({"name": "Bash", "input": {"command": "ls"}}), "unsupported_tool_requested"),
         (json!({"name": "mcp__skein__exec", "input": {"cmd": "ls"}}), "invalid_tool_arguments"),
@@ -261,15 +269,15 @@ fn no_tool_is_its_own() {
         assert!(home.handed()[1][2].contains(why), "{:?}", home.handed());
     }
 
-    // Called by its short name, the tool is unknown to Claude Code. Skein ran the command, so the
-    // model has to be shown its result all the same.
+    // Claude Code doesn't know the tool by its short name. Skein ran the command, so the model still has to
+    // receive the result.
     let short = json!({"name": "exec", "input": {"command": "cat a.txt"}});
     let home = Home::new(json!([{"calls": [short]}, {"text": "Forty-two."}]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
     assert!(ok && out == "Forty-two.\n", "{err}");
     assert!(home.handed()[1][2].contains("forty-two"), "{:?}", home.handed());
 
-    // Whatever it tries by itself, the system refuses.
+    // The operating system blocks anything it tries by itself.
     let home = Home::new(json!([]));
     home.script("steps", json!([{"try": home.0.join("work/a.txt")}]));
     let (_, out, err) = home.skein(&["ask", "-n", "t", "?"]);
@@ -277,13 +285,13 @@ fn no_tool_is_its_own() {
 }
 
 #[test]
-fn a_reply_that_is_not_whole_is_no_answer() {
-    // A script that starts it cannot run, and he is told what to change.
+fn incomplete_claude_code_response_is_rejected() {
+    // The configured path is a script that can't be run, and the error explains what to change.
     let home = Home::new(json!([]));
     let script = home.0.join("claude");
     fs::write(&script, "#!/bin/sh\nexec claude\n").unwrap();
     fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for (program, why) in [(script, "not a script"), (home.0.join("gone"), "Claude Code is not at")] {
+    for (program, why) in [(script, "not a script"), (home.0.join("gone"), "Claude Code was not found at")] {
         let file = ".config/skein/routes/claude.json";
         let mut route: Value = serde_json::from_slice(&fs::read(home.0.join(file)).unwrap()).unwrap();
         route["claude_code"] = json!(program);
@@ -293,15 +301,15 @@ fn a_reply_that_is_not_whole_is_no_answer() {
     }
 
     for (step, why, status) in [
-        (json!({"line": "Segmentation fault"}), "no message", ReplyStatus::NoReply),
-        (json!({"line": "{\"type\":\"stream_event\"}"}), "ended without a reply", ReplyStatus::NoReply),
+        (json!({"line": "Segmentation fault"}), "an invalid message", ReplyStatus::NoReply),
+        (json!({"line": "{\"type\":\"stream_event\"}"}), "exited without a response", ReplyStatus::NoReply),
         (
             json!({"text": "Hi.", "model": "claude-other"}),
-            "the answer came from claude-other, and the route asks for claude-mock",
+            "the response came from claude-other, but the route specifies claude-mock",
             ReplyStatus::Failed,
         ),
-        (json!({"text": "Hi", "stop": "max_tokens"}), "cut short: max_tokens", ReplyStatus::Failed),
-        (json!({}), "came back empty", ReplyStatus::Failed),
+        (json!({"text": "Hi", "stop": "max_tokens"}), "incomplete: max_tokens", ReplyStatus::Failed),
+        (json!({}), "the response is empty", ReplyStatus::Failed),
         (json!({"refused": 429, "why": "You've hit your limit"}), "hit your limit", ReplyStatus::Refused),
         (json!({"refused": 401, "why": "expired"}), "skein login claude", ReplyStatus::Refused),
     ] {
@@ -315,14 +323,14 @@ fn a_reply_that_is_not_whole_is_no_answer() {
 }
 
 #[test]
-fn stopping_ends_it_at_once_and_keeps_what_was_said() {
+fn stop_ends_claude_code_and_keeps_partial_text() {
     let home = Home::new(json!([{"text": "Well, ", "hang": true}, {"text": "Now."}]));
     let quiet = std::process::Stdio::null;
     let mut asked = home.command(&["ask", "-n", "t", "?"]).stdin(quiet()).stderr(quiet()).spawn().unwrap();
     let began = Instant::now();
     let live = home.0.join(".local/state/skein/threads/look/t/live");
     while !fs::read_to_string(&live).is_ok_and(|t| t.contains("Well")) {
-        assert!(began.elapsed().as_secs() < 20, "the text is shown while it comes in");
+        assert!(began.elapsed().as_secs() < 20, "the text must be displayed while it is received");
         std::thread::sleep(Duration::from_millis(10));
     }
     let stopped = Instant::now();
@@ -330,20 +338,20 @@ fn stopping_ends_it_at_once_and_keeps_what_was_said() {
     assert_eq!(asked.wait().unwrap().code(), Some(130));
     assert!(stopped.elapsed().as_secs() < 5, "{:?}", stopped.elapsed());
     let pid = home.heard()[0]["pid"].as_i64().unwrap() as libc::pid_t;
-    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "nothing of it is left");
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "no temporary file may remain");
     let reply = &home.replies()[0];
     assert_eq!((reply.status, reply.text.as_str()), (ReplyStatus::Incomplete, "Well, "));
     assert!(home.skein(&["retry", "t"]).0);
 }
 
 #[test]
-fn a_route_through_claude_code_takes_nothing_it_cannot_use() {
+fn claude_code_route_rejects_unsupported_settings() {
     for (key, value, why) in [
-        ("billing", json!("metered"), "needs billing"),
-        ("base_url", json!("https://example.com"), "needs billing"),
+        ("billing", json!("metered"), "requires billing"),
+        ("base_url", json!("https://example.com"), "requires billing"),
         ("model", json!("opus"), "full name"),
         ("claude_code", json!("claude"), "absolute path"),
-        ("credits_blocked_on", json!("YYYY-MM-DD"), "extra usage is off"),
+        ("credits_blocked_on", json!("YYYY-MM-DD"), "extra usage is turned off"),
         ("credential_file", json!("/key"), "does not apply"),
         ("efforts", json!(["minimal"]), "not \"minimal\""),
     ] {
@@ -359,9 +367,10 @@ fn a_route_through_claude_code_takes_nothing_it_cannot_use() {
     }
 }
 
-/// Its process waits for the results alone, so with new words it is handed everything again.
+/// The process accepts only tool results, so with a new message it has to be restarted with the whole
+/// conversation.
 #[test]
-fn words_said_midway_reach_it_too() {
+fn queued_messages_reach_claude_code() {
     let home = Home::new(json!([{"calls": [exec("sleep 1; cat a.txt")]}, {"text": "Briefly: forty-two."}]));
     assert!(home.skein(&["ask", "-d", "-n", "t", "what is in it?"]).0);
     let began = Instant::now();
@@ -380,7 +389,7 @@ fn words_said_midway_reach_it_too() {
 }
 
 #[test]
-fn a_picture_is_handed_over_as_one() {
+fn image_is_passed_to_claude_code_as_an_image() {
     let home = Home::new(json!([{"text": "A window."}]));
     fs::write(home.0.join("work/w.png"), b"\x89PNG1").unwrap();
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "-p", "w.png", "what is it?"]);

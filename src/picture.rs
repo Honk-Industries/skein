@@ -1,5 +1,5 @@
-//! Pictures that go along with a question. They stand in its record, so whatever keeps, copies or
-//! deletes a thread does so with them.
+//! Images attached to a message. They are stored in the message's record, so they are copied and deleted with
+//! the thread.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7,17 +7,19 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-/// Written out as text it is a third longer, which Anthropic takes. Another provider may refuse it.
+/// The maximum file size. Base64 encoding increases it by a third, which Anthropic accepts. Other providers
+/// may reject it.
 const LARGEST: u64 = 5_000_000;
-/// What one counts for until the provider has counted it, which goes by its size and the model.
+/// The estimated number of tokens per image, until the provider has counted it. The actual number depends on
+/// the size and the model.
 pub const TOKENS: u64 = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
     pub name: String,
-    /// As in `image/png`, by what is in the file and not by its name.
+    /// The media type, such as `image/png`, determined by the content and not by the file name.
     pub kind: String,
-    /// In base64, as every provider wants it.
+    /// Encoded in Base64, as required by all providers.
     pub data: String,
 }
 
@@ -34,22 +36,22 @@ fn kind(raw: &[u8]) -> Option<&'static str> {
 impl Picture {
     pub fn read(path: &Path) -> Result<Self, String> {
         let shown = path.display();
-        let bad = |e: std::io::Error| format!("the picture {shown}: {e}");
-        // Opening a pipe would wait for whoever writes to it.
+        let bad = |e: std::io::Error| format!("image {shown}: {e}");
+        // Opening a named pipe would block until another process writes to it.
         if !std::fs::metadata(path).map_err(bad)?.is_file() {
-            return Err(format!("the picture {shown} is no file"));
+            return Err(format!("image {shown} is not a regular file"));
         }
         let mut raw = Vec::new();
         File::open(path).and_then(|f| f.take(LARGEST + 1).read_to_end(&mut raw)).map_err(bad)?;
-        let kind = kind(&raw).ok_or(format!("{shown} is no PNG, JPEG, GIF or WebP picture"))?;
+        let kind = kind(&raw).ok_or(format!("{shown} is not a PNG, JPEG, GIF or WebP image"))?;
         if raw.len() as u64 > LARGEST {
-            return Err(format!("the picture {shown} is larger than 5 MB; sips -Z 2000 makes one smaller"));
+            return Err(format!("image {shown} is larger than 5 MB; to reduce its size: sips -Z 2000"));
         }
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         Ok(Self { name, kind: kind.into(), data: base64(&raw) })
     }
 
-    /// Of the file, not of the text it is sent as.
+    /// The size of the file, not of its Base64 encoding.
     pub fn bytes(&self) -> usize {
         self.data.trim_end_matches('=').len() * 3 / 4
     }
@@ -58,12 +60,12 @@ impl Picture {
         format!("data:{};base64,{}", self.kind, self.data)
     }
 
-    /// What the model is told before it, so that he can speak of it by its name.
+    /// The text that precedes the image in the request, so that the user can refer to it by name.
     pub fn label(&self) -> String {
         format!("[picture: {}]", self.name)
     }
 
-    /// For whoever reads events: which one it was, and not all of it.
+    /// The description used in events, without the image data.
     pub fn brief(&self) -> Value {
         json!({"name": self.name, "bytes": self.bytes()})
     }
@@ -86,7 +88,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_is_written_out_as_providers_read_it() {
+    fn image_is_encoded_as_standard_base64() {
         for (raw, text) in
             [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE=")]
         {

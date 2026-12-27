@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Make what somebody else can install: one archive, and what it should add up to (Python 3 stdlib only).
+"""Create an archive for distribution, and its checksum (Python 3 standard library only).
 
     scripts/release.py OUT              build the last commit for this computer
-    scripts/release.py --twice OUT      build it twice, in two places, and compare every byte
-    scripts/release.py --target T OUT   for another system; Cargo has to know how to link for it
-    scripts/release.py --check ARCHIVE  install it into a home folder of its own, use it, and take it away
+    scripts/release.py --twice OUT      build it twice, in two directories, and compare every byte
+    scripts/release.py --target T OUT   for a different platform; requires a linker configured in Cargo
+    scripts/release.py --check ARCHIVE  test installing, using and uninstalling it in a temporary home directory
 
-It builds what is committed and nothing else, in a folder of its own, and publishes nothing. The
-archive holds a `bin` and a `share`, so unpacking it in ~/.local is all there is to installing it. None
-of it belongs where settings, keys or threads are.
+This builds only committed files, in a temporary directory, and publishes nothing. The archive contains `bin`
+and `share`, so it is installed by unpacking it in ~/.local. It contains nothing that is stored in the
+directories for settings, keys or threads.
 """
 import argparse, gzip, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile
 from pathlib import Path
@@ -23,7 +23,7 @@ def run(*cmd, cwd=ROOT, **more):
 
 
 def licences(tree, env, target):
-    """The words that the licences of what is linked in want to go along."""
+    """The license texts of all linked dependencies, which have to be distributed."""
     data = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target, cwd=tree, env=env))
     used = set(re.findall(r"^(\S+) v(\S+)", run("cargo", "tree", "--locked", "--workspace", "--target", target, "-e", "normal", "--prefix", "none", cwd=tree, env=env), re.M))
     out = ["Skein contains these packages. Each is used under one of the licences it names.\n"]
@@ -40,7 +40,7 @@ def licences(tree, env, target):
 
 
 def build(target):
-    """The files of the archive, by their place in it, and the version."""
+    """The files of the archive, by their path in it, and the version."""
     commit, when = run("git", "log", "-1", "--format=%H %ct").split()
     with tempfile.TemporaryDirectory(prefix="skein-release-") as room:
         room = Path(room).resolve()
@@ -48,14 +48,14 @@ def build(target):
         tree.mkdir()
         subprocess.run(["tar", "-x", "-C", tree], input=subprocess.run(["git", "archive", commit], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout, check=True)
         cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
-        # Where it was built is nobody's business, and would make each build another one.
+        # Remove build paths, which are private and would make builds differ.
         places = [(tree, "/skein"), (room, "/build"), (cargo, "/cargo"), (Path.home(), "/home")]
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RUSTFLAGS", "CARGO_ENCODED", "CARGO_BUILD"))}
         env |= {
             "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(f"--remap-path-prefix={a}={b}" for a, b in reversed(places)),
             "CFLAGS": " ".join(f"-ffile-prefix-map={a}={b}" for a, b in reversed(places)),
             "CARGO_TARGET_DIR": str(room / "target"),
-            # Where the parts in C were, for a debugger.
+            # The paths of the C sources, for a debugger.
             "CARGO_PROFILE_RELEASE_STRIP": "debuginfo",
             "SOURCE_DATE_EPOCH": when,
             "ZERO_AR_DATE": "1",
@@ -65,7 +65,7 @@ def build(target):
         files = {f"bin/{p}": ((room / "target" / target / "release" / p).read_bytes(), 0o755) for p in PROGRAMS}
         for name, (data, _) in files.items():
             if str(Path.home()).encode() in data or str(room).encode() in data:
-                sys.exit(f"release: {name} says where it was built")
+                sys.exit(f"release: {name} contains the path of its build directory")
         put = lambda place, file, mode=0o644: files.__setitem__(place, ((tree / file).read_bytes(), mode))
         put("bin/skein-login", "login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
@@ -79,10 +79,10 @@ def build(target):
 
 
 def pack(files, top, when):
-    """The same files give the same bytes."""
+    """Identical files produce an identical archive."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        # Without the folders: where he has a link by such a name, tar would put a folder in its place.
+        # Omit directory entries: tar would replace a symbolic link of the same name with a directory.
         for name in sorted(files):
             info = tarfile.TarInfo(f"{top}/{name}")
             data, info.mode = files[name]
@@ -99,15 +99,15 @@ def make(out, target, twice):
     if twice:
         other = build(target)[0]
         if differ := [f for f in files if files[f] != other[f]]:
-            sys.exit(f"release: built twice, these are not the same: {', '.join(differ)}")
-        print("built twice: the same bytes")
+            sys.exit(f"release: these files differ between two builds: {', '.join(differ)}")
+        print("built twice: identical")
     arch, system = target.split("-", 1)
     top = f"skein-{version}-{NAMES.get(system, system)}-{'arm64' if arch == 'aarch64' else arch}"
     data = pack(files, top, when)
     out.mkdir(parents=True, exist_ok=True)
     archive = out / f"{top}.tar.gz"
     archive.write_bytes(data)
-    # As shasum -c and sha256sum -c read it, for all archives that lie there.
+    # In the format of shasum -c and sha256sum -c, for all archives in the directory.
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(out.glob("skein-*.tar.gz")))
     (out / "SHA256SUMS").write_text(sums)
     print(f"{archive}: {len(data):,} bytes\n{hashlib.sha256(data).hexdigest()}")
@@ -115,7 +115,7 @@ def make(out, target, twice):
 
 
 def check(archive):
-    """As somebody would who never saw the repository."""
+    """Test the installation without using the repository."""
     failed = []
 
     def ok(what, is_so, why=""):
@@ -126,7 +126,7 @@ def check(archive):
 
     sums = archive.parent / "SHA256SUMS"
     if sums.exists():
-        ok("its sum is the one that is written down", f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n" in sums.read_text())
+        ok("the checksum file matches the archive", f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n" in sums.read_text())
     with tempfile.TemporaryDirectory(prefix="skein-installed-") as home:
         home = Path(home).resolve()
         local = home / ".local"
@@ -142,40 +142,40 @@ def check(archive):
 
         install()
         brought = sorted(str(p.relative_to(local)) for p in local.rglob("*") if p.is_file())
-        ok("unpacking it is all there is to installing it", (local / "bin/skein").exists() and "share/man/man1/skein.1" in brought, brought)
+        ok("unpacking the archive installs the programs and the manual", (local / "bin/skein").exists() and "share/man/man1/skein.1" in brought, brought)
         version = re.match(r"skein-([\d.]+)-", archive.name)[1]
-        ok("it starts and says its version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
-        ok("nothing is written before it is asked to", not (home / ".config").exists() and not (home / ".local/state").exists())
+        ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
+        ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
         code, out, err = skein("ask", "Hello?")
-        ok("without settings it says what to do", code != 0 and "skein config" in err, err)
+        ok("without settings an error names skein config", code != 0 and "skein config" in err, err)
         code, out, err = skein("config")
-        ok("its first settings are written", (home / ".config/skein/roles").is_dir(), out + err)
-        ok("the manual is found", "skein" in subprocess.run(["man", "-M", str(local / "share/man"), "-w", "skein"], env=env, capture_output=True, text=True).stdout or not shutil.which("man"))
-        ok("it says who else's work is in it", "ring" in (local / "share/doc/skein/THIRD-PARTY").read_text())
-        ok("it does not say where it was built", not any(w in p.read_bytes() for w in (b"/Users/", b"/home/runner", b"skein-release-") for p in (local / "bin").iterdir()))
+        ok("skein config creates the settings", (home / ".config/skein/roles").is_dir(), out + err)
+        ok("man finds the manual", "skein" in subprocess.run(["man", "-M", str(local / "share/man"), "-w", "skein"], env=env, capture_output=True, text=True).stdout or not shutil.which("man"))
+        ok("the archive contains the third-party licenses", "ring" in (local / "share/doc/skein/THIRD-PARTY").read_text())
+        ok("the programs contain no build paths", not any(w in p.read_bytes() for w in (b"/Users/", b"/home/runner", b"skein-release-") for p in (local / "bin").iterdir()))
 
-        # His things, from before.
+        # Existing files of the user.
         (home / ".config/skein/routes").mkdir(parents=True, exist_ok=True)
         (home / ".config/skein/routes/here.json").write_text('{"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}')
         (home / ".config/skein/roles/mine.json").write_text('{"routes": ["here"]}')
         skein("ask", "-r", "mine", "-n", "old", "Is anybody there?")
-        his = lambda: {str(p.relative_to(home)): p.read_bytes() for d in (".config/skein", ".local/state/skein") for p in (home / d).rglob("*") if p.is_file()}
-        before = his()
-        ok("a question is on record even if nobody answers", any("threads/mine/old" in f for f in before), list(before))
+        user_files = lambda: {str(p.relative_to(home)): p.read_bytes() for d in (".config/skein", ".local/state/skein") for p in (home / d).rglob("*") if p.is_file()}
+        before = user_files()
+        ok("a question is recorded even if the request fails", any("threads/mine/old" in f for f in before), list(before))
         install()
-        ok("installing it again touches nothing of his", his() == before)
-        ok("and the thread is still there", "old" in skein("list")[1], skein("list"))
+        ok("reinstalling does not change the user's files", user_files() == before)
+        ok("existing threads are kept", "old" in skein("list")[1], skein("list"))
         for f in brought:
             (local / f).unlink()
-        ok("taking its files away leaves his", his() == before)
-        # Many keep their programs somewhere else, behind a link.
+        ok("uninstalling keeps the user's files", user_files() == before)
+        # Many users keep their programs in a different directory, behind a symbolic link.
         real = home / "programs"
         (local / "bin").rmdir()
         real.mkdir()
         (real / "other").touch()
         (local / "bin").symlink_to(real)
         subprocess.run(["tar", "-xzf", archive, "--strip-components", "1", "-C", local], stderr=subprocess.DEVNULL)
-        ok("a folder that is a link stays one", (local / "bin").is_symlink() and (local / "bin/other").exists())
+        ok("a symbolic link to a directory is kept", (local / "bin").is_symlink() and (local / "bin/other").exists())
     print(f"\n{len(failed)} failed" if failed else "\nall passed")
     return bool(failed)
 

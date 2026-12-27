@@ -1,9 +1,8 @@
-//! A saved ChatGPT sign-in and its renewal.
+//! Reads and renews the stored ChatGPT sign-in.
 //!
-//! The sign-in program writes the file. Skein only reads it, and renews an expired access token
-//! right before a request that needs one, never on a timer. OpenAI replaces the refresh
-//! token on every use, so a renewal whose outcome is unknown is not tried again: the old token
-//! may already be spent.
+//! The file is created by the sign-in program. Skein renews an expired access token immediately before a
+//! request that needs it, never on a timer. OpenAI replaces the refresh token with every use. Therefore, a
+//! renewal whose result is unknown is not repeated, because the old token may already have been used.
 
 use crate::credential::{bad, is_plain, read_private};
 use crate::durability::{durable_sync_dir, durable_sync_file, ExclusiveLock};
@@ -17,11 +16,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const RESOURCE: &str = "https://api.openai.com/v1";
-/// Set before a renewal is sent and removed once its outcome is saved.
+/// Set before a renewal request is sent, and removed after its result has been saved.
 const STARTED: &str = "renewal_started";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Where a route's sign-in is renewed. Tests use a loopback route and stay on this machine.
+/// The address for renewing the sign-in of a route. For the loopback routes used by tests, it is on this
+/// computer.
 pub fn token_url(base_url: &str) -> String {
     match base_url.trim_end_matches('/') {
         RESOURCE => TOKEN_URL.to_string(),
@@ -39,28 +39,28 @@ fn load(path: &str) -> Result<Map<String, Value>, String> {
     if !record.get("access_token").and_then(Value::as_str).is_some_and(is_plain)
         || !record.get("expires_at").is_some_and(Value::is_u64)
     {
-        return Err(bad(path, "holds no usable ChatGPT sign-in; sign in again with: skein login chatgpt"));
+        return Err(bad(path, "contains no usable ChatGPT sign-in; sign in again with: skein login chatgpt"));
     }
     Ok(record)
 }
 
-/// The access token, if it stays valid for the whole time it is needed.
+/// The access token, if it remains valid for the required time.
 fn valid_token(record: &Map<String, Value>, needed_for: Duration) -> Option<String> {
     let lasts = record["expires_at"].as_u64()? > now() + needed_for.as_secs();
     lasts.then(|| record["access_token"].as_str().map(str::to_string)).flatten()
 }
 
-/// The access token, or `None` if it must be renewed first. An unfinished renewal does not matter
-/// while the access token lasts: using it never sends the refresh token.
+/// The access token, or `None` if it has to be renewed first. An incomplete renewal is irrelevant as long as
+/// the access token is valid, because using it doesn't involve the refresh token.
 pub fn read_token(path: &str, needed_for: Duration) -> Result<Option<String>, String> {
     Ok(valid_token(&load(path)?, needed_for))
 }
 
-/// Replace the whole file at once. The caller holds the lock.
+/// Replace the file atomically. The caller must hold the lock.
 fn save(path: &str, record: &Map<String, Value>) -> Result<(), String> {
     let temporary = format!("{path}.new");
     let write = || {
-        // Left behind only by a crash. It must not keep someone else's permissions.
+        // This file exists only after a crash. It is recreated to ensure correct permissions.
         match fs::remove_file(&temporary) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -71,16 +71,17 @@ fn save(path: &str, record: &Map<String, Value>) -> Result<(), String> {
         fs::rename(&temporary, path)?;
         durable_sync_dir(Path::new(path).parent().unwrap_or(Path::new("/"))).map(|_| ())
     };
-    write().map_err(|e| bad(path, &format!("could not be saved: {e}")))
+    write().map_err(|e| bad(path, &format!("can't be saved: {e}")))
 }
 
-/// What a renewal did. `sent` is false if another process had just renewed the sign-in.
+/// The result of a renewal. `sent` is false if another process had just renewed the sign-in.
 pub struct Renewal {
     pub sent: bool,
     pub token: Result<String, String>,
 }
 
-/// Renew an expired sign-in with one request. Another process renewing it is waited for.
+/// Renew an expired sign-in with a single request. If another process is already renewing it, wait for the
+/// result.
 pub fn renew(path: &str, url: &str, needed_for: Duration) -> Renewal {
     let mut sent = false;
     let token = try_renew(path, url, needed_for, &mut sent);
@@ -89,7 +90,7 @@ pub fn renew(path: &str, url: &str, needed_for: Duration) -> Renewal {
 
 fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result<String, String> {
     let _held = ExclusiveLock::acquire(Path::new(&format!("{path}.lock")))
-        .map_err(|e| bad(path, &format!("could not be locked: {e}")))?;
+        .map_err(|e| bad(path, &format!("can't be locked: {e}")))?;
     let mut record = load(path)?;
     if let Some(token) = valid_token(&record, needed) {
         return Ok(token);
@@ -97,7 +98,7 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
     if record.contains_key(STARTED) {
         return Err(bad(
             path,
-            "an earlier renewal never finished, so its token may be spent; sign in again with: skein login chatgpt",
+            "a previous renewal was not completed, so its token may no longer be valid; sign in again with: skein login chatgpt",
         ));
     }
     let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_string);
@@ -131,8 +132,8 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
     };
     if !(200..300).contains(&status) {
         let code = error_code(&body);
-        // Only these two say that the request was not processed. After any other failure, such as
-        // a gateway that lost the answer, the token may be spent.
+        // Only these two status codes mean that the request wasn't processed. After any other failure, such
+        // as a gateway error, the token may have been used.
         let not_processed = matches!(status, 429 | 503);
         let refused = matches!(status, 400 | 401 | 403);
         if !not_processed && !refused {
@@ -144,9 +145,9 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
         }
         save(path, &record)?;
         return Err(if refused {
-            format!("OpenAI refused to renew the sign-in ({status}, {code}); sign in again with: skein login chatgpt")
+            format!("OpenAI rejected the renewal of the sign-in ({status}, {code}); sign in again with: skein login chatgpt")
         } else {
-            format!("OpenAI could not renew the sign-in now ({status}, {code}); try again later")
+            format!("OpenAI is currently unable to renew the sign-in ({status}, {code}); try again later")
         });
     }
 
@@ -162,14 +163,16 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
     record.insert("expires_at".into(), json!(now().saturating_add(lifetime)));
     record.remove(STARTED);
     save(path, &record)?;
-    valid_token(&record, needed).ok_or_else(|| "OpenAI returned a sign-in too short for one request".to_string())
+    valid_token(&record, needed)
+        .ok_or_else(|| "OpenAI returned a sign-in that expires too soon for a request".to_string())
 }
 
 fn unknown(path: &str) -> String {
-    bad(path, "the renewal's outcome is unknown, so its token may be spent; sign in again with: skein login chatgpt")
+    bad(path, "the result of the renewal is unknown, so its token may no longer be valid; sign in again with: skein login chatgpt")
 }
 
-/// Only the error code, and only if it looks like one. A body could repeat a token.
+/// The error code, if it has the expected format. The response body is never included, because it could
+/// contain a token.
 fn error_code(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = v["error"]["code"].as_str().or(v["error"].as_str()).unwrap_or("");

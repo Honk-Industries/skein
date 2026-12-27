@@ -1,4 +1,4 @@
-//! `skein config` and `skein login`: what is needed before the first question.
+//! `skein config` and `skein login`: everything needed before the first question.
 
 use crate::add::{change, today, with_value};
 use crate::ask::{home, Fail};
@@ -19,14 +19,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Claude Code as it is installed. Its link and not where that leads, which changes with each update.
+/// The path of the installed Claude Code. This is the symlink, because its target changes with every update.
 fn installed_claude() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = home().ok().map(|h| h.join(".local/bin"));
     std::env::split_paths(&path).chain(usual).map(|dir| dir.join("claude")).find(|p| p.is_absolute() && p.is_file())
 }
 
-/// The names of the roles or routes there are.
+/// The names of all roles or routes in a directory.
 pub fn names(folder: &Path) -> Vec<String> {
     let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let json = files.filter(|p| p.extension().is_some_and(|e| e == "json"));
@@ -35,11 +35,12 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// A settings file is there whole or not at all, whatever happens meanwhile: it is written beside its place and moved
-/// there. `before`: what stood there when the change was thought out, or nothing for a new one, which replaces no file.
+/// Write a settings file atomically, by creating a temporary file and renaming it. `before` is the previous
+/// content on which the change is based. If it is `None`, the file must not exist yet.
 pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("{}: {e}", short(file)));
-    // A link of his stays one: what it leads to is replaced, and keeps its permissions. Where he may not write, nor does this.
+    // Preserve symlinks: the target is replaced and keeps its permissions. If the user can't write to the
+    // target, the change fails.
     let to = if before.is_some() { file.canonicalize().map_err(bad)? } else { file.to_path_buf() };
     let old = before.map(|_| fs::OpenOptions::new().write(true).open(&to).and_then(|f| f.metadata()));
     let old = old.transpose().map_err(bad)?;
@@ -55,10 +56,10 @@ pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
     };
     let moved = || match before {
         Some(before) if fs::read_to_string(&to).map_err(bad)? != before => {
-            Err(format!("{} was changed just now, so nothing was written; try again", short(file)).into())
+            Err(format!("{} was modified by another process, so nothing was written; try again", short(file)).into())
         }
         Some(_) => fs::rename(&part, &to).map_err(bad),
-        // Unlike a move, this fails where there is one already.
+        // Unlike a rename, this fails if the file already exists.
         None => fs::hard_link(&part, &to).map_err(bad),
     };
     let done = written().map_err(bad).and_then(|()| moved());
@@ -66,60 +67,59 @@ pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
     done
 }
 
-/// Never replaces a file.
+/// Create a settings file. Never replaces an existing one.
 pub fn write_new(config: &Path, file: &str, content: &Value) -> Result<(), Fail> {
     let text = serde_json::to_string_pretty(content).map_err(|e| e.to_string())?;
     if config.join(file).symlink_metadata().is_ok() {
         return Ok(());
     }
     if let Err(e) = save(&config.join(file), &format!("{text}\n"), None) {
-        // Another one that runs at the same time may have been first.
+        // Another process may have created the file at the same time.
         return if config.join(file).symlink_metadata().is_ok() { Ok(()) } else { Err(e) };
     }
     say(&format!("new: {}\n", short(&config.join(file)))).map_err(Fail::from)
 }
 
-/// Only he can look into it.
+/// Create a directory that only the user can access.
 pub fn private_folder(folder: &Path) -> Result<(), Fail> {
     let made = fs::DirBuilder::new().recursive(true).mode(0o700).create(folder);
     made.map_err(|e| format!("create {}: {e}", folder.display()).into())
 }
 
-/// A file that the route names has to be there.
+/// Check that the files named in a route exist.
 pub fn find_files(cfg: &SkeinConfig) -> Result<(), String> {
     let gone = |file: &&String| !Path::new(file).is_file();
     if let Some(program) = cfg.route.claude_code.as_ref().filter(gone) {
-        return Err(format!("Claude Code is not at {program}"));
+        return Err(format!("Claude Code was not found at {program}"));
     }
     if cfg.route.claude_code.is_some() {
-        claude_code::refuse_if_shut()?;
+        claude_code::check_lockout()?;
     }
     match cfg.route.credential_file.as_ref().filter(gone) {
         Some(_) if cfg.route.billing == Billing::Subscription => Err(SIGN_IN.to_string()),
         Some(file) if file.ends_with("/.config/skein/openrouter.key") => {
             Err("save the key with: skein login openrouter".to_string())
         }
-        Some(file) => Err(format!("the key's file is missing: {file}")),
+        Some(file) => Err(format!("the key file is missing: {file}")),
         None => Ok(()),
     }
 }
 
 const SIGN_IN: &str = "sign in with: skein login chatgpt";
-const DATE: &str = "YYYY-MM-DD, the day you saw that extra usage or credits are off";
+const DATE: &str = "YYYY-MM-DD, the date you confirmed that extra usage or credits are off";
 
 pub fn read_route(routes: &Path, name: &str) -> Value {
     let text = fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// Whether the file is there that a ChatGPT plan is used with. For any other route: yes.
+/// Whether the sign-in file of a ChatGPT route exists. Always true for other routes.
 fn signed_in(route: &Value) -> bool {
     let file = route["credential_file"].as_str().filter(|_| route["billing"] == "subscription");
     file.is_none_or(|f| Path::new(f).is_file())
 }
 
-/// Why a route cannot be used, for where its name stands beside it. Whoever has not signed in is
-/// told that first.
+/// Why a route can't be used, for display next to its name. A missing sign-in is reported first.
 pub fn first_trouble(routes: &Path, route: &str, why: String) -> String {
     if signed_in(&read_route(routes, route)) {
         why.strip_prefix(&format!("route {route:?}: ")).unwrap_or(&why).to_string()
@@ -128,8 +128,8 @@ pub fn first_trouble(routes: &Path, route: &str, why: String) -> String {
     }
 }
 
-/// Only a plain yes is one, and only to a question he has seen: what was typed before it is thrown
-/// away. Without a terminal nobody is asked.
+/// Ask for confirmation. Only an explicit yes counts, and input typed before the question was shown is
+/// discarded. Without a terminal, the answer is no.
 fn agrees(question: &str) -> Result<bool, Fail> {
     if !is_for_a_person() {
         return Ok(false);
@@ -141,24 +141,25 @@ fn agrees(question: &str) -> Result<bool, Fail> {
     Ok(matches!(line.to_ascii_lowercase().as_slice(), b"y\n" | b"yes\n"))
 }
 
-/// The sign-in a route on a plan goes through. Two routes with the same one are on the same plan.
+/// The sign-in used by a subscription route. Routes with the same sign-in belong to the same subscription.
 fn sign_in(route: &Value) -> Option<&str> {
     let on_a_plan = route["billing"] == "subscription";
     route["claude_code"].as_str().or(route["credential_file"].as_str()).filter(|_| on_a_plan)
 }
 
-/// The everyday one of each plan comes first, and what is not on a plan last.
+/// The sort order for routes: the default model of each subscription first, other routes last.
 fn place(route: &Value) -> usize {
     ON_PLANS.iter().position(|m| route["model"] == m.1).unwrap_or(ON_PLANS.len())
 }
 
-/// A route to a model of a plan: as the one he has on that plan if `like_his`, or as a new one begins.
-pub fn plan_route(config: &Path, model: &str, context: u64, like_his: bool) -> Result<Value, Fail> {
+/// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing route for that
+/// subscription.
+pub fn plan_route(config: &Path, model: &str, context: u64, reuse_settings: bool) -> Result<Value, Fail> {
     let (routes, is_claude) = (config.join("routes"), model.starts_with("claude-"));
-    let mut his: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
-    his.retain(|r| like_his && sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
-    his.sort_by_key(|r| r["credits_blocked_on"].as_str().and_then(day).is_none());
-    let mut route = match his.into_iter().next() {
+    let mut existing: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
+    existing.retain(|r| reuse_settings && sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
+    existing.sort_by_key(|r| r["credits_blocked_on"].as_str().and_then(day).is_none());
+    let mut route = match existing.into_iter().next() {
         Some(mut route) => {
             route["model"] = json!(model);
             if let Some(all) = route.as_object_mut() {
@@ -179,15 +180,15 @@ pub fn plan_route(config: &Path, model: &str, context: u64, like_his: bool) -> R
     Ok(route)
 }
 
-/// What only he can know: that his plan cannot go on at a price. He is asked once for a plan, and
-/// his yes puts today into the files of its routes that have no day.
+/// Ask the user to confirm that a subscription can't incur additional charges, which only they can verify.
+/// Asked once per subscription. The date is added to all of its routes that don't have one.
 fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     let mut asked: Vec<(String, Vec<String>)> = Vec::new();
     let mut all = names(routes);
     all.sort_by_key(|r| place(&read_route(routes, r)));
     for name in all {
         let route = read_route(routes, &name);
-        // First he signs in.
+        // The user has to sign in first.
         if route["credits_blocked_on"].as_str().and_then(day).is_some() || !signed_in(&route) {
             continue;
         }
@@ -204,12 +205,12 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
         };
         let before = its.iter().map(read).collect::<Result<Vec<_>, _>>()?;
         let question = if read_route(routes, &its[0])["claude_code"].is_string() {
-            "Skein uses a Claude plan only while extra usage is off, so that it can cost nothing more.\n\
-             Please look: https://claude.ai/settings/usage\n\
+            "Skein uses a Claude subscription only while extra usage is off, so that there are no additional charges.\n\
+             Please check: https://claude.ai/settings/usage\n\
              Is extra usage off?"
         } else {
-            "Skein uses a ChatGPT plan only if it can cost nothing more.\n\
-             Please look: https://chatgpt.com/settings/usage\n\
+            "Skein uses a ChatGPT subscription only if it can't incur additional charges.\n\
+             Please check: https://chatgpt.com/settings/usage\n\
              \x20 1. Apps may not use credits.\n\
              \x20 2. This app's limit is below 100%.\n\
              \x20 3. Automatic credit purchases are off.\n\
@@ -218,7 +219,7 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
         let all = its.join(", ");
         if !agrees(&format!("\n{all}: {question}"))? {
             say(&format!(
-                "Then {all} {} unused. skein config asks again.\n",
+                "{all} {} disabled until you confirm this. To be asked again, run skein config.\n",
                 if its.len() > 1 { "stay" } else { "stays" }
             ))?;
             continue;
@@ -233,14 +234,14 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Before the application opens for the first time. He can also just look around, and nothing that
-/// goes wrong here keeps him from it.
+/// Runs before the application is opened for the first time. The user can decline, and errors don't prevent
+/// the application from opening.
 pub fn begin(g: &Given) -> Result<(), Fail> {
     if !names(&home()?.join(".config/skein/roles")).is_empty() {
         return Ok(());
     }
-    say("Skein has no settings yet. They are a few small files in ~/.config/skein.\n")?;
-    if agrees("Shall it write them now? Nothing is sent to anyone.")? {
+    say("There are no settings yet. Skein stores them as a few small files in ~/.config/skein.\n")?;
+    if agrees("Create them now? Nothing is sent to anyone.")? {
         if let Err(e) = config(g) {
             eprintln!("{e}");
         }
@@ -248,7 +249,7 @@ pub fn begin(g: &Given) -> Result<(), Fail> {
     say("\n").map_err(Fail::from)
 }
 
-/// Whether a role is there that may change files.
+/// Whether any role allows changing files.
 pub fn may_change(config: &Path) -> bool {
     let roles = config.join("roles");
     let role = |name: &String| -> Value {
@@ -258,8 +259,8 @@ pub fn may_change(config: &Path) -> bool {
     names(&roles).iter().any(|r| role(r)["view"]["write"].as_array().is_some_and(|w| !w.is_empty()))
 }
 
-/// Write the files that are missing, ask what only he can know, and say for each route whether it
-/// can be used.
+/// `skein config`: create missing settings, ask for the necessary confirmations, and print for each route
+/// whether it can be used.
 pub fn config(_: &Given) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let (roles, routes) = (config.join("roles"), config.join("routes"));
@@ -269,7 +270,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     let text = |name: &String| fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
     let first = names(&roles).is_empty();
     let chatgpt = config.join("chatgpt.json");
-    // All the models of a plan that no route of his is on yet.
+    // All subscription models that don't have a route yet.
     for (is_claude, sign, wanted) in [
         (true, "\"claude_code\"", installed_claude().is_some() && exec::POSSIBLE),
         (false, "chatgpt.json", first || chatgpt.is_file()),
@@ -283,7 +284,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     let key = config.join("openrouter.key");
     let through = || names(&routes).into_iter().find(|r| text(r).contains("openrouter.ai"));
     if key.is_file() && through().is_none() {
-        // One provider by name, and nobody else instead. The price is shown, with its day.
+        // The route names one provider, without a fallback. The price is stored with its date.
         let route = json!({"base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-5.6",
             "billing": "metered", "stream": true, "provider_only": ["anthropic"], "expected_response_provider": "Anthropic",
             "credential_file": key, "efforts": claude_code::EFFORTS, "context_tokens": 1_000_000, "prompt_cache": true,
@@ -292,11 +293,12 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             "request": {"provider": {"data_collection": "deny"}}});
         write_new(&config, "routes/openrouter.json", &route)?;
         if through().is_none() {
-            say("no route uses the OpenRouter key: routes/openrouter.json is there already, for something else\n")?;
+            say("no route uses the OpenRouter key, because routes/openrouter.json already exists for a different purpose\n")?;
         }
     }
     if first {
-        // A plan comes first. What is paid by use does so only if there is no sign-in to a plan.
+        // Subscriptions come first. A metered route becomes the default only if there is no sign-in for a
+        // subscription.
         let on = |is_claude: bool| {
             let mut its: Vec<String> = names(&routes);
             its.retain(|r| {
@@ -317,7 +319,9 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             "system_prompt": "Answer from the files, and name the file and line for each claim. If the folder has an AGENTS.md, read it first.",
             "limits": {"max_requests": 20, "max_tool_calls": 40, "max_wall_seconds": 600}});
         if !exec::POSSIBLE {
-            say("On this system Skein only talks for now: there is no sandbox yet to run commands in.\n")?;
+            say(
+                "On this system, Skein currently supports conversation only, because sandboxing is not implemented.\n",
+            )?;
             role = json!({"routes": role["routes"], "view": null,
                 "system_prompt": "You cannot see any files. Go by what is in the question, and say what you would have to see."});
         }
@@ -325,9 +329,9 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     }
 
     if exec::POSSIBLE && !may_change(&config) {
-        // The only one that may change files. Nothing uses it unless he names it.
+        // The only default role that can change files. It is used only if the user names it.
         if let Ok(routes) = role::routes(&config, "look", Path::new("/")) {
-            // Where tools that build keep their parts, if they do so in his home.
+            // The directories in the home directory in which build tools store dependencies.
             let mut read = vec![".".to_string()];
             read.extend([".cargo/registry", ".local/share/mise/installs"].iter().filter_map(|f| {
                 let folder = home().ok()?.join(f);
@@ -346,34 +350,34 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         }
         say("\n")?;
     }
-    // The routes with what is to be said of each, and the roles for which it is so.
+    // The routes with their status, and the roles to which each status applies.
     let mut found: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut usable = false;
-    for role in role::his(&config) {
+    for role in role::user_roles(&config) {
         let its = match role::routes(&config, &role, Path::new("/")) {
             Ok(routes) => routes,
             Err(e) => {
-                say(&format!("{role}: cannot be used: {}\n", one_line(&e)))?;
+                say(&format!("{role}: not usable: {}\n", one_line(&e)))?;
                 continue;
             }
         };
         for route in its {
             let settings = role::settings(&config, &role, Some(&route), Path::new("/"));
             let ready = match &settings {
-                Ok((cfg, _)) if cfg.spends_money() => "ready, and paid per request",
+                Ok((cfg, _)) if cfg.spends_money() => "ready, metered",
                 _ => "ready",
             };
             let trouble = settings.and_then(|(cfg, _)| find_files(&cfg)).err();
             usable |= trouble.is_none();
             let trouble = trouble.map(|e| one_line(&first_trouble(&routes, &route, e)).to_string());
-            let state = trouble.map_or(ready.to_string(), |e| format!("cannot be used: {e}"));
+            let state = trouble.map_or(ready.to_string(), |e| format!("not usable: {e}"));
             match found.iter_mut().find(|f| (&f.0, &f.1) == (&route, &state)) {
                 Some(f) => f.2.push(role.clone()),
                 None => found.push((route, state, vec![role.clone()])),
             }
         }
     }
-    // One line for all that are alike.
+    // Combine routes with the same status into one line.
     let mut lines: Vec<(String, &str, Vec<&str>)> = Vec::new();
     for (route, state, roles) in &found {
         let roles = roles.join(", ");
@@ -388,22 +392,25 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     let mut unnamed = names(&routes);
     unnamed.retain(|r| !found.iter().any(|f| f.0 == *r));
     if let Some(one) = unnamed.first() {
-        say(&format!("no role may use {} yet; try: skein add -r look {one}\n", unnamed.join(", ")))?;
+        say(&format!("no role allows {} yet; to add it to look: skein add -r look {one}\n", unnamed.join(", ")))?;
     }
     for (plan, is_claude) in [("Claude", true), ("ChatGPT", false)] {
-        let his: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
-        let its = his.iter().filter(|r| sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
+        let existing: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
+        let its = existing.iter().filter(|r| sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
         let its: Vec<&Value> = its.collect();
         let more = ON_PLANS.iter().filter(|m| m.1.starts_with("claude-") == is_claude);
         let more: Vec<&str> = more.filter(|m| !its.iter().any(|r| r["model"] == m.1)).map(|m| m.0).collect();
         if let Some(one) = more.first().filter(|_| !its.is_empty()) {
-            say(&format!("also on your {plan} plan: {}; try: skein add {one}\n", more.join(", ")))?;
+            say(&format!(
+                "also included in your {plan} subscription: {}; to add one: skein add {one}\n",
+                more.join(", ")
+            ))?;
         }
     }
     Ok(if usable { 0 } else { 1 })
 }
 
-/// A key as he types or pastes it, which the terminal does not show, or from a pipe.
+/// Read a key from the terminal without echo, or from a pipe.
 fn read_secret(prompt: &str) -> Result<String, Fail> {
     let mut line = String::new();
     if !std::io::stdin().is_terminal() {
@@ -413,7 +420,7 @@ fn read_secret(prompt: &str) -> Result<String, Fail> {
     hidden(prompt)
 }
 
-/// A line that is typed and not shown. Ctrl-C gives the terminal back as it was.
+/// Read a line without echo. Ctrl-C restores the terminal settings.
 #[cfg(not(target_os = "linux"))]
 fn hidden(prompt: &str) -> Result<String, Fail> {
     extern "C" {
@@ -430,11 +437,11 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
         return Err(format!("read the key: {}", std::io::Error::last_os_error()).into());
     }
     let text = std::ffi::CStr::from_bytes_until_nul(&buf).map_err(|e| e.to_string())?;
-    Ok(text.to_str().map_err(|_| "this is no key")?.trim().to_string())
+    Ok(text.to_str().map_err(|_| "this is not a valid key")?.trim().to_string())
 }
 
-/// The same where the system has nothing for it. Ctrl-C ends the line like Enter, and other signals wait
-/// until the echo is back.
+/// The same for systems without `readpassphrase`. Ctrl-C ends the input like Enter, and other signals are
+/// blocked until echo has been restored.
 #[cfg(target_os = "linux")]
 fn hidden(prompt: &str) -> Result<String, Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("read the key: {e}"));
@@ -462,14 +469,14 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
         libc::sigprocmask(libc::SIG_SETMASK, &blocked, std::ptr::null_mut());
         read
     };
-    let line = std::str::from_utf8(&buf[..read.map_err(bad)?]).map_err(|_| "this is no key")?.trim();
+    let line = std::str::from_utf8(&buf[..read.map_err(bad)?]).map_err(|_| "this is not a valid key")?.trim();
     match line.bytes().any(|b| b.is_ascii_control()) {
         true => Err("nothing was saved".into()),
         false => Ok(line.to_string()),
     }
 }
 
-/// Save a key, or hand the terminal to the program that signs in, of which Skein sees nothing.
+/// `skein login`: store a key, or run the sign-in program. Skein doesn't see what is entered there.
 pub fn login(g: &Given) -> Result<i32, Fail> {
     let mut program = match g.operands[0].as_str() {
         "claude" => {
@@ -490,20 +497,20 @@ pub fn login(g: &Given) -> Result<i32, Fail> {
             let folder = home()?.join(".config/skein");
             private_folder(&folder)?;
             let file = folder.join("openrouter.key");
-            let file = file.to_str().ok_or("the home folder's path is not plain text")?;
+            let file = file.to_str().ok_or("the path of the home directory is not valid UTF-8")?;
             save_key(file, &read_secret("OpenRouter key, from openrouter.ai/settings/keys: ")?)?;
             say(&format!("saved in {}\n", short(Path::new(file))))?;
-            // It writes a route for the key, and says what is ready.
+            // Create a route for the key and print the status.
             config(g)?;
             return Ok(0);
         }
-        other => return Err(format!("{other:?} is not claude, chatgpt or openrouter").into()),
+        other => return Err(format!("unknown service {other:?}; use claude, chatgpt or openrouter").into()),
     };
     let done = program.status().map_err(|e| format!("start the sign-in: {e}"))?;
     if !done.success() {
         return Ok(1);
     }
-    // What is still missing comes next, while he is at it.
+    // Continue with any other missing configuration.
     if is_for_a_person() {
         config(g)?;
     }

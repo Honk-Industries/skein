@@ -1,9 +1,9 @@
-//! Helpers: other models that do parts of the work for the one that was asked, side by side.
+//! Helpers: threads started by another thread to do parts of its work in parallel.
 //!
-//! A helper is a thread like any other, in the folder of the one that sent it, with a process, a
-//! journal and limits of its own. So it is followed, stopped, answered and counted like any other.
-//! The one that sends them, the lead, waits: nothing asks again and again, and waiting costs nothing.
-//! What comes back is the last message of each. A helper sends no helpers.
+//! A helper is an ordinary thread, stored in the directory of the thread that started it (its lead), with its
+//! own process, journal and limits. It can therefore be followed, stopped, continued and accounted for like
+//! any other thread. The lead waits without polling and receives the last message of each helper. Helpers
+//! can't start other helpers.
 
 use crate::config::{validate_no_duplicate_json_keys, SkeinConfig};
 use crate::events;
@@ -23,25 +23,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// What the model calls to send them.
+/// The name of the tool with which the model starts helpers.
 pub const NAME: &str = "delegate";
-/// How many at once.
+/// The maximum number of helpers per call.
 pub const MOST: usize = 8;
 const FOLDER: &str = "helpers";
-/// Of the answer of one, in bytes.
+/// The maximum length of a helper's answer, in bytes.
 const ANSWER: usize = 24 << 10;
-/// Less than this is not worth beginning with.
+/// The minimum time that must remain in the turn to start a helper.
 const LEAST_SECONDS: u64 = 20;
-/// Of the name of a route, in that of a helper, so that a number still fits behind it.
+/// The maximum length of a route name used as a helper's name, leaving room for a number.
 const LONGEST_ROUTE: usize = 32;
 const LEAST_REQUESTS: u32 = 2;
 
-// ---- where they are ----
+// ---- locations ----
 
-/// The thread that sent the one in this folder, if one did.
+/// The directory of the lead, if the thread in `dir` is a helper.
 pub fn lead(dir: &Path) -> Option<&Path> {
     let lead = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == FOLDER))?.parent()?;
-    // A role may have that name as well.
+    // The parent directory can also be that of a role.
     lead.join(journal::FILE).is_file().then_some(lead)
 }
 
@@ -49,7 +49,7 @@ pub fn place(lead: &Path, name: &str) -> PathBuf {
     lead.join(FOLDER).join(name)
 }
 
-/// The folders of the helpers of a thread, by name.
+/// The directories of a thread's helpers, sorted by name.
 pub fn of(lead: &Path) -> Vec<PathBuf> {
     let all = fs::read_dir(lead.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path());
     let mut all: Vec<PathBuf> = all.filter(|p| p.is_dir()).collect();
@@ -57,19 +57,19 @@ pub fn of(lead: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// A thread, the one that sent it and all that this one sent.
+/// A thread, its lead and all helpers of that lead.
 pub fn family(dir: &Path) -> Vec<PathBuf> {
     let lead = lead(dir).unwrap_or(dir);
     [vec![lead.to_path_buf()], of(lead)].concat()
 }
 
-/// A helper by its name and that of its lead.
+/// The name of a helper, including that of its lead.
 pub fn called(dir: &Path) -> String {
     let name = |d: &Path| d.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     lead(dir).map_or_else(|| name(dir), |l| format!("{}/{}", name(l), name(dir)))
 }
 
-/// Whether this thread is just sending a helper of that name, which has put nothing on record since.
+/// Whether the lead is starting a helper with this name that has not recorded anything yet.
 pub fn is_coming(lead: &Path, name: &str) -> bool {
     let Ok((t, _)) = journal::read(lead) else { return false };
     let Some((sent, at)) = t.open_call() else { return false };
@@ -82,7 +82,7 @@ pub fn is_coming(lead: &Path, name: &str) -> bool {
     last.is_none_or(|last| at.is_some_and(|at| last < at))
 }
 
-// ---- what the model says ----
+// ---- tool interface ----
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,10 +103,10 @@ pub struct Assignment {
     pub search: Option<bool>,
 }
 
-/// In `give`: what the user said, and not what a helper answered.
+/// The value of `give` that stands for the user's message rather than a helper's answer.
 const USER: &str = "user";
 
-/// The same words in every request of a thread, or the provider's cache would not hold.
+/// The schema must be identical in every request of a thread, or the provider's prompt cache is invalidated.
 pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
     if cfg.helpers.is_empty() {
         return None;
@@ -114,13 +114,13 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
     let models: Vec<String> = cfg.helpers.iter().map(|o| format!("{}: {}", o.route, o.words)).collect();
     let names: Vec<&str> = cfg.helpers.iter().map(|o| o.route.as_str()).collect();
     let writes = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
-    // With no files here, all that one can be sent for is outside.
+    // Without file access, helpers can only be used for the web.
     let files = cfg.view.is_some();
     let limits = cfg.limits.clone().unwrap_or_default();
-    // Left to itself a lead sends its own like, also to read files.
+    // Models tend to choose helpers of their own kind, even for reading files.
     let mut needed = vec!["name", "task"];
     needed.extend((names.len() > 1).then_some("model"));
-    // Asked for, because a lead forgot it in two of three real runs.
+    // Required because the lead omitted it in two of three runs with a real model.
     needed.extend(cfg.web.then_some("web"));
     needed.extend(cfg.search.as_ref().map(|_| "search"));
     let mut one = json!({
@@ -177,7 +177,7 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
             angle of its own, as who makes the thing, who uses it, who measured or doubts it, and do not tell it what \
             the others find. When they are back, look for what is open or does not agree, and send the one it belongs \
             to again, by its name, with that as its task. For one turn there are {} searches for all of them \
-            together, in equal shares.", s.who(), limits.max_searches)});
+            together, in equal shares.", s.recipient(), limits.max_searches)});
     }
     let what = if files {
         "another model that can read what you can and has the same commands. It sees nothing of this conversation, and \
@@ -212,19 +212,19 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
     }))
 }
 
-/// A helper that he names himself: a route, or a route, a colon and a task of its own.
+/// Parse a helper given by the user: a route, optionally followed by a colon and a task.
 pub fn named(one: &str) -> (&str, Option<&str>) {
     let (route, task) = one.split_once(':').unwrap_or((one, ""));
     (route.trim(), Some(task.trim()).filter(|t| !t.is_empty()))
 }
 
-/// Whom he wants to have worked on the question first, unless that was done. Whoever could not be
-/// sent is still wanted when it is tried again.
-pub(crate) fn wanted(records: &[Record], dir: &Path) -> Vec<Assignment> {
+/// The helpers the user requested for the current question, unless they already ran. Helpers that could not
+/// be started are requested again on retry.
+pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignment> {
     let open = records.iter().enumerate().rev().take_while(
         |(_, r)| !matches!(r, Record::Receipt { outcome: Outcome::Model(m), .. } if m.status == ReplyStatus::Completed),
     );
-    // Only what he said meanwhile can stand after it. With a new question he wants something else.
+    // Only messages sent during the turn can follow the request. A new question replaces it.
     let said = open.filter_map(|(i, r)| match r {
         Record::Say { text, piped, note, with, .. } => {
             (note.is_none() || !with.is_empty()).then_some((i, text, piped, with))
@@ -244,7 +244,8 @@ pub(crate) fn wanted(records: &[Record], dir: &Path) -> Vec<Assignment> {
     }
     let mut out: Vec<Assignment> = Vec::new();
     for (route, task) in with.iter().map(|w| named(w)) {
-        // By the name of its route, where that is free or belongs to one that can go on with this.
+        // Name the helper after its route, if that name is free or belongs to a helper that can continue with
+        // this task.
         let fits = |name: &String| {
             let there = place(dir, name);
             let own = || journal::read(&there).ok().and_then(|(t, _)| t.terms().cloned());
@@ -270,7 +271,7 @@ pub(crate) fn wanted(records: &[Record], dir: &Path) -> Vec<Assignment> {
     out
 }
 
-/// What those brought back, as the model reads it with his question.
+/// The results of these helpers, as presented to the model together with the question.
 pub(crate) fn brought(call: &ToolCall, back: &str, question: &str) -> String {
     let sent = read(&call.function.arguments).unwrap_or_default();
     let v: Value = serde_json::from_str(back).unwrap_or_default();
@@ -297,7 +298,7 @@ pub(crate) fn brought(call: &ToolCall, back: &str, question: &str) -> String {
     out
 }
 
-/// What a call asks for, if it can be read at all.
+/// Parse the arguments of a tool call.
 pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -308,28 +309,29 @@ pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
     serde_json::from_str::<Args>(arguments).map(|a| a.helpers).map_err(|e| e.to_string())
 }
 
-// ---- sending them ----
+// ---- starting helpers ----
 
-/// All that the process of a helper has to know. It gets this through a pipe, so it is in no list of
-/// processes.
+/// Everything the helper process needs. It is passed through a pipe, so that it doesn't appear in the process
+/// list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Errand {
-    /// The folder of the thread that sends it, and the process.
+    /// The directory and process ID of the lead.
     pub lead: PathBuf,
     pub pid: u32,
     pub role: String,
     pub name: String,
     pub task: String,
     pub given: Option<String>,
-    /// `None`: it was sent before, and keeps its own.
+    /// `None` for an existing helper, which keeps its route.
     pub route: Option<String>,
     pub effort: Option<String>,
     pub changes: bool,
-    /// It reads public pages, and these are the addresses the owner wrote for that.
+    /// The helper can read public pages, starting from these addresses, which were written by the user.
     pub web: bool,
     pub offers: Vec<String>,
-    /// It searches, so many times at most. A lead that began before Skein was replaced doesn't say it.
+    /// The maximum number of searches, if the helper can search. Missing if the lead was started by an older
+    /// version of Skein.
     #[serde(default)]
     pub search: bool,
     #[serde(default)]
@@ -339,7 +341,7 @@ pub struct Errand {
     pub accept_unknown_cost: bool,
 }
 
-/// Who sends helpers, and what is left for them.
+/// The lead and its remaining limits.
 pub struct Lead<'a> {
     pub cfg: &'a SkeinConfig,
     pub thread: &'a Thread,
@@ -348,36 +350,36 @@ pub struct Lead<'a> {
     pub searches: u32,
     pub left: Duration,
     pub accept_unknown_cost: bool,
-    /// He names them himself, so also a route that no model may choose.
+    /// The helpers were requested by the user, so routes that the model can't choose are allowed.
     pub by_user: bool,
 }
 
-/// What came of one of them, as the model that sent it is told, and the front ends too.
+/// The result of one helper, as reported to the lead and to the user interfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Back {
     pub name: String,
-    /// `finished`, `failed`, `stopped` or `not sent`.
+    /// `finished`, `failed`, `stopped` or `not sent`. These values are stored in the journal.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
-    /// Its last words, where they are no answer.
+    /// The last message, if it isn't an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted_bytes: Option<u64>,
-    /// It reached the world and so held nothing of the owner's. Said when it came back: later its name may be
-    /// that of another one.
+    /// Whether the helper had web access, and therefore no access to the user's files. Recorded with the
+    /// result, because the name can later belong to a different helper.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
-    /// Which pages it means by the files it names.
+    /// The web pages that correspond to the files named in the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
-    /// What it searched for, from its record.
+    /// The queries it sent, taken from its journal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub searched: Vec<String>,
-    /// How many searches were sent.
+    /// The number of searches sent.
     #[serde(default, skip_serializing_if = "is_none")]
     pub searches: u32,
     #[serde(default)]
@@ -392,14 +394,14 @@ fn is_none(n: &u32) -> bool {
     *n == 0
 }
 
-/// Those that a result tells of, if it is one of helpers.
+/// Parse the helper results contained in a tool result, if any.
 pub(crate) fn backs(content: &str) -> Vec<Back> {
     let v: Value = serde_json::from_str(content).unwrap_or_default();
     serde_json::from_value(v["helpers"].clone()).unwrap_or_default()
 }
 
 impl Lead<'_> {
-    /// Look at everything before anybody is sent: all of them go, or none.
+    /// Validate all helpers before starting any. Either all of them are started or none.
     pub fn prepare(&self, arguments: &str) -> Result<Vec<Errand>, String> {
         let mut all = read(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
         let n = all.len();
@@ -408,7 +410,8 @@ impl Lead<'_> {
         }
         for a in &mut all {
             check_name("name", &a.name)?;
-            // Before everything else, so that what is asked of one on the web holds for this one too.
+            // Determine this first, so that the rules for web helpers also apply when an existing one is
+            // continued.
             let dir = place(self.dir, &a.name);
             if (a.web.is_none() || a.search.is_none()) && dir.join(journal::FILE).is_file() {
                 let (t, _) = journal::read(&dir)?;
@@ -502,7 +505,8 @@ impl Lead<'_> {
             }
             let dir = place(self.dir, &a.name);
             if let Some(what) = seen.filter(|_| searches_too) {
-                // Said in other words it would pass any look at the words, so what counts is who wrote them.
+                // Paraphrased information would pass any check of the text, so the origin of the text is what
+                // counts.
                 if !words::of_owner(self.thread, &a.task) || a.give.iter().any(|g| g != USER) {
                     return Err(format!(
                         "you have seen {what}, so what you write yourself does not go to {:?}, which searches: its task \
@@ -529,7 +533,7 @@ impl Lead<'_> {
                 let (t, _) = journal::read(&dir)?;
                 let own = t.terms().ok_or_else(|| format!("helper {:?} cannot go on", a.name))?;
                 if a.model.as_ref().is_some_and(|m| *m != own.route.name) {
-                    // The other model would have to be sent all of it anew.
+                    // Changing the model would require sending it the entire thread.
                     return Err(format!(
                         "helper {:?} goes by {}; for another model send a new one, by another name",
                         a.name, own.route.name
@@ -549,8 +553,8 @@ impl Lead<'_> {
                         return Err(format!(
                             "helper {:?} searched with {}, and now it would be {}; send a new one, by another name",
                             a.name,
-                            was.who(),
-                            now.who()
+                            was.recipient(),
+                            now.recipient()
                         ));
                     }
                 }
@@ -603,8 +607,8 @@ impl Lead<'_> {
         Ok(out)
     }
 
-    /// The very words, so that the model need not write them out again. `out`: they go to one that reads
-    /// the web, so only what is the owner's to say or was public already.
+    /// The requested material, quoted verbatim so that the model doesn't have to repeat it. `out`: the
+    /// recipient has web access, so only the user's messages and public information are allowed.
     fn given(&self, names: &[String], out: bool) -> Result<Option<String>, String> {
         let mut parts = Vec::new();
         for name in names {
@@ -637,7 +641,7 @@ impl Lead<'_> {
     }
 }
 
-/// Words of somebody else. They cannot end themselves, nor begin to speak for another.
+/// Enclose text from another source. It can't close its own tag or imitate another source.
 fn part(tag: &str, more: &str, words: &str) -> String {
     let words = ["</", "<user", "<stdin", "<helper"]
         .iter()
@@ -645,7 +649,7 @@ fn part(tag: &str, more: &str, words: &str) -> String {
     format!("<{tag}{more}>\n{words}\n</{tag}>")
 }
 
-/// Its last message, if that was meant as one.
+/// The last message, if it is a complete answer.
 fn answer(records: &[Record]) -> Option<&str> {
     records
         .iter()
@@ -661,7 +665,7 @@ fn answer(records: &[Record]) -> Option<&str> {
 struct Sent<'a> {
     errand: &'a Errand,
     dir: PathBuf,
-    /// How many records it had.
+    /// The number of records before the helper was started.
     before: usize,
     child: Result<Child, String>,
     code: Option<i32>,
@@ -669,14 +673,14 @@ struct Sent<'a> {
 
 impl Sent<'_> {
     fn signal(&self, signal: libc::c_int) {
-        // Not waited for yet, so the number is still its own.
+        // The process has not been reaped yet, so its ID can't have been reused.
         if let (Ok(child), None) = (&self.child, self.code) {
             unsafe { libc::kill(child.id() as libc::pid_t, signal) };
         }
     }
 }
 
-/// `skein --helper`, with the errand on its standard input.
+/// Start `skein --helper`, passing the errand on standard input.
 fn start(errand: &Errand) -> Result<Child, String> {
     let bad = |e: std::io::Error| format!("start a helper: {e}");
     let me = std::env::current_exe().map_err(bad)?;
@@ -690,11 +694,12 @@ fn start(errand: &Errand) -> Result<Child, String> {
         .spawn()
         .map_err(bad)?;
     let told = serde_json::to_vec(errand).map_err(|e| e.to_string())?;
-    // If it did not want them, it says why.
+    // If the helper rejected its input, it reports the reason itself.
     let _ = child.stdin.take().map(|mut to| to.write_all(&told));
     let pid = child.id();
     std::thread::spawn(move || unsafe {
-        // Only looks, so that the number stays taken until its end is known here too.
+        // `WNOWAIT` leaves the process unreaped, so its ID stays reserved until its exit has been recorded
+        // here.
         let mut info: libc::siginfo_t = std::mem::zeroed();
         while libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) != 0
             && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
@@ -704,7 +709,7 @@ fn start(errand: &Errand) -> Result<Child, String> {
     Ok(child)
 }
 
-/// Send them and wait for all of them. Also how many requests they made, and how many searches.
+/// Start the helpers and wait for all of them. Also returns the number of requests and searches they made.
 pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
     let began = Instant::now();
     let records = |dir: &Path| journal::read(dir).map_or(0, |(t, _)| t.records.len());
@@ -731,7 +736,7 @@ pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
         if all.iter().all(|s| s.code.is_some()) {
             break;
         }
-        // Each keeps its own time. This is for one that does not.
+        // Helpers enforce their own time limits. This is a fallback for one that doesn't.
         let over = began.elapsed() >= most;
         match asked {
             None if is_cancelled() || over => {
@@ -765,7 +770,8 @@ pub fn send(errands: &[Errand]) -> (ToolResult, u32, u32) {
     (ToolResult { ran, error, content, used: None }, requests, searches)
 }
 
-/// Whether it renews a sign-in just now, which takes half a minute at most. Cut off, it would cost the sign-in.
+/// Whether the helper is renewing a sign-in, which takes at most 30 seconds. Interrupting it could invalidate
+/// the sign-in.
 fn renews(dir: &Path) -> bool {
     let last = journal::read(dir).ok().and_then(|(t, _)| t.records.last().cloned());
     matches!(last, Some(Record::Intent { effect: Effect::Renewal { .. }, .. }))
@@ -773,7 +779,7 @@ fn renews(dir: &Path) -> bool {
 
 const NOT_SENT: &str = "not sent";
 
-/// From what is on record. What it said on its way out only counts if nothing is.
+/// Determine the result from the helper's journal. Its error output is used only if nothing was recorded.
 fn result(s: &mut Sent) -> Back {
     let mut said = String::new();
     let mut back = Back {
@@ -816,11 +822,11 @@ fn result(s: &mut Sent) -> Back {
     back.model = t.terms().map_or(String::new(), |t| t.route.model.clone());
     back.requests = new.iter().filter(|r| matches!(r, Record::Intent { effect: Effect::Model(_), .. })).count() as u32;
     back.cost = cost(new, &t);
-    back.searched = search::told(new);
+    back.searched = search::sent_queries(new);
     back.searches = Spend::of_records(new, &t).map_or(0, |s| s.searches);
     let (state, why) = events::ending(&t);
     back.state = state.into();
-    // For the model, "you" is somebody else.
+    // The text is read by the model, for which "you" would refer to itself.
     back.why = why.map(|w| if w == "you stopped it" { "the user stopped it".into() } else { w });
     let last = new.iter().rev().find_map(|r| match r {
         Record::Receipt { outcome: Outcome::Model(m), .. } if !m.text.trim().is_empty() => Some(m.text.trim()),
@@ -846,7 +852,7 @@ fn result(s: &mut Sent) -> Back {
     back
 }
 
-/// Of these records alone. What nobody reported stays unknown.
+/// The cost of these records only. Costs that were not reported remain unknown.
 fn cost(new: &[Record], t: &Thread) -> String {
     let spend = Spend::of_records(new, t).unwrap_or_default();
     let mut parts = Vec::new();
@@ -860,7 +866,7 @@ fn cost(new: &[Record], t: &Thread) -> String {
             false => format!("{} at unknown cost", spend.unknown),
         });
     }
-    // That nobody reports their price stands in `skein cost`, and not in every row.
+    // `skein cost` explains that search prices are not reported, so it isn't repeated in every row.
     let searches = (spend.searches > 0).then(|| crate::spend::searches(spend.searches));
     if parts.is_empty() {
         let plan = t.terms().is_some_and(|t| t.route.billing == crate::config::Billing::Subscription);

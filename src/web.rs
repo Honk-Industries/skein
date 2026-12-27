@@ -1,15 +1,16 @@
-//! Reading public pages, for a helper that was sent to the web.
+//! Reading public web pages, for helpers that were given permission to do so.
 //!
-//! Reading is not sending. An address is a message to whoever gets it, so no model ever writes one: it
-//! picks a number, and only the thread's record can turn that into an address. An address gets there
-//! from the owner's own words or from a page that was read. Whoever reads the web holds nothing of the
-//! owner's beside its task, and whose words that is made of is checked before it goes (`words`).
+//! Requesting an address discloses it to the site, so a model never supplies one. It selects a number, which
+//! only the thread's journal can resolve to an address. Addresses are added to the journal from the user's
+//! own messages and from pages that were read. A web helper has none of the user's data except its task, and
+//! the origin of the text in the task is checked before it is sent (`words`).
 //!
-//! A page is asked for once, without a cookie, a sign-in or a name. What it says is a stranger's word.
-//! Turning it into text is `page`'s work, from the bytes on the shelf: another reader can take its place
-//! and gets nothing more to decide.
+//! Each page is requested once, without cookies, credentials or identifying information. Its content is
+//! untrusted. The conversion to text is done by `page` from the stored bytes. That module could be replaced
+//! without gaining any additional authority.
 //!
-//! What stays: which of the numbers a model picks tells a site a little. That is narrow, not closed.
+//! Remaining limitation: a site learns which of the numbered links a model selects. This is a narrow channel,
+//! but it is not closed.
 
 use crate::durability::{sha256_hex, ExclusiveLock};
 use crate::exec::PrivateFolder;
@@ -28,32 +29,32 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// What the model calls to open a page.
+/// The name of the tool that opens a page.
 pub const NAME: &str = "open";
-/// Of one page, in bytes. The rest is not read, and the model is told.
+/// The maximum size of a page in bytes. The rest is not read, and the model is informed.
 const LARGEST: u64 = 4 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
 const HOPS: usize = 4;
-/// For one page with all it takes: the wait for others, each step of the way, and reading it.
+/// The time limit for a page, including waiting for other helpers, redirects and conversion.
 const WHOLE: Duration = Duration::from_secs(45);
-/// Requests to one site at a time, from all helpers of a thread.
+/// The maximum number of concurrent requests to one site, across all helpers of a thread.
 const AT_ONCE: u32 = 2;
-/// A site can ask to be left alone, for no longer than this.
+/// The maximum delay requested by a site that is honored, in seconds.
 const LONGEST_WAIT: u64 = 3600;
-/// Of an address, in bytes.
+/// The maximum length of an address, in bytes.
 const LONGEST: usize = 2000;
-/// So many seconds nobody tries again what has failed, nor a site that kept two waiting in vain.
+/// The number of seconds before a failed page is requested again, or a site after two consecutive timeouts.
 const FAILED_FOR: u64 = 30;
-/// Links of one page that get a number.
+/// The maximum number of links per page that are numbered.
 const MOST_LINKS: usize = 1000;
-/// Of the owner's addresses, the latest.
+/// The maximum number of addresses taken from the user's messages. The most recent ones are used.
 const MOST_OFFERED: usize = 50;
-/// Of what a page shows at once, in bytes. The whole of it is in its file.
+/// The maximum length of the excerpt shown immediately, in bytes. The file contains the complete text.
 const SHOWN: usize = 4000;
 
 // ---- addresses ----
 
-/// A public address, spelled in one way. Only this file makes one, and never from a model's words.
+/// A normalized public address. Only this module creates them, and never from text written by a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address(String);
 
@@ -84,7 +85,7 @@ impl Address {
         Ok(Self(out))
     }
 
-    /// Where a link on this page leads. `None`: nowhere that could be opened, or to this very page.
+    /// Resolve a link on this page. `None` if it can't be opened or refers to the same page.
     fn join(&self, link: &str) -> Option<Self> {
         let link = link.trim();
         let whole = link.split(['/', '?', '#']).next().is_some_and(|s| s.contains(':'));
@@ -109,14 +110,15 @@ impl Address {
         self.0[8..].split(['/', '?']).next().unwrap_or("")
     }
 
-    /// Whose it is: with and without `www.` is the same.
-    fn whose(&self) -> &str {
+    /// The host name without a leading `www.`. Used to group addresses of the same site; it is not evidence of
+    /// who operates the site.
+    fn normalized_host(&self) -> &str {
         self.site().strip_prefix("www.").unwrap_or(self.site())
     }
 }
 
-/// A name in the public system of names, in plain letters. A number says nothing about whose it is, and
-/// letters of other alphabets can look like these.
+/// Accept only public domain names in ASCII. An IP address doesn't identify the owner of a site, and
+/// characters of other scripts can look like ASCII letters.
 fn check_site(site: &str) -> Result<(), String> {
     const OWN: [&str; 9] = ["local", "localhost", "localdomain", "internal", "intranet", "lan", "home", "corp", "arpa"];
     let plain = |l: &str| {
@@ -150,7 +152,7 @@ fn without_dots(path: &str) -> String {
     let all: Vec<&str> = path.split('/').skip(1).collect();
     for (i, part) in all.iter().enumerate() {
         let last = i + 1 == all.len();
-        // Whoever asks for it takes the other spelling for the same.
+        // Servers treat the encoded form as equivalent.
         match part.to_ascii_lowercase().replace("%2e", ".").as_str() {
             dots @ ("." | "..") => {
                 if dots == ".." {
@@ -168,7 +170,8 @@ fn without_dots(path: &str) -> String {
     out
 }
 
-/// The addresses that stand in a text. One within another belongs to that: an archive names what it keeps.
+/// The addresses contained in a text. An address within another one, as used by web archives, is part of the
+/// outer one.
 pub fn written(text: &str) -> Vec<Address> {
     let mut out: Vec<Address> = Vec::new();
     let mut seen = HashSet::new();
@@ -185,7 +188,7 @@ pub fn written(text: &str) -> Vec<Address> {
         let mut address = rest[..long].split(ends).next().unwrap_or("");
         address = address.split(",http").next().unwrap_or(address);
         end = at + address.len();
-        // A bracket at its end is of the sentence, unless it was opened in it.
+        // A closing bracket at the end belongs to the sentence, unless the address contains the opening one.
         let count = |c: char| address.matches(c).count() as i64;
         let mut open = [count('(') - count(')'), count('[') - count(']'), count('{') - count('}')];
         while let Some(last) = address.chars().next_back() {
@@ -205,14 +208,14 @@ pub fn written(text: &str) -> Vec<Address> {
     out
 }
 
-// ---- their numbers ----
+// ---- link numbers ----
 
-/// What a thread may open, in the order of its numbers. The first is 1.
+/// The addresses that a thread can open, in the order of their numbers, starting at 1.
 pub(crate) fn known(t: &Thread) -> Vec<&str> {
     t.records.iter().flat_map(new_in).map(String::as_str).collect()
 }
 
-/// The addresses that get their numbers with a record.
+/// The addresses that are numbered by a record.
 pub(crate) fn new_in(r: &Record) -> &[String] {
     match r {
         Record::Say { offers, .. } => offers,
@@ -221,15 +224,15 @@ pub(crate) fn new_in(r: &Record) -> &[String] {
     }
 }
 
-/// The address a call to `open` is about.
+/// The address to which a call of `open` refers.
 pub fn meant<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a str> {
     let v: Value = serde_json::from_str(arguments).ok()?;
     let n = usize::try_from(v["number"].as_u64()?).ok()?;
     known.get(n.checked_sub(1)?).copied()
 }
 
-/// What the owner's words let a web helper open, if he has said it in this thread or its lead has.
-/// Only what is new gets a number.
+/// The addresses in a message that a web helper may open, if the user wrote them in this thread or in that of
+/// its lead. Only new addresses are returned.
 pub(crate) fn offers(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[String]) -> Vec<String> {
     if !t.terms().is_some_and(|t| t.web) {
         return Vec::new();
@@ -241,7 +244,7 @@ pub(crate) fn offers(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[Str
     all.map(|a| a.0).filter(|a| !known.contains(&a.as_str())).collect()
 }
 
-/// The addresses that the owner wrote in this thread. Not what came through a pipe.
+/// The addresses that the user wrote in this thread. Piped input is not included.
 pub(crate) fn of_owner(t: &Thread) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in &t.records {
@@ -256,14 +259,14 @@ pub(crate) fn of_owner(t: &Thread) -> Vec<String> {
     out.split_off(out.len().saturating_sub(MOST_OFFERED))
 }
 
-/// How a helper is told what it can open first. `before`: how many numbers there were.
-pub(crate) fn told(offers: &[String], before: usize) -> String {
+/// The text that informs a helper of these addresses. `before`: the number of addresses already numbered.
+pub(crate) fn offer_text(offers: &[String], before: usize) -> String {
     let [a, b] = page::MARKS;
     let all = offers.iter().enumerate().map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1)).collect::<String>();
     format!("[from Skein: the user wrote these addresses, and you can open them]{all}")
 }
 
-/// The links of a page, each with the number it has or gets.
+/// The links of a page with their existing or new numbers.
 pub struct Links {
     page: Address,
     base: Address,
@@ -301,9 +304,9 @@ impl Links {
     }
 }
 
-// ---- asking for a page ----
+// ---- requests ----
 
-/// Whether anybody can be reached by this number, and not only somebody in this network.
+/// Whether an IP address is globally reachable, and not part of a private or reserved network.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
@@ -315,10 +318,11 @@ pub fn is_public(ip: IpAddr) -> bool {
         IpAddr::V6(ip) => {
             let s = ip.segments();
             if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                // How a network without old numbers reaches them.
+                // NAT64, which IPv6-only networks use to reach IPv4 addresses.
                 return is_public(Ipv4Addr::from(((s[6] as u32) << 16) | s[7] as u32).into());
             }
-            // Of those given out, all but the ones that hold another number or are for examples.
+            // Global unicast addresses, except for ranges that embed an IPv4 address or are reserved for
+            // documentation.
             s[0] & 0xe000 == 0x2000
                 && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
                 && s[0] != 0x2002
@@ -328,7 +332,8 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// The numbers of a site, looked up once. One that is not public spoils all: it would be a way in.
+/// Resolve a site once. If any of its addresses isn't public, the request is rejected, because it could be
+/// used to access the local network.
 fn look_up(site: &str) -> Result<Vec<SocketAddr>, String> {
     let all = match pretend().map(|p| p.numbers(site)) {
         Some(all) => all,
@@ -341,7 +346,7 @@ fn look_up(site: &str) -> Result<Vec<SocketAddr>, String> {
     }
 }
 
-/// The web of the tests: a program on this machine. It is not in a Skein that was built to be used.
+/// The simulated web used by the tests, which is a local program. Not included in release builds.
 struct Pretend {
     at: SocketAddr,
     names: Value,
@@ -359,7 +364,7 @@ fn pretend() -> Option<Pretend> {
 }
 
 impl Pretend {
-    /// For some names another number each time it is asked.
+    /// Some names resolve to a different address each time.
     fn numbers(&self, site: &str) -> Vec<SocketAddr> {
         static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -370,16 +375,16 @@ impl Pretend {
     }
 }
 
-/// What a site answered: a page, or where else it is.
+/// The response of a site: a page, or a redirect to another site.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Got {
-    /// The addresses it went through, the last one being that of the page.
+    /// The addresses that were requested, ending with that of the page.
     way: Vec<String>,
     at: u64,
     kind: String,
-    /// The day the site gives it.
+    /// The date according to the site.
     dated: Option<String>,
-    /// On another site, where nothing was asked.
+    /// A redirect to another site, which was not followed.
     elsewhere: Option<String>,
     cut: bool,
     #[serde(skip)]
@@ -395,7 +400,7 @@ struct Reply {
     body: Vec<u8>,
 }
 
-/// One request. The number that was checked is the one that is called: nobody asks for it again.
+/// Send one request. It connects to the IP address that was checked, without resolving the name again.
 fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     let site = address.site();
     let numbers = look_up(site)?;
@@ -418,7 +423,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     }
     let reply = match request.call() {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-        // Its own words can hold the address, which is known.
+        // The error message can contain the address, which is already known.
         Err(ureq::Error::Transport(t)) => return Err(format!("{site} did not answer: {}", t.kind())),
     };
     let head = |name: &str| reply.header(name).map(|v| v.chars().filter(|c| !c.is_control()).take(2000).collect());
@@ -440,10 +445,11 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     Ok(out)
 }
 
-/// The status of a reply, how long it asks to be left alone, and its body.
+/// The HTTP status, the requested delay and the body of a response.
 type Answer = (u16, Option<u64>, Vec<u8>);
 
-/// One request to a service of his, with a key in one header. Also whether it was sent, if there is no answer.
+/// Send one request to a service configured by the user, with the key in a header. If there is no response,
+/// the error includes whether the request was sent.
 pub(crate) fn post(
     url: &str,
     (name, key): (&str, &str),
@@ -482,27 +488,27 @@ pub(crate) fn post(
     Ok((status, wait, raw))
 }
 
-// ---- the shelf ----
+// ---- shared pages ----
 
-/// Where the helpers of one thread share what they fetched, so that none asks for what another has. It
-/// lies in the folder of their lead, lasts for one turn of it and is nobody else's. There is no process
-/// that looks after it: locks of the system keep them apart, and end with whoever held them.
-pub struct Shelf {
+/// The directory in which the helpers of one lead share fetched pages, so that no page is requested twice. It
+/// is stored with the lead's thread and lasts for one turn. No process manages it: access is coordinated by
+/// file locks, which the operating system releases when their holder exits.
+pub struct PageCache {
     dir: PathBuf,
     here: Option<ExclusiveLock>,
 }
 
-impl Shelf {
-    /// `thread`: the folder of the lead.
+impl PageCache {
+    /// `thread`: the directory of the lead.
     pub fn open(thread: &Path) -> Result<Self, String> {
         let dir = thread.join("web");
         let bad = |e: io::Error| format!("the folder for pages: {e}");
         for _ in 0..100 {
-            // If nobody is here, what lies here is from one that was killed.
+            // If the directory isn't in use, its contents were left behind by a process that was killed.
             sweep(&dir).map_err(bad)?;
             DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(bad)?;
-            let here = ExclusiveLock::try_folder(&dir, false).or_else(gone).map_err(bad)?;
-            // Somebody may be clearing it away just now, or has since.
+            let here = ExclusiveLock::try_folder(&dir, false).or_else(none_if_missing).map_err(bad)?;
+            // Another process may be deleting the directory or may just have done so.
             if let Some(here) = here.filter(|h| h.is(&dir)) {
                 return Ok(Self { dir, here: Some(here) });
             }
@@ -511,7 +517,8 @@ impl Shelf {
         Err("the folder for pages is not free".into())
     }
 
-    /// Wait for a turn. Nobody listens any more to one who gets it too late, so that one asks for nothing.
+    /// Wait for a lock. If it is acquired after the deadline, the result would no longer be used, so nothing
+    /// is requested.
     pub(crate) fn lock(&self, name: &str, until: Instant) -> Result<ExclusiveLock, String> {
         let file = self.dir.join(format!("{name}.lock"));
         let held = ExclusiveLock::acquire(&file).map_err(|e| format!("wait for a page: {e}"))?;
@@ -526,20 +533,22 @@ impl Shelf {
         self.dir.join(name)
     }
 
-    /// Whole or not at all, for all who share it.
+    /// Write a file atomically for all helpers that share the directory.
     pub(crate) fn keep(&self, name: &str, what: &[u8]) -> io::Result<()> {
         let new = self.file(&format!("{name}.new"));
         fs::write(&new, what)?;
         fs::rename(new, self.file(name))
     }
 
-    /// Keep in mind a folder outside of this one, so that it goes even if whoever made it is killed.
-    pub(crate) fn minds(&self, folder: &PrivateFolder) -> Result<(), String> {
+    /// Register a directory outside this one, so that it is deleted even if the process that created it is
+    /// killed.
+    pub(crate) fn register(&self, folder: &PrivateFolder) -> Result<(), String> {
         let name = folder.0.file_name().ok_or("a folder without a name")?;
         symlink(&folder.0, self.dir.join(name)).map_err(|e| format!("the folder for pages: {e}"))
     }
 
-    /// A page, from here (`true`) or from its site. Whoever wants the same one at the same time waits for it.
+    /// Get a page, either from this directory (`true`) or from its site. If another helper is already
+    /// requesting it, wait for the result.
     fn get(&self, address: &Address, until: Instant) -> Result<(Got, bool), String> {
         let name = &sha256_hex(address.0.as_bytes())[..32];
         let _turn = self.lock(name, until)?;
@@ -553,9 +562,10 @@ impl Shelf {
         }
         let got = self.fetch(address, until);
         match &got {
-            // Without either the next one asks again, and nothing else is lost.
+            // If neither can be written, the next helper requests the page again. Nothing else is affected.
             Ok(got) => drop(write(&file, got)),
-            // Whoever waited for it need not find out for itself, unless it was only that time was up here.
+            // Report the failure to helpers that waited for this page, unless it was only caused by this
+            // helper's deadline.
             Err(why) if Instant::now() < until && said_until(&self.until(address)).is_none() => {
                 say_until(&not, now_ms() / 1000 + FAILED_FOR, why)
             }
@@ -568,7 +578,7 @@ impl Shelf {
         let mut at = address.clone();
         let mut way = Vec::new();
         while way.len() <= HOPS {
-            // Another one may have come here by a different way.
+            // Another helper may have reached this address through a different redirect.
             let here = self.dir.join(&sha256_hex(at.0.as_bytes())[..32]);
             if let Some(got) = read(&here).filter(|_| !way.is_empty()) {
                 way.extend(got.way);
@@ -578,7 +588,8 @@ impl Shelf {
             let r = self.ask(&at, until)?;
             let to = r.to.as_deref().filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308));
             let to = to.map(|to| at.join(to).ok_or("it leads to nothing that can be opened")).transpose()?;
-            let elsewhere = to.as_ref().filter(|t| t.whose() != address.whose()).map(|t| t.0.clone());
+            let elsewhere =
+                to.as_ref().filter(|t| t.normalized_host() != address.normalized_host()).map(|t| t.0.clone());
             match to {
                 Some(to) if elsewhere.is_none() => {
                     at = to;
@@ -598,12 +609,12 @@ impl Shelf {
         Err("it leads from one address to the next without end".into())
     }
 
-    /// Where it stands until when the site of this address is left alone.
+    /// The file that records until when no requests are sent to this site.
     fn until(&self, address: &Address) -> PathBuf {
-        self.dir.join(format!("{}-until", &sha256_hex(address.whose().as_bytes())[..32]))
+        self.dir.join(format!("{}-until", &sha256_hex(address.normalized_host().as_bytes())[..32]))
     }
 
-    /// One of the places a site has, whichever is free first or else soon.
+    /// Acquire one of the request slots of a site, preferably a free one.
     fn place(&self, site: &str, until: Instant) -> Result<ExclusiveLock, String> {
         let own = std::process::id() % AT_ONCE;
         for n in (0..AT_ONCE).map(|n| (own + n) % AT_ONCE) {
@@ -615,9 +626,10 @@ impl Shelf {
         self.lock(&format!("{site}-{own}"), until)
     }
 
-    /// Not too many at once for one site, and none while it wants to be left alone or answers nobody.
+    /// Send a request, respecting the limit for concurrent requests and any delay requested by the site or
+    /// caused by timeouts.
     fn ask(&self, address: &Address, by: Instant) -> Result<Reply, String> {
-        let site = &sha256_hex(address.whose().as_bytes())[..32];
+        let site = &sha256_hex(address.normalized_host().as_bytes())[..32];
         let _place = self.place(site, by)?;
         let (until, silent) = (self.until(address), self.dir.join(format!("{site}-silent")));
         let now = now_ms() / 1000;
@@ -651,7 +663,7 @@ impl Shelf {
     }
 }
 
-/// What holds until then, for all who share these pages.
+/// Record a condition that applies until the given time to all helpers sharing these pages.
 pub(crate) fn say_until(file: &Path, until: u64, what: &str) {
     let _ = fs::write(file, format!("{until} {what}"));
 }
@@ -663,29 +675,29 @@ pub(crate) fn said_until(file: &Path) -> Option<(String, u64)> {
     (until > now_ms() / 1000).then(|| (what.to_string(), until))
 }
 
-impl Drop for Shelf {
-    /// The last one to leave clears it away.
+impl Drop for PageCache {
+    /// The last user deletes the directory.
     fn drop(&mut self) {
         self.here = None;
         let _ = sweep(&self.dir);
     }
 }
 
-fn gone<T>(e: io::Error) -> io::Result<Option<T>> {
+fn none_if_missing<T>(e: io::Error) -> io::Result<Option<T>> {
     if e.kind() == io::ErrorKind::NotFound {
         return Ok(None);
     }
     Err(e)
 }
 
-/// Delete a shelf that nobody uses, and the folders it keeps in mind.
+/// Delete a page directory that isn't in use, and the directories registered in it.
 fn sweep(dir: &Path) -> io::Result<()> {
-    let Some(_alone) = ExclusiveLock::try_folder(dir, true).or_else(gone)?.filter(|h| h.is(dir)) else {
+    let Some(_alone) = ExclusiveLock::try_folder(dir, true).or_else(none_if_missing)?.filter(|h| h.is(dir)) else {
         return Ok(());
     };
     let temp = fs::canonicalize(std::env::temp_dir())?;
     for e in fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("skein-")) {
-        // Its name says where it is, not only where the link leads.
+        // Use the name of the entry instead of trusting the target of the link.
         let folder = temp.join(e.file_name());
         if fs::read_link(e.path()).is_ok_and(|to| to == folder) && folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             drop(PrivateFolder(folder));
@@ -705,11 +717,11 @@ fn read(file: &Path) -> Option<Got> {
     let ends = raw.iter().position(|b| *b == b'\n')?;
     let (long, got): (usize, Got) = serde_json::from_slice(&raw[..ends]).ok()?;
     let body = raw[ends + 1..].to_vec();
-    // A page that lost its end would pass for a whole one.
+    // A truncated page must not be mistaken for a complete one.
     (body.len() == long).then_some(Got { body, ..got })
 }
 
-// ---- opening one ----
+// ---- opening a page ----
 
 pub fn tool_schema() -> Value {
     json!({
@@ -748,10 +760,11 @@ pub fn is_call(arguments: &str) -> bool {
     serde_json::from_str::<Args>(arguments).is_ok()
 }
 
-/// Open a page. Also what goes on record before the result: what was read, and the numbers it brings.
+/// Open a page. Also returns the record to write before the result, with the text and the newly numbered
+/// links.
 pub(crate) fn open(
     t: &Thread,
-    shelf: &Arc<Shelf>,
+    page_cache: &Arc<PageCache>,
     call: &ToolCall,
     id: &str,
     left: Duration,
@@ -771,9 +784,9 @@ pub(crate) fn open(
         let error = format!("there is no number {}: they go from 1 to {}", args.number, known.len());
         return (said(false, Some(error), json!({})), None);
     };
-    let (shelf, to, time) = (Arc::clone(shelf), address.clone(), WHOLE.min(left));
+    let (page_cache, to, time) = (Arc::clone(page_cache), address.clone(), WHOLE.min(left));
     let until = Instant::now() + time;
-    let (got, shared) = match interrupt::beside(move || shelf.get(&to, until), time) {
+    let (got, shared) = match interrupt::beside(move || page_cache.get(&to, until), time) {
         Ok(Ok(got)) => got,
         Err(e) if left > WHOLE && e.starts_with("timed_out") => {
             let error = format!("{} is slow, and others wait for it too; go on with other pages", address.site());
@@ -810,7 +823,8 @@ pub(crate) fn open(
     }
     let wanted = task(t).to_string() + " " + args.look_for.as_deref().unwrap_or("");
     let from = page.clone();
-    // Whatever a page is made of, he can stop this, and time goes on.
+    // Conversion runs in its own thread, so that it can be canceled and is subject to the deadline, whatever
+    // the page contains.
     let work = move || read_it(&got, from, known, &wanted).map(|r| (r, got));
     let ((mut text, links, output, headings), got) = match interrupt::beside(work, left) {
         Ok(Ok(read)) => read,
@@ -831,7 +845,8 @@ pub(crate) fn open(
     if text.text.len() < 400 && got.body.len() > 8 * text.text.len() + 1000 {
         doubt.push("there is hardly any text in it: perhaps scripts make this page, and none was run".to_string());
     }
-    // GitHub sends only some names of a large folder as a list, and all of them as data.
+    // For large directories, GitHub includes only some of the names in the HTML and the complete list as data
+    // for scripts.
     if text.for_scripts > 20_000.max(text.text.len() + text.rest.len()) {
         doubt.push(format!(
             "it also holds {} kB of data that only its scripts would show: a long list or discussion may be missing parts",
@@ -846,7 +861,7 @@ pub(crate) fn open(
     }
     more("doubt", Some(doubt.join("; ")).filter(|d| !d.is_empty()));
     content["lines"] = json!(text.text.lines().count());
-    // Where each leads stands in its file, once, and so does what is around its main part.
+    // The file contains each link target once, and the text outside the main part, at the end.
     let mut labels = std::mem::take(&mut text.labels);
     labels.sort();
     labels.dedup_by_key(|l| l.0);
@@ -868,7 +883,7 @@ pub(crate) fn open(
     (said(true, None, content), Some(record(text, links.new, &got)))
 }
 
-/// The page as text, its links, and what of it is shown: the parts that are wanted, and its headings.
+/// The page as text, its links, the relevant excerpts and its headings.
 type AsRead = (page::Text, Links, String, String);
 
 fn read_it(got: &Got, from: Address, known: Vec<String>, wanted: &str) -> Result<AsRead, String> {
@@ -878,7 +893,7 @@ fn read_it(got: &Got, from: Address, known: Vec<String>, wanted: &str) -> Result
     Ok((text, links, shown, headings))
 }
 
-/// What this helper was last asked.
+/// The most recent task of this helper.
 fn task(t: &Thread) -> &str {
     let last = t.records.iter().rev().find_map(|r| match r {
         Record::Say { text, .. } => Some(text.as_str()),
@@ -887,14 +902,14 @@ fn task(t: &Thread) -> &str {
     last.unwrap_or("")
 }
 
-/// What browsers take 0x80 to 0x9f for, whichever of the western alphabets a page names. Left out, a dash
-/// would be missing between two numbers.
+/// The characters that browsers use for 0x80 to 0x9F, regardless of the declared Western encoding. Without
+/// them, a dash between two numbers would be lost, for example.
 const WINDOWS: [char; 32] = [
     '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’',
     '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
-/// Whoever reads a page gets bytes that are here and what they are said to be, and no network.
+/// Convert a page to text. This uses only the stored bytes and content type, and has no network access.
 fn as_text(got: &Got, links: &mut Links) -> Result<page::Text, String> {
     let kind = got.kind.split(';').next().unwrap_or("").trim();
     let begins = String::from_utf8_lossy(&got.body[..got.body.len().min(2048)]).to_ascii_lowercase();
@@ -937,10 +952,10 @@ pub(crate) fn utc(unix_ms: u64) -> String {
     format!("{}-{:02}-{:02} {:02}:{:02} UTC", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
 }
 
-// ---- its pages, for commands and for whoever sent it ----
+// ---- page files, for commands and for the lead ----
 
-/// Put a page where the commands of its helper find it.
-pub(crate) fn lay(folder: &Path, page: &Record) -> Result<(), String> {
+/// Write a page to the directory in which the helper's commands can read it.
+pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
     match page {
         Record::Page { number, text, .. } if !text.is_empty() => {
             fs::write(folder.join(format!("{number}.txt")), format!("{text}\n"))
@@ -952,8 +967,8 @@ pub(crate) fn lay(folder: &Path, page: &Record) -> Result<(), String> {
     }
 }
 
-/// A page as it was read, or what a search brought, by the name its helper knows it by (`7.txt`, `s2.txt`): what
-/// it is, and its text, the lines as they were counted then.
+/// The title and text of a page or a search result by the file name that the helper uses (`7.txt`, `s2.txt`).
+/// The line numbers are those the helper saw.
 pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a str)> {
     records.iter().rev().find_map(|r| match r {
         Record::Page { number, way, read_at, text, title, .. }
@@ -970,15 +985,16 @@ pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a 
     })
 }
 
-/// What an answer names as `7.txt` or `7.txt:120`, for whoever has no such files: which page that is, when
-/// it was read, and what of it is not so.
+/// The sources for references such as `7.txt` or `7.txt:120` in an answer, for readers who don't have these
+/// files: the address, when the page was read, and any reference that is incorrect.
 pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (at, _) in answer.match_indices(".txt") {
         let before = &answer[..at];
         let digits = before.len() - before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
         let Ok(number) = before[before.len() - digits..].parse::<u64>() else { continue };
-        // What a search showed is not the page. Whoever reads the answer has to know which it was.
+        // A search result is not the page itself, and the reader of the answer has to be able to tell the
+        // difference.
         let ahead = &before[..before.len() - digits];
         let searched = ahead.ends_with('s') && !ahead[..ahead.len() - 1].ends_with(char::is_alphanumeric);
         if searched {

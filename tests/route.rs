@@ -1,5 +1,5 @@
-//! Where requests may go, which key they carry, and which replies are accepted.
-//! Offline: every request goes to a mock on this machine.
+//! The allowed destinations of requests, the key they use, and the responses that are accepted. Offline:
+//! every request is sent to a mock on this computer.
 
 use serde_json::{json, Value};
 use skein::config::SkeinConfig;
@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// As the program does it, with the anchors beside the thread. A test that restores a thread and
-/// deletes that folder plays a different computer.
+/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
+/// directory simulates a different computer.
 fn execute_run(
     cfg: &SkeinConfig,
     op_id: &str,
@@ -54,8 +54,8 @@ impl Drop for Dir {
     }
 }
 
-/// Answers each request with the next (content type, body), repeating the last.
-/// Records each request whole, headers included.
+/// Answers each request with the next (content type, body), repeating the last. Records complete requests,
+/// including headers.
 fn serve(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
     serve_status(200, replies)
 }
@@ -64,7 +64,7 @@ fn serve_status(status: u16, replies: Vec<(&'static str, String)>) -> (String, A
     serve_each(replies.into_iter().map(|(kind, body)| (format!("{status} X\r\ncontent-type: {kind}"), body)).collect())
 }
 
-/// Each with its status and its headers.
+/// Responses with a status and headers.
 fn serve_each(replies: Vec<(String, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -107,7 +107,7 @@ fn reply(model: &str, text: &str) -> (&'static str, String) {
     ("application/json", v.to_string())
 }
 
-/// A stream of these chunks, then usage, then the end marker.
+/// A stream of these chunks, followed by the usage and the end marker.
 fn stream(chunks: &[Value]) -> (&'static str, String) {
     let usage = json!({"model": "mock", "choices": [],
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
@@ -142,7 +142,7 @@ fn last_reply(thread: &Path) -> skein::http_client::ModelReply {
 }
 
 #[test]
-fn a_route_says_where_it_goes_and_how_it_is_paid() {
+fn route_requires_an_address_and_billing_type() {
     let key = "/keys/provider";
     let pinned = json!({"base_url": "https://openrouter.ai/api/v1", "model": "m",
         "billing": "metered", "credential_file": key,
@@ -159,14 +159,15 @@ fn a_route_says_where_it_goes_and_how_it_is_paid() {
     };
     let other = |url: &str| ("base_url", json!(url));
     assert_eq!(change(&[]), Ok(()));
-    // OpenRouter is told what program asks, without a public page about it. Nobody else is.
+    // Only OpenRouter receives the name of the program, without a public page about it.
     let told = |url: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
         let cfg = SkeinConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap();
         skein::http_client::attribution(&cfg.route)
     };
-    // It may answer with the date of the model, which is no other model. Elsewhere it would be.
+    // OpenRouter may add a date to the model name, which is still the same model. At other providers, it
+    // isn't.
     let is = |url: &str, answered: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
@@ -191,20 +192,20 @@ fn a_route_says_where_it_goes_and_how_it_is_paid() {
     for (pairs, why) in [
         (vec![("billing", Value::Null)], "missing field `billing`"),
         (vec![("billing", json!("free"))], "unknown variant"),
-        (vec![("billing", json!("local"))], "only for loopback"),
+        (vec![("billing", json!("local"))], "requires a loopback"),
         (vec![other("http://provider.example/v1")], "https"),
-        (vec![other("https:///v1")], "name a host"),
+        (vec![other("https:///v1")], "must contain a host"),
         (vec![("provider_only", json!([" "]))], "blank"),
         (vec![("expected_response_provider", json!(""))], "blank"),
         (vec![("expected_response_model", json!(""))], "blank"),
-        (vec![("reasoning_effort", json!("LOW"))], "plain word"),
+        (vec![("reasoning_effort", json!("LOW"))], "simple word"),
         (
             vec![
                 other("https://provider.example/v1"),
                 ("provider_only", Value::Null),
                 ("reasoning_effort", json!("low")),
             ],
-            "needs route.efforts",
+            "requires route.efforts",
         ),
         (vec![("credential_file", Value::Null)], "credential_file"),
         (vec![("credential_file", json!("keys/provider"))], "absolute"),
@@ -223,7 +224,7 @@ fn a_route_says_where_it_goes_and_how_it_is_paid() {
         let err = change(&pairs).expect_err(why);
         assert!(err.contains(why), "{pairs:?}: {err}");
     }
-    // Spellings that another URL parser reads as openrouter.ai, or as another host.
+    // Notations that a different URL parser would interpret as openrouter.ai, or as a different host.
     for odd in [
         "https://openrouter%2eai/api/v1",
         "https://openrouter.ai\t/api/v1",
@@ -237,12 +238,12 @@ fn a_route_says_where_it_goes_and_how_it_is_paid() {
         "http://127.0.0.1\\@provider.example/v1",
     ] {
         let err = change(&[other(odd), ("provider_only", Value::Null)]).expect_err(odd);
-        assert!(err.contains("plain path"), "{odd:?}: {err}");
+        assert!(err.contains("simple path"), "{odd:?}: {err}");
     }
 }
 
 #[test]
-fn a_key_file_is_private_and_holds_one_key() {
+fn key_file_must_be_private_and_contain_one_key() {
     let dir = Dir::new();
     let good = dir.file("good", 0o600, "sk-secret\n");
     assert_eq!(read_key(good.to_str().unwrap()).unwrap(), "sk-secret");
@@ -264,7 +265,7 @@ fn a_key_file_is_private_and_holds_one_key() {
 }
 
 #[test]
-fn the_key_is_sent_and_kept_nowhere_else() {
+fn key_is_sent_only_to_the_provider_and_never_stored() {
     let dir = Dir::new();
     let key = dir.file("key.txt", 0o600, "sk-secret\n");
     let read_it = json!({"model": "mock", "choices": [{"message": {"content": null, "tool_calls": [
@@ -275,7 +276,7 @@ fn the_key_is_sent_and_kept_nowhere_else() {
     let route = json!({"route": {"base_url": url, "model": "mock", "billing": "metered",
         "credential_file": key}});
     let thread = dir.0.join("thread");
-    // The model asks for the key file itself, inside a folder it may read.
+    // The model requests the key file itself, which is in a readable directory.
     let cfg = if cfg!(target_os = "macos") { with_view(route, &dir.0) } else { route };
     let result = ask(&cfg, "a", &thread);
 
@@ -294,7 +295,7 @@ fn the_key_is_sent_and_kept_nowhere_else() {
 }
 
 #[test]
-fn a_reply_that_repeats_the_key_is_discarded_but_its_cost_kept() {
+fn response_containing_the_key_is_discarded_but_its_cost_is_kept() {
     let dir = Dir::new();
     let key = dir.file("key.txt", 0o600, "sk-secret");
     let split = |a: &str, b: &str| {
@@ -335,7 +336,7 @@ fn a_reply_that_repeats_the_key_is_discarded_but_its_cost_kept() {
 }
 
 #[test]
-fn a_reply_from_another_model_is_refused_and_its_cost_kept() {
+fn response_from_another_model_is_rejected_but_its_cost_is_kept() {
     let dir = Dir::new();
     let nameless = json!({"choices": [{"message": {"content": "x"}}],
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
@@ -352,7 +353,7 @@ fn a_reply_from_another_model_is_refused_and_its_cost_kept() {
         assert!(matches!(kept.billing, BillingOutcome::Settled { .. }), "{:?}", kept.billing);
         assert_eq!(ask(&cfg, "b", &thread).unwrap().assistant_text, "yes");
         let sent = body_of(&seen.lock().unwrap()[1])["messages"].clone();
-        assert_eq!(sent.as_array().unwrap().len(), 2, "the refused reply is not shown again");
+        assert_eq!(sent.as_array().unwrap().len(), 2, "the rejected reply must not be sent again");
     }
     // A provider that reports a longer name can be pinned to it.
     let (url, _) = serve(vec![reply("mock-2026-12", "yes")]);
@@ -362,7 +363,7 @@ fn a_reply_from_another_model_is_refused_and_its_cost_kept() {
 }
 
 #[test]
-fn a_redirect_is_never_an_answer() {
+fn redirects_are_not_followed() {
     let dir = Dir::new();
     let (url, seen) = serve_status(302, vec![reply("mock", "looks fine")]);
     let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}});
@@ -373,7 +374,7 @@ fn a_redirect_is_never_an_answer() {
 }
 
 #[test]
-fn tool_calls_arrive_whole_over_a_stream() {
+fn streamed_tool_calls_are_assembled_completely() {
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -417,9 +418,10 @@ fn tool_calls_arrive_whole_over_a_stream() {
     }
 }
 
-/// Writing to the cache costs more than not using it, so only a route that says so asks for it.
+/// Writing to the cache costs more than not using it, so it is requested only if the route is configured to
+/// do so.
 #[test]
-fn a_prompt_cache_is_asked_for_only_where_the_route_says_so() {
+fn prompt_caching_is_requested_only_if_configured() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![reply("mock", "one")]);
     let route = |more: Value| {
@@ -437,10 +439,10 @@ fn a_prompt_cache_is_asked_for_only_where_the_route_says_so() {
     assert!(!bodies[1]["messages"].to_string().contains("cache_control"));
 }
 
-/// Claude over OpenRouter: the effort is sent so that no provider can drop it in silence, and the
-/// reasoning goes back as it came, to the model it came from and to no other.
+/// Claude through OpenRouter: the effort is sent in a way that no provider can silently ignore, and the
+/// reasoning is returned unchanged, only to the model that produced it.
 #[test]
-fn an_effort_is_sent_and_reasoning_goes_back_to_its_model_only() {
+fn reasoning_is_returned_only_to_the_model_that_produced_it() {
     let dir = Dir::new();
     let think = |v: Value| delta(json!({"reasoning_details": [v]}), Value::Null);
     let first = stream(&[
@@ -467,7 +469,7 @@ fn an_effort_is_sent_and_reasoning_goes_back_to_its_model_only() {
         bodies[0]["provider"],
         json!({"only": ["anthropic"], "allow_fallbacks": false, "require_parameters": true})
     );
-    // Where it is on unless switched off, it would cut out the middle of a long conversation.
+    // Where it is enabled by default, it would remove the middle of a long conversation.
     assert_eq!(bodies[0]["plugins"], json!([{"id": "context-compression", "enabled": false}]));
     let answer =
         |b: &Value| b["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap().clone();
@@ -479,7 +481,7 @@ fn an_effort_is_sent_and_reasoning_goes_back_to_its_model_only() {
         ])
     );
     assert_eq!(answer(&bodies[2]), json!({"role": "assistant", "content": "one"}));
-    // What was sent can still be rebuilt from the record.
+    // The requests can still be rebuilt from the journal.
     let (t, _) = journal::read(&thread).unwrap();
     let sent = t.records.iter().enumerate().filter(|(_, r)| matches!(r, Record::Intent { .. }));
     for ((i, _), body) in sent.zip(&bodies) {
@@ -487,9 +489,9 @@ fn an_effort_is_sent_and_reasoning_goes_back_to_its_model_only() {
     }
 }
 
-/// DeepSeek itself: once there are tools, it refuses a history in which a reply lacks its reasoning.
+/// DeepSeek's own API: once there are tools, it rejects a history in which a response lacks its reasoning.
 #[test]
-fn deepseek_gets_the_reasoning_of_every_reply_back() {
+fn deepseek_receives_the_reasoning_of_every_response() {
     let dir = Dir::new();
     let think = |t: &str| delta(json!({"content": null, "reasoning_content": t}), Value::Null);
     let said = |model: &str, message: Value| {
@@ -526,15 +528,15 @@ fn deepseek_gets_the_reasoning_of_every_reply_back() {
         let messages = b["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant");
         messages.map(|m| m["reasoning_content"].clone()).collect()
     };
-    // To the letter, to its own model, and nothing made up.
+    // Unchanged, only to its own model, and without invented content.
     assert_eq!(back(&bodies[1]), [json!(hello)]);
     assert_eq!(back(&bodies[3]), [Value::Null, Value::Null, json!("my own")]);
     assert_eq!(back(&bodies[4]), [json!(hello), Value::Null, Value::Null, Value::Null]);
-    // What came in both forms goes back in one.
+    // Reasoning received in both formats is returned in one.
     let last = &bodies[5]["messages"];
     let fourth = last.as_array().unwrap().iter().find(|m| m["content"] == "four").unwrap();
     assert!(fourth["reasoning_details"].is_array() && fourth.get("reasoning_content").is_none(), "{fourth}");
-    // Outside OpenRouter an effort has this name.
+    // Outside OpenRouter, the effort has this name.
     assert!(bodies[0]["reasoning_effort"] == "max" && bodies[0].get("reasoning").is_none());
     assert!(bodies[0].get("provider").is_none());
     let (t, _) = journal::read(&thread).unwrap();
@@ -542,16 +544,16 @@ fn deepseek_gets_the_reasoning_of_every_reply_back() {
     for ((i, _), body) in sent.zip(&bodies) {
         assert_eq!(&serde_json::from_slice::<Value>(&journal::rebuild_request(&t.records, i).unwrap()).unwrap(), body);
     }
-    // At DeepSeek's own address, a reply that has none says so, whoever wrote it.
+    // At DeepSeek's own address, a response without reasoning is marked as such, regardless of the model.
     let params = json!({"model": "deepseek-flash"});
     let there = journal::request(Api::Chat, "https://api.deepseek.com/v1", None, &params, &t.records).unwrap();
     let all = back(&serde_json::from_slice(&there).unwrap());
     assert_eq!(all, [json!(hello), json!(""), json!(""), json!(""), json!("again"), json!("")]);
 }
 
-/// Only a clear word that it is busy is waited out, a few times, and only where that costs nothing.
+/// Only an explicit overload response is retried, a few times, and only if this costs nothing.
 #[test]
-fn a_busy_provider_is_asked_again_and_a_lost_answer_is_not() {
+fn busy_provider_is_retried_but_a_lost_response_is_not() {
     let dir = Dir::new();
     let no =
         |status: u16, more: &str| (format!("{status} X{more}"), json!({"error": {"message": "slow down"}}).to_string());
@@ -563,20 +565,20 @@ fn a_busy_provider_is_asked_again_and_a_lost_answer_is_not() {
         let thread = dir.0.join(name);
         let done = ask(&route, "a", &thread);
         let sent: Vec<Value> = seen.lock().unwrap().iter().map(|r| body_of(r)).collect();
-        assert!(sent.iter().all(|b| *b == sent[0]), "{name}: the same words each time");
+        assert!(sent.iter().all(|b| *b == sent[0]), "{name}: every attempt must send the same body");
         let waits: Vec<Option<u64>> = (journal::read(&thread).unwrap().0.records.iter())
             .filter_map(|r| match r {
                 Record::Receipt { outcome: Outcome::Model(m), .. } => Some(m.again_in),
                 _ => None,
             })
             .collect();
-        assert_eq!(waits.len(), sent.len(), "{name}: each is on record");
+        assert_eq!(waits.len(), sent.len(), "{name}: every attempt must be recorded");
         (done.map(|d| d.assistant_text), waits)
     };
-    // Even a turn that may send one request only.
+    // Even in a turn that is limited to one request.
     let (said, waits) = run("busy", "local", vec![no(503, soon), no(429, soon), yes()]);
     assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(1), Some(1), None]));
-    // It names no time.
+    // It doesn't specify a time.
     let (said, waits) = run("mute", "local", vec![no(503, ""), yes()]);
     assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(2), None]));
     let (said, waits) = run("always", "local", vec![no(429, soon)]);
@@ -584,13 +586,13 @@ fn a_busy_provider_is_asked_again_and_a_lost_answer_is_not() {
     assert_eq!(waits, [Some(1), Some(1), Some(1), None]);
     let (said, waits) = run("long", "local", vec![no(429, "\r\nretry-after: 3600"), yes()]);
     let said = said.unwrap_err();
-    assert!(said.contains("slow down; it wants to be asked again in 3600 seconds"), "{said}");
+    assert!(said.contains("slow down; the provider requested a retry after 3600 seconds"), "{said}");
     assert_eq!(waits, [None]);
     for (name, billing, refusal) in [
         ("useless", "local", no(429, "\r\nx-should-retry: false")),
         ("broken", "local", no(500, soon)),
         ("a date", "local", no(429, "\r\nretry-after: Wed, 01 Jan 2031 00:00:00 GMT")),
-        // Nobody has said what that cost.
+        // The cost of this response is unknown.
         ("paid", "metered", no(429, soon)),
     ] {
         let (said, waits) = run(name, billing, vec![refusal, yes()]);
@@ -598,9 +600,9 @@ fn a_busy_provider_is_asked_again_and_a_lost_answer_is_not() {
     }
 }
 
-/// The brakes of a role hold for these as for any request.
+/// The limits of a role also apply to retries.
 #[test]
-fn asking_a_busy_provider_again_stays_within_the_limits() {
+fn retries_respect_the_turn_limits() {
     let dir = Dir::new();
     let busy = || ("503 X\r\nretry-after: 1".to_string(), String::new());
     let run = |name: &str, timeout: u64, limits: Value| {
@@ -608,24 +610,24 @@ fn asking_a_busy_provider_again_stays_within_the_limits() {
         let route = json!({"base_url": url, "model": "mock", "billing": "local", "timeout_seconds": timeout});
         let cfg = json!({"route": route, "view": {"read": [dir.0]}, "limits": limits});
         let error = ask(&cfg, "a", &dir.0.join(name)).unwrap_err();
-        assert!(error.contains("HTTP 503"), "it says what was wrong: {error}");
+        assert!(error.contains("HTTP 503"), "the error must state the reason: {error}");
         let n = seen.lock().unwrap().len();
         n
     };
     assert_eq!(run("two", 90, json!({"max_requests": 2, "max_tool_calls": 4})), 2);
-    // Too little time would be left for an answer.
+    // There would be too little time left for an answer.
     assert_eq!(run("late", 90, json!({"max_requests": 9, "max_tool_calls": 4, "max_wall_seconds": 20})), 1);
 }
 
-/// What a provider says about it may be no more than "User not found."
+/// The provider's message may contain no more than "User not found."
 #[test]
-fn a_refused_key_is_told_with_what_helps() {
+fn rejected_key_error_suggests_a_fix() {
     let dir = Dir::new();
     let folder = dir.0.join(".config/skein");
     fs::create_dir_all(&folder).unwrap();
     for (name, helps) in [
-        ("openrouter.key", "was refused (User not found.); save another with: skein login openrouter"),
-        ("own.key", "own.key was refused (User not found.)"),
+        ("openrouter.key", "was rejected (User not found.); save a new one with: skein login openrouter"),
+        ("own.key", "own.key was rejected (User not found.)"),
     ] {
         let key = dir.file(&format!(".config/skein/{name}"), 0o600, "sk-planted-key\n");
         let body = json!({"error": {"message": "User not found.", "code": 401}}).to_string();
@@ -637,7 +639,7 @@ fn a_refused_key_is_told_with_what_helps() {
 }
 
 #[test]
-fn a_refusal_by_openrouter_cost_nothing_and_one_by_others_is_unknown() {
+fn rejection_is_free_only_at_openrouter() {
     let route = |url: &str| {
         let r = json!({"base_url": url, "model": "m", "billing": "metered", "credential_file": "/keys/one",
             "provider_only": ["acme"], "expected_response_provider": "Acme"});
@@ -649,7 +651,7 @@ fn a_refusal_by_openrouter_cost_nothing_and_one_by_others_is_unknown() {
     there.request.insert("provider".into(), json!({"data_collection": "deny"}));
     assert!(kept_out(&there, policy).contains("data_collection in its file") && kept_out(&there, "busy").is_empty());
     for status in [400, 401, 402, 403, 404, 408, 429, 500, 502, 503, 504] {
-        // These may have begun with an answer.
+        // These may have started a response.
         let open = [408, 500, 502, 504].contains(&status);
         let zero = matches!(refused_cost(&there, status), BillingOutcome::VerifiedZero { .. });
         assert_eq!(zero, !open, "{status}");
@@ -658,7 +660,7 @@ fn a_refusal_by_openrouter_cost_nothing_and_one_by_others_is_unknown() {
 }
 
 #[test]
-fn a_reply_of_reasoning_alone_is_no_answer() {
+fn response_with_only_reasoning_is_rejected() {
     let dir = Dir::new();
     let first = stream(&[
         delta(json!({"role": "assistant", "content": ""}), Value::Null),
@@ -667,14 +669,14 @@ fn a_reply_of_reasoning_alone_is_no_answer() {
     let (url, _) = serve(vec![first]);
     let route = json!({"route": {"base_url": url, "model": "mock", "billing": "metered", "stream": true}});
     let thread = dir.0.join("t");
-    assert!(ask(&route, "a", &thread).unwrap_err().contains("came back empty"));
-    // It was paid for all the same.
+    assert!(ask(&route, "a", &thread).unwrap_err().contains("response was empty"));
+    // It was still billed.
     let r = last_reply(&thread);
     assert!(matches!(r.billing, BillingOutcome::Settled { .. }), "{:?}", r.billing);
 }
 
 #[test]
-fn a_reply_cut_short_or_malformed_is_not_an_answer() {
+fn truncated_or_malformed_response_is_rejected() {
     let dir = Dir::new();
     let call = |index: Value, id: &str| {
         delta(
@@ -687,15 +689,15 @@ fn a_reply_cut_short_or_malformed_is_not_an_answer() {
         "finish_reason": "length"}],
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
     for (n, (bad, why)) in [
-        (("application/json", cut.to_string()), "cut short: length"),
-        (stream(&[delta(json!({"content": "half"}), json!("length"))]), "cut short: length"),
+        (("application/json", cut.to_string()), "truncated: length"),
+        (stream(&[delta(json!({"content": "half"}), json!("length"))]), "truncated: length"),
         (stream(&[call(json!(0), "a"), call(json!(0), "b")]), "id changed part way"),
         (stream(&[call(json!(0), "a"), call(json!(1), "a")]), "used twice"),
         (stream(&[call(Value::Null, "a")]), "missing index"),
-        // A later good ending or a later right name does not repair a reply.
+        // A later valid ending or model name doesn't make a response valid.
         (
             stream(&[delta(json!({"content": "half"}), json!("length")), delta(json!({}), json!("stop"))]),
-            "cut short: length",
+            "truncated: length",
         ),
         (stream(&[json!({"model": "other", "choices": [{"delta": {"content": "x"}}]})]), "model changed part way"),
         (
@@ -705,7 +707,7 @@ fn a_reply_cut_short_or_malformed_is_not_an_answer() {
             ]),
             "provider changed part way",
         ),
-        (stream(&[delta(json!({"content": "x"}), json!("new_kind_of_failure"))]), "cut short"),
+        (stream(&[delta(json!({"content": "x"}), json!("new_kind_of_failure"))]), "truncated"),
         (stream(&[delta(json!({"tool_calls": {"index": 0}}), Value::Null)]), "expected array"),
         (
             stream(&[
@@ -738,9 +740,9 @@ fn a_reply_cut_short_or_malformed_is_not_an_answer() {
     }
 }
 
-/// Claude refuses its own reasoning once the prompt or the tools before it are different.
+/// Claude rejects its own reasoning if the prompt or tools before it have changed.
 #[test]
-fn a_claude_thread_goes_on_after_its_tools_changed() {
+fn claude_thread_continues_after_a_tool_change() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -758,7 +760,7 @@ fn a_claude_thread_goes_on_after_its_tools_changed() {
                 }
             };
             let mut log = log.lock().unwrap();
-            // Its signature names the tools and the prompt it was written under.
+            // Its signature contains the tools and prompt with which it was created.
             let bound = json!([body["tools"], body["messages"][0]]).to_string();
             let sent = body["messages"].as_array().unwrap().iter().flat_map(|m| m["reasoning_details"].as_array());
             let sound = body["model"] != "claude" || sent.flatten().all(|r| r["signature"] == bound);
@@ -782,11 +784,12 @@ fn a_claude_thread_goes_on_after_its_tools_changed() {
         json!({"route": {"base_url": url, "model": model, "billing": "local"}, "system_prompt": "Be brief.",
             "view": {"read": [dir.0], "max_output_bytes": max}})
     };
-    // The third goes back to the first settings: what lies before the change stays out all the same.
+    // The third request uses the original settings again, but reasoning from before the change is still
+    // omitted.
     for (n, max) in [4096, 4096, 8192, 8192, 4096, 4096].into_iter().enumerate() {
         ask(&with("claude", max), &format!("op{n}"), &thread).unwrap();
     }
-    // Any other model gets back what it wrote.
+    // Any other model receives its own output.
     let other = dir.0.join("other");
     for (n, max) in [4096, 8192].into_iter().enumerate() {
         ask(&with("gemini", max), &format!("op{n}"), &other).unwrap();

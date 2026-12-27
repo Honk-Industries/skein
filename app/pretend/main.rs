@@ -1,5 +1,5 @@
-//! A pretend world for the application's checks. It has no model, runs no command and reaches no
-//! network, but everything it shows goes through the code the application uses.
+//! Demo data for testing the application. It has no model, runs no commands and doesn't access the network,
+//! but displays everything with the code of the application.
 
 mod engine;
 mod file;
@@ -45,7 +45,7 @@ Usage: skein-pretend [command]          Everything here is pretend.
   reset                     a fresh pretend morning";
 
 fn main() {
-    // A reader that stops reading, like head, is no error.
+    // A reader that exits early, such as head, is not an error.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -106,7 +106,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                     .map_or("thread".into(), |s| name::slug(&s.to_string_lossy(), 24));
                 all.extend(file::events(&text, &last, speed.map(|s| (now(), s))).map_err(|e| format!("{f}: {e}"))?.0);
             }
-            // Its own small world, so that the pretend morning is left alone.
+            // Separate data, so that the main demo data isn't changed.
             let mut world = Pretend::open(Pretend::default_dir().join("real"))?;
             world.recorded = Some(all);
             let one = files.len() == 1;
@@ -126,7 +126,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 return Err("reset takes nothing".into());
             }
             let dir = Pretend::default_dir();
-            // Only the two files this program makes.
+            // Only the two files created by this program.
             for f in ["world.json", "did.jsonl"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
@@ -244,9 +244,8 @@ fn run(args: &[String]) -> Result<i32, String> {
                     format!("{} itself asks nothing; its helper does: {}", a.name, inside.join(", "))
                 }
             })?;
-            // A decision names the text it was made on, so nobody decides unseen, or on a question
-            // that has changed since.
-            // The code is short, so the whole text that was shown is compared as well.
+            // A decision contains a code for the displayed text, so that a decision can't be made without having
+            // seen it, or after it has changed. The code is short, so the complete text is compared as well.
             let (seal, all) = (seal(q), format!("{q:?}"));
             let shown = world.dir.join(format!("shown-{:016x}", fnv(&q.id)));
             if rest.len() < 2 {
@@ -286,7 +285,7 @@ fn run(args: &[String]) -> Result<i32, String> {
             }
             let (id, choice) = (q.id.clone(), q.choices[pick].0.clone());
             world.act(Act::Answer { id: id.clone(), pick: Some(pick), words: String::new() })?;
-            // Said only once it is so: somebody else may have been first.
+            // Reported only once confirmed, because a different process may have been first.
             let settled = world.events().iter().find_map(|e| match &e.ev {
                 Ev::Answered { id: i, text, .. } if *i == id => Some(text.clone()),
                 _ => None,
@@ -359,12 +358,12 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-/// A short code under a question, to show that it was read.
+/// A short code below a question, which confirms that it was read.
 fn seal(q: &event::Ask) -> String {
     format!("{:05x}", fnv(&format!("{q:?}")) >> 44)
 }
 
-/// Plain text, line by line, for pipes and screen readers. Nothing is ever redrawn.
+/// Plain text, line by line, for pipes and screen readers. Nothing is redrawn.
 fn watch(mut world: Pretend, who: &str, w: usize) -> Result<i32, String> {
     let fd = term::watch(&world.file())?;
     let mut printed = 0;

@@ -1,6 +1,6 @@
-# The application: a client of `skein` that knows only what `skein` prints. It has limits
-# of its own in the gate. The two Unicode tables are here and not in the core: a table written by
-# hand was wrong for 15,664 code points.
+# The application: a client of `skein` that uses only its output. The gate has separate limits for
+# it. The two crates with Unicode tables are dependencies of the application, not of the core. A
+# handwritten table was wrong for 15,664 code points.
 [package]
 name = "skein-app"
 version = "0.2.0"
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 name = "skein-app"
 path = "src/main.rs"
 
-# A pretend world for the checks. Never built with the application.
+# Demo data for the rendering tests. Never built with the application.
 [[bin]]
 name = "skein-pretend"
 path = "pretend/main.rs"

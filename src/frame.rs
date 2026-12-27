@@ -81,7 +81,7 @@ fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) ->
 
 fn read_frame<'a>(layout: &Layout, raw: &'a [u8], at: usize, seq: u64, prev: &str) -> Result<(Frame<'a>, usize), Tail> {
     let corrupt = |why: &str| Tail::Corrupt { offset: at as u64, detail: format!("{why} at seq {seq}, offset {at}") };
-    let torn = || Tail::Torn { offset: at as u64, detail: format!("unfinished record at seq {seq}, offset {at}") };
+    let torn = || Tail::Torn { offset: at as u64, detail: format!("incomplete record at seq {seq}, offset {at}") };
     let rest = &raw[at..];
     let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
         return Err(match std::str::from_utf8(rest) {
@@ -211,7 +211,7 @@ impl Log {
     }
 }
 
-/// Remove an unfinished last record. Refuses a corrupt log. Returns the bytes removed.
+/// Remove an incomplete last record and return the number of bytes removed. Fails if the log is corrupt.
 pub fn repair_torn_tail(path: &Path, layout: &Layout) -> Result<u64, String> {
     let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     match parse(layout, &raw).1 {

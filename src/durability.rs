@@ -1,10 +1,8 @@
-//! Native OS durability primitives, exclusive file locking, atomic blob publication,
-//! and SHA-256 verification.
+//! Durable writes, file locks, and content-addressed storage of blobs.
 //!
-//! Honesty boundary: `fcntl(F_FULLFSYNC)` (macOS APFS) and `fsync(2)` (FreeBSD/Unix)
-//! request OS durability barriers; process `SIGKILL` tests verify atomic publication and
-//! torn-write recovery against OS page-cache semantics, NOT hardware power-loss durability.
-//! Note: Native FreeBSD/ZFS execution remains unverified until Lando2 is available.
+//! `fcntl(F_FULLFSYNC)` on macOS and `fsync(2)` elsewhere ask the operating system to write data to permanent
+//! storage. The tests with `SIGKILL` verify atomic writes and recovery from incomplete ones with respect to
+//! the page cache. They don't verify behavior after a power failure. FreeBSD with ZFS has not been tested.
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -21,7 +19,7 @@ pub enum DirSyncOutcome {
     Fsync,
 }
 
-/// Synchronize a file descriptor using the platform's strongest available durability barrier.
+/// Synchronize a file using the strongest method available on the platform.
 pub fn durable_sync_file(file: &File) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -38,7 +36,7 @@ pub fn durable_sync_file(file: &File) -> io::Result<()> {
     }
 }
 
-/// Synchronize a directory after file creation, rename(2), or unlink(2).
+/// Synchronize a directory after a file was created, renamed or deleted.
 pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
     let f = File::open(dir)?;
     #[cfg(target_os = "macos")]
@@ -63,37 +61,36 @@ pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
     }
 }
 
-/// Open a file that Skein keeps, if it is an ordinary one. A link leads to another file, and a pipe
-/// would never answer.
+/// Open a file only if it is a regular file. A symbolic link could lead elsewhere, and opening a named pipe
+/// would block.
 pub fn plain_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     let file = how.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     match file.metadata()?.is_file() {
         true => Ok(file),
-        false => Err(io::Error::other("it is not an ordinary file")),
+        false => Err(io::Error::other("not a regular file")),
     }
 }
 
-/// The same for a file that is written or whose lock means something: by a second name it would be
-/// another file too, and whoever holds that one has nothing to do with this thread.
+/// Like `plain_file`, for files that are written or locked. The file must not have additional hard links,
+/// because another process could then lock or modify it through a different path.
 pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     let file = plain_file(path, how)?;
     let m = file.metadata()?;
     match m.nlink() <= 1 && m.uid() == unsafe { libc::geteuid() } {
         true => Ok(file),
-        false => Err(io::Error::other("it is not a file of its own")),
+        false => Err(io::Error::other("the file has additional hard links or belongs to another user")),
     }
 }
 
-/// Whether some process holds the `flock` of a file, without taking it or creating the file. A file
-/// that is not there is free. An error means that it cannot be told, which is not the same.
-///
-/// On macOS and FreeBSD a `flock` is seen by `fcntl` from another process (flock(2), NOTES).
+/// Whether a process holds the `flock` of a file, without acquiring the lock or creating the file. A file
+/// that doesn't exist isn't locked. An error means that the state can't be determined. On macOS and FreeBSD,
+/// `fcntl` can detect a `flock` held by another process (flock(2), NOTES).
 #[cfg(not(target_os = "linux"))]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
     in_the_way(path, plain_file).map(|l| l.is_some())
 }
 
-/// All of a file, for one writer.
+/// An exclusive lock on the entire file.
 fn whole() -> libc::flock {
     let mut all: libc::flock = unsafe { std::mem::zeroed() };
     all.l_type = libc::F_WRLCK as libc::c_short;
@@ -101,7 +98,7 @@ fn whole() -> libc::flock {
     all
 }
 
-/// The lock that keeps this process from locking a file, if there is one.
+/// The lock that prevents this process from locking a file, if any.
 fn in_the_way(path: &Path, open: fn(&Path, &mut OpenOptions) -> io::Result<File>) -> io::Result<Option<libc::flock>> {
     let file = match open(path, OpenOptions::new().read(true)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -114,8 +111,9 @@ fn in_the_way(path: &Path, open: fn(&Path, &mut OpenOptions) -> io::Result<File>
     }
 }
 
-/// Take the POSIX lock of a file, whose holder the system can name. It belongs to the process: a
-/// fork does not inherit it, and closing any descriptor of the file gives it back.
+/// Acquire the POSIX lock of a file, whose holder can be identified by the operating system. The lock belongs
+/// to the process: it isn't inherited by a forked process, and closing any descriptor of the file releases
+/// it.
 pub fn hold(file: &File) -> io::Result<()> {
     match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &whole()) } {
         0 => Ok(()),
@@ -123,12 +121,12 @@ pub fn hold(file: &File) -> io::Result<()> {
     }
 }
 
-/// The process that has taken it with `hold`. Never to be asked by that process itself.
+/// The process that acquired the lock with `hold`. Must not be called by that process itself.
 pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
     Ok(in_the_way(path, own_file)?.map(|l| l.l_pid).filter(|&p| p > 0))
 }
 
-/// Linux keeps the two kinds of locks apart, but lists both.
+/// On Linux, the two types of locks are independent, but both are listed in `/proc/locks`.
 #[cfg(target_os = "linux")]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
     let m = match fs::metadata(path) {
@@ -138,8 +136,8 @@ pub fn is_locked(path: &Path) -> io::Result<bool> {
     listed(&fs::read_to_string("/proc/locks")?, libc::major(m.dev()), libc::minor(m.dev()), m.ino())
 }
 
-/// `1: FLOCK  ADVISORY  WRITE 1234 08:01:5678 0 EOF`. Some file systems report another device here
-/// than to `stat`, so the right file on another device is no answer.
+/// Parse a line such as `1: FLOCK  ADVISORY  WRITE 1234 08:01:5678 0 EOF`. Some file systems report a
+/// different device here than `stat` does, so a matching inode on another device is an error, not a match.
 #[cfg(any(test, target_os = "linux"))]
 fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
     let mut elsewhere = false;
@@ -155,19 +153,19 @@ fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
         }
     }
     if elsewhere {
-        Err(io::Error::other("a lock on a file of this number is listed for another device"))
+        Err(io::Error::other("a lock is listed for this inode on a different device"))
     } else {
         Ok(false)
     }
 }
 
-/// Exclusive process lock (`flock`) enforcing single ownership across a whole operation.
+/// An exclusive file lock (`flock`), held for the duration of an operation.
 pub struct ExclusiveLock {
     _file: File,
 }
 
 impl ExclusiveLock {
-    /// `None` if another process holds it.
+    /// Returns `None` if another process holds the lock.
     pub fn try_acquire(lock_path: &Path) -> io::Result<Option<Self>> {
         match Self::lock(lock_path, libc::LOCK_EX | libc::LOCK_NB) {
             Ok(held) => Ok(Some(held)),
@@ -176,13 +174,13 @@ impl ExclusiveLock {
         }
     }
 
-    /// Wait for whoever holds it. Only for work that is itself bounded in time.
+    /// Wait for the lock. Use only if the holder's work is limited in time.
     pub fn acquire(lock_path: &Path) -> io::Result<Self> {
         Self::lock(lock_path, libc::LOCK_EX)
     }
 
-    /// Hold a folder itself, by which nothing is written. `alone`: nobody else may hold it at all.
-    /// `None` if another process is in the way.
+    /// Lock a directory itself, without writing to it. `alone`: request an exclusive lock instead of a shared
+    /// one. Returns `None` if another process holds a conflicting lock.
     pub fn try_folder(folder: &Path, alone: bool) -> io::Result<Option<Self>> {
         let file = File::open(folder)?;
         let how = if alone { libc::LOCK_EX } else { libc::LOCK_SH };
@@ -195,7 +193,7 @@ impl ExclusiveLock {
         }
     }
 
-    /// Whether what is held is still what has this name.
+    /// Whether the locked file is still the one at this path.
     pub fn is(&self, path: &Path) -> bool {
         let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
         self._file.metadata().is_ok_and(|a| fs::symlink_metadata(path).is_ok_and(|b| same(a, b)))
@@ -213,7 +211,7 @@ impl ExclusiveLock {
     }
 }
 
-/// Immediately terminate the current process with real OS `SIGKILL` (test fault injection only).
+/// Terminate the current process with `SIGKILL`. Used only for fault injection in tests.
 pub fn trigger_sigkill() -> ! {
     unsafe {
         libc::kill(libc::getpid(), libc::SIGKILL);
@@ -237,22 +235,22 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// 16 random bytes as hex.
+/// 16 random bytes in hexadecimal.
 pub fn random_hex() -> Result<String, String> {
     let mut b = [0u8; 16];
     File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("read /dev/urandom: {e}"))?;
     Ok(hex_encode(&b))
 }
 
-/// Publish a blob under its digest, whole and on disk before any record can refer to it:
-/// write temp -> sync temp -> verify digest -> rename(2) -> sync parent dir.
+/// Store a blob under its digest, durably and before any record refers to it: write a temporary file,
+/// synchronize it, verify the digest, rename it and synchronize the directory.
 pub fn publish_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
     let blob = store_blob(base_dir, bytes, durable_sync_file)?;
     durable_sync_dir(&base_dir.join("blobs"))?;
     Ok(blob)
 }
 
-/// One of many. Handed to the disk, and safe there after one `durable_sync_dir` of their folder.
+/// Store one of several blobs. They are durable after a single `durable_sync_dir` of their directory.
 pub fn stage_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
     store_blob(base_dir, bytes, |file| match unsafe { libc::fsync(file.as_raw_fd()) } {
         0 => Ok(()),
@@ -264,7 +262,7 @@ fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) 
     let blobs_dir = base_dir.join("blobs");
     fs::create_dir_all(&blobs_dir)?;
     if !fs::symlink_metadata(&blobs_dir)?.is_dir() {
-        return Err(io::Error::other("blobs is not a folder of its own"));
+        return Err(io::Error::other("blobs is not a directory"));
     }
     let digest = sha256_hex(bytes);
     let final_path = blobs_dir.join(&digest);
@@ -299,7 +297,7 @@ fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) 
     Ok((digest, bytes.len() as u64))
 }
 
-/// Verify an external blob strictly read-only.
+/// Read a blob and verify its length and digest, without modifying anything.
 pub fn verify_blob_readonly(base_dir: &Path, expected_sha: &str, expected_len: u64) -> Result<Vec<u8>, String> {
     if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("invalid blob sha256: {expected_sha:?}"));
@@ -329,11 +327,11 @@ mod tests {
     use super::listed;
 
     #[test]
-    fn a_listed_lock_belongs_to_one_file_on_one_device() {
+    fn lock_listing_matches_device_and_inode() {
         let list = "1: POSIX  ADVISORY  WRITE 11 08:01:77 0 EOF\n2: FLOCK  ADVISORY  WRITE 12 fd:0a:5678 0 EOF\n";
         assert!(listed(list, 0xfd, 0x0a, 5678).unwrap());
-        assert!(!listed(list, 0x08, 0x01, 77).unwrap(), "another kind of lock");
+        assert!(!listed(list, 0x08, 0x01, 77).unwrap(), "a different type of lock");
         assert!(!listed(list, 0xfd, 0x0a, 567).unwrap());
-        assert!(listed(list, 0x08, 0x01, 5678).is_err(), "it cannot be told");
+        assert!(listed(list, 0x08, 0x01, 5678).is_err(), "the state can't be determined");
     }
 }

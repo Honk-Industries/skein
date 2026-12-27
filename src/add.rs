@@ -1,7 +1,7 @@
-//! `skein add` and `skein refresh`: a route is one pinned way to one model, in a file of its own.
+//! `skein add` and `skein refresh`. A route is a pinned configuration for one model, stored in its own file.
 //!
-//! What is looked up is OpenRouter's public list. No key goes there, nothing is asked of a model,
-//! and a role may use a new route only if he says so.
+//! Model information comes from OpenRouter's public list. The API key isn't sent, no model is contacted, and
+//! a role can use a new route only if the user allows it.
 
 use crate::ask::{home, Fail};
 use crate::desk::when;
@@ -21,7 +21,7 @@ use std::path::Path;
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
-/// The text of a settings file with one value replaced or put in, and not a letter changed besides.
+/// Replace or add one value in the text of a settings file, leaving everything else unchanged.
 pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     let words = serde_json::to_string_pretty(new).ok()?.replace('\n', "\n  ");
@@ -37,8 +37,8 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     (serde_json::from_str::<Value>(&changed).ok()? == wanted).then_some(changed)
 }
 
-/// Dollars for a million tokens, from dollars for one. To a millionth, because some are a third of
-/// something and go on for ever. It is only shown.
+/// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
+/// display.
 fn per_million(one: &Value) -> Option<String> {
     let (whole, part) = one.as_str()?.split_once('.').unwrap_or((one.as_str()?, ""));
     if whole.is_empty() || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()) {
@@ -56,7 +56,7 @@ pub fn today() -> String {
     when(now)[..10].to_string()
 }
 
-/// Who serves a model there, and what is known about it.
+/// A model at OpenRouter, with its providers.
 struct Listed {
     all: Vec<Value>,
     efforts: Vec<String>,
@@ -66,10 +66,10 @@ impl Listed {
     fn find(base: &str, model: &str) -> Result<Self, String> {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._:/".contains(&b);
         if !model.bytes().all(plain) || model.split('/').count() != 2 || model.split('/').any(|p| p.starts_with('.')) {
-            return Err(format!("{model:?} is not the name of a model there, as in google/gemini-helium"));
+            return Err(format!("{model:?} is not a valid OpenRouter model name, such as google/gemini-helium"));
         }
         let get = |what: String| {
-            look_up(&format!("{base}/{what}"))?.ok_or_else(|| format!("OpenRouter has no model {model:?}"))
+            look_up(&format!("{base}/{what}"))?.ok_or_else(|| format!("OpenRouter doesn't offer a model {model:?}"))
         };
         let about = get(format!("model/{model}"))?;
         let who = get(format!("models/{model}/endpoints"))?;
@@ -78,7 +78,7 @@ impl Listed {
             about["data"]["reasoning"]["supported_efforts"].as_array().is_some_and(|a| a.iter().any(|v| v == e))
         };
         Ok(Self {
-            all: all.ok_or_else(|| format!("nobody serves {model} at OpenRouter now"))?.clone(),
+            all: all.ok_or_else(|| format!("{model} currently has no provider at OpenRouter"))?.clone(),
             efforts: EFFORTS.iter().filter(|e| takes(e)).map(|e| e.to_string()).collect(),
         })
     }
@@ -88,11 +88,11 @@ impl Listed {
     }
 }
 
-/// The models there whose names hold all of these words, the newest first. The list is public, and
-/// what he looks for stays here: all of it is asked for.
+/// The models at OpenRouter whose names contain all of these words, newest first. The entire public list is
+/// requested, so the search terms are not sent.
 fn like(base: &str, words: &str) -> Result<Vec<Value>, String> {
-    let all = look_up(&format!("{base}/models"))?.ok_or("OpenRouter shows no list of its models")?;
-    let all = all["data"].as_array().ok_or("OpenRouter's list of models cannot be read")?;
+    let all = look_up(&format!("{base}/models"))?.ok_or("OpenRouter returned no model list")?;
+    let all = all["data"].as_array().ok_or("can't read OpenRouter's model list")?;
     let words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_string).collect();
     let fits = |m: &&Value| {
         let text = format!("{} {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")).to_lowercase();
@@ -110,7 +110,7 @@ fn like(base: &str, words: &str) -> Result<Vec<Value>, String> {
     Ok(found.into_iter().filter_map(one).collect())
 }
 
-/// Days of the week as one says them.
+/// Format a list of weekdays.
 fn days(named: &Value) -> Option<String> {
     let named: Vec<String> = named.as_array()?.iter().filter_map(Value::as_str).map(capital).collect();
     let week = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -129,7 +129,7 @@ fn capital(word: &str) -> String {
 
 fn price(served: &Value) -> Result<PriceConfig, String> {
     let all = &served["pricing"];
-    let missing = || format!("its price cannot be read: {all}");
+    let missing = || format!("can't read its price: {all}");
     let mut price = PriceConfig {
         input_usd: per_million(&all["prompt"]).ok_or_else(missing)?,
         cached_input_usd: per_million(&all["input_cache_read"]),
@@ -142,9 +142,12 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
     let plain =
         |f: &&str| f.bytes().all(|b| b.is_ascii_digit() || b == b'.') && f.bytes().any(|b| (b'1'..=b'9').contains(&b));
     if let Some(fee) = all["request"].as_str().filter(plain) {
+        // These texts are stored in the route file and compared by `refresh`, so different wording would be
+        // reported as a changed price.
         also.push(format!("${fee} for each request"));
     }
-    // The list names every hour of the week. Only what differs is told, and the same price once.
+    // The list contains an entry for every hour of the week. Report only prices that differ, and each price
+    // once.
     let mut others: Vec<(String, String, Vec<String>)> = Vec::new();
     for other in all["overrides"].as_array().into_iter().flatten() {
         let parts: Vec<(&str, String, &str)> = [
@@ -160,7 +163,7 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
             continue;
         }
         let costs = parts.iter().map(|(_, usd, what)| format!("${usd} {what}")).collect::<Vec<_>>().join(", ");
-        let costs = if costs.is_empty() { "another price".to_string() } else { costs };
+        let costs = if costs.is_empty() { "a different price".to_string() } else { costs };
         let hour = |v: &Value| v.as_u64().map(|n| format!("{:02}:{:02}", n / 100, n % 100));
         let hours = hour(&other["utc_start"]).zip(hour(&other["utc_end"])).map(|(a, b)| format!("{a} to {b}"));
         let when = [other["min_prompt_tokens"].as_u64().map(|n| format!("above {n} tokens")), days(&other["utc_days"])];
@@ -179,7 +182,7 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
     Ok(price)
 }
 
-/// How much of a conversation he takes.
+/// The context size offered by a provider.
 fn takes(served: &Value) -> Option<u64> {
     let (all, sent) = (served["context_length"].as_u64(), served["max_prompt_tokens"].as_u64());
     all.into_iter().chain(sent).filter(|n| *n > 0).min()
@@ -189,13 +192,13 @@ fn load(text: &str) -> Result<RouteConfig, String> {
     serde_json::from_str(text).map_err(|e| plain(&e))
 }
 
-/// What a new route over OpenRouter asks for beside the rest.
+/// Additional request fields for new OpenRouter routes.
 fn asked_for() -> Value {
     json!({"provider": {"data_collection": "deny"}})
 }
 
-/// The route of his that is what would be written now: model, who serves it at which address and
-/// tier, what is asked for beside that and, if he named one, the effort.
+/// An existing route that is equivalent to the one to be created: same model, provider, address, tier,
+/// request fields and, if specified, effort.
 fn same(
     routes: &Path,
     base: &str,
@@ -217,29 +220,29 @@ fn same(
     })
 }
 
-/// Where OpenRouter is asked, and the file of the key for it: as in a route he has.
+/// The OpenRouter address and credential file, taken from an existing route if there is one.
 fn account(config: &Path) -> (String, Value) {
     let (routes, key) = (config.join("routes"), json!(config.join("openrouter.key")));
-    let his = names(&routes)
+    let existing = names(&routes)
         .iter()
         .map(|r| read_route(&routes, r))
         .find(|r| r["billing"] == "metered" && (r["credential_file"] == key || r["base_url"] == OPENROUTER));
-    his.map_or((OPENROUTER.to_string(), key), |r| {
+    existing.map_or((OPENROUTER.to_string(), key), |r| {
         (r["base_url"].as_str().unwrap_or(OPENROUTER).to_string(), r["credential_file"].clone())
     })
 }
 
-/// Change a file of his, if it still is what it was.
+/// Change a settings file, if it has not been modified in the meantime.
 pub fn change(file: &Path, before: &str, after: Option<String>, by_hand: &str) -> Result<(), Fail> {
     let after = after.ok_or_else(|| format!("{by_hand} yourself: {}", short(file)))?;
     save(file, &after, Some(before))
 }
 
-/// Let a role use a route. It comes last, so what the role takes by itself stays the same. One that has its models from
-/// the role it is like has them itself from then on.
+/// Allow a role to use a route. It is added at the end, so the default route doesn't change. If the role
+/// inherits its routes, it gets its own list.
 fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
     check_name("role", role)?;
-    let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
+    let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let file = config.join(format!("roles/{role}.json"));
     let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", short(&file)))?;
     let mut routes = role::routes(config, role, &here)?;
@@ -252,7 +255,7 @@ fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
         }
         change(&file, &text, new, &format!("add {route:?} to \"routes\""))?;
     }
-    say(&format!("{role} may use it: skein ask -r {role} -m {route}\n")).map_err(Fail::from)
+    say(&format!("{role} can now use it: skein ask -r {role} -m {route}\n")).map_err(Fail::from)
 }
 
 pub fn add(g: &Given) -> Result<i32, Fail> {
@@ -266,7 +269,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
     if let Some(role) = role {
         check_name("role", role)?;
         if !config.join(format!("roles/{role}.json")).is_file() {
-            return Err(Fail::from(format!("there is no role {role:?}")).hint("skein role"));
+            return Err(Fail::from(format!("role {role:?} not found")).hint("skein role"));
         }
     }
     let wanted = g.operands[0].as_str();
@@ -281,16 +284,16 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             say(&format!("{:wide$}  {}\n", text(m, "name"), text(m, "about")))?;
         }
         if found.is_empty() {
-            say(&format!("OpenRouter has no model whose name holds {wanted:?}.\n"))?;
+            say(&format!("No model at OpenRouter matches {wanted:?}.\n"))?;
         } else {
-            say("Prices are per million tokens. Who serves one, and for how much: skein add MODEL\n")?;
+            say("Prices are per million tokens. To list the providers of a model: skein add MODEL\n")?;
         }
         return Ok(i32::from(found.is_empty()));
     }
-    // The usual one is what is asked for where none is named.
+    // The default tier is used if none is specified.
     let tier = g.value("-t").filter(|t| *t != "default");
     if let Some(t) = tier.filter(|t| !["flex", "priority"].contains(t)) {
-        return Err(format!("a tier is default, flex or priority, not {t:?}").into());
+        return Err(format!("the tier must be default, flex or priority, not {t:?}").into());
     }
     let (rest, effort) = match wanted.rsplit_once(':') {
         Some((rest, e)) if EFFORTS.contains(&e) => (rest, Some(e)),
@@ -298,16 +301,16 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
     };
     let (model, tag) = rest.split_once('@').map_or((rest, None), |(m, t)| (m, Some(t)));
     let lacks = |efforts: &[String], e: &str| match efforts.join(", ") {
-        all if all.is_empty() => Fail::from(format!("{model} takes no effort, so not {e:?} either")),
-        all => Fail::from(format!("{model} takes the efforts {all}, not {e:?}")),
+        all if all.is_empty() => Fail::from(format!("{model} doesn't support efforts, so {e:?} can't be used")),
+        all => Fail::from(format!("{model} supports the efforts {all}, not {e:?}")),
     };
 
     if tier.is_some() && tag.is_none() {
-        return Err("a tier goes with a model at OpenRouter and who serves it: -t flex model@provider".into());
+        return Err("-t requires an OpenRouter model with a provider: -t flex model@provider".into());
     }
     let is_route = tag.is_none() && effort.is_none() && check_name("route", model).is_ok();
     let made = if is_route && name.is_none() && routes.join(format!("{model}.json")).is_file() {
-        // One he has, by its name.
+        // The name of an existing route.
         model.to_string()
     } else if !model.contains('/') {
         let Some((short_name, model, context, _)) = ON_PLANS.iter().find(|m| m.0 == model || m.1 == model) else {
@@ -320,14 +323,14 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             .into());
         };
         if tag.is_some() {
-            return Err("a plan has one provider, and it cannot be chosen".into());
+            return Err("the provider of a subscription can't be selected".into());
         }
         let known = claude_code::EFFORTS.map(String::from);
         if let Some(e) = effort.filter(|e| !known.iter().any(|k| k == e)) {
             return Err(lacks(&known, e));
         }
         match same(&routes, "", model, None, None, effort).filter(|_| name.is_none()) {
-            Some(his) => his,
+            Some(existing) => existing,
             None => {
                 let mut route = plan_route(&config, model, *context, true)?;
                 if let Some(e) = effort {
@@ -338,15 +341,15 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         }
     } else {
         let (base, key) = account(&config);
-        if let Some(his) =
+        if let Some(existing) =
             tag.and_then(|t| same(&routes, &base, model, Some(t), tier, effort)).filter(|_| name.is_none())
         {
-            his
+            existing
         } else {
             let listed = Listed::find(&base, model)?;
             let Some(tag) = tag else { return providers(model, &listed, g.has("-j")) };
             let served = listed.by(tag).ok_or_else(|| {
-                Fail::from(format!("{tag:?} does not serve {model}")).hint(format!("skein add {model}"))
+                Fail::from(format!("{tag:?} is not a provider of {model}")).hint(format!("skein add {model}"))
             })?;
             if let Some(e) = effort.filter(|e| !listed.efforts.iter().any(|k| k == e)) {
                 return Err(lacks(&listed.efforts, e));
@@ -355,7 +358,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
                 "provider_only": [tag], "expected_response_provider": served["provider_name"],
                 "credential_file": key, "timeout_seconds": 600, "request": asked_for()});
             match tier {
-                // What another tier costs the list does not say, and the usual price would be a wrong one.
+                // The list doesn't contain prices for other tiers, and the standard price would be wrong.
                 Some(tier) => route["service_tier"] = json!(tier),
                 None => route["price"] = json!(price(served)?),
             }
@@ -368,7 +371,8 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             if let Some(e) = effort {
                 route["reasoning_effort"] = json!(e);
             }
-            // Only these are asked for it. The others do it by themselves, or not at all.
+            // Caching has to be requested only for Claude models. Other providers do it automatically or not
+            // at all.
             if model.starts_with("anthropic/") {
                 route["prompt_cache"] = json!(true);
             }
@@ -378,7 +382,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             usual.truncate(40);
             let made = create(&config, name.unwrap_or(&usual), &route)?;
             if !served["supported_parameters"].as_array().is_some_and(|a| a.iter().any(|p| p == "tools")) {
-                say("It takes no commands, so only a role that sees no files and sends no helpers can use it.\n")?;
+                say("It doesn't support tools, so it can be used only in roles without file access and helpers.\n")?;
             }
             made
         }
@@ -395,35 +399,35 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
             let roles: Vec<String> = names(&config.join("roles")).into_iter().filter(may).collect();
             say(&match roles.join(", ") {
                 all if all.is_empty() => {
-                    format!("No role may use it yet. For the role look: skein add -r look {made}\n")
+                    format!("No role allows it yet. To add it to look: skein add -r look {made}\n")
                 }
-                all => format!("It can be used by: {all}\n"),
+                all => format!("Roles that can use it: {all}\n"),
             })?;
         }
     }
     Ok(0)
 }
 
-/// Never replaces a route: whatever is there is his.
+/// Create a route. Never replaces an existing one.
 fn create(config: &Path, name: &str, route: &Value) -> Result<String, Fail> {
     let file = format!("routes/{name}.json");
     check_name("route", name)?;
     if config.join(&file).exists() {
-        let his = about(&config.join("routes"), name);
-        return Err(format!("the route {name} is there already: {}; name this one with -n", one_line(&his)).into());
+        let existing = about(&config.join("routes"), name);
+        return Err(format!("route {name} already exists: {}; choose another name with -n", one_line(&existing)).into());
     }
     write_new(config, &file, route)?;
     Ok(name.to_string())
 }
 
-/// What it reaches, who is paid, and what for.
+/// Describe a route: model, billing and limits.
 fn about(routes: &Path, name: &str) -> String {
     let r = read_route(routes, name);
     let word = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let who = match (&r["provider_only"][0], r["billing"].as_str()) {
-        (Value::String(tag), _) => format!("{tag} at OpenRouter, paid per request"),
+        (Value::String(tag), _) => format!("{tag} at OpenRouter, metered"),
         (_, Some("subscription")) => {
-            format!("on your {} plan", if r["claude_code"].is_string() { "Claude" } else { "ChatGPT" })
+            format!("on your {} subscription", if r["claude_code"].is_string() { "Claude" } else { "ChatGPT" })
         }
         _ => word(&r["base_url"]),
     };
@@ -434,7 +438,7 @@ fn about(routes: &Path, name: &str) -> String {
     format!("{} · {who}{tier}{effort}{price}", word(&r["model"]))
 }
 
-/// Everyone who serves it, for him to choose from. Nothing is written.
+/// List all providers of a model. Nothing is written.
 fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     let tag = |e: &Value| one_line(e["tag"].as_str().unwrap_or("?")).to_string();
     let wide = listed.all.iter().map(|e| tag(e).len()).max().unwrap_or(0);
@@ -448,7 +452,7 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
         let page = json!({"skein_add": 1, "model": model, "efforts": listed.efforts, "providers": all});
         return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
     }
-    // What is the same for nearly all of them is said once.
+    // State the most common context size once instead of repeating it for each provider.
     let most = listed.all.iter().filter_map(takes).max();
     for e in &listed.all {
         let price = price(e).map_or_else(|e| e, |p| p.amounts().replacen(" per million tokens", "", 1));
@@ -456,24 +460,25 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
         let less = less.map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
         say(&format!("{:wide$}  {}{less}\n", tag(e), one_line(&price)))?;
     }
-    let most = most.map(|n| format!(" It takes {}k tokens, where nothing else is said.", n / 1000)).unwrap_or_default();
+    let most =
+        most.map(|n| format!(" The context size is {}k tokens unless stated otherwise.", n / 1000)).unwrap_or_default();
     say(&format!("Prices are per million tokens.{most}\n"))?;
     if !listed.efforts.is_empty() {
         say(&format!("efforts: {}\n", listed.efforts.join(", ")))?;
     }
-    // The cheapest comes first there, and is a poor example: few know who that is.
+    // The first entry is the cheapest, which is a poor example, because it is often an unfamiliar provider.
     let maker = model.split('/').next().filter(|m| listed.by(m).is_some());
     let (who, such) = maker.map_or((tag(&listed.all[0]), ""), |m| (m.to_string(), ", such as its maker"));
-    say(&format!("Nothing was added. Name who may answer{such}: skein add {model}@{who}\n"))?;
+    say(&format!("Nothing was added. Specify a provider{such}: skein add {model}@{who}\n"))?;
     Ok(0)
 }
 
-/// Look up again what the routes over OpenRouter cost and take. Only that is written: what he chose
-/// stays, also where it is no longer offered.
+/// `skein refresh`: update the prices and context sizes of OpenRouter routes. Nothing else is changed, even
+/// if the selected provider or effort is no longer available.
 pub fn refresh(g: &Given) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let (routes, (base, _)) = (config.join("routes"), account(&config));
-    // One that cannot be read is named and not passed over.
+    // Report routes that can't be read instead of skipping them.
     let through = |n: &String| {
         let text = fs::read_to_string(routes.join(format!("{n}.json"))).unwrap_or_default();
         load(&text).map_or(text.contains("openrouter.ai"), |r| {
@@ -485,22 +490,22 @@ pub fn refresh(g: &Given) -> Result<i32, Fail> {
             check_name("route", one)?;
             let file = routes.join(format!("{one}.json"));
             if !file.is_file() {
-                return Err(Fail::from(format!("there is no route {one:?}")).hint("skein config"));
+                return Err(Fail::from(format!("route {one:?} not found")).hint("skein config"));
             }
             load(&fs::read_to_string(&file).unwrap_or_default()).map_err(|e| format!("{}: {e}", short(&file)))?;
             if !through(one) {
-                return Err(format!("{one} does not go through OpenRouter, so there is nothing to look up").into());
+                return Err(format!("{one} doesn't use OpenRouter, so there is nothing to update").into());
             }
             vec![one.clone()]
         }
         None => names(&routes).into_iter().filter(through).collect(),
     };
     if all.is_empty() {
-        say("No route goes through OpenRouter, so there is nothing to look up.\n")?;
+        say("No route uses OpenRouter, so there is nothing to update.\n")?;
     }
     let mut code = 0;
     for name in all {
-        let line = again(&routes, &name).unwrap_or_else(|e| {
+        let line = refresh_price(&routes, &name).unwrap_or_else(|e| {
             code = 1;
             format!("{}; nothing was changed", e.error)
         });
@@ -509,20 +514,20 @@ pub fn refresh(g: &Given) -> Result<i32, Fail> {
     Ok(code)
 }
 
-fn again(routes: &Path, name: &str) -> Result<String, Fail> {
+fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
     let file = routes.join(format!("{name}.json"));
     let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let old = load(&text)?;
     let [tag] = &old.provider_only[..] else {
-        return Err("it names more than one provider, and each has its own price".into());
+        return Err("it allows several providers, each with its own price".into());
     };
     if let Some(tier) = old.service_tier.as_ref().filter(|t| *t != "default") {
-        return Err(format!("the list does not say what its tier {tier} costs").into());
+        return Err(format!("the model list doesn't contain a price for tier {tier}").into());
     }
     let listed = Listed::find(old.base_url.trim_end_matches('/'), &old.model)?;
-    let served = listed.by(tag).ok_or_else(|| format!("{tag} no longer serves {}", old.model))?;
+    let served = listed.by(tag).ok_or_else(|| format!("{tag} no longer offers {}", old.model))?;
     if let Some(e) = old.reasoning_effort.as_ref().filter(|e| !listed.efforts.contains(e)) {
-        return Err(format!("{} no longer takes the effort {e}", old.model).into());
+        return Err(format!("{} no longer supports effort {e}", old.model).into());
     }
     let (new, tokens) = (price(served)?, takes(served));
     let mut said = Vec::new();
@@ -543,7 +548,7 @@ fn again(routes: &Path, name: &str) -> Result<String, Fail> {
         SkeinConfig::parse_strict_json(&json!({"route": now}).to_string())?;
         change(&file, &text, after, "write the price")?;
     }
-    Ok(if said.is_empty() { "costs the same".to_string() } else { said.join(" · ") })
+    Ok(if said.is_empty() { "price unchanged".to_string() } else { said.join(" · ") })
 }
 
 #[cfg(test)]
@@ -551,7 +556,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_price_is_moved_by_its_digits_and_exact_to_a_millionth() {
+    fn price_conversion_is_exact_to_a_millionth() {
         for (one, million) in [
             ("0.0000015", "1.50"),
             ("0.000000013", "0.013"),
@@ -571,11 +576,11 @@ mod tests {
     }
 
     #[test]
-    fn one_value_is_changed_and_the_rest_stays_as_he_wrote_it() {
-        let his = "{ \"model\":\"m\",\n\t\"price\" : {\"a\": \"price\"} , \"routes\":[\"x\"]\n}\n\n";
-        let new = with_value(his, "price", &json!("p")).unwrap();
-        assert_eq!(new, his.replace("{\"a\": \"price\"}", "\"p\""));
-        assert!(with_value(his, "context_tokens", &json!(5))
+    fn replacing_a_value_preserves_other_formatting() {
+        let existing = "{ \"model\":\"m\",\n\t\"price\" : {\"a\": \"price\"} , \"routes\":[\"x\"]\n}\n\n";
+        let new = with_value(existing, "price", &json!("p")).unwrap();
+        assert_eq!(new, existing.replace("{\"a\": \"price\"}", "\"p\""));
+        assert!(with_value(existing, "context_tokens", &json!(5))
             .unwrap()
             .starts_with("{\n  \"context_tokens\": 5, \"model\""));
         assert_eq!((with_value("{}", "a", &json!(1)), with_value("[", "a", &json!(1))), (None, None));

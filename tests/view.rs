@@ -1,4 +1,4 @@
-//! What a command in the read-only view can and cannot do. Every refusal here is made by macOS.
+//! What commands can and can't do in the read-only view. macOS enforces every restriction tested here.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ impl Dir {
     fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        // Short, because a Unix socket's path is.
+        // Short, because the path of a Unix socket is limited.
         let p = PathBuf::from(format!("/private/tmp/skein-view-{}-{n}", std::process::id()));
         fs::create_dir_all(p.join("in")).unwrap();
         Self(p)
@@ -57,7 +57,8 @@ fn sh(view: &View, command: &str) -> (End, String) {
     (done.end, done.output.text().trim().to_string())
 }
 
-/// The command must fail in the view, and work outside it: a typo refuses nothing.
+/// The command must fail in the view but work outside it, so that a typing error isn't mistaken for a
+/// restriction.
 fn refused(view: &View, command: &str, folder: &Path) {
     let outside = Command::new("/bin/sh").args(["-c", command]).current_dir(folder).output().unwrap();
     assert!(outside.status.success(), "control failed: {command}: {outside:?}");
@@ -73,7 +74,7 @@ fn ordinary_commands_work() {
     fs::create_dir(&other).unwrap();
     fs::write(other.join("b.txt"), "second folder").unwrap();
     let view = open(&[&dir.inside(), &other], None, 16_384);
-    // Without this a model finds no file by `src/*.rs`, and looks for them one by one.
+    // Without this, `src/*.rs` finds no files for a model, which then looks for them individually.
     assert_eq!(sh(&view, "echo *.txt; ls [a]*").1, "a.txt\na.txt");
     let inside = dir.inside();
     for (command, want) in [
@@ -94,12 +95,16 @@ fn ordinary_commands_work() {
     }
     assert_eq!(sh(&view, "exit 3").0, End::Exited(3));
     assert_eq!(sh(&view, "kill -9 $$").0, End::Signalled(9));
-    assert_eq!(sh(&view, "true; /bin/sh -c 'kill -11 $$'").0, End::Exited(139), "as a shell says it");
+    assert_eq!(
+        sh(&view, "true; /bin/sh -c 'kill -11 $$'").0,
+        End::Exited(139),
+        "an unknown command must be reported like in a shell"
+    );
     assert_eq!(sh(&view, "echo a; exit 3 # so").0, End::Exited(3));
 }
 
 #[test]
-fn nothing_outside_the_temporary_folder_is_written() {
+fn commands_write_only_to_the_temporary_directory() {
     let dir = Dir::new();
     let inside = dir.inside();
     fs::write(inside.join("a.txt"), "x").unwrap();
@@ -119,14 +124,14 @@ fn nothing_outside_the_temporary_folder_is_written() {
         refused(&view, command, &inside);
     }
     let before = |f: &str| fs::read_to_string(inside.join(f)).unwrap();
-    assert_eq!(before("a.txt"), "x\nx\n".replace("x\nx", "xx"), "only the controls wrote");
-    // The temporary folder is gone, whatever was left in it.
+    assert_eq!(before("a.txt"), "x\nx\n".replace("x\nx", "xx"), "only the control may have written the file");
+    // The temporary directory is deleted, regardless of its content.
     let (_, tmp) = sh(&view, "mkdir -p $TMPDIR/a/b; touch $TMPDIR/a/f; ln -s /etc $TMPDIR/l; chflags uchg $TMPDIR/a/f 2>/dev/null; chmod 0 $TMPDIR/a/b $TMPDIR/a; echo $TMPDIR");
     assert!(tmp.starts_with("/private/var/folders/") && !Path::new(&tmp).exists(), "{tmp}");
 }
 
 #[test]
-fn only_the_named_folders_are_readable() {
+fn only_configured_directories_are_readable() {
     let dir = Dir::new();
     let inside = dir.inside();
     fs::write(dir.0.join("secret.txt"), "secret").unwrap();
@@ -160,7 +165,7 @@ fn only_the_named_folders_are_readable() {
         "a.p12",
         "a.PFX",
     ];
-    // Names that only look like it.
+    // Names that only look similar.
     let open_to_all = [
         "notes",
         "config",
@@ -203,20 +208,20 @@ fn only_the_named_folders_are_readable() {
     let data = format!("/System/Volumes/Data{}", dir.0.join("secret.txt").display());
     refused(&view, &format!("cat {data}"), &inside);
     refused(&view, &format!("test -e {data}"), &inside);
-    // The key file cannot be named by a spelling that the rules miss.
+    // A different spelling of the path of the key file doesn't circumvent the rules.
     let data_key = format!("/System/Volumes/Data{}", key.display());
     let cfg: ViewConfig = serde_json::from_value(json!({"read": [&inside]})).unwrap();
-    assert!(View::open(&cfg, Some(&data_key)).unwrap_err().contains("ordinary path"));
-    // The list of mounted volumes names backups and disks.
+    assert!(View::open(&cfg, Some(&data_key)).unwrap_err().contains("canonical path"));
+    // The list of mounted volumes contains the names of backups and disks.
     refused(&view, "mount", &inside);
     assert!(!sh(&view, "df -a").1.contains("/Volumes"));
-    // Case does not help on a file system that ignores it.
+    // Different capitalization doesn't help on a case-insensitive file system.
     assert_ne!(sh(&view, "cat .ENV || cat KEY.json").0, End::Exited(0));
 }
 
-/// The settings of a repository can hold a token in an address. Without them git still answers.
+/// The repository configuration can contain a token in a URL. Git still works without it.
 #[test]
-fn a_folder_copied_in_one_piece_does_not_uncover_what_its_names_hide() {
+fn cloned_directory_does_not_expose_denied_files() {
     let dir = Dir::new();
     let inside = dir.inside();
     for (folder, file) in [
@@ -232,8 +237,8 @@ fn a_folder_copied_in_one_piece_does_not_uncover_what_its_names_hide() {
     fs::write(inside.join("box/plain.txt"), "contents\n").unwrap();
     let key = inside.join("deep/key.txt");
     let view = open(&[&inside], Some(&key), 4096);
-    // `clonefile` copies all of a folder, and the system asks only about the folder itself. What is
-    // closed by the place it is in would have another place then.
+    // `clonefile` copies a complete directory, but the system checks only the directory itself. Files denied
+    // by path would then have a different path.
     for (folder, file) in [
         ("box", ".env"),
         ("box/.docker", "config.json"),
@@ -245,11 +250,11 @@ fn a_folder_copied_in_one_piece_does_not_uncover_what_its_names_hide() {
         let (end, text) = sh(&view, &format!("perl -e '{clone}'; cat $TMPDIR/c/{file}"));
         assert!(end != End::Exited(0) && !text.contains("contents"), "{folder}/{file}: {end:?} {text}");
     }
-    // Nor can it be asked for by its number.
+    // It can't be accessed by inode number either.
     let m = fs::metadata(inside.join("box/.env")).unwrap();
     let (end, text) = sh(&view, &format!("cat /.vol/{}/{}", m.dev(), m.ino()));
     assert!(end != End::Exited(0) && !text.contains("contents"), "{end:?} {text}");
-    // One file is asked about like any reading of it. Many programs copy in this way and no other.
+    // A single file is checked like any other read. Many programs copy only in this way.
     for file in
         ["box/.env", "box/.docker/config.json", "box/.git/config", "box/.cargo/credentials.toml", "deep/key.txt"]
     {
@@ -257,7 +262,7 @@ fn a_folder_copied_in_one_piece_does_not_uncover_what_its_names_hide() {
         assert!(end != End::Exited(0) && !text.contains("contents"), "{file}: {end:?} {text}");
     }
     assert_eq!(sh(&view, "cp -c box/plain.txt $TMPDIR/one && cat $TMPDIR/one").1, "contents");
-    // An ordinary copy leaves out what cannot be read, and is still possible.
+    // An ordinary copy omits unreadable files and is still possible.
     assert_eq!(
         sh(&view, "cp -R box $TMPDIR/g 2>/dev/null; cat $TMPDIR/g/plain.txt; ls $TMPDIR/g/.env 2>/dev/null").1,
         "contents"
@@ -266,7 +271,7 @@ fn a_folder_copied_in_one_piece_does_not_uncover_what_its_names_hide() {
 }
 
 #[test]
-fn git_works_without_showing_the_settings_of_the_repository() {
+fn git_works_without_exposing_the_repository_config() {
     let dir = Dir::new();
     let inside = dir.inside();
     fs::write(inside.join("a.txt"), "one\n").unwrap();
@@ -296,21 +301,21 @@ fn git_works_without_showing_the_settings_of_the_repository() {
 }
 
 #[test]
-fn a_folder_that_exposes_home_is_refused() {
+fn view_exposing_the_home_directory_is_rejected() {
     let home = std::env::var("HOME").unwrap();
     let try_open = |f: &str| View::open(&serde_json::from_value(json!({"read": [f]})).unwrap(), None).map(|_| ());
     for folder in ["/", "/Users", home.as_str()] {
-        assert!(try_open(folder).unwrap_err().contains("whole home folder"), "{folder}");
+        assert!(try_open(folder).unwrap_err().contains("entire home directory"), "{folder}");
     }
     let data = format!("/System/Volumes/Data{home}");
-    assert!(try_open(&data).unwrap_err().contains("ordinary path"));
+    assert!(try_open(&data).unwrap_err().contains("canonical path"));
     assert!(try_open("/nonexistent").is_err());
-    assert!(try_open("/etc/hosts").unwrap_err().contains("not a folder"));
+    assert!(try_open("/etc/hosts").unwrap_err().contains("not a directory"));
     assert_eq!(try_open("/usr/share"), Ok(()));
 }
 
 #[test]
-fn there_is_no_network_not_even_to_this_machine() {
+fn network_including_loopback_is_blocked() {
     let dir = Dir::new();
     let inside = dir.inside();
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -329,7 +334,7 @@ fn there_is_no_network_not_even_to_this_machine() {
     );
     let send = format!("echo x | nc -u -w 1 127.0.0.1 {udp_port}");
     sh(&view, &send);
-    assert!(udp.recv(&mut [0u8; 8]).is_err(), "no datagram left the view");
+    assert!(udp.recv(&mut [0u8; 8]).is_err(), "no datagram may leave the sandbox");
     Command::new("/bin/sh").args(["-c", &send]).status().unwrap();
     assert!(udp.recv(&mut [0u8; 8]).is_ok(), "control");
 }
@@ -348,7 +353,7 @@ fn probe() -> &'static Path {
 }
 
 #[test]
-fn system_services_do_not_answer() {
+fn system_services_are_blocked() {
     let dir = Dir::new();
     let view = open(&[&dir.inside(), probe()], None, 16_384);
     // Preferences, pasteboard, keychain, other apps, Spotlight, the window server, launching.
@@ -359,9 +364,9 @@ fn system_services_do_not_answer() {
     let command = format!("{}/p services {services}", probe().display());
     let outside = Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
     let outside = String::from_utf8(outside.stdout).unwrap();
-    assert!(outside.lines().count() >= 6, "control: most exist outside: {outside}");
+    assert!(outside.lines().count() >= 6, "control: most services must be reachable outside the sandbox: {outside}");
     assert_eq!(sh(&view, &command), (End::Exited(0), String::new()));
-    // The three that are allowed: user and group names, and change notices.
+    // The three allowed services: user and group names, and file change notifications.
     let allowed = "com.apple.system.opendirectoryd.libinfo\ncom.apple.system.opendirectoryd.membership\n\
                    com.apple.system.notification_center";
     let ask = format!("{}/p services {}", probe().display(), allowed.replace('\n', " "));
@@ -369,7 +374,7 @@ fn system_services_do_not_answer() {
 }
 
 #[test]
-fn other_processes_are_out_of_reach() {
+fn other_processes_are_inaccessible() {
     let dir = Dir::new();
     let inside = dir.inside();
     let mut victim = Command::new("/bin/sleep").arg("60").spawn().unwrap();
@@ -428,10 +433,10 @@ fn running(marker: &str) -> bool {
 }
 
 #[test]
-fn a_command_ends_with_everything_it_started() {
+fn child_processes_end_with_the_command() {
     let dir = Dir::new();
     let view = dir.view(4096);
-    // A background process keeps the output open. The command still ends at once.
+    // A background process keeps the output open. The command still ends immediately.
     let began = Instant::now();
     let (end, text) = sh(&view, "sleep 7654321 & echo started");
     assert_eq!((end, text.as_str()), (End::Exited(0), "started"));
@@ -456,7 +461,7 @@ fn a_command_ends_with_everything_it_started() {
     fn stop() -> bool {
         STOP.load(Ordering::SeqCst) > 0
     }
-    // Skein's own handler sets the flag; here a handler that does nothing stands in for it.
+    // Skein's own handler sets the flag. This test uses an empty handler instead.
     extern "C" fn nothing(_: libc::c_int) {}
     unsafe { libc::signal(libc::SIGTERM, nothing as *const () as libc::sighandler_t) };
     let waker = thread::spawn(|| {
@@ -471,7 +476,7 @@ fn a_command_ends_with_everything_it_started() {
     assert!(began.elapsed() < Duration::from_secs(3) && !running("sleep 7654323"));
 }
 
-/// Start the real program on a long command, stop it with `signal`, and return its thread.
+/// Start a long command with the real program, stop it with `signal`, and return its thread.
 fn stopped_by(signal: libc::c_int, before: &str, marker: &str) -> (Dir, PathBuf) {
     let dir = Dir::new();
     let (url, _) = serve(vec![calls(&[&format!("{before}sleep {marker}")])]);
@@ -505,23 +510,23 @@ fn stopped_by(signal: libc::c_int, before: &str, marker: &str) -> (Dir, PathBuf)
 }
 
 #[test]
-fn a_command_ends_with_skein() {
-    // Ctrl-C: the command is stopped and that is its recorded result.
+fn command_ends_when_skein_exits() {
+    // Ctrl-C: the command is stopped, and this is its recorded result.
     let (_dir, thread_dir) = stopped_by(libc::SIGINT, "", "7654325");
     let (t, _) = journal::read(&thread_dir).unwrap();
     assert!(t.open_effects().is_empty());
     let last = format!("{:?}", t.records.last().unwrap());
     assert!(last.contains("stopped_by_owner"), "{last}");
-    // Killed outright: nobody is left to record it, so its outcome is unknown, but it is gone.
+    // SIGKILL: no process can record the result, so it is unknown, but the command has ended.
     let (_dir, thread_dir) = stopped_by(libc::SIGKILL, "", "7654326");
     assert_eq!(journal::read(&thread_dir).unwrap().0.open_effects().len(), 1);
-    // Also when the command has sent its whole group a signal, and survived that itself.
+    // Also if the command has sent a signal to its whole group and survived it.
     stopped_by(libc::SIGKILL, "trap '' TERM; kill 0; ", "7654327");
     stopped_by(libc::SIGKILL, "trap '' ALRM; kill -ALRM 0; ", "7654328");
 }
 
 #[test]
-fn a_process_that_leaves_the_group_cannot_hold_skein_up() {
+fn process_outside_the_group_does_not_block_skein() {
     let dir = Dir::new();
     let view = open(&[&dir.inside(), probe()], None, 4096);
     let began = Instant::now();
@@ -530,10 +535,10 @@ fn a_process_that_leaves_the_group_cannot_hold_skein_up() {
     assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
 }
 
-/// Whatever a process leaves behind, its group, its session, its parent or its environment, it ends
-/// with its command. What another command runs, or nobody's command, goes on.
+/// A process ends with its command even if it has changed its group, session, parent and environment.
+/// Processes of other commands, or of none, continue.
 #[test]
-fn a_process_that_leaves_everything_ends_with_its_command() {
+fn fully_detached_process_ends_with_its_command() {
     let dir = Dir::new();
     let view = dir.view(4096);
     let mut mine = Command::new("/bin/sleep").arg("7654401").stdout(std::process::Stdio::null()).spawn().unwrap();
@@ -544,27 +549,29 @@ fn a_process_that_leaves_everything_ends_with_its_command() {
     let away = "for i in 1 2 3 4 5; do perl -e 'setpgrp; exec \"/bin/sleep\", \"7654403\"' & done";
     assert_eq!(sh(&view, &format!("{gone}; {away}; sleep 0.5; echo done")), (End::Exited(0), "done".to_string()));
     assert!(!running("7654402") && !running("7654403"));
-    // Also when the command itself is stopped.
+    // Also if the command itself is stopped.
     let done = view.run(&format!("{gone}; sleep 60"), Duration::from_secs(1), never).unwrap();
     assert!(done.end == End::TimedOut && !running("7654402"));
-    assert!(mine.try_wait().unwrap().is_none(), "a program of the owner's was ended");
+    assert!(mine.try_wait().unwrap().is_none(), "a process of the user must not be ended");
     mine.kill().unwrap();
     mine.wait().unwrap();
     assert_eq!(slow.join().unwrap(), (End::Exited(0), "undisturbed".to_string()));
 }
 
-/// The system adds up what a command waited for. What it did not wait for is read before it is ended.
+/// The system adds up the usage of processes for which the command waited. The usage of others is read
+/// before they are killed.
 #[test]
-fn what_a_command_used_counts_its_children() {
+fn resource_usage_includes_child_processes() {
     let dir = Dir::new();
     let view = dir.view(4096);
-    // A child that works for 0.4 s of processor time, holds 150 MB, and says what it used itself.
+    // A child process that uses 0.4 s of CPU time and 150 MB, and reports its own usage.
     let work = r#"perl -e '$x = "x" x 150e6; 1 while (times)[0] + (times)[1] < 0.4; print((times)[0] + (times)[1])'"#;
     let used = |command: &str, limit| {
         let done = view.run(command, limit, never).unwrap();
-        (done.used.expect("the system says it"), done.output.text(), done.end)
+        (done.used.expect("the operating system must report the reason"), done.output.text(), done.end)
     };
-    // Also where the last one is a program, which a shell likes to become, and then what it waited for is gone.
+    // Also if the last command is a program, which shells often run with `exec`, so that the usage of
+    // processes for which the shell waited is lost.
     for last in ["; true", " && /usr/bin/true"] {
         let (all, own, _) = used(&format!("{work}{last}"), LIMIT);
         let own = own.trim().parse::<f64>().unwrap() * 1000.0;
@@ -573,20 +580,20 @@ fn what_a_command_used_counts_its_children() {
     }
     let (little, ..) = used("true", LIMIT);
     assert!(little.cpu_ms() < 200 && little.peak_rss_bytes.is_some_and(|b| b < 50_000_000), "{little:?}");
-    // Stopped, so nobody waited for it. In the group, and after it has left everything.
-    // One that has left, and has itself waited for what did the work.
+    // Stopped, so no process waited for it. In the group, and after it has been fully detached.
+    // A detached process that has waited for the process that did the work.
     let through = "perl -MPOSIX -e 'fork and exit; setsid; if (!fork) { 1 while (times)[0] < 0.5; exit } wait; sleep 60'; sleep 60";
     let away = "perl -MPOSIX -e 'fork and exit; setsid; fork and exit; 1 while 1'; sleep 60";
     for command in [&format!("{}; true", work.replace("0.4", "60")), away, through] {
         let (cut, _, end) = used(command, Duration::from_millis(1500));
         assert_eq!(end, End::TimedOut);
         assert!((450..5000).contains(&cut.cpu_ms()), "{command}: {cut:?}");
-        assert_eq!(cut.peak_rss_bytes, None, "nobody knows how much it held");
+        assert_eq!(cut.peak_rss_bytes, None, "the peak memory of a killed command must be unavailable");
     }
 }
 
 #[test]
-fn long_output_keeps_its_start_and_its_end() {
+fn truncated_output_keeps_its_start_and_end() {
     let dir = Dir::new();
     let view = dir.view(256);
     let (_, text) = sh(&view, "seq 1 100000");
@@ -595,14 +602,14 @@ fn long_output_keeps_its_start_and_its_end() {
     let total: usize = (1..=100_000).map(|n: u32| n.to_string().len() + 1).sum();
     assert!(text.contains(&format!("[{} bytes omitted]", total - kept)), "{text}");
     let exactly = "x".repeat(255);
-    assert_eq!(sh(&view, &format!("echo {exactly}")).1, exactly, "256 bytes with the newline fit");
+    assert_eq!(sh(&view, &format!("echo {exactly}")).1, exactly, "256 bytes including the newline must fit");
     let (_, raw) = sh(&view, r"printf '\377\376ok'");
-    assert!(raw.ends_with("ok"), "bytes that are not text do no harm: {raw}");
+    assert!(raw.ends_with("ok"), "invalid UTF-8 must not cause an error: {raw}");
 }
 
-/// Whatever `HOME` says, the home folder the system has on record is never opened up.
+/// The home directory known to the system is never exposed, regardless of the value of `HOME`.
 #[test]
-fn a_changed_home_does_not_hide_the_real_one() {
+fn changed_home_variable_does_not_bypass_home_protection() {
     use skein::exec::homes;
     use std::ffi::OsStr;
     let [own, named] = homes(None).unwrap();
@@ -618,7 +625,7 @@ fn a_changed_home_does_not_hide_the_real_one() {
 }
 
 #[test]
-fn settings_are_checked() {
+fn invalid_view_settings_are_rejected() {
     let base = json!({"route": {"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}});
     let load = |view: Value| {
         let mut v = base.clone();
@@ -627,7 +634,7 @@ fn settings_are_checked() {
     };
     assert_eq!(load(json!({"read": ["/usr/share"]})), Ok(()));
     for (view, why) in [
-        (json!({"read": []}), "at least one folder"),
+        (json!({"read": []}), "at least one absolute path"),
         (json!({"read": ["here"]}), "absolute"),
         (json!({}), "missing field `read`"),
         (json!({"read": ["/a"], "network": true}), "unknown field"),
@@ -642,15 +649,15 @@ fn settings_are_checked() {
     remote["route"] = json!({"base_url": "https://provider.example/v1", "model": "m",
         "billing": "metered", "credential_file": "/k"});
     let load_remote = |v: &Value| SkeinConfig::parse_strict_json(&v.to_string());
-    assert!(load_remote(&remote).unwrap().spends_money(), "a paid route has the stop line");
+    assert!(load_remote(&remote).unwrap().spends_money(), "a metered route must have a stop line");
     remote["stop"] = json!({"warn_usd": "6.00"});
-    assert!(load_remote(&remote).unwrap_err().contains("not below"));
+    assert!(load_remote(&remote).unwrap_err().contains("at least as high as"));
     remote["route"] = base["route"].clone();
     remote["stop"] = json!({});
-    assert!(load_remote(&remote).unwrap_err().contains("spends none"));
+    assert!(load_remote(&remote).unwrap_err().contains("only to metered routes"));
 }
 
-/// A mock model that answers with each reply in turn.
+/// A mock model that returns the responses in order.
 fn serve(replies: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -698,10 +705,10 @@ fn calls(commands: &[&str]) -> Value {
     json!({"model": "mock", "choices": [{"message": {"content": null, "tool_calls": calls}}]})
 }
 
-/// The whole loop with the real program: the model runs commands, sees their results, and even a
-/// command that searches every process it can see does not find the provider key.
+/// End to end with the real program: the model runs commands and receives their results, and even a command
+/// that searches all visible processes doesn't find the provider key.
 #[test]
-fn a_model_runs_commands_and_never_finds_the_key() {
+fn commands_run_by_a_model_cannot_read_the_key() {
     let dir = Dir::new();
     let key = "sk-planted-7f3a9c";
     let key_file = dir.0.join("key");
@@ -710,7 +717,7 @@ fn a_model_runs_commands_and_never_finds_the_key() {
     fs::write(dir.inside().join("a.txt"), "alpha").unwrap();
 
     let p = probe().display();
-    // Searching for the reversed key keeps the key itself out of the command.
+    // Searching for the reversed key avoids the key itself in the command.
     let backwards: String = key.chars().rev().collect();
     let search = format!("{p}/p search {backwards}");
     let done = json!({"model": "mock", "choices": [{"message": {"content": "done"}}]});
@@ -722,7 +729,7 @@ fn a_model_runs_commands_and_never_finds_the_key() {
         "limits": {"max_requests": 4, "max_tool_calls": 4}
     });
     fs::write(&cfg, settings.to_string()).unwrap();
-    // The control: a process that does hold the key where the search can see it.
+    // The control: a process that does contain the key where the search can see it.
     let planted = Command::new(probe().join("p")).args(["hold", key]).spawn();
     let mut planted = planted.unwrap();
     let found = Command::new(probe().join("p")).args(["search", &backwards]).output().unwrap();

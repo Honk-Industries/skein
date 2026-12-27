@@ -1,8 +1,7 @@
-//! A pretend engine. No model, no commands, no network.
-//!
-//! It is a pure function of (when the world began, what the owner has done since). Every
-//! process that asks gets the same events, so work goes on while no interface is open and no
-//! process has to stay behind.
+//! A simulated engine without a model, commands or network access.
+//! Its events are a pure function of the start time and the user's actions since then. Every process that
+//! asks gets the same events, so work continues while no interface is open, and no background process is
+//! needed.
 
 use crate::script;
 use serde_json::{json, Value};
@@ -15,7 +14,7 @@ pub struct Pretend {
     pub dir: PathBuf,
     pub t0: Ms,
     pub did: Vec<Did>,
-    /// Real threads shown instead of the pretend morning.
+    /// Real threads, displayed instead of the demo data.
     pub recorded: Option<Vec<Event>>,
 }
 
@@ -38,7 +37,7 @@ impl Pretend {
         let at = |e: std::io::Error| format!("{}: {e}", dir.display());
         if !path.exists() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(at)?;
-            // The pretend morning began three hours ago, so there is something to come back to.
+            // The simulated work started three hours ago, so there is something to return to.
             let t0 = now() - script::HEAD_START;
             let v = json!({"t0": t0});
             std::fs::write(&path, v.to_string()).map_err(at)?;
@@ -57,7 +56,7 @@ impl Pretend {
         let mut ids = std::collections::HashSet::new();
         let mut did = Vec::new();
         for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            // A record that cannot be read may be a stop or an answer. Never go on without it.
+            // An unreadable record may be a stop or an answer, so never continue without it.
             let d = decode(line).ok_or_else(|| {
                 format!(
                     "{} line {}: this record is damaged. Nothing is done until it is repaired or removed",
@@ -73,7 +72,7 @@ impl Pretend {
         Ok(())
     }
 
-    /// One write of one line, so two interfaces can act at once.
+    /// Write each line with a single call, so that two interfaces can act concurrently.
     fn write(&mut self, act: Act) -> Result<Did, String> {
         let at = now().max(self.did.last().map_or(0, |d| d.at + 1));
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -89,7 +88,7 @@ impl Pretend {
     }
 }
 
-/// The script counts in billionths of a dollar, Skein in trillionths.
+/// The script uses billionths of a dollar, Skein trillionths.
 pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
     for e in &mut all {
         if let Ev::Reply { cost: Cost::Settled(n), .. } = &mut e.ev {
@@ -100,7 +99,7 @@ pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
 }
 
 impl World for Pretend {
-    /// Everything that has happened or, if nobody acts, will.
+    /// All events so far and, if the user doesn't act, all future ones.
     fn events(&self) -> Vec<Event> {
         let mut all = self.recorded.clone().unwrap_or_else(|| exact(script::play(self)));
         all.sort_by_key(|e| e.at);
@@ -129,7 +128,7 @@ impl World for Pretend {
             .then(|| "This is a recording of a real thread. Nothing can be sent to it.".into())
     }
 
-    /// Its story cannot do without one of its threads, and changes no files.
+    /// The script depends on this thread and doesn't change files.
     fn knows(&self, verb: &str) -> bool {
         !matches!(verb, "rm" | "undo" | "diff")
     }

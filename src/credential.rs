@@ -1,6 +1,7 @@
-//! The provider key, read from one private file.
+//! Reads API keys from private files.
 //!
-//! It is never taken from an environment, because a confined child can read its parent's.
+//! Keys are never read from environment variables, because a sandboxed process can read the environment of
+//! its parent.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -13,10 +14,10 @@ pub(crate) fn bad(path: &str, why: &str) -> String {
     format!("credential_file {path:?}: {why}")
 }
 
-/// Read a file only its owner can access. Errors name the problem and the path, never the content.
+/// Read a file that only its owner can access. Error messages contain the path but never the content.
 pub(crate) fn read_private(path: &str) -> Result<String, String> {
     let bad = |why: &str| bad(path, why);
-    // Without O_NONBLOCK, opening a pipe would hang before it could be refused.
+    // Without O_NONBLOCK, opening a named pipe would block before it could be rejected.
     let file: File = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -30,7 +31,7 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
         return Err(bad("belongs to another user"));
     }
     if meta.mode() & 0o077 != 0 {
-        return Err(bad("others can access it; run chmod 600"));
+        return Err(bad("accessible to other users; run chmod 600"));
     }
     let mut text = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut text).map_err(|e| bad(&e.to_string()))?;
@@ -40,22 +41,23 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Quotes and backslashes would be escaped in JSON, and a very short key could match any text.
-/// Either would defeat the check that no reply repeats the key.
+/// Whether a key is long enough and contains no characters that JSON would escape. Otherwise, the check that
+/// a response doesn't contain the key would be unreliable.
 pub(crate) fn is_plain(key: &str) -> bool {
     key.len() >= 8 && key.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
-/// How much at the end of a text could be the start of the key. Three characters could be anything.
+/// The length of the suffix of a text that could be the beginning of the key. Matches of up to three
+/// characters are ignored.
 pub(crate) fn begun(text: &str, key: &str) -> usize {
     (4..key.len()).rev().find(|&n| text.as_bytes().ends_with(&key.as_bytes()[..n])).unwrap_or(0)
 }
 
-/// Put a key where a route can name it, in place of an older one.
+/// Save a key in the file to which a route refers, replacing an existing one.
 pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     use std::io::Write;
     if !is_plain(key) {
-        return Err("this is no key: at least 8 characters, without spaces or quotes".to_string());
+        return Err("not a valid key: expected at least 8 characters without spaces or quotes".to_string());
     }
     let new = format!("{path}.new");
     let write = || {
@@ -67,12 +69,12 @@ pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     write().map_err(|e| bad(path, &e.to_string()))
 }
 
-/// The key of a metered or local route: the file holds nothing else.
+/// Read the key of a metered or local route. The file must contain nothing else.
 pub fn read_key(path: &str) -> Result<String, String> {
     let text = read_private(path)?;
     let key = text.trim();
     if !is_plain(key) {
-        return Err(bad(path, "must hold one key of at least 8 characters and nothing else"));
+        return Err(bad(path, "must contain a single key of at least 8 characters and nothing else"));
     }
     Ok(key.to_string())
 }

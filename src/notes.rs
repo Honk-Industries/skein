@@ -1,9 +1,10 @@
-//! What he says to a thread while something works on it. Only the worker writes the journal, so his
-//! words wait beside it, a file for each, until the worker reads them between two steps.
+//! Messages sent to a thread while it is working. Only the worker writes to the journal, so each message is
+//! stored in a separate file until the worker reads it between two steps.
 //!
-//! No lock is needed. Whoever leaves a note looks afterwards whether there still is a worker, and a
-//! worker looks for notes once more after giving the thread back: one of the two sees the other.
-//! A note is taken by renaming it, which only one can do, so it is either read or taken back.
+//! No lock is needed. After storing a message, the sender checks whether there still is a worker, and the
+//! worker checks for messages once more after releasing the thread, so at least one of them notices the
+//! other. A message is claimed by renaming its file, which only one process can do, so it is either read or
+//! withdrawn.
 
 use crate::durability::{plain_file, random_hex};
 use crate::journal::{Speaker, Thread};
@@ -17,11 +18,11 @@ use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
-    /// The name of its file, which sorts by time.
+    /// The name of the file, which sorts by time.
     #[serde(skip_deserializing, default)]
     pub id: String,
     pub text: String,
-    /// Not before the work is done. Otherwise before its next step.
+    /// Deliver after the current turn. Otherwise, before the next step.
     pub later: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Speaker>,
@@ -29,7 +30,7 @@ pub struct Note {
     pub piped: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<Picture>,
-    /// How many records the thread had when this was said, if the application said it.
+    /// The number of records in the thread when the message was sent, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
 }
@@ -44,7 +45,7 @@ fn bad(e: std::io::Error) -> String {
     format!("notes: {e}")
 }
 
-/// Leave one. Its id.
+/// Store a message and return its ID.
 pub fn leave(dir: &Path, note: &Note) -> Result<String, String> {
     let to = folder(dir);
     DirBuilder::new().recursive(true).mode(0o700).create(&to).map_err(bad)?;
@@ -63,8 +64,8 @@ fn names(dir: &Path) -> Vec<String> {
     all
 }
 
-/// Those that nobody has read, the oldest first. A worker that crashed may have taken one and not
-/// put it on record: with the thread, and only while nothing works on it, that one counts too.
+/// The unread messages, oldest first. `idle`: the thread, if nothing is working on it. In that case, this
+/// includes messages that a crashed worker had claimed but not recorded.
 pub fn waiting(dir: &Path, idle: Option<&Thread>) -> Vec<Note> {
     let read = |name: String| {
         let id = match (name.strip_suffix(".taken"), idle) {
@@ -79,7 +80,7 @@ pub fn waiting(dir: &Path, idle: Option<&Thread>) -> Vec<Note> {
     names(dir).into_iter().filter_map(read).collect()
 }
 
-/// `false`: it was read already.
+/// Withdraw a message. Returns `false` if it was already read.
 pub fn take_back(dir: &Path, id: &str) -> Result<bool, String> {
     match fs::remove_file(folder(dir).join(id)) {
         Ok(()) => Ok(true),
@@ -88,13 +89,13 @@ pub fn take_back(dir: &Path, id: &str) -> Result<bool, String> {
     }
 }
 
-/// For the worker: the next one, with `done` also one that waits for the end of the work. Once it
-/// is on record it is to be `forget`-ed.
+/// Claim the next message for the worker. `done` includes messages to be delivered after the turn. After it
+/// has been recorded, call `forget`.
 pub fn take(dir: &Path, done: bool, t: &Thread) -> Result<Option<Note>, String> {
     recover(dir, t)?;
     let at = folder(dir);
     let mut all = waiting(dir, None);
-    // What was meant for this work comes before what was meant for after it.
+    // Messages for the current turn come before those for later.
     all.sort_by_key(|n| n.later);
     for note in all.into_iter().filter(|n| done || !n.later) {
         match fs::rename(at.join(&note.id), at.join(&note.id).with_extension(TAKEN)) {
@@ -106,8 +107,8 @@ pub fn take(dir: &Path, done: bool, t: &Thread) -> Result<Option<Note>, String> 
     Ok(None)
 }
 
-/// After a crash, for whoever has the thread to himself: a note that was taken and is not on record
-/// waits again.
+/// After a crash, make messages available again that were claimed but not recorded. The caller must hold the
+/// thread's lock.
 pub fn recover(dir: &Path, t: &Thread) -> Result<(), String> {
     let at = folder(dir);
     for name in names(dir) {
@@ -120,6 +121,6 @@ pub fn recover(dir: &Path, t: &Thread) -> Result<(), String> {
 }
 
 pub fn forget(dir: &Path, id: &str) {
-    // If this fails, the next one who takes a note sees that it is on record.
+    // If this fails, the next reader detects that the message was already recorded.
     let _ = fs::remove_file(folder(dir).join(id).with_extension(TAKEN));
 }

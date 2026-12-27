@@ -1,7 +1,8 @@
-//! Real threads, from the event lines Skein prints of them. What a reply cost, what was lost and how
-//! it ended is worked out there. Here it only gets the shape the pages need.
-//! Older threads have no time for single records. Times shown for those are the sum of what each
-//! step took and leave out any pauses.
+//! Converts the events printed by Skein to the data structures used by the interface. The cost of a response,
+//! lost results and the state of a thread are determined by the engine.
+//!
+//! Older threads have no times for individual records. The times displayed for them are the sum of the
+//! durations of each step, without any pauses.
 
 use crate::context::Context;
 use crate::event::{now, Cost, Ev, Event, Ms, Sent, Used, UNKNOWN_END};
@@ -10,44 +11,44 @@ use serde_json::Value;
 
 pub const VERSION: u64 = 1;
 
-/// One conversation, line by line.
+/// A conversation, built from its events.
 pub struct Story {
     name: String,
     at: Ms,
-    /// Whether the clock still stands at the moment of copying.
+    /// Whether the time is still that at which the thread was copied.
     copied: bool,
     pub events: Vec<Event>,
-    /// The last record it was told of.
+    /// The number of the last record received.
     pub seq: u64,
-    /// The reply being written, and when the last of it came. Not on record.
+    /// The response being received and the time of its last update. Not stored in the thread.
     partial: Option<(Ms, String)>,
-    /// Where its `Open` stands, once something was said.
+    /// The index of the `Open` event, once there has been a message.
     open: Option<usize>,
     role: String,
-    /// What it may do beyond reading its folder, as last told.
+    /// The most recent description of permissions other than reading the directory.
     sees: String,
     folder: String,
     reach: String,
     route: Option<String>,
-    /// The model and address that answer, as last told.
+    /// The current model and address.
     answers: Option<(String, String)>,
     said: usize,
-    /// What the provider did otherwise, as last told.
+    /// The last reported deviation of the provider from the request.
     differs: Option<String>,
-    /// How the last request failed, until what follows says whether he stopped it.
+    /// The error of the last request, held back until it is known whether the user stopped it.
     failed: Option<String>,
-    /// Whether the last request went to a model on this computer.
+    /// Whether the last request was sent to a model on this computer.
     local: bool,
-    /// Whether such a model has answered here, and always for nothing.
+    /// Whether a local model has responded in this thread, always free of charge.
     free: Option<bool>,
-    /// The helpers of a call that has no result yet, until somebody takes them to follow them.
+    /// The helpers of a call without a result, until they are followed.
     pub sent: Vec<String>,
 }
 
-/// How Skein says that it was he who ended the work.
+/// The wording that Skein uses if the user stopped the work.
 pub const STOPPED: &str = "you stopped it";
 
-/// A home folder is written as `~`.
+/// Abbreviate the home directory to `~`.
 pub fn short(path: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     match path.strip_prefix(&home) {
@@ -56,14 +57,14 @@ pub fn short(path: &str) -> String {
     }
 }
 
-/// What has to be there. Left out in silence, it would be shown as something it is not.
+/// A required field. If it were silently omitted, the display would be misleading.
 fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
-    v[k].as_str().ok_or_else(|| format!("`skein` said nothing this program understands about {k:?} of an event"))
+    v[k].as_str().ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {k:?}"))
 }
 
-/// The helpers that a step names.
+/// The helpers named in an event.
 fn sent(v: &Value) -> Vec<Sent> {
-    fn said(h: &Value) -> impl Iterator<Item = &str> {
+    fn sources(h: &Value) -> impl Iterator<Item = &str> {
         h["sources"].as_array().into_iter().flatten().filter_map(Value::as_str)
     }
     let words = |h: &Value, k: &str| h[k].as_str().unwrap_or_default().to_string();
@@ -76,13 +77,13 @@ fn sent(v: &Value) -> Vec<Sent> {
         model: words(h, "model"),
         requests: h["requests"].as_u64().unwrap_or(0),
         cost: words(h, "cost"),
-        sources: said(h).filter_map(source).collect(),
-        wrong: said(h).filter(|s| source(s).is_none()).map(str::to_string).collect(),
+        sources: sources(h).filter_map(source).collect(),
+        wrong: sources(h).filter(|s| source(s).is_none()).map(str::to_string).collect(),
     })
     .collect()
 }
 
-/// `7.txt is https://…, read …`
+/// Parses `7.txt is https://…, read …`.
 fn source(said: &str) -> Option<(String, String)> {
     let (file, rest) = said.split_once(" is ")?;
     let address = rest.split_once(", read ").map_or("", |r| r.0);
@@ -90,7 +91,7 @@ fn source(said: &str) -> Option<(String, String)> {
 }
 
 fn number(v: &Value, k: &str) -> Result<u64, String> {
-    v[k].as_u64().ok_or_else(|| format!("`skein` said nothing this program understands about {k:?} of an event"))
+    v[k].as_u64().ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {k:?}"))
 }
 
 fn used(v: &Value) -> Result<Option<Used>, String> {
@@ -101,7 +102,7 @@ fn used(v: &Value) -> Result<Option<Used>, String> {
     Ok(Some(Used { cpu, peak: v["peak_rss_bytes"].as_u64() }))
 }
 
-/// How full the context is, where an event or a thread says so.
+/// The context usage reported by an event or a thread.
 pub fn context(v: &Value) -> Result<Context, String> {
     let measured = match v.get("context_measured") {
         Some(Value::Null) => None,
@@ -116,17 +117,17 @@ fn cost(v: &Value) -> Result<Cost, String> {
             v["picos"]
                 .as_u64()
                 .or_else(|| v["picos"].as_str()?.parse().ok())
-                .ok_or("`skein` named a cost without a sum")?,
+                .ok_or("`skein` returned a cost without an amount")?,
         ),
         "zero" => Cost::Settled(0),
         "not_metered" => Cost::NotMetered,
         "unknown" => Cost::Unknown,
-        other => return Err(format!("`skein` named a cost this program does not know: {other}")),
+        other => return Err(format!("`skein` returned an unknown type of cost: {other}")),
     })
 }
 
 impl Story {
-    /// `began`: when, for threads that do not say it themselves.
+    /// `began`: the start time, for threads that don't contain it.
     pub fn new(name: &str, began: Ms) -> Self {
         Self {
             name: name.into(),
@@ -155,24 +156,24 @@ impl Story {
         self.events.push(Event { at: self.at, who: self.name.clone(), ev });
     }
 
-    /// A failure stands there once it is known that it was not he who stopped the work.
+    /// Add a pending failure, now that it is known that the user didn't stop the work.
     pub fn settle(&mut self) {
         if let Some(why) = self.failed.take() {
             self.put(Ev::Failed { why, way: String::new() });
         }
     }
 
-    /// Everything so far, with what is being written at the end.
-    pub fn told(&self) -> Vec<Event> {
+    /// All events so far, including the response being received.
+    pub fn all_events(&self) -> Vec<Event> {
         let writes =
             self.partial.as_ref().map(|(at, t)| Event { at: *at, who: self.name.clone(), ev: Ev::Partial(t.clone()) });
         self.events.iter().cloned().chain(writes).collect()
     }
 
-    /// One line, except those that say how things stand.
+    /// Process one event line. Lines that describe the state of the thread are handled separately.
     pub fn hear(&mut self, v: &Value) -> Result<(), String> {
         if v["v"] != VERSION {
-            return Err("this `skein` is another version than its application".into());
+            return Err("this `skein` and its application have different versions".into());
         }
         if v["event"] == "partial" {
             let (at, all) = self.partial.get_or_insert_default();
@@ -180,14 +181,14 @@ impl Story {
             all.push_str(text(v, "text")?);
             return Ok(());
         }
-        // Whatever is told next takes its place, or says that it broke off.
+        // The next event either replaces this text or reports that it was interrupted.
         self.partial = None;
         self.seq = v["seq"].as_u64().unwrap_or(self.seq);
         let ms = v["ms"].as_u64().unwrap_or(0);
-        // A clock that was set back does not turn the conversation round.
+        // If the system clock was set back, preserve the order of the conversation.
         self.at =
             v["at"].as_u64().map_or(self.at.saturating_add(ms), |at| if self.copied { at } else { at.max(self.at) });
-        // What a copy took over happened before the copy was made.
+        // Records copied from the original are older than the copy.
         self.copied = v["forked_from"].is_object() || (self.copied && v["at"].is_null());
         if v["event"] != "stopped" {
             self.settle();
@@ -203,10 +204,11 @@ impl Story {
                 if self.answers.as_ref() != Some(&now) {
                     let words = format!("{} at {}", now.0, now.1);
                     match self.open.filter(|_| self.answers.is_none()) {
-                        // The first one asked. What was said before it was said to nobody in particular.
+                        // The settings that applied when the first question was asked replace those recorded
+                        // before it.
                         Some(i) => {
                             if let Ev::Open { route, .. } = &mut self.events[i].ev {
-                                *route = format!("first asked: {words}");
+                                *route = format!("first question: {words}");
                             }
                         }
                         None => self.put(Ev::Route(words)),
@@ -247,7 +249,7 @@ impl Story {
                 self.differs = differs;
                 let words = text(v, "text")?;
                 if !words.trim().is_empty() {
-                    // Some models end with empty lines.
+                    // Some models end their output with empty lines.
                     self.put(Ev::Text(words.trim_end().into()));
                 }
             }
@@ -271,7 +273,7 @@ impl Story {
                 self.put(Ev::Tool { id, verb: verb.into(), arg: arg.into() });
             }
             "tool_end" => {
-                let ok = v["ok"].as_bool().ok_or("`skein` did not say whether a command succeeded")?;
+                let ok = v["ok"].as_bool().ok_or("`skein` did not return whether a command succeeded")?;
                 let out = text(v, "output")?.lines().map(str::to_string).collect();
                 self.put(Ev::ToolEnd {
                     id: text(v, "id")?.into(),
@@ -289,10 +291,10 @@ impl Story {
                 }
             }
             "changed" => {
-                // So many files of one command are steps of their own.
+                // The number of files per command that are shown as separate steps.
                 const MOST: usize = 8;
                 let at = v["id"].as_str().unwrap_or("").to_string();
-                let files = v["files"].as_array().ok_or("`skein` did not say what was changed")?;
+                let files = v["files"].as_array().ok_or("`skein` did not return the changed files")?;
                 let mut more = Vec::new();
                 for (i, f) in files.iter().enumerate() {
                     let path = self.below(text(f, "path")?);
@@ -304,7 +306,7 @@ impl Story {
                     let mut end = crate::view::counts(number(f, "added")?, number(f, "removed")?);
                     let mut out: Vec<String> = text(f, "patch")?.lines().map(str::to_string).collect();
                     if !out.iter().any(|l| l.starts_with("@@")) {
-                        // A few words instead of a patch.
+                        // A short description instead of a patch.
                         end = out.drain(..).next().unwrap_or(end);
                     }
                     if i >= MOST && files.len() > MOST + 1 {
@@ -318,29 +320,29 @@ impl Story {
                 }
                 for path in v["lost"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     let path = self.below(path.trim_end_matches('/'));
-                    self.change(&at, "deleted", path, "/undo can't bring it back".into(), Vec::new());
+                    self.change(&at, "deleted", path, "/undo can't restore it".into(), Vec::new());
                 }
                 if let Some(doubt) = v["doubt"].as_str() {
-                    self.put(Ev::Lost(format!("{doubt}. So /undo will not touch it.")));
+                    self.put(Ev::Lost(format!("{doubt}. /undo is therefore not possible.")));
                 }
             }
             "shortened" => {
-                // Skein says how much it kept where it did this by itself.
+                // Skein reports how much output it kept if it did this automatically.
                 let now = match v["kept_tokens"].is_u64() {
-                    true => "older output of commands is not sent any more, to make room. The model can read files again.",
-                    false => "pictures and what the commands above printed are not sent any more. The model can read files again.",
+                    true => "older command output is no longer sent, to free up context. The model can read files again.",
+                    false => "images and the output of the commands above are no longer sent. The model can read files again.",
                 };
                 self.put(Ev::Moved { what: "shorter", now: now.into(), reach: self.reach.clone() });
             }
             "search" => self.put(Ev::Searched(number(v, "price")?)),
             "busy" => {
-                let seconds = v["seconds"].as_u64().ok_or("`skein` did not say when it asks again")?;
+                let seconds = v["seconds"].as_u64().ok_or("`skein` did not return the retry delay")?;
                 let why = text(v, "why")?.trim_end_matches('.');
-                let now = format!("{why}. The provider is asked again after {seconds} s.");
+                let now = format!("{why}. Retrying in {seconds} s.");
                 self.put(Ev::Moved { what: "busy", now, reach: self.reach.clone() });
             }
             "undone" => {
-                let files = v["files"].as_array().ok_or("`skein` did not say what was undone")?;
+                let files = v["files"].as_array().ok_or("`skein` did not return the restored files")?;
                 let files: Vec<String> = files.iter().filter_map(Value::as_str).map(|f| self.below(f)).collect();
                 let (are, they) = if files.len() == 1 { ("is", "it was") } else { ("are", "they were") };
                 let what = match files.as_slice() {
@@ -379,11 +381,11 @@ impl Story {
                     });
                     "a request was sent"
                 };
-                self.put(Ev::Lost(format!("{what}, and nothing is recorded about how it ended.")));
+                self.put(Ev::Lost(format!("{what}, but its result was not recorded.")));
             }
             "failed" => {
-                // It begins inside a sentence for the shell, and stands alone here. An address or a
-                // file stays as it is written.
+                // The reason is written as part of a sentence for the shell, but displayed separately here.
+                // An address or file name is left unchanged.
                 let why = text(v, "why")?;
                 let first = why.split(' ').next().unwrap_or_default().trim_end_matches([',', ':', ';']);
                 let is_word = first.chars().all(|c| c.is_alphabetic() || c == '\'');
@@ -392,54 +394,54 @@ impl Story {
                     Some(why.chars().take(n).flat_map(char::to_uppercase).chain(why.chars().skip(n)).collect());
             }
             "stopped" => {
-                // What he did himself is no failure, and is said once.
+                // An action of the user is not a failure, and is reported only once.
                 self.failed = self.failed.take().filter(|w: &String| !w.to_lowercase().starts_with(STOPPED));
                 self.settle();
                 self.put(Ev::Stopped(text(v, "why")?.into()));
             }
             "finished" => self.put(Ev::Done),
             "renewed" => {}
-            other => return Err(format!("this `skein` tells of {other:?}, which its application does not know")),
+            other => return Err(format!("this `skein` returned an unknown event {other:?}")),
         }
         Ok(())
     }
 
-    /// One file that a command changed, as a step of its own below it.
+    /// Add a file changed by a command as a separate step below it.
     fn change(&mut self, at: &str, verb: &str, path: String, end: String, out: Vec<String>) {
         let id = format!("{at} {path}");
         self.put(Ev::Tool { id: id.clone(), verb: verb.into(), arg: path });
         self.put(Ev::ToolEnd { id, end, ok: true, out, cut: 0, ms: 0, used: None });
     }
 
-    /// A path as it is seen from the thread's folder.
+    /// A path relative to the thread's directory.
     fn below(&self, path: &str) -> String {
         let path = short(path);
         path.strip_prefix(&format!("{}/", self.folder)).unwrap_or(&path).to_string()
     }
 
-    /// What the thread goes by from here on.
+    /// Process the settings that apply to the thread from this point on.
     fn terms(&mut self, v: &Value) -> Result<(), String> {
         let folders = |key: &str| -> Option<Vec<String>> {
             Some(v[key].as_array()?.iter().filter_map(Value::as_str).map(short).collect())
         };
-        let reads = folders("reads").ok_or("`skein` did not say what commands may read")?;
-        let writes = folders("writes").ok_or("`skein` did not say what commands may change")?;
+        let reads = folders("reads").ok_or("`skein` did not return the readable directories")?;
+        let writes = folders("writes").ok_or("`skein` did not return the writable directories")?;
         let sees = if let Some(who) = v["search"].as_str() {
             let pages = if v["web"] == true { ", reads public pages" } else { "" };
             format!("searches with {who}{pages}, none of your files")
         } else if v["web"] == true {
             "reads public pages, none of your files".into()
         } else if reads.is_empty() {
-            "sees no files".into()
+            "no file access".into()
         } else {
             format!("can read {}", reads.join(", "))
         };
         let (model, folder) = (text(v, "model")?, short(text(v, "folder")?));
         let route = text(v, "brief")?.to_string();
-        // Usually it reads the folder it is about, and then that goes without saying.
+        // The ability to read the thread's own directory is not mentioned.
         let more: Vec<_> = reads.iter().filter(|r| **r != folder).cloned().collect();
         let mut sees = if reads.contains(&folder) { String::new() } else { format!(" · {sees}") };
-        // That it can change something never does.
+        // The ability to change files is always mentioned.
         if writes == [folder.clone()] {
             sees += " · can change files here only";
         } else if !writes.is_empty() {
@@ -448,14 +450,14 @@ impl Story {
         if reads.contains(&folder) && !more.is_empty() {
             sees += &format!(" · can read {} too", more.join(" and "));
         }
-        // Of one that sees no files, the folder says nothing.
+        // Without file access, the directory is irrelevant.
         let at = if reads.is_empty() { String::new() } else { format!("{folder} · ") };
         let reach = format!("{at}{}{sees}", self.role);
         let (moved, other) = (folder != self.folder, sees != self.sees);
         let may = if sees.is_empty() { "can only read this folder" } else { sees.trim_start_matches(" · ") };
         let (what, now) = match (moved, other) {
-            (true, true) if !sees.is_empty() => ("folder", format!("from here on {folder} · {may}")),
-            (true, _) => ("folder", format!("from here on {folder}")),
+            (true, true) if !sees.is_empty() => ("folder", format!("now in {folder} · {may}")),
+            (true, _) => ("folder", format!("now in {folder}")),
             _ => ("reach", may.to_string()),
         };
         (self.folder, self.reach, self.sees) = (folder, reach.clone(), sees);
@@ -477,24 +479,24 @@ impl Story {
         let lead = v["by"] == "lead";
         if let Some(p) = v["piped"].as_str() {
             words += &match lead {
-                true => format!("\n\n[{} bytes were given with this, word for word]", p.len()),
-                false => format!("\n\n[{} bytes came through a pipe with this]", p.len()),
+                true => format!("\n\n[{} bytes were passed on verbatim with this message]", p.len()),
+                false => format!("\n\n[{} bytes of piped input]", p.len()),
             };
         }
         if v["by"] == "piped" {
-            words += "\n\n[this came through a pipe]";
+            words += "\n\n[piped input]";
         }
         if self.open.is_some() {
             if v["midway"] != true {
                 self.put(Ev::Turn);
-                // Said once for each question.
+                // Reported once per question.
                 self.differs = None;
             }
             self.said += 1;
             let id = format!("say{}", self.said);
             self.put(Ev::Heard { id, text: words, lead });
         } else {
-            // What stood here until its first words were known.
+            // Replaces the placeholder shown until the first message was known.
             if matches!(self.events.first().map(|e| &e.ev), Some(Ev::Open { .. })) {
                 self.events.clear();
             }

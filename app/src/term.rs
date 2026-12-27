@@ -1,5 +1,5 @@
-//! The terminal: raw mode that is always undone, keys, a borrowed full screen, and a small live
-//! region under text that belongs to the terminal's own scrollback. libc only, no timer.
+//! Terminal handling: raw mode, which is always restored, keyboard input, the alternate screen, and a small
+//! area below the terminal's scrollback that is updated in place. Uses only libc and no timers.
 
 use crate::text::{fit, row_width, Look, Row};
 use std::io::Write;
@@ -13,7 +13,7 @@ static NUDGED: AtomicBool = AtomicBool::new(false);
 static ENDED: AtomicBool = AtomicBool::new(false);
 static mut SAVED: Option<libc::termios> = None;
 
-/// Bracketed paste off, cursor on, ordinary keys, end of a synchronized update.
+/// Disable bracketed paste, show the cursor, reset key modes and end a synchronized update.
 const UNDO: &str = "\x1b[?2026l\x1b[?2004l\x1b[?25h\x1b[0m";
 
 extern "C" fn on_signal(sig: libc::c_int) {
@@ -25,8 +25,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
     unsafe { libc::write(PIPE.load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
 }
 
-/// From another thread: there is something new to show. Once is enough until it was noticed, or the
-/// pipe could fill up while nobody reads it.
+/// Called from another thread when there is new data. Repeated calls have no effect until the first has been
+/// processed, because the pipe could otherwise fill up.
 pub fn nudge() {
     if !NUDGED.swap(true, Ordering::SeqCst) {
         unsafe { libc::write(PIPE.load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
@@ -51,7 +51,7 @@ pub enum Key {
     PageDown,
     Backspace,
     Delete,
-    /// By words, as a shell does it.
+    /// Word movement, as in a shell.
     WordLeft,
     WordRight,
     CutWordLeft,
@@ -62,7 +62,7 @@ pub enum Key {
 pub enum Wake {
     Key(Key),
     Resize,
-    /// Another process acted, or this one did.
+    /// The state has changed, because of this or another process.
     World,
     Time,
     End,
@@ -73,9 +73,9 @@ pub struct Term {
     pub w: usize,
     pub h: usize,
     alt: bool,
-    /// The full screen as last drawn.
+    /// The alternate screen as last drawn.
     shown: Vec<String>,
-    /// Widths of the live rows on screen, and the row the cursor is in.
+    /// The widths of the updated rows on the screen, and the row that contains the cursor.
     live: Vec<usize>,
     live_text: Vec<String>,
     live_at: usize,
@@ -85,7 +85,7 @@ pub struct Term {
     pipe: RawFd,
     watch: RawFd,
     out: String,
-    /// How many keys the last read brought. A person sends one.
+    /// The number of keys in the last read. Manual typing produces one at a time.
     taken: usize,
     pub burst: bool,
     open: bool,
@@ -104,7 +104,7 @@ fn raw(on: bool) {
     }
 }
 
-fn say(s: &str) {
+fn write(s: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
     let _ = o.flush();
@@ -114,16 +114,16 @@ impl Term {
     pub fn open(log: Option<&Path>) -> Result<Self, String> {
         unsafe {
             if libc::isatty(0) == 0 || libc::isatty(1) == 0 {
-                return Err("the application needs a terminal".into());
+                return Err("the application requires a terminal".into());
             }
             let mut t: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(0, &mut t) != 0 {
-                return Err("cannot read the terminal's settings".into());
+                return Err("failed to read the terminal settings".into());
             }
             SAVED = Some(t);
             let mut fds = [0; 2];
             if libc::pipe(fds.as_mut_ptr()) != 0 {
-                return Err("cannot make a pipe".into());
+                return Err("failed to create a pipe".into());
             }
             for fd in fds {
                 libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
@@ -137,7 +137,7 @@ impl Term {
             }
             let hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |p| {
-                say(&format!("\x1b[?1049l{UNDO}\r\n"));
+                write(&format!("\x1b[?1049l{UNDO}\r\n"));
                 raw(false);
                 hook(p);
             }));
@@ -163,7 +163,7 @@ impl Term {
             term.measure();
             raw(true);
             term.typed_ahead();
-            say("\x1b[?2004h");
+            write("\x1b[?2004h");
             Ok(term)
         }
     }
@@ -189,12 +189,12 @@ impl Term {
         raw(false);
     }
 
-    /// Ctrl-Z: stop, until the shell says to go on.
+    /// Ctrl-Z: suspend the process until the shell resumes it.
     pub fn suspend(&mut self) {
         self.lend(|| unsafe { libc::raise(libc::SIGSTOP) });
     }
 
-    /// Give the terminal back for as long as something else needs it.
+    /// Restore the terminal while another program uses it.
     pub fn lend<T>(&mut self, other: impl FnOnce() -> T) -> T {
         let alt = self.alt;
         self.close();
@@ -211,8 +211,8 @@ impl Term {
         out
     }
 
-    /// What was typed before the terminal was ours. There Enter arrives as a line feed, which is
-    /// Ctrl-J here. Several lines are something pasted, and are not sent by themselves.
+    /// Process input typed before raw mode was enabled. In this input, Enter is a line feed, which
+    /// corresponds to Ctrl-J here. Multiple lines are treated as pasted text and not sent automatically.
     fn typed_ahead(&mut self) {
         let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
         if unsafe { libc::poll(&raw mut p, 1, 0) } < 1 {
@@ -229,7 +229,7 @@ impl Term {
 
     pub fn flush(&mut self) {
         if !self.out.is_empty() {
-            say(&self.out);
+            write(&self.out);
             self.out.clear();
         }
     }
@@ -244,7 +244,7 @@ impl Term {
 
     // ---- waiting ----
 
-    /// Sleeps until something happens. `ms` is the time to the next thing already known to come.
+    /// Sleep until an event occurs. `ms`: the time until the next scheduled one.
     pub fn wait(&mut self, ms: Option<u64>) -> Wake {
         loop {
             if let Some(k) = self.take_key(false) {
@@ -261,7 +261,7 @@ impl Term {
             if NUDGED.swap(false, Ordering::SeqCst) {
                 return Wake::World;
             }
-            // A lone escape byte is a key only if nothing follows it soon.
+            // A single escape byte is a key press only if no other bytes follow shortly.
             let unfinished = !self.input.is_empty();
             let timeout = if unfinished { 40 } else { ms.map_or(-1, |m| m.min(i32::MAX as u64) as i32) };
             let mut p = [0, self.pipe, self.watch].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
@@ -331,7 +331,7 @@ impl Term {
                         let n = e.valid_up_to();
                         (Some(Key::Text(String::from_utf8_lossy(&self.input[..n]).into_owned())), n)
                     }
-                    // The rest of the character is still on its way.
+                    // The rest of the character hasn't arrived yet.
                     Err(e) if e.error_len().is_none() && !give_up => return None,
                     Err(_) => (None, 1),
                 }
@@ -358,7 +358,7 @@ impl Term {
                         self.pasting = Some(Vec::new());
                         return None;
                     }
-                    // With Alt or Ctrl held down.
+                    // With Alt or Ctrl.
                     (b"1;3" | b"1;5", b'D') => Some(Key::WordLeft),
                     (b"1;3" | b"1;5", b'C') => Some(Key::WordRight),
                     (_, b'A') => Some(Key::Up),
@@ -378,7 +378,7 @@ impl Term {
             b'f' => Some((Some(Key::WordRight), 2)),
             b'd' => Some((Some(Key::CutWordRight), 2)),
             0x7f | 0x08 => Some((Some(Key::CutWordLeft), 2)),
-            // Alt with another letter: nothing here uses it.
+            // Alt with a different letter isn't used.
             _ => Some((None, 2)),
         }
     }
@@ -390,7 +390,8 @@ impl Term {
         if self.alt {
             self.out += "\x1b[2J";
         } else if self.w != old && !self.live.is_empty() {
-            // The terminal has wrapped the old rows again by itself. Climb over what they take now.
+            // The terminal has already rewrapped the previous rows. Move up by the number of rows they occupy
+            // now.
             let rows = |n: usize| n.max(1).div_ceil(self.w);
             let above: usize = self.live[..self.cursor.0].iter().map(|&n| rows(n)).sum();
             self.live_at = above + self.cursor.1 / self.w;
@@ -398,7 +399,7 @@ impl Term {
         }
     }
 
-    // ---- the borrowed full screen ----
+    // ---- alternate screen ----
 
     pub fn enter_alt(&mut self) {
         if !self.alt {
@@ -417,12 +418,12 @@ impl Term {
         }
     }
 
-    /// Draws only the lines that differ from what is there.
+    /// Draw only the lines that have changed.
     pub fn draw(&mut self, rows: &[Row], cursor: (usize, usize)) {
         self.enter_alt();
         let new: Vec<String> =
             (0..self.h).map(|i| rows.get(i).map_or(String::new(), |r| self.look.paint(&fit(r, self.w)))).collect();
-        // Something happened, and none of it shows here.
+        // Nothing visible has changed.
         if self.shown == new && self.cursor == cursor {
             self.flush();
             return;
@@ -439,7 +440,7 @@ impl Term {
         self.flush();
     }
 
-    // ---- under the scrollback ----
+    // ---- below the scrollback ----
 
     fn go_to_live_top(&mut self) {
         if self.live_at > 0 {
@@ -451,7 +452,8 @@ impl Term {
     pub fn erase_live(&mut self) {
         if !self.live.is_empty() {
             self.go_to_live_top();
-            // From the very first corner tmux takes it for a cleared screen, and keeps a copy of it.
+            // If the first output is in the top left corner, tmux interprets it as clearing the screen and
+            // saves a copy.
             self.out += " \x1b[J\r\x1b[K";
             self.live.clear();
             self.live_text.clear();
@@ -459,7 +461,7 @@ impl Term {
         }
     }
 
-    /// Adds finished lines to the scrollback, once and for good, and redraws the live rows below.
+    /// Append completed lines to the scrollback permanently and redraw the updated rows below them.
     pub fn print(&mut self, lines: &[Row], live: &[Row], cursor: (usize, usize)) {
         self.leave_alt();
         let live: Vec<Row> = live.iter().map(|r| fit(r, self.w)).collect();
@@ -470,7 +472,7 @@ impl Term {
         }
         self.out += "\x1b[?2026h\x1b[?25l";
         if lines.is_empty() && self.live_text.len() == text.len() {
-            // Same shape: touch only the rows that changed.
+            // The layout is unchanged, so update only rows that have changed.
             self.go_to_live_top();
             for (i, t) in text.iter().enumerate() {
                 if i > 0 {
@@ -507,14 +509,14 @@ impl Term {
     }
 }
 
-/// Whatever goes wrong, the terminal is given back.
+/// Restore the terminal even after an error.
 impl Drop for Term {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-/// A descriptor that becomes readable when the file grows. Nothing runs until then.
+/// A descriptor that becomes readable when the file grows, without polling.
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn watch(path: &Path) -> Result<RawFd, String> {
     use std::os::fd::IntoRawFd;
@@ -527,7 +529,7 @@ pub fn watch(path: &Path) -> Result<RawFd, String> {
         ev.flags = libc::EV_ADD | libc::EV_CLEAR;
         ev.fflags = libc::NOTE_WRITE | libc::NOTE_EXTEND;
         if kq < 0 || libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) != 0 {
-            return Err("cannot watch for changes".into());
+            return Err("failed to watch for changes".into());
         }
         Ok(kq)
     }
@@ -549,7 +551,7 @@ pub fn watch(path: &Path) -> Result<RawFd, String> {
     unsafe {
         let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
         if fd < 0 || libc::inotify_add_watch(fd, name.as_ptr(), libc::IN_MODIFY) < 0 {
-            return Err("cannot watch for changes".into());
+            return Err("failed to watch for changes".into());
         }
         Ok(fd)
     }

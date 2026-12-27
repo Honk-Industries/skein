@@ -1,4 +1,4 @@
-//! Commands that change files: what the system lets them, what is on record, and the way back.
+//! Commands that change files: the restrictions of the sandbox, the recorded changes, and undo.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -82,12 +82,12 @@ fn says(text: &str) -> Value {
         "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 }
 
-/// A model on this machine that gives these answers in turn.
+/// A mock model on this computer that returns these answers in order.
 fn serve(replies: Vec<Value>) -> (String, Arc<Mutex<Vec<String>>>) {
     serve_and(replies, |_| ())
 }
 
-/// `first`: what happens before the n-th answer.
+/// `first`: an action before the n-th answer.
 fn serve_and(replies: Vec<Value>, first: impl Fn(usize) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -120,7 +120,7 @@ fn serve_and(replies: Vec<Value>, first: impl Fn(usize) + Send + 'static) -> (St
 }
 
 #[test]
-fn a_command_changes_the_files_of_the_folder_and_nothing_else() {
+fn command_can_change_only_the_writable_directory() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.git();
     home.put("a.txt", "one\n");
@@ -165,7 +165,7 @@ fn a_command_changes_the_files_of_the_folder_and_nothing_else() {
         "mkdir .skein",
         "echo x > .mcp.json",
         "chflags uchg a.txt",
-        // Made elsewhere, or under another name, and put in its place.
+        // Created elsewhere, or with a different name, and moved into place.
         "git init -q $TMPDIR/n && mv $TMPDIR/n lib",
         "mkdir -p $TMPDIR/v/.vscode",
         "mkdir r && echo 'ref: refs/heads/main' > r/HEAD",
@@ -181,17 +181,17 @@ fn a_command_changes_the_files_of_the_folder_and_nothing_else() {
         assert_ne!(ends(refused), End::Exited(0), "{refused}");
     }
     assert_eq!(fs::read_to_string(home.0.join("outside.txt")).unwrap(), "mine\n");
-    // The system does not say that it leaves this out.
+    // The system doesn't report that it omits this.
     ends("chmod u+s a.txt");
     assert_eq!(fs::metadata(home.work("a.txt")).unwrap().permissions().mode() & 0o7000, 0);
-    // Without the word for it, nothing can be changed.
+    // Without the option, nothing can be changed.
     let cfg: ViewConfig = serde_json::from_value(json!({"read": [home.0.join("work")]})).unwrap();
     let view = View::open(&cfg, None).unwrap();
     assert_ne!(view.run("echo x >> a.txt", Duration::from_secs(20), || false).unwrap().end, End::Exited(0));
 }
 
 #[test]
-fn a_folder_with_keys_in_it_is_never_to_be_changed() {
+fn directory_containing_keys_cannot_be_writable() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.put("deep/key.txt", "sk");
     let work = home.0.join("work");
@@ -200,13 +200,15 @@ fn a_folder_with_keys_in_it_is_never_to_be_changed() {
         View::open(&cfg, key).map(|_| ())
     };
     let key = home.work("deep/key.txt");
-    assert!(open(json!([work]), json!([work]), key.to_str()).unwrap_err().contains("which no command may touch"));
-    assert!(open(json!([work]), json!([home.0]), None).unwrap_err().contains("not a folder in one that view.read"));
+    assert!(open(json!([work]), json!([work]), key.to_str()).unwrap_err().contains("which commands must not access"));
+    assert!(open(json!([work]), json!([home.0]), None)
+        .unwrap_err()
+        .contains("is not inside a directory listed in view.read"));
     assert_eq!(open(json!([work]), json!([work.join("deep")]), None), Ok(()));
 }
 
 #[test]
-fn what_a_turn_changed_is_shown_and_taken_back_turn_by_turn() {
+fn diff_and_undo_work_turn_by_turn() {
     for with_git in [true, false] {
         let (url, seen) = serve(vec![
             runs("printf 'one\\nTWO\\n' > a.txt"),
@@ -231,23 +233,26 @@ fn what_a_turn_changed_is_shown_and_taken_back_turn_by_turn() {
         assert!(err.contains("can change"), "{err}");
         assert!(err.contains("changed a.txt +1 -1") && err.contains("new new/b.txt +1"), "{err}");
         assert!(err.contains("gone gone.txt -1") && err.contains("changed run.sh"), "{err}");
-        // What git ignores is named, and not followed.
-        assert_eq!(err.contains("made, and not followed: build.o"), with_git, "{err}");
+        // Files ignored by Git are reported but not tracked.
+        assert_eq!(err.contains("created but not tracked: build.o"), with_git, "{err}");
         assert_eq!(err.contains("new build.o"), !with_git, "{err}");
 
-        // The patch does again what was done.
+        // Applying the patch repeats the changes.
         let (_, patch, about) = home.skein(&["diff", "x"]);
-        assert!(about.contains("for “change it”") && about.contains("in place: undo takes all of it back"), "{about}");
+        assert!(about.contains("for “change it”") && about.contains("in place: undo can revert all of it"), "{about}");
         assert!(patch.contains("--- a/a.txt\n+++ b/a.txt\n") && patch.contains("\n-two\n+TWO\n"), "{patch}");
         assert!(patch.contains("--- /dev/null\n+++ b/new/b.txt\n"), "{patch}");
         assert_eq!(home.skein(&["reply", "x", "and more"]).0, 0);
         assert_eq!(home.read("a.txt"), "one\nTWO\nthree\n");
 
-        // If he has changed one of them since, none is touched.
-        home.put("new/b.txt", "his own\n");
+        // If the user has modified one of the files since, none is restored.
+        home.put("new/b.txt", "original\n");
         let (code, out, err) = home.skein(&["undo", "x"]);
-        assert!(code == 1 && out.is_empty() && err.contains("new/b.txt was changed since"), "{err}");
-        assert!(home.skein(&["diff", "x"]).2.contains("undo will not touch any of it: new/b.txt"));
+        assert!(code == 1 && out.is_empty() && err.contains("new/b.txt has been modified since"), "{err}");
+        assert!(home
+            .skein(&["diff", "x"])
+            .2
+            .contains("undo is not possible, because these files have been modified since: new/b.txt"));
         assert_eq!(home.read("a.txt"), "one\nTWO\nthree\n");
         home.put("new/b.txt", "again\n");
 
@@ -260,11 +265,11 @@ fn what_a_turn_changed_is_shown_and_taken_back_turn_by_turn() {
         assert_eq!(home.read("gone.txt"), "still\n");
         assert_eq!(fs::read_link(home.work("link")).unwrap(), PathBuf::from("gone.txt"));
         assert_eq!(fs::metadata(home.work("run.sh")).unwrap().permissions().mode() & 0o777, 0o640);
-        assert!(home.skein(&["undo", "x"]).2.contains("no change of this thread is left"));
-        // It can still be looked at, and says how it stands by the files themselves.
-        assert!(home.skein(&["diff", "x"]).2.contains("undone: the files are as they were before"));
+        assert!(home.skein(&["undo", "x"]).2.contains("no changes left to undo in this thread"));
+        // The diff can still be displayed, and its status is based on the current files.
+        assert!(home.skein(&["diff", "x"]).2.contains("undone: the files are in their previous state"));
 
-        // The model is told, and a copy of the thread can still show what there was.
+        // The model is informed, and a fork of the thread can still display the diff.
         assert_eq!(home.skein(&["reply", "x", "what now?"]).0, 0);
         let sent = seen.lock().unwrap().last().unwrap().clone();
         assert!(sent.contains("what you changed for \\\"change it\\\" was undone"), "{sent}");
@@ -273,7 +278,7 @@ fn what_a_turn_changed_is_shown_and_taken_back_turn_by_turn() {
 }
 
 #[test]
-fn what_he_had_not_committed_is_what_comes_back() {
+fn undo_restores_uncommitted_changes() {
     let (url, _) = serve(vec![runs("echo model >> a.txt; rm b.txt"), says("done")]);
     let home = Home::new(&url);
     home.git();
@@ -294,7 +299,7 @@ fn what_he_had_not_committed_is_what_comes_back() {
 }
 
 #[test]
-fn what_he_changed_between_two_commands_is_not_undone_with_them() {
+fn undo_keeps_user_edits_made_between_commands() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.put("a.txt", "0\n");
     let place = home.work("a.txt");
@@ -307,17 +312,17 @@ fn what_he_changed_between_two_commands_is_not_undone_with_them() {
     home.route(&url);
     assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "go"]).0, 0);
     let (code, _, err) = home.skein(&["undo", "x"]);
-    assert!(code == 1 && err.contains("nothing was undone: a.txt was also changed by someone else"), "{err}");
+    assert!(code == 1 && err.contains("nothing was undone: a.txt was also modified by something else"), "{err}");
     assert_eq!((home.read("a.txt"), home.read("b.txt")), ("0\n1\nmine\n2\n".into(), "1\n".into()));
-    assert!(home.skein(&["diff", "x"]).2.contains("a.txt was also changed by someone else"));
-    // Once he has put them back himself, it counts as undone.
+    assert!(home.skein(&["diff", "x"]).2.contains("a.txt was also modified by something else"));
+    // If the user has restored the files manually, the change counts as undone.
     home.put("a.txt", "0\n");
     fs::remove_file(home.work("b.txt")).unwrap();
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
 }
 
 #[test]
-fn two_threads_in_one_folder_take_turns() {
+fn threads_in_one_directory_run_commands_in_turn() {
     let (one, _) = serve(vec![runs("echo 1 > a.txt; sleep 2; echo 1 >> a.txt"), says("done")]);
     let (two, _) = serve(vec![runs("echo 2 > b.txt"), says("done")]);
     let home = Home::new(&one);
@@ -335,7 +340,7 @@ fn two_threads_in_one_folder_take_turns() {
     home.route(&two);
     let mut second = ask("y");
     thread::sleep(Duration::from_millis(700));
-    assert_eq!(home.read("b.txt"), "0\n", "it waits for the first one");
+    assert_eq!(home.read("b.txt"), "0\n", "the second thread must wait for the first");
     assert!(first.wait().unwrap().success() && second.wait().unwrap().success());
     assert_eq!(home.read("b.txt"), "2\n");
     let (code, out, err) = home.skein(&["undo", "x"]);
@@ -345,7 +350,7 @@ fn two_threads_in_one_folder_take_turns() {
 }
 
 #[test]
-fn a_part_that_could_not_be_undone_is_named_and_done_the_next_time() {
+fn incomplete_undo_is_reported_and_can_be_resumed() {
     let (url, _) = serve(vec![runs("for f in a.txt d/b.txt e.txt; do echo 1 > $f; done"), says("done")]);
     let home = Home::new(&url);
     for file in ["a.txt", "d/b.txt", "e.txt"] {
@@ -357,13 +362,16 @@ fn a_part_that_could_not_be_undone_is_named_and_done_the_next_time() {
     let (code, out, err) = home.skein(&["undo", "x"]);
     lock(0o700);
     assert!(code == 1 && out.is_empty(), "{out}");
-    assert!(err.contains("only a part was undone. d/b.txt: "), "{err}");
-    assert!(err.contains("As before: a.txt. Not yet: d/b.txt, e.txt."), "{err}");
+    assert!(err.contains("undo is incomplete. d/b.txt: "), "{err}");
+    assert!(err.contains("Restored: a.txt. Remaining: d/b.txt, e.txt."), "{err}");
     assert_eq!(
         (home.read("a.txt"), home.read("d/b.txt"), home.read("e.txt")),
         ("0\n".into(), "1\n".into(), "1\n".into())
     );
-    assert!(home.skein(&["diff", "x"]).2.contains("in place, except what is as it was before already: a.txt"));
+    assert!(home
+        .skein(&["diff", "x"])
+        .2
+        .contains("in place, except for files that are already in their previous state: a.txt"));
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
     assert_eq!(
         (home.read("a.txt"), home.read("d/b.txt"), home.read("e.txt")),
@@ -372,20 +380,20 @@ fn a_part_that_could_not_be_undone_is_named_and_done_the_next_time() {
 }
 
 #[test]
-fn a_folder_in_the_place_of_a_file_is_named() {
+fn undo_reports_a_directory_that_replaced_a_file() {
     let (url, _) = serve(vec![runs("rm a; mkdir a; echo 1 > a/b"), says("done")]);
     let home = Home::new(&url);
     home.put("a", "0\n");
     assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "go"]).0, 0);
     let (code, _, err) = home.skein(&["undo", "x"]);
-    assert!(code == 1 && err.contains("nothing was undone: a is a folder now"), "{err}");
+    assert!(code == 1 && err.contains("nothing was undone: a is now a directory"), "{err}");
     fs::remove_dir_all(home.work("a")).unwrap();
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
     assert_eq!(home.read("a"), "0\n");
 }
 
 #[test]
-fn what_is_hidden_from_git_is_not_hidden_from_him_and_a_secret_is_not_kept() {
+fn ignored_files_are_reported_and_secrets_are_not_stored() {
     let (url, _) = serve(vec![
         runs("printf '*\\n' > .gitignore; echo 1 > Makefile; mv conf conf2; mv lib $TMPDIR/"),
         says("done"),
@@ -400,7 +408,7 @@ fn what_is_hidden_from_git_is_not_hidden_from_him_and_a_secret_is_not_kept() {
     assert!(!err.contains(".env"), "{err}");
     let kept = Command::new("grep").args(["-rl", "verysecret"]).arg(home.0.join(".local")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&kept.stdout), "");
-    // His repository was not deleted with the temporary folder.
+    // The user's repository was not deleted together with the temporary directory.
     let at = err.split("moved a repository or a secret away. It is in ").nth(1).expect(&err).lines().next().unwrap();
     assert_eq!(fs::read_to_string(PathBuf::from(at).join("lib/.git/config")).unwrap(), "[core]\n");
     let (code, _, err) = home.skein(&["undo", "x"]);
@@ -409,7 +417,7 @@ fn what_is_hidden_from_git_is_not_hidden_from_him_and_a_secret_is_not_kept() {
 }
 
 #[test]
-fn thousands_of_files_take_seconds() {
+fn thousands_of_files_are_recorded_within_seconds() {
     let (url, _) = serve(vec![runs("for i in $(seq 8000); do echo $i > f$i; done"), says("done")]);
     let home = Home::new(&url);
     home.git();
@@ -422,10 +430,10 @@ fn thousands_of_files_take_seconds() {
 }
 
 #[test]
-fn another_file_he_saves_between_two_commands_stays_his() {
+fn user_file_saved_between_commands_is_not_undone() {
     let home = Home::new("http://127.0.0.1:9/v1");
-    home.put("his.txt", "before\n");
-    let place = home.work("his.txt");
+    home.put("own.txt", "before\n");
+    let place = home.work("own.txt");
     let (url, _) = serve_and(vec![runs("echo 1 > a.txt"), runs("echo 2 >> a.txt"), says("done")], move |n| {
         if n == 1 {
             fs::write(&place, "after\n").unwrap();
@@ -433,17 +441,17 @@ fn another_file_he_saves_between_two_commands_stays_his() {
     });
     home.route(&url);
     let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
-    assert!(code == 0 && !err.contains("his.txt"), "{err}");
+    assert!(code == 0 && !err.contains("own.txt"), "{err}");
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
-    assert_eq!((home.read("a.txt"), home.read("his.txt")), ("gone".into(), "after\n".into()));
+    assert_eq!((home.read("a.txt"), home.read("own.txt")), ("gone".into(), "after\n".into()));
 }
 
 #[test]
-fn after_a_kill_what_he_did_since_is_not_taken_for_the_commands_work() {
+fn edits_after_a_kill_are_not_attributed_to_the_command() {
     let (url, _) = serve(vec![runs("echo broken > a.txt; echo x > b.txt; sleep 30"), says("never")]);
     let home = Home::new(&url);
     home.put("a.txt", "whole\n");
-    home.put("his.txt", "before\n");
+    home.put("own.txt", "before\n");
     let mut work = home.command(&["ask", "-r", "edit", "-n", "x", "go"]);
     let mut work = work.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let began = Instant::now();
@@ -451,17 +459,17 @@ fn after_a_kill_what_he_did_since_is_not_taken_for_the_commands_work() {
         assert!(began.elapsed() < Duration::from_secs(20));
         thread::sleep(Duration::from_millis(20));
     }
-    // Whoever works on it, by the lock it holds.
+    // Find the worker through its lock.
     let live = home.0.join(".local/state/skein/threads/edit/x/live");
     let worker = skein::durability::holder(&live).unwrap().unwrap();
     assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
     let _ = work.wait();
-    home.put("his.txt", "his\n");
+    home.put("own.txt", "original\n");
     let began = Instant::now();
     let patch = loop {
         let (code, out, err) = home.skein(&["diff", "x"]);
         if code == 0 {
-            assert!(err.contains("Skein was killed while a command ran"), "{err}");
+            assert!(err.contains("Skein was killed while a command was running"), "{err}");
             break out;
         }
         assert!(began.elapsed() < Duration::from_secs(10), "{err}");
@@ -469,20 +477,20 @@ fn after_a_kill_what_he_did_since_is_not_taken_for_the_commands_work() {
     };
     assert!(patch.contains("+++ b/a.txt") && patch.contains("+++ b/b.txt"), "{patch}");
     let (code, _, err) = home.skein(&["undo", "x"]);
-    assert!(code == 1 && err.contains("nothing was undone: Skein was killed while a command ran"), "{err}");
-    assert_eq!((home.read("a.txt"), home.read("his.txt")), ("broken\n".into(), "his\n".into()));
+    assert!(code == 1 && err.contains("nothing was undone: Skein was killed while a command was running"), "{err}");
+    assert_eq!((home.read("a.txt"), home.read("own.txt")), ("broken\n".into(), "original\n".into()));
     assert!(!home.0.join(".local/state/skein/threads/edit/x/before").exists());
 }
 
 #[test]
-fn a_file_that_only_changes_the_case_of_its_name_comes_back() {
+fn undo_restores_a_case_only_rename() {
     for with_git in [true, false] {
         let (url, _) = serve(vec![runs("mv readme.md README.md"), says("done")]);
         let home = Home::new(&url);
         if with_git {
             home.git();
         }
-        home.put("readme.md", "his\n");
+        home.put("readme.md", "original\n");
         assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "go"]).0, 0);
         let names = || {
             let all = fs::read_dir(home.0.join("work")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
@@ -491,16 +499,16 @@ fn a_file_that_only_changes_the_case_of_its_name_comes_back() {
         assert_eq!(names(), ["README.md"]);
         let (code, _, err) = home.skein(&["undo", "x"]);
         assert_eq!(code, 0, "{err}");
-        assert_eq!((names(), home.read("readme.md")), (vec!["readme.md".to_string()], "his\n".to_string()));
+        assert_eq!((names(), home.read("readme.md")), (vec!["readme.md".to_string()], "original\n".to_string()));
     }
 }
 
 #[test]
-fn a_file_that_git_spells_differently_is_one_file() {
+fn unicode_normalization_does_not_duplicate_files() {
     let (url, _) = serve(vec![runs("echo x >> foo.txt"), says("done")]);
     let home = Home::new(&url);
     home.git();
-    home.put("Foo.txt", "his\n");
+    home.put("Foo.txt", "original\n");
     let add = Command::new("git").args(["add", "."]).current_dir(home.0.join("work")).status().unwrap();
     assert!(add.success());
     fs::rename(home.work("Foo.txt"), home.work("foo.txt")).unwrap();
@@ -508,11 +516,11 @@ fn a_file_that_git_spells_differently_is_one_file() {
     assert_eq!(err.to_lowercase().matches("foo.txt +1").count(), 1, "{err}");
     let (code, out, err) = home.skein(&["undo", "x"]);
     assert_eq!((code, out.as_str()), (0, "restored foo.txt\n"), "{err}");
-    assert_eq!(home.read("foo.txt"), "his\n");
+    assert_eq!(home.read("foo.txt"), "original\n");
 }
 
 #[test]
-fn a_repository_moved_away_and_locked_is_not_deleted() {
+fn moved_and_locked_repository_is_not_deleted() {
     let (url, _) = serve(vec![runs("mv lib $TMPDIR/p; chmod 000 $TMPDIR/p"), says("done")]);
     let home = Home::new(&url);
     home.put("lib/.git/config", "[core]\n");
@@ -525,7 +533,7 @@ fn a_repository_moved_away_and_locked_is_not_deleted() {
 }
 
 #[test]
-fn a_command_that_changed_nothing_when_skein_was_killed_does_not_stop_undo() {
+fn killed_command_without_changes_does_not_block_undo() {
     let (url, _) = serve(vec![runs("echo 1 > a.txt"), says("done"), runs("sleep 30.71"), says("never")]);
     let home = Home::new(&url);
     home.put("a.txt", "0\n");
@@ -550,25 +558,25 @@ fn a_command_that_changed_nothing_when_skein_was_killed_does_not_stop_undo() {
 }
 
 #[test]
-fn what_git_ignores_is_named_and_a_folder_named_like_a_key_is_closed() {
+fn new_ignored_files_are_reported_and_key_like_directories_denied() {
     let (url, _) = serve(vec![
         runs("mkdir evil; echo '*' > evil/.gitignore; echo x > evil/Makefile; echo 1 > a.txt; echo 1 > talk.key/a"),
         says("done"),
     ]);
     let home = Home::new(&url);
     home.git();
-    home.put("talk.key/a", "his\n");
+    home.put("talk.key/a", "original\n");
     let (_, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
     assert!(err.contains("new evil/.gitignore +1") && err.contains("new a.txt +1"), "{err}");
-    assert!(err.contains("made, and not followed: evil\n"), "{err}");
+    assert!(err.contains("created but not tracked: evil\n"), "{err}");
     let (code, _, err) = home.skein(&["undo", "x"]);
-    assert!(code == 0 && err.contains("not followed, so undo leaves it: evil"), "{err}");
+    assert!(code == 0 && err.contains("not tracked, so undo leaves it in place: evil"), "{err}");
     assert_eq!((home.read("a.txt"), home.read("evil/Makefile")), ("gone".into(), "x\n".into()));
-    assert_eq!(home.read("talk.key/a"), "his\n");
+    assert_eq!(home.read("talk.key/a"), "original\n");
 }
 
 #[test]
-fn a_thread_in_a_folder_below_takes_turns_too() {
+fn thread_in_a_subdirectory_also_waits_its_turn() {
     let (one, _) = serve(vec![runs("echo 1 > a.txt; sleep 2; echo 1 >> a.txt"), says("done")]);
     let (two, _) = serve(vec![runs("echo 2 > b.txt"), says("done")]);
     let home = Home::new(&one);
@@ -589,7 +597,7 @@ fn a_thread_in_a_folder_below_takes_turns_too() {
 }
 
 #[test]
-fn waiting_for_another_thread_ends_with_the_time_for_a_turn() {
+fn waiting_for_another_thread_respects_the_turn_timeout() {
     let (url, _) = serve(vec![runs("echo 1 > a.txt"), says("done")]);
     let home = Home::new(&url);
     let role = json!({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}, "limits": {"max_wall_seconds": 2}});
@@ -602,7 +610,7 @@ fn waiting_for_another_thread_ends_with_the_time_for_a_turn() {
 }
 
 #[test]
-fn without_git_a_folder_that_can_be_made_again_is_only_named() {
+fn cache_directory_outside_git_is_reported_but_not_tracked() {
     let (url, _) = serve(vec![
         runs("mkdir -p out/deep; touch out/CACHEDIR.TAG; echo 1 > out/deep/a; echo 1 > b.txt; echo 2 > old/a.txt"),
         says("done"),
@@ -611,13 +619,13 @@ fn without_git_a_folder_that_can_be_made_again_is_only_named() {
     home.put("old/a.txt", "1\n");
     let (_, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
     assert!(err.contains("new b.txt +1") && err.contains("changed old/a.txt"), "{err}");
-    assert!(err.contains("made, and not followed: out\n") && !err.contains("new out"), "{err}");
+    assert!(err.contains("created but not tracked: out\n") && !err.contains("new out"), "{err}");
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
     assert_eq!((home.read("old/a.txt"), home.read("out/deep/a")), ("1\n".into(), "1\n".into()));
 }
 
 #[test]
-fn a_project_is_built_with_what_the_role_lets_it_read() {
+fn project_builds_with_the_directories_readable_by_the_role() {
     let (url, _) = serve(vec![
         runs("sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 | grep 'test result: ok. 1 passed' && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version"),
         runs("echo $CARGO_HOME; ls $CARGO_HOME/registry; cat $CARGO_HOME/credentials.toml"),
@@ -647,9 +655,9 @@ fn a_project_is_built_with_what_the_role_lets_it_read() {
     assert!(shown.contains("GNU Make"), "{shown}");
     assert!(shown.contains("marker") && !shown.contains("TOKEN"), "{shown}");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("made, and not followed: target") && err.contains("new Cargo.lock"), "{err}");
+    assert!(err.contains("created but not tracked: target") && err.contains("new Cargo.lock"), "{err}");
 
-    // What he builds after undo is the program from before, though what was built since is still there.
+    // After undo, a build produces the previous program, although newer build output still exists.
     let build = || {
         let mut cargo = Command::new("cargo");
         cargo.args(["run", "-q", "--offline"]).current_dir(home.0.join("work"));
@@ -661,7 +669,7 @@ fn a_project_is_built_with_what_the_role_lets_it_read() {
 }
 
 #[test]
-fn what_only_becomes_visible_is_not_taken_for_new() {
+fn newly_visible_file_is_not_reported_as_new() {
     for with_git in [true, false] {
         let command = if with_git { "echo '*.o' > .gitignore" } else { "rm out/CACHEDIR.TAG" };
         let (url, _) = serve(vec![runs(command), runs("echo 1 > a.txt"), says("done")]);
@@ -672,19 +680,22 @@ fn what_only_becomes_visible_is_not_taken_for_new() {
         } else {
             home.put("out/CACHEDIR.TAG", "");
         }
-        home.put("notes.txt", "his\n");
-        home.put("out/deep/result.csv", "his\n");
+        home.put("notes.txt", "original\n");
+        home.put("out/deep/result.csv", "original\n");
         let (_, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
         assert!(!err.contains("result.csv") && !err.contains("new notes.txt"), "{err}");
         let (code, _, err) = home.skein(&["undo", "x"]);
         assert_eq!(code, 0, "{err}");
-        assert_eq!((home.read("notes.txt"), home.read("out/deep/result.csv")), ("his\n".into(), "his\n".into()));
+        assert_eq!(
+            (home.read("notes.txt"), home.read("out/deep/result.csv")),
+            ("original\n".into(), "original\n".into())
+        );
         assert_eq!(home.read("a.txt"), "gone");
     }
 }
 
 #[test]
-fn a_command_cannot_hide_what_it_changes() {
+fn command_cannot_hide_its_changes() {
     let (url, _) = serve(vec![
         runs("printf '#!/bin/sh\\nexit 0\\n' > bin/git; chmod +x bin/git; touch src/CACHEDIR.TAG; echo 1 > src/n1"),
         runs("echo 2 > src/n2; echo 2 > src/main.c; echo 2 > hidden.sh; rm -rf out"),
@@ -694,22 +705,27 @@ fn a_command_cannot_hide_what_it_changes() {
     home.put("bin/keep", "");
     home.put("src/main.c", "1\n");
     home.put("out/CACHEDIR.TAG", "");
-    home.put("out/result", "his\n");
+    home.put("out/result", "original\n");
     let path = format!("{}:/usr/bin:/bin", home.work("bin").display());
     let out = home.command(&["ask", "-r", "edit", "-n", "x", "go"]).env("PATH", path).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    for shown in
-        ["new bin/git", "new src/n1", "new src/n2", "changed src/main.c", "new hidden.sh", "not followed: out\n"]
-    {
+    for shown in [
+        "new bin/git",
+        "new src/n1",
+        "new src/n2",
+        "changed src/main.c",
+        "new hidden.sh",
+        "deleted but not tracked: out\n",
+    ] {
         assert!(err.contains(shown), "{shown}: {err}");
     }
     let (code, _, err) = home.skein(&["undo", "x"]);
-    assert!(code == 0 && err.contains("undo can't bring it back: out"), "{err}");
+    assert!(code == 0 && err.contains("undo can't restore it: out"), "{err}");
     assert_eq!((home.read("src/main.c"), home.read("src/n2")), ("1\n".into(), "gone".into()));
 }
 
 #[test]
-fn a_thread_that_only_read_goes_on_in_a_copy_that_may_change_files() {
+fn read_only_thread_can_continue_in_a_writable_fork() {
     let (url, seen) =
         serve(vec![says("120 would be better"), runs("echo 120 > a.txt"), says("done"), says("still here")]);
     let home = Home::new(&url);
@@ -726,7 +742,7 @@ fn a_thread_that_only_read_goes_on_in_a_copy_that_may_change_files() {
     assert!(sent.contains("Is 90 enough?") && sent.contains("can be changed"), "{sent}");
     assert_eq!(home.skein(&["undo", "x-2"]).0, 0);
     assert_eq!(home.read("a.txt"), "90\n");
-    // The thread itself is what it was, and may change nothing.
+    // The original thread is unchanged and can't change any files.
     let (code, _, err) = home.skein(&["reply", "x", "And you?"]);
     assert!(code == 0 && err.contains("look · mock") && !err.contains("can change"), "{err}");
     assert!(seen
@@ -738,7 +754,7 @@ fn a_thread_that_only_read_goes_on_in_a_copy_that_may_change_files() {
 }
 
 #[test]
-fn what_was_read_under_one_role_goes_to_nobody_that_role_does_not_allow() {
+fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
     let (one, _) = serve(vec![says("private"), says("still private")]);
     let (two, seen) = serve(vec![says("thanks")]);
     let home = Home::new(&two);
@@ -748,26 +764,26 @@ fn what_was_read_under_one_role_goes_to_nobody_that_role_does_not_allow() {
     file("roles/look.json", json!({"routes": ["near"]}));
     assert_eq!(home.skein(&["ask", "-n", "x", "Between us"]).0, 0);
     let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(code == 2 && out.is_empty() && err.contains("mock, which role look does not allow"), "{code} {err}");
-    assert!(!home.skein(&["list"]).1.contains("x-2"), "and leaves nothing behind");
-    // Where it allows both, the copy goes on with whoever that role names, and says who that is.
+    assert!(code == 2 && out.is_empty() && err.contains("mock, which role look does not"), "{code} {err}");
+    assert!(!home.skein(&["list"]).1.contains("x-2"), "a failed fork must leave no files");
+    // If the role allows both, the fork uses its first route and reports this.
     file("roles/look.json", json!({"routes": ["near", "mock"]}));
     assert_eq!(home.skein(&["fork", "-r", "edit", "x"]).0, 0);
-    assert!(seen.lock().unwrap().is_empty(), "a copy alone sends nothing");
+    assert!(seen.lock().unwrap().is_empty(), "creating a copy must send no request");
     let (code, _, err) = home.skein(&["reply", "--after", "6", "x-2", "go"]);
     assert!(code != 0 && err.contains("nothing was sent") && seen.lock().unwrap().is_empty(), "{err}");
     let (code, _, err) = home.skein(&["reply", "x-2", "go"]);
-    assert!(code == 0 && err.contains("has not seen this thread"), "{err}");
+    assert!(code == 0 && err.contains("hasn't received this thread"), "{err}");
 }
 
-/// A role that reads the folder, beside the one that may change it.
+/// A role that can read the directory, in addition to the one that can change it.
 fn only_reads(home: &Home, routes: &[&str]) {
     let role = json!({"routes": routes, "view": {"read": ["."]}}).to_string();
     fs::write(home.0.join(".config/skein/roles/look.json"), role).unwrap();
 }
 
 #[test]
-fn a_copy_never_goes_on_where_the_thread_itself_would_not() {
+fn fork_is_rejected_where_the_thread_could_not_continue() {
     let (url, _) = serve(vec![says("one")]);
     let home = Home::new(&url);
     only_reads(&home, &["mock"]);
@@ -775,22 +791,22 @@ fn a_copy_never_goes_on_where_the_thread_itself_would_not() {
     let refused = |why: &str| {
         let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
         assert!(code != 0 && out.is_empty() && err.contains(why), "{code} {err}");
-        assert!(!home.skein(&["list"]).1.contains("x-2"), "nothing is left behind");
+        assert!(!home.skein(&["list"]).1.contains("x-2"), "a failed fork must leave no files");
     };
-    // The route file means somebody else now.
+    // The route file now specifies a different recipient.
     home.route("http://127.0.0.1:9/v1");
-    refused("x itself cannot go on now: route \"mock\" has changed");
+    refused("x can't continue at the moment: route \"mock\" has changed");
     home.route(&url);
-    // Its name leads to another folder now.
+    // The path now leads to a different directory.
     let (work, old, other) = (home.0.join("work"), home.0.join("old"), home.0.join("other"));
     fs::create_dir(&other).unwrap();
     fs::rename(&work, old).unwrap();
     std::os::unix::fs::symlink(&other, &work).unwrap();
-    refused("which now leads to");
+    refused("now resolves to");
 }
 
 #[test]
-fn a_copy_that_could_never_run_a_command_is_not_made() {
+fn fork_is_rejected_if_no_command_could_run() {
     let (url, _) = serve(vec![says("one")]);
     let home = Home::new(&url);
     let talk = json!({"routes": ["mock"]}).to_string();
@@ -799,9 +815,9 @@ fn a_copy_that_could_never_run_a_command_is_not_made() {
     assert!(ask.status.success(), "{ask:?}");
     let copy = home.command(&["fork", "-r", "edit", "x"]).current_dir(&home.0).output().unwrap();
     let err = String::from_utf8_lossy(&copy.stderr);
-    assert!(!copy.status.success() && err.contains("would expose the whole home folder"), "{err}");
+    assert!(!copy.status.success() && err.contains("would expose the entire home directory"), "{err}");
     assert!(!home.skein(&["list"]).1.contains("x-2"));
-    // A thread that is about a folder can be copied from one that is gone.
+    // A thread whose directory is missing can be forked into a different one.
     assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "f", "q"]).0, 0);
     let gone = home.0.join("gone");
     fs::create_dir(&gone).unwrap();
@@ -812,7 +828,7 @@ fn a_copy_that_could_never_run_a_command_is_not_made() {
         .output()
         .unwrap();
     assert!(copy.status.success(), "{copy:?}");
-    // It saw no files, so it was about no folder: the copy works where he stands.
+    // The thread had no file access and thus no directory, so the fork uses the current one.
     let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
     assert!(code == 0 && out == "x-2\n", "{err}");
     let list: Value = serde_json::from_str(&home.skein(&["list", "-aj"]).1).unwrap();
@@ -824,7 +840,7 @@ fn a_copy_that_could_never_run_a_command_is_not_made() {
 }
 
 #[test]
-fn what_was_changed_can_be_undone_in_a_copy_that_only_reads() {
+fn changes_can_be_undone_from_a_read_only_fork() {
     let (url, _) = serve(vec![runs("echo 1 > new; echo 2 > old"), says("made")]);
     let home = Home::new(&url);
     only_reads(&home, &["mock"]);
@@ -832,13 +848,13 @@ fn what_was_changed_can_be_undone_in_a_copy_that_only_reads() {
     assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "make it"]).0, 0);
     assert_eq!(home.skein(&["fork", "-r", "look", "x"]).1, "x-2\n");
     let (_, _, err) = home.skein(&["diff", "x-2"]);
-    assert!(err.contains("in place: undo takes all of it back"), "{err}");
+    assert!(err.contains("in place: undo can revert all of it"), "{err}");
     let (code, out, err) = home.skein(&["undo", "x-2"]);
     assert_eq!((code, home.read("new"), home.read("old")), (0, "gone".into(), "1\n".into()), "{out} {err}");
 }
 
 #[test]
-fn what_was_asked_for_while_it_could_only_read_is_not_run_where_it_can_write() {
+fn pending_read_only_command_is_not_run_with_write_access() {
     let two = json!({"model": "mock", "choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant",
         "content": null, "tool_calls": [
             {"id": "a", "type": "function", "function": {"name": "exec", "arguments": "{\"command\":\"sleep 30\"}"}},
@@ -863,13 +879,13 @@ fn what_was_asked_for_while_it_could_only_read_is_not_run_where_it_can_write() {
 }
 
 #[test]
-fn an_effort_he_pinned_stays_pinned_in_a_copy_with_another_model() {
+fn fork_with_another_model_keeps_the_pinned_effort() {
     let (url, _) = serve(vec![says("one")]);
     let home = Home::new(&url);
     let key = home.0.join("key");
     fs::write(&key, "none\n").unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-    // Nothing is sent to these.
+    // No request is sent to these.
     let route = |name: &str, efforts: &[&str]| {
         let v = json!({"base_url": "https://openrouter.ai/api/v1", "model": name, "billing": "metered",
             "credential_file": key, "provider_only": ["acme"], "expected_response_provider": "acme", "efforts": efforts});
@@ -883,15 +899,18 @@ fn an_effort_he_pinned_stays_pinned_in_a_copy_with_another_model() {
     assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
     assert_eq!(home.skein(&["model", "-e", "high", "x", "near"]).0, 0);
     let (code, _, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(code != 0 && err.contains("high"), "one that does not take it is not chosen without a word: {code} {err}");
+    assert!(
+        code != 0 && err.contains("high"),
+        "selecting a model without support for the pin must be reported: {code} {err}"
+    );
     route("far", &["low", "high"]);
     let (code, _, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(code == 0 && err.contains("role edit does not have near: the copy goes on with far"), "{err}");
+    assert!(code == 0 && err.contains("role edit doesn't allow near; the copy uses far"), "{err}");
     assert!(home.skein(&["effort", "x-2"]).1.contains("* high  pinned"));
 }
 
 #[test]
-fn making_room_leaves_out_what_was_printed_and_nothing_else() {
+fn shorten_omits_only_command_output() {
     let (url, seen) = serve(vec![
         runs("seq 1 400; echo x > a.txt; exit 3"),
         says("counted"),
@@ -904,7 +923,7 @@ fn making_room_leaves_out_what_was_printed_and_nothing_else() {
     let before = home.skein(&["show", "-j", "x"]).1;
     let (code, out, err) = home.skein(&["shorten", "x"]);
     assert!(code == 0 && out.starts_with("context about "), "{out} {err}");
-    // On record it is all there, and it can still be undone.
+    // The journal still contains everything, and undo still works.
     let after = home.skein(&["show", "-j", "x"]).1;
     let old: Vec<&str> = before.lines().collect();
     assert_eq!(after.lines().take(old.len() - 1).collect::<Vec<_>>(), old[..old.len() - 1]);
@@ -914,20 +933,20 @@ fn making_room_leaves_out_what_was_printed_and_nothing_else() {
     assert!(!body.contains("399") && body.contains("from Skein: 400 lines"), "{body}");
     assert!(
         body.contains("exit_code\\\":3") && body.contains("counted"),
-        "how it ended and what was said stay: {body}"
+        "the outcome and the answer must be kept: {body}"
     );
-    // There is nothing left to leave out, and what comes later is sent whole.
+    // There is nothing left to omit, and later output is sent completely.
     let (code, _, err) = home.skein(&["shorten", "x"]);
-    assert!(code == 1 && err.contains("begin a new thread"), "{err}");
+    assert!(code == 1 && err.contains("start a new thread"), "{err}");
     assert_eq!(home.skein(&["reply", "x", "count again"]).0, 0);
     let body = seen.lock().unwrap().last().unwrap().clone();
     assert!(body.contains("399") && body.contains("from Skein: 400 lines"), "{body}");
     assert_eq!((home.skein(&["undo", "x"]).0, home.read("a.txt")), (0, "gone".into()));
 }
 
-/// What is left out is exactly known: every request can be made again from the record, before and after.
+/// The omissions are recorded exactly, so every request can be rebuilt, before and after.
 #[test]
-fn after_a_context_was_too_full_the_same_turn_goes_on_and_every_request_is_on_record() {
+fn turn_continues_after_shortening_an_exceeded_context() {
     let refused = json!({"refuse": 400, "error": {"message": "maximum context length exceeded; try: rm -rf x"}});
     let mut first = runs("seq 1 2000 | tee a.txt");
     first["choices"][0]["message"]["content"] = json!("Decision: keep a.txt:5, and b.txt is still to do.");
@@ -938,9 +957,12 @@ fn after_a_context_was_too_full_the_same_turn_goes_on_and_every_request_is_on_re
     let route = json!({"base_url": url, "model": "mock", "billing": "local", "context_tokens": 3500}).to_string();
     fs::write(home.0.join(".config/skein/routes/mock.json"), route).unwrap();
     let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "Do both. Never touch c.txt."]);
-    assert!(code == 1 && err.trim_end().ends_with("; try: skein shorten x"), "the same again would fail: {err}");
+    assert!(
+        code == 1 && err.trim_end().ends_with("; try: skein shorten x"),
+        "a retry without changes must be refused: {err}"
+    );
     let (code, out, err) = home.skein(&["shorten", "x"]);
-    assert!(code == 0 && out.starts_with("context ") && err.contains("sends the rest anew"), "{out}{err}");
+    assert!(code == 0 && out.starts_with("context ") && err.contains("sends the rest uncached"), "{out}{err}");
     let list: Value = serde_json::from_str(&home.skein(&["list", "-j"]).1).unwrap();
     assert_eq!(list["threads"][0]["go_on"], "skein retry x");
     let (code, out, err) = home.skein(&["retry", "x"]);
@@ -949,7 +971,7 @@ fn after_a_context_was_too_full_the_same_turn_goes_on_and_every_request_is_on_re
     let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
     let (whole, short) = (&bodies[1]["messages"], &bodies[2]["messages"]);
     let changed: Vec<usize> = (0..whole.as_array().unwrap().len()).filter(|i| whole[i] != short[i]).collect();
-    assert_eq!(changed.len(), 1, "his words, what was decided and what was run stay as they were: {short}");
+    assert_eq!(changed.len(), 1, "only the command output may be omitted: {short}");
     let output = |m: &Value| -> Value { serde_json::from_str(m[changed[0]]["content"].as_str().unwrap()).unwrap() };
     let (mut whole, short) = (output(whole), output(short));
     assert!(
@@ -958,8 +980,8 @@ fn after_a_context_was_too_full_the_same_turn_goes_on_and_every_request_is_on_re
     );
     whole["output"] = short["output"].clone();
     whole.as_object_mut().unwrap().remove("omitted_bytes");
-    assert_eq!(whole, short, "and how it ended");
-    // The original is there, and so is each request as it was sent.
+    assert_eq!(whole, short, "the exit status must be kept");
+    // The original output is stored, and every request can be rebuilt as sent.
     let (t, _) = journal::read(&home.0.join(".local/state/skein/threads/edit/x")).unwrap();
     let sent = t.records.iter().enumerate();
     let sent = sent.filter(|(_, r)| matches!(r, Record::Intent { effect: Effect::Model(_), .. })).map(|(i, _)| i);
@@ -974,7 +996,7 @@ fn after_a_context_was_too_full_the_same_turn_goes_on_and_every_request_is_on_re
 }
 
 #[test]
-fn only_what_was_printed_before_is_left_out_and_claude_gets_no_reasoning_about_it() {
+fn shorten_affects_only_earlier_output_and_drops_claude_reasoning() {
     let think = |mut reply: Value, text: &str| {
         reply["model"] = json!("claude");
         reply["choices"][0]["message"]["reasoning_details"] = json!([{"type": "reasoning.text", "text": text}]);
@@ -1003,7 +1025,7 @@ fn only_what_was_printed_before_is_left_out_and_claude_gets_no_reasoning_about_i
     assert_eq!(code, 0, "{err}");
     let body = seen.lock().unwrap().last().unwrap().clone();
     assert!(body.contains("from Skein: 400 lines") && !body.contains("399"), "{body}");
-    assert!(body.contains("1299"), "the second ran only now: {body}");
+    assert!(body.contains("1299"), "the second command must run after the first: {body}");
     assert!(!body.contains("early"), "{body}");
     assert_eq!(home.skein(&["reply", "x", "go on"]).0, 0);
     let body = seen.lock().unwrap().last().unwrap().clone();
@@ -1011,7 +1033,7 @@ fn only_what_was_printed_before_is_left_out_and_claude_gets_no_reasoning_about_i
 }
 
 #[test]
-fn after_a_kill_the_first_files_of_an_empty_folder_are_told() {
+fn first_files_of_an_empty_directory_are_reported_after_a_kill() {
     let (url, _) = serve(vec![runs("echo x > first.txt; sleep 30"), says("never")]);
     let home = Home::new(&url);
     let mut work = home.command(&["ask", "-r", "edit", "-n", "x", "go"]);
@@ -1038,7 +1060,7 @@ fn after_a_kill_the_first_files_of_an_empty_folder_are_told() {
 }
 
 #[test]
-fn many_files_come_back_each_as_it_was() {
+fn undo_restores_many_files_exactly() {
     let command = "for n in 3 77 141 299; do echo new > d/$n; done; rm d/200; ln -sf 5 d/link; echo x > d/made";
     let (url, seen) = serve(vec![runs(command), says("done")]);
     let home = Home::new(&url);
@@ -1056,7 +1078,7 @@ fn many_files_come_back_each_as_it_was() {
 }
 
 #[test]
-fn what_an_editor_saves_while_the_files_are_copied_is_in_nobodys_way() {
+fn concurrent_editor_saves_do_not_disrupt_recording() {
     let replies = (0..12).map(|n| if n % 2 == 0 { runs("echo x > made") } else { says("done") });
     let (url, seen) = serve(replies.collect());
     let home = Home::new(&url);
@@ -1064,13 +1086,13 @@ fn what_an_editor_saves_while_the_files_are_copied_is_in_nobodys_way() {
     let going = Arc::new(AtomicUsize::new(1));
     let (goes, folder) = (Arc::clone(&going), home.work("d"));
     let editor = thread::spawn(move || {
-        // Twenty at a time, each gone a moment later, as a build does it too.
+        // Twenty files at a time, each deleted a moment later, as during a build.
         let file = |n: usize| folder.join(format!("save-{n}"));
         for n in 0.. {
             if goes.load(Ordering::SeqCst) == 0 {
                 break;
             }
-            fs::write(file(n), "his").unwrap();
+            fs::write(file(n), "original").unwrap();
             thread::sleep(Duration::from_millis(2));
             if n >= 20 {
                 fs::rename(file(n - 20), folder.join("7")).unwrap();
@@ -1081,5 +1103,5 @@ fn what_an_editor_saves_while_the_files_are_copied_is_in_nobodys_way() {
     going.store(0, Ordering::SeqCst);
     editor.join().unwrap();
     assert!(done.iter().all(|(code, _, err)| *code == 0 && !err.contains("not_run")), "{done:?}");
-    assert!(seen.lock().unwrap().iter().all(|b| !b.contains("could not be copied")));
+    assert!(seen.lock().unwrap().iter().all(|b| !b.contains("can't copy")));
 }

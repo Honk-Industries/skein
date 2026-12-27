@@ -1,44 +1,44 @@
-//! Source files, as the operator could read them himself. Nothing here writes.
+//! Read access to source files, with the permissions of the user. Nothing here writes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-/// `src/exec.rs:258` or `src/exec.rs:7-15`, found in a text and there on disk.
+/// A reference such as `src/exec.rs:258` or `src/exec.rs:7-15` to a file that exists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ref {
     pub path: String,
     pub line: usize,
     pub end: usize,
-    /// No line was named, only the file.
+    /// The reference contains no line number.
     pub file: bool,
 }
 
-/// Where paths begin. There are few, and their file names are worth keeping.
+/// A directory relative to which paths are resolved. There are few of them, so their file names are cached.
 struct Root {
-    /// The folder it was asked for. `None`: the one this was started in.
+    /// The directory of the thread. `None`: the one in which the application was started.
     of: Option<String>,
     path: PathBuf,
-    /// Whether it is inside a repository. Other folders are read when a file is named but never
-    /// listed: it could be a whole home folder.
+    /// Whether it is inside a repository. Files in other directories can be opened by name but aren't listed,
+    /// because it could be an entire home directory.
     listed: bool,
     files: OnceLock<Folder>,
 }
 
 static ROOTS: Mutex<Vec<Arc<Root>>> = Mutex::new(Vec::new());
 
-/// From now on paths mean files in this folder: the one a conversation is about. If that is not
-/// known, the repository this was started in, or else the folder itself.
+/// Resolve paths relative to this directory from now on, which is that of the open conversation. If it isn't
+/// known, use the repository in which the application was started, or that directory itself.
 pub fn stand_in(folder: Option<&str>) {
     let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
-    // The last one is where we stand.
+    // The last entry is the current one.
     if let Some(i) = roots.iter().position(|r| r.of.as_deref() == folder) {
         let r = roots.remove(i);
         roots.push(r);
         return;
     }
-    // A recorded folder was resolved then. If it leads elsewhere now, nothing in it is found here.
+    // The recorded directory is already canonical. If the path now leads elsewhere, no files are found.
     let here = folder
         .map_or_else(|| std::env::current_dir().and_then(|d| d.canonicalize()).unwrap_or_default(), PathBuf::from);
     let own = here.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf);
@@ -55,13 +55,13 @@ fn root() -> Arc<Root> {
     root()
 }
 
-/// Whether this is the folder new assignments are about, so that a file listed there is this one's.
+/// Whether this is the directory of new threads, so that a listed file belongs to it.
 pub fn starts_in(folder: &str) -> bool {
     let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
     roots.iter().any(|r| r.of.is_none() && r.path == Path::new(folder))
 }
 
-/// Only ordinary files inside that folder, by a relative path that does not climb.
+/// Only regular files inside the directory are accepted, specified by a relative path without `..`.
 pub fn resolve(path: &str) -> Option<PathBuf> {
     let plain = Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if !plain || path.split('/').any(|p| p.starts_with('.')) {
@@ -72,8 +72,8 @@ pub fn resolve(path: &str) -> Option<PathBuf> {
     (full.starts_with(&r.path) && full.is_file()).then_some(full)
 }
 
-/// Whether there is a file of that name that would be opened. A long file names the same few
-/// thousands of times, so an answer holds for a second.
+/// Whether a file with this name can be opened. Long files refer to the same few names thousands of times, so
+/// the result is cached for a second.
 pub fn is_here(path: &str) -> bool {
     type Known = (std::time::Instant, PathBuf, HashMap<String, bool>);
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
@@ -91,17 +91,17 @@ pub fn is_here(path: &str) -> bool {
     is
 }
 
-/// Whether nothing stands at a path that would be opened. Of others nobody can say it.
+/// Whether a file that could be opened doesn't exist. For other files, this can't be determined.
 pub fn missing(path: &str) -> bool {
     let plain = path.split('/').all(|p| !p.is_empty() && !p.starts_with('.'));
     plain && root().path.join(path).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 type Lines = Arc<Vec<String>>;
-/// By path: when each file was last changed, its size, and its lines.
+/// By path: modification time, size and lines.
 type Seen = HashMap<PathBuf, (SystemTime, u64, Lines)>;
 
-/// A file as it is now. Read again only if it has changed since.
+/// The current content of a file. It is read again only if it has changed.
 pub fn read(path: &str) -> Option<Lines> {
     static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
     let full = resolve(path)?;
@@ -127,7 +127,7 @@ pub fn refs(text: &str) -> Vec<Ref> {
     refs_in(text, |_| false)
 }
 
-/// Also files that are not here, if something else is `known` of them.
+/// Also returns files that don't exist here if `known` returns true for them.
 pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
     let mut out: Vec<Ref> = Vec::new();
     for (r, _) in refs_at(text, known) {
@@ -138,10 +138,10 @@ pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
     out
 }
 
-/// Each with the part of the text that names it. In `a.rs:3-5, 9-12` these are two.
+/// The references in a text with their positions. `a.rs:3-5, 9-12` contains two.
 pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::Range<usize>)> {
     let part = |c: char| c.is_ascii_alphanumeric() || "_./:-–,".contains(c);
-    // `3` or `3-5`. Anything else is no line, and is not made into one.
+    // `3` or `3-5`. Anything else isn't a line number.
     let lines = |t: &str| {
         let (a, b) = t.split_once(['-', '–']).unwrap_or((t, t));
         let (line, end) = (crate::cited::number(a)?, crate::cited::number(b)?);
@@ -149,7 +149,7 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
     };
     let offset = |t: &str| t.as_ptr() as usize - text.as_ptr() as usize;
     let mut out: Vec<(Ref, std::ops::Range<usize>)> = Vec::new();
-    // A path whose list of lines may go on after a comma and a space.
+    // A path whose list of lines may continue after a comma and a space.
     let mut open: Option<(String, usize)> = None;
     for whole in text.split(|c| !part(c)).filter(|w| !w.is_empty()) {
         let word = whole.trim_end_matches(|c| ".:,-–".contains(c)).trim_start_matches(|c| ":,-–".contains(c));
@@ -160,7 +160,7 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
                 .is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace))
         };
         if let Some((path, _)) = open.take().filter(|o| goes_on(o.1)) {
-            // `, 3 of them` is no line. A range is one, and so is a number that ends the list.
+            // `, 3 of them` isn't a line number. A range is, and so is a number at the end of the list.
             let rest = &text[at + word.len()..];
             let closed =
                 !rest.starts_with(char::is_whitespace) || !rest.trim_start().starts_with(char::is_alphanumeric);
@@ -184,11 +184,11 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
             continue;
         }
         let (path, places) = word.split_once(':').unwrap_or((word, ""));
-        // `a.rs:5:12` and `a.rs:5:text`, as compilers and searches write it.
+        // `a.rs:5:12` and `a.rs:5:text`, as printed by compilers and search tools.
         let places = places.split_once(':').map_or(places, |p| p.0);
-        // One name for one file, however it is written.
+        // Normalize the path, so that each file has only one name.
         let path = crate::cited::plain(path);
-        // Without a line only a path counts: `foo.rs` alone could be anything.
+        // Without a line number, only a path is accepted, because `foo.rs` alone is ambiguous.
         if (places.is_empty() && !word.contains('/')) || !(is_here(&path) || known(&path)) {
             continue;
         }
@@ -213,11 +213,11 @@ const MOST_FILES: usize = 4_000;
 
 struct Folder {
     names: Arc<Vec<String>>,
-    /// Every file has its name here.
+    /// Whether all file names have been read.
     named: bool,
 }
 
-/// Reads the names beside the interface, which never waits for them.
+/// Read the file names in the background, so that the interface doesn't wait for them.
 pub fn begin() {
     let r = root();
     if r.files.get().is_none() {
@@ -228,7 +228,7 @@ pub fn begin() {
     }
 }
 
-/// For commands, which have nothing else to do.
+/// Wait for the file names. Used by commands, which have nothing else to do.
 pub fn wait() {
     let r = root();
     r.files.get_or_init(|| load(&r));
@@ -238,7 +238,7 @@ pub fn ready() -> bool {
     root().files.get().is_some()
 }
 
-/// Whether every file name is known.
+/// Whether all file names are known.
 pub fn named() -> bool {
     root().files.get().is_some_and(|f| f.named)
 }
@@ -276,12 +276,12 @@ pub fn all() -> Arc<Vec<String>> {
     root().files.get().map_or_else(Arc::default, |f| Arc::clone(&f.names))
 }
 
-/// For `src/ex` and Tab: only what goes on from there.
+/// Completion for a path such as `src/ex`.
 pub fn begin_with(start: &str) -> Vec<String> {
     all().iter().filter(|f| f.starts_with(start)).cloned().collect()
 }
 
-/// For `@src/ex` and Tab.
+/// Completion for `@src/ex`.
 pub fn complete(start: &str) -> Vec<String> {
     all()
         .iter()

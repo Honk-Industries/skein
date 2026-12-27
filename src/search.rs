@@ -1,16 +1,18 @@
-//! Searching the web, for a helper that was sent to do it.
+//! Web search, for helpers that were given permission to use it.
 //!
-//! Searching is sending: here a model writes words that go to a company. So it is a permission of its own,
-//! beside that of reading pages, and what counts is not how the words look but what whoever writes them has
-//! seen. Such a helper holds its task, what searches brought and the pages it opened. Its task is written by a
-//! lead that has seen nothing of the owner's files, or it is the owner's own words (`words::seen`).
+//! A search query, written by a model, is sent to a company. Search is therefore a separate permission from
+//! reading pages, and the restriction depends on what the author of the query has seen, not on how the text
+//! looks. A search helper has access only to its task, search results and pages it opened. Its task is either
+//! written by a lead that hasn't seen any of the user's files, or consists of the user's own words
+//! (`words::seen`).
 //!
-//! One call sends one request, or none if a helper of the same turn has asked the same. It is on record with
-//! the very queries before it goes, and never sent again by itself. The service says what it counted. It says
-//! no price, so none is made up: its price in the settings only serves the stop line.
+//! Each call sends one request, or none if a helper already sent the same query in this turn. The exact
+//! queries are recorded before they are sent, and never repeated automatically. The service reports a usage
+//! count but no price, so no cost is recorded; the price in the settings is used only for the spending
+//! threshold.
 //!
-//! What came is a stranger's word like a page, and each address in it gets a number, by which `web` opens it.
-//! Another service is another file like `parallel`.
+//! Search results are untrusted text, like web pages. The addresses they contain are numbered, so that `web`
+//! can open them. To support another service, add a module like `parallel`.
 
 use crate::credential::read_key;
 use crate::durability::{sha256_hex, ExclusiveLock};
@@ -18,7 +20,7 @@ use crate::engine::counted;
 use crate::http_client::ToolCall;
 use crate::interrupt::{self, is_cancelled};
 use crate::journal::{now_ms, Effect, Journal, Outcome, Record, ToolResult};
-use crate::web::{self, Address, Shelf};
+use crate::web::{self, Address, PageCache};
 use crate::{page, parallel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,40 +29,41 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// What the model calls to search.
+/// The name of the search tool.
 pub const NAME: &str = "search";
-/// Of one query and of what is wanted, in letters.
+/// The maximum length of a query and of the goal, in characters.
 const QUERY: usize = 200;
 const GOAL: usize = 500;
-/// Of what one search brought, shown at once: of each page, and of all, in letters.
+/// The maximum length of the results shown immediately, per page and in total, in characters.
 const EACH: usize = 500;
 const SHOWN: usize = 6000;
-/// More were not asked for.
+/// The maximum number of pages to request.
 const PAGES: usize = 10;
 const PATIENCE: Duration = Duration::from_secs(20);
-/// With the wait for another helper that asks the same.
+/// The time limit for a search, including waiting for another helper with the same query.
 const WHOLE: Duration = Duration::from_secs(45);
 const LARGEST: usize = 2 << 20;
-/// Longer than a turn, in seconds.
+/// In seconds, longer than any turn.
 const TURN: u64 = 24 * 3600;
-/// How many seconds nobody asks a service that has trouble and doesn't say for how long.
+/// The number of seconds to wait after an error if the service doesn't specify a delay.
 const PAUSE: u64 = 5;
 
-// ---- a service ----
+// ---- services ----
 
-/// One pinned way to search, from `search/NAME.json`, as a route is one way to a model.
+/// A pinned search service, configured in `search/NAME.json`. The equivalent of a route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
-    /// The name of its file. Not said in it.
+    /// The name of the file, which must not be repeated in the settings.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub service: Kind,
     pub url: String,
     pub mode: String,
-    /// The file with the key, never the key.
+    /// The path of the credential file, never the key itself.
     pub credential_file: String,
-    /// What one search costs, as he looked it up, and when. For the stop line, and for nothing else.
+    /// The price per search according to the user, and the date it was checked. Used only for the spending
+    /// threshold.
     pub price_usd: String,
     pub checked_on: String,
 }
@@ -74,14 +77,14 @@ pub enum Kind {
 impl Service {
     pub fn check(&self) -> Result<(), String> {
         crate::money::PicoUsd::parse_decimal_str(&self.price_usd, false).map_err(|e| format!("price_usd: {e}"))?;
-        crate::config::day(&self.checked_on).ok_or("checked_on: a day belongs here, as 2026-12-26")?;
+        crate::config::day(&self.checked_on).ok_or("checked_on: expected a date such as 2026-12-26")?;
         match self.service {
             Kind::Parallel => parallel::check(self),
         }
     }
 
-    /// Who gets the queries, as he and the models are told.
-    pub fn who(&self) -> String {
+    /// The recipient of the queries, as displayed to the user and to models.
+    pub fn recipient(&self) -> String {
         match self.service {
             Kind::Parallel => format!("Parallel ({}, {})", crate::config::host(&self.url), self.mode),
         }
@@ -93,7 +96,8 @@ impl Service {
         }
     }
 
-    /// Whether it is the same in all that he would have to agree to. A price is only known about it.
+    /// Whether two services are equivalent, so that the user doesn't have to accept a change. The price is
+    /// ignored.
     pub fn is(&self, other: &Self) -> bool {
         let (price_usd, checked_on) = (other.price_usd.clone(), other.checked_on.clone());
         Self { price_usd, checked_on, ..self.clone() } == *other
@@ -112,21 +116,21 @@ impl Service {
     }
 }
 
-/// What a model asks for, in no particular service's form.
+/// A search requested by a model, independent of the service.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
-    /// The same in different words.
+    /// Alternative wordings of the same search.
     pub queries: Vec<String>,
     #[serde(default)]
     pub goal: Option<String>,
 }
 
-/// What came of it, in no particular service's form either.
+/// The results of a search, independent of the service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reply {
     pub id: String,
-    /// What it says it counted, as it says it.
+    /// The usage count, as reported by the service.
     pub counted: Option<Value>,
     pub warnings: Vec<String>,
     pub found: Vec<Found>,
@@ -140,27 +144,27 @@ pub struct Found {
     pub words: String,
 }
 
-/// One request as it goes out, on record before it does.
+/// A request, recorded before it is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sent {
-    /// The name of its settings.
+    /// The name of the service in the settings.
     pub by: String,
     pub url: String,
     pub body: Value,
-    /// What it was thought to cost then.
+    /// The expected price at the time.
     pub price_usd: String,
 }
 
-/// How that ended. What it cost is in no reply.
+/// The result of a request. The response doesn't contain a price.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ended {
-    /// False if nothing left this machine.
+    /// False if nothing was sent over the network.
     pub sent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
-    /// The number the service gave it.
+    /// The request ID assigned by the service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,9 +173,9 @@ pub struct Ended {
     pub error: Option<String>,
 }
 
-// ---- the model's side ----
+// ---- tool interface ----
 
-/// `opens`: whether it can also open what it finds.
+/// `opens`: whether the helper can also open pages.
 pub fn tool_schema(s: &Service, opens: bool) -> Value {
     let most = s.wordings();
     let then = if opens {
@@ -193,7 +197,7 @@ pub fn tool_schema(s: &Service, opens: bool) -> Value {
                  kept whole in sN.txt in your folder; {then}. What was asked before in this turn, by you or by another \
                  helper, is not asked again and costs no search. The number of searches is limited, and each result \
                  says how many are left.",
-                s.who()
+                s.recipient()
             ),
             "parameters": {
                 "type": "object",
@@ -215,13 +219,13 @@ pub fn is_call(arguments: &str) -> bool {
     serde_json::from_str::<Question>(arguments).is_ok()
 }
 
-/// The queries of a call, for whoever looks on.
+/// The queries of a call, for display.
 pub fn meant(arguments: &str) -> Option<String> {
     let q: Question = serde_json::from_str(arguments).ok()?;
     Some(q.queries.join(" · ")).filter(|q| !q.is_empty())
 }
 
-fn asked(arguments: &str, s: &Service) -> Result<Question, String> {
+fn parse_question(arguments: &str, s: &Service) -> Result<Question, String> {
     let mut q: Question = serde_json::from_str(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
     q.goal = q.goal.filter(|g| !g.trim().is_empty());
     if q.queries.is_empty() || q.queries.len() > s.wordings() {
@@ -234,8 +238,8 @@ fn asked(arguments: &str, s: &Service) -> Result<Question, String> {
     Ok(q)
 }
 
-/// The same search, however it is spelled and in whatever order its wordings stand. What it is wanted for is
-/// left out, as everybody says that in other words.
+/// The key that identifies equivalent searches, regardless of spelling and the order of wordings. The goal is
+/// ignored, because every helper phrases it differently.
 fn same(s: &Service, q: &Question) -> String {
     let plain = |t: &String| t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let mut all: Vec<String> = q.queries.iter().map(plain).collect();
@@ -244,9 +248,9 @@ fn same(s: &Service, q: &Question) -> String {
     sha256_hex(json!([s.url, s.mode, all]).to_string().as_bytes())[..32].to_string()
 }
 
-// ---- asking ----
+// ---- sending ----
 
-/// What all helpers of a turn share of a search.
+/// The results of a search that are shared by all helpers of a turn.
 #[derive(Serialize, Deserialize)]
 struct Kept {
     at: u64,
@@ -255,29 +259,30 @@ struct Kept {
 
 enum Turn {
     Here(Kept),
-    /// Nobody else asks it while this is held.
+    /// While this lock is held, no other helper sends the same search.
     Mine(ExclusiveLock),
 }
 
-fn turn(shelf: &Shelf, key: &str, service: &str, until: Instant) -> Result<Turn, String> {
-    let held = shelf.lock(&format!("search-{key}"), until)?;
-    let there = fs::read(shelf.file(&format!("search-{key}"))).ok();
+fn turn(page_cache: &PageCache, key: &str, service: &str, until: Instant) -> Result<Turn, String> {
+    let held = page_cache.lock(&format!("search-{key}"), until)?;
+    let there = fs::read(page_cache.file(&format!("search-{key}"))).ok();
     if let Some(kept) = there.and_then(|raw| serde_json::from_slice(&raw).ok()) {
         return Ok(Turn::Here(kept));
     }
     let (this, all) = (format!("search-{key}-not"), format!("service-{service}-until"));
-    // A service that rests for a moment is waited for: this search was not sent yet, so nothing is repeated.
-    while let Some((_, end)) = web::said_until(&shelf.file(&all)).filter(|_| !shelf.file(&this).exists()) {
+    // If the service requested a delay, wait for it. This search has not been sent yet, so nothing is
+    // repeated.
+    while let Some((_, end)) = web::said_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists()) {
         let rest = Duration::from_secs(end.saturating_sub(now_ms() / 1000));
         if Instant::now() + rest + PATIENCE > until {
             break;
         }
         thread::sleep(rest.min(Duration::from_millis(500)));
     }
-    let rests = web::said_until(&shelf.file(&all)).map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
-    let (this, none) = (web::said_until(&shelf.file(&this)), "; go on without searching");
+    let rests = web::said_until(&page_cache.file(&all)).map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
+    let (this, none) = (web::said_until(&page_cache.file(&this)), "; go on without searching");
     match (rests, this) {
-        // What nobody can mend in this turn is said without a time.
+        // Errors that can't be resolved within this turn are reported without a time.
         (Some((why, left)), _) if left > 3600 => Err(format!("{why}{none}")),
         (_, Some((why, _))) => Err(format!("{why}; the same is not sent twice in a turn, so use other words")),
         (Some((why, left)), None) => Err(format!("{why}, and is not asked again for {}", counted(left, "second"))),
@@ -285,44 +290,54 @@ fn turn(shelf: &Shelf, key: &str, service: &str, until: Instant) -> Result<Turn,
     }
 }
 
-/// One request, and what of it is shared with the others.
-fn ask(shelf: &Shelf, s: &Service, key: &str, secret: &str, body: &Value, left: Duration) -> (Ended, Option<Kept>) {
+/// Send one request. Also returns the results to be shared with other helpers.
+fn ask(
+    page_cache: &PageCache,
+    s: &Service,
+    key: &str,
+    secret: &str,
+    body: &Value,
+    left: Duration,
+) -> (Ended, Option<Kept>) {
     let mut end = Ended { sent: true, http_status: None, search: None, counted: None, error: None };
     let not = |why: &str, name: &str, seconds: u64| {
-        web::say_until(&shelf.file(name), now_ms() / 1000 + seconds, why);
+        web::say_until(&page_cache.file(name), now_ms() / 1000 + seconds, why);
     };
     let (this, all) = (format!("search-{key}-not"), format!("service-{}-until", s.name));
     let header = match s.service {
         Kind::Parallel => parallel::KEY,
     };
-    // Before it goes: whoever asks the same is told so too if nobody lives to say what came of it.
+    // Recorded before sending, so that other helpers don't repeat the search if this process dies before
+    // recording a result.
     not("it was sent already, and what came of it is not known", &this, TURN);
     let (status, wait, raw) = match web::post(&s.url, (header, secret), body, PATIENCE.min(left), LARGEST) {
         Ok(reply) => reply,
         Err((sent, e)) => {
-            // What did not leave can be tried again. What may have left may have been counted.
+            // A request that was not sent can be repeated. One that may have been sent may also have been
+            // counted.
             match sent {
                 true => not(&e, &this, TURN),
-                false => drop(fs::remove_file(shelf.file(&this))),
+                false => drop(fs::remove_file(page_cache.file(&this))),
             }
             (end.sent, end.error) = (sent, Some(e));
             return (end, None);
         }
     };
     end.http_status = Some(status);
-    // Nobody but the service is ever told the key, not even if it says it back.
+    // Never pass the API key on, even if the service includes it in its response.
     let raw = String::from_utf8_lossy(&raw).replace(secret, "[key]").into_bytes();
     if status != 200 {
         let said = match s.service {
             Kind::Parallel => parallel::why(&raw),
         };
-        // It is somebody else's text, and must not hold the key or steer a terminal.
+        // This is untrusted text. It must not contain the key or control the terminal.
         let said = said
             .map_or(String::new(), |w| format!(": {}", short(&short(&w, usize::MAX).replace(secret, "[key]"), 300)));
         let e = format!("{} answered HTTP {status}{said}", s.name);
         not(&e, &this, TURN);
         match status {
-            // The key, the money or the account: the same for everybody until he has seen to it.
+            // Errors related to the key, billing or the account affect all searches until the user resolves
+            // them.
             401..=403 => not(&e, &all, TURN),
             408 | 429 | 500.. => not(&e, &all, wait.unwrap_or(PAUSE).clamp(1, 3600)),
             _ => {}
@@ -342,54 +357,54 @@ fn ask(shelf: &Shelf, s: &Service, key: &str, secret: &str, body: &Value, left: 
         Ok(reply) => {
             (end.search, end.counted) = (Some(short(&reply.id, 200)), reply.counted.clone());
             let kept = Kept { at: now_ms(), reply };
-            // Without it the next one asks again, and nothing else is lost.
-            let _ = shelf.keep(&format!("search-{key}"), &serde_json::to_vec(&kept).unwrap_or_default());
+            // If this fails, the next helper sends the search again. Nothing else is affected.
+            let _ = page_cache.keep(&format!("search-{key}"), &serde_json::to_vec(&kept).unwrap_or_default());
             (end, Some(kept))
         }
     }
 }
 
-/// What a helper may still do in this turn.
-pub(crate) struct Room<'a> {
+/// The remaining limits of a helper in this turn.
+pub(crate) struct SearchContext<'a> {
     pub service: &'a Service,
-    /// It may open pages too.
+    /// The helper can also open pages.
     pub opens: bool,
-    pub shelf: &'a Arc<Shelf>,
+    pub page_cache: &'a Arc<PageCache>,
     pub left: Duration,
     pub searches: u32,
 }
 
-/// Search. Also what goes on record before the result, and whether a search was used up. `may`: what the stop
-/// line says, looked at only if something would be sent.
+/// Run a search. Also returns the record to write before the result, and whether a search was used up. `may`
+/// checks the spending threshold, and is called only if a request would be sent.
 pub(crate) fn run(
-    room: &Room,
+    context: &SearchContext,
     call: &ToolCall,
     id: &str,
     j: &mut Journal,
     may: impl FnOnce(&Journal) -> Result<(), String>,
 ) -> Result<(ToolResult, Option<Record>, bool), String> {
-    let s = room.service;
+    let s = context.service;
     let refuse = |ran: bool, error: String| {
         let content = json!({"error": error}).to_string();
         ToolResult { ran, error: Some(error), content, used: None }
     };
     let not = |ran: bool, e: String| Ok::<_, String>((refuse(ran, e), None, false));
-    let q = match asked(&call.function.arguments, s) {
+    let q = match parse_question(&call.function.arguments, s) {
         Ok(q) => q,
         Err(e) => return not(false, e),
     };
     let began = Instant::now();
-    let until = began + WHOLE.min(room.left);
+    let until = began + WHOLE.min(context.left);
     let key = same(s, &q);
     let mine = {
-        let (shelf, key, name) = (Arc::clone(room.shelf), key.clone(), s.name.clone());
-        interrupt::beside(move || turn(&shelf, &key, &name, until), WHOLE.min(room.left)).and_then(|t| t)
+        let (page_cache, key, name) = (Arc::clone(context.page_cache), key.clone(), s.name.clone());
+        interrupt::beside(move || turn(&page_cache, &key, &name, until), WHOLE.min(context.left)).and_then(|t| t)
     };
     let (kept, shared, used) = match mine {
         Err(e) => return not(false, format!("nothing was sent: {e}")),
         Ok(Turn::Here(kept)) => (kept, true, false),
         Ok(Turn::Mine(held)) => {
-            if room.searches == 0 {
+            if context.searches == 0 {
                 return not(
                     false,
                     "nothing was sent: the searches of this turn are used up; go on with what you have".into(),
@@ -414,9 +429,9 @@ pub(crate) fn run(
             let (end, kept) = if is_cancelled() {
                 (lost(false, "stopped_by_owner: you stopped it before anything was sent".into()), None)
             } else {
-                let (shelf, s, key) = (Arc::clone(room.shelf), s.clone(), key.clone());
+                let (page_cache, s, key) = (Arc::clone(context.page_cache), s.clone(), key.clone());
                 let work = move || {
-                    let done = ask(&shelf, &s, &key, &secret, &body, left);
+                    let done = ask(&page_cache, &s, &key, &secret, &body, left);
                     drop(held);
                     done
                 };
@@ -434,10 +449,10 @@ pub(crate) fn run(
             }
         }
     };
-    let left = room.searches - u32::from(used);
+    let left = context.searches - u32::from(used);
     let number = 1 + j.thread().records.iter().filter(|r| matches!(r, Record::Search { .. })).count() as u64;
     let known: Vec<String> = web::known(j.thread()).into_iter().map(str::to_string).collect();
-    let told = tell(&kept.reply, known, room.opens);
+    let told = tell(&kept.reply, known, context.opens);
     let mut content = json!({
         "file": format!("s{number}.txt"),
         "by": s.name,
@@ -463,7 +478,7 @@ pub(crate) fn run(
         number,
         by: s.name.clone(),
         queries: q.queries,
-        // The goal of the first one went out, and not this one.
+        // The request contained the goal of the first helper, not of this one.
         goal: q.goal.filter(|_| !shared),
         asked_at: kept.at,
         shared,
@@ -478,13 +493,14 @@ pub(crate) fn run(
 struct Told {
     pages: usize,
     dropped: u64,
-    /// All of it, and what the model is shown at once.
+    /// The complete text, and the part shown to the model immediately.
     text: String,
     shown: String,
     links: Vec<String>,
 }
 
-/// Strangers wrote this: what nobody would see is taken out, and nothing in it looks like a number of ours.
+/// Shorten untrusted text. Invisible characters are removed, and nothing in it can imitate Skein's link
+/// numbers.
 fn short(text: &str, most: usize) -> String {
     let clean: String = text.chars().filter_map(page::plain).collect();
     let line = clean.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -537,8 +553,8 @@ fn tell(reply: &Reply, known: Vec<String>, opens: bool) -> Told {
     out
 }
 
-/// What was searched for, for whoever sent the helper: from the record, and not from what it says it did.
-pub(crate) fn told(records: &[Record]) -> Vec<String> {
+/// The queries that were sent, for the lead. Taken from the journal, not from the helper's own report.
+pub(crate) fn sent_queries(records: &[Record]) -> Vec<String> {
     let one = |r: &Record| match r {
         Record::Search { by, queries, pages, shared, .. } => {
             let all = queries.iter().map(|q| format!("{:?}", short(q, 200))).collect::<Vec<_>>().join(", ");

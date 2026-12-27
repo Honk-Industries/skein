@@ -1,4 +1,4 @@
-"""Tests for skein-login. Offline: OpenAI is a mock on this machine, and the browser is a function."""
+"""Tests for skein-login. Offline: OpenAI is a mock on this computer, and the browser is a function."""
 import hashlib, http.server, importlib.machinery, importlib.util, json, os, random, socket, stat, tempfile
 import threading, time, unittest, urllib.error, urllib.parse, urllib.request
 
@@ -17,7 +17,7 @@ def prime(rng, bits):
 
 
 class Key:
-    """A throwaway RSA key. Fixed seed: it protects nothing."""
+    """A disposable RSA key with a fixed seed. It protects nothing."""
 
     def __init__(self, seed, bits=2048):
         rng = random.Random(seed)
@@ -41,7 +41,7 @@ KEY, OTHER = Key(1), Key(2)
 
 
 class OpenAI:
-    """The token and key endpoints, and a browser that comes back at once."""
+    """The token and key endpoints, and a browser that redirects immediately."""
 
     def __init__(self, test):
         self.asked, self.forms = [], []
@@ -170,7 +170,7 @@ class SignIn(unittest.TestCase):
 
     def test_only_the_browser_we_sent_is_answered(self):
         self.openai.callback = {"state": "guess"}
-        self.refuses("no answer from the browser")
+        self.refuses("timed out waiting for the browser")
         self.assertEqual(self.openai.forms, [], "no code is exchanged")
 
     def test_idle_and_slow_connections_change_nothing(self):
@@ -195,7 +195,7 @@ class SignIn(unittest.TestCase):
             login.sign_in(self.path, browser, wait=5)
             self.assertLess(time.monotonic() - began, 3, "the real answer does not wait for them")
             began = time.monotonic()
-            with self.assertRaisesRegex(login.Refused, "in time"):
+            with self.assertRaisesRegex(login.Refused, "timed out"):
                 login.sign_in(self.path, lambda url: browser(url, None), wait=1)
             self.assertLess(time.monotonic() - began, 3, "nor does the time limit")
         finally:

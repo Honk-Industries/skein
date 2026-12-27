@@ -1,13 +1,13 @@
-//! Choosing a model, an effort, a role or one of its settings, all by the same menu. What is chosen goes through
-//! `skein`, so the shell can do each of these by the same names.
+//! Selecting a model, an effort, a role or one of its settings, all with the same menu. Changes are made
+//! through `skein`, so the same names can be used in the shell.
 
 use super::*;
 use crate::menu::{Item, Menu, What};
 
-/// The row that leads on to every model there is, and the one that makes a new role.
+/// The entries that open the list of all models, and that create a new role.
 const MORE: &str = "…more";
 const NEW: &str = "…new";
-/// What a role begins as if he names no other.
+/// The default base for a new role.
 const PLAIN: &str = "look";
 
 fn item(name: &str) -> Item {
@@ -15,7 +15,7 @@ fn item(name: &str) -> Item {
 }
 
 impl App {
-    /// Opens one, with what he has typed for it already.
+    /// Open a menu with an initial filter.
     pub(super) fn choose(&mut self, what: What, text: &str) {
         match self.menu(&what) {
             Ok(mut m) => {
@@ -36,11 +36,11 @@ impl App {
             What::Model => {
                 self.world.need_routes(&who)?;
                 if self.world.routes(&who).is_empty() {
-                    return Err(format!("There is no model yet: {}", self.way_out("")));
+                    return Err(format!("No model is available: {}", self.way_out("")));
                 }
                 (self.others, self.grants) = self.world.others(&who)?;
                 let mut m = Menu::new(What::Model, format!("Model for {whose}"), self.models());
-                m.keys = vec!["Enter takes it", "Esc closes", "←→ effort", "Tab favorite", "Ctrl-O who else serves it"];
+                m.keys = vec!["Enter selects", "Esc closes", "←→ effort", "Tab favorite", "Ctrl-O other providers"];
                 m.turns = "effort";
                 m.marks = true;
                 Ok(m)
@@ -48,46 +48,47 @@ impl App {
             What::Effort => {
                 self.world.need_routes(&who)?;
                 let route = self.routes("").into_iter().find(|r| r.goes_by);
-                let route = route.ok_or_else(|| format!("There is no model yet: {}", self.way_out("")))?;
+                let route = route.ok_or_else(|| format!("No model is available: {}", self.way_out("")))?;
                 if route.levels.len() < 2 {
-                    return Err(format!("Route {} does not say which efforts its model takes.", route.name));
+                    return Err(format!("Route {} doesn't list the efforts that its model supports.", route.name));
                 }
                 let one = |(level, note, counts): (String, String, bool)| {
                     let words = match level.as_str() {
-                        UNPINNED => format!("as its route says: {note}"),
+                        UNPINNED => format!("as set in the route: {note}"),
                         _ => note,
                     };
                     Item { cols: vec![words], now: counts, ..item(&level) }
                 };
-                let title = format!("How hard {} thinks for {whose}", route.name);
+                let title = format!("Reasoning effort of {} for {whose}", route.name);
                 Ok(Menu::new(What::Effort, title, route.levels.into_iter().map(one).collect()))
             }
             What::Role => {
                 self.need_roles()?;
                 if self.world.roles().is_empty() {
-                    return Err(format!("There are no roles yet: {}", self.way_out("")));
+                    return Err(format!("No roles are available: {}", self.way_out("")));
                 }
                 let mut m = Menu::new(What::Role, format!("Role for {whose}"), self.role_items(""));
-                m.keys = vec!["Enter takes it", "Esc closes", "→ look and change", "Ctrl-G write it"];
+                m.keys = vec!["Enter selects", "Esc closes", "→ view and change", "Ctrl-G edit prompt"];
                 Ok(m)
             }
             What::Setting(key) => {
                 let Place::Role(_, name) = self.place() else { return Err("Open a role first.".into()) };
                 if self.role.project {
-                    return Err(format!("{name} belongs to this project, and only its files change it."));
+                    return Err(format!("{name} is defined in this project and can only be changed in its files."));
                 }
-                let s = self.role.settings.iter().find(|s| s.key == *key).ok_or("That cannot be set here.")?;
+                let s =
+                    self.role.settings.iter().find(|s| s.key == *key).ok_or("This setting can't be changed here.")?;
                 let mut m = Menu::new(what.clone(), format!("{name}: {}", s.label), self.picks(key, ""));
                 if s.many {
                     m.sign = "✓";
                     m.marks = true;
-                    m.keys = vec!["Enter allows it, or no longer", "Esc closes"];
+                    m.keys = vec!["Enter turns it on or off", "Esc closes"];
                 }
                 Ok(m)
             }
             What::Catalogue => {
                 if self.catalogue.is_empty() {
-                    self.say_first("Asking OpenRouter for its public list. No key goes there…");
+                    self.say_first("Requesting OpenRouter's public model list. Your key isn't sent…");
                     self.catalogue = self.world.catalogue()?;
                 }
                 let one = |(name, about): &(String, String)| Item {
@@ -97,26 +98,28 @@ impl App {
                 };
                 let mut m =
                     Menu::new(what.clone(), "Any model at OpenRouter", self.catalogue.iter().map(one).collect());
-                m.keys = vec!["Enter shows who serves it", "Esc goes back", "prices per million tokens"];
+                m.keys = vec!["Enter shows its providers", "Esc goes back", "prices per million tokens"];
                 Ok(m)
             }
             What::Providers(model) => {
-                self.say_first(&format!("Asking OpenRouter who serves {model}…"));
+                self.say_first(&format!("Requesting the providers of {model} from OpenRouter…"));
                 let role = self.grants.clone();
-                let one = |(tag, about): (String, String)| Item {
+                let one = |(tag, about): (String, String)| {
+                    Item {
                     cols: vec![about.clone()],
                     about: vec![(
                         S::Plain,
-                        format!("{model} · {tag} at openrouter.ai · paid per request · usually {about}"),
+                        format!("{model} · {tag} at openrouter.ai · metered · usually {about}"),
                     )],
                     levels: ["usual", "flex", "priority"].map(String::from).to_vec(),
                     grows: Some(format!(
-                        "Role {role} may then send what its threads hold to {tag}, and you pay per request: {about}."
+                        "Role {role} can then send the contents of its threads to {tag}, and you pay per request: {about}."
                     )),
                     ..item(&tag)
+                }
                 };
                 let all = self.world.providers(model)?.into_iter().map(one).collect();
-                let mut m = Menu::new(what.clone(), format!("Who serves {model}"), all);
+                let mut m = Menu::new(what.clone(), format!("Providers of {model}"), all);
                 m.keys = vec!["Enter adds it", "←→ tier", "Esc goes back", "prices per million tokens"];
                 m.turns = "tier";
                 Ok(m)
@@ -132,16 +135,17 @@ impl App {
                     })
                     .collect();
                 if all.is_empty() {
-                    return Err("Nothing was typed here before.".into());
+                    return Err("The input history is empty.".into());
                 }
-                let mut m = Menu::new(What::Past, "What you typed before", all);
-                m.keys = vec!["Enter puts it on the line", "Esc closes"];
+                let mut m = Menu::new(What::Past, "Input history", all);
+                m.keys = vec!["Enter inserts it", "Esc closes"];
                 Ok(m)
             }
         }
     }
 
-    /// Why nothing of the open menu can be taken now, as while the thread works. To look changes nothing, so it opens.
+    /// Why nothing can be selected at the moment, for example because the thread is working. The menu can
+    /// still be viewed.
     pub(super) fn closed(&self) -> Option<String> {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         match self.menus.last()?.what {
@@ -153,14 +157,14 @@ impl App {
         }
     }
 
-    /// This may take a moment, so it is on the screen before it begins.
+    /// Display a message before an action that may take some time.
     fn say_first(&mut self, words: &str) {
         self.note = Some(words.into());
         self.paint();
         self.note = None;
     }
 
-    /// All his models: those he keeps, those that answered last, those of the role, and those it may not use yet.
+    /// All models: favorites, recently used ones, those allowed by the role, and those it doesn't allow yet.
     fn models(&self) -> Vec<Item> {
         let (kept, recent) = (self.world.favorites(), self.world.recent());
         let all: Vec<Choice> = self.routes("").into_iter().chain(self.others.iter().cloned()).collect();
@@ -178,7 +182,7 @@ impl App {
         };
         let one = |((group, _), c): ((usize, Option<usize>), Choice)| {
             let mut levels = c.levels;
-            // What is pinned and this one does not take is no choice here. Without it, it can be used.
+            // The pinned effort isn't supported by this model. It can be used without the pin.
             let lost = c.only_effort;
             levels.retain(|l| !(lost && l.2));
             let level = levels.iter().position(|l| l.2).unwrap_or(0);
@@ -187,17 +191,16 @@ impl App {
             if lost {
                 let (name, model) = (&c.name, &c.model);
                 about = vec![(S::Plain, format!("{name}: {model} · {}", c.payer))];
-                about.push((S::Need, "It does not take the effort that is pinned, so the pin goes.".into()));
+                about.push((S::Need, "It doesn't support the pinned effort, so the pin will be removed.".into()));
             }
             about.extend(c.new_provider.as_deref().map(|p| (S::Need, unseen(p))));
             about.extend(
-                c.changed
-                    .map(|what| (S::Need, format!("Its file says something else since: {what}. Enter accepts that."))),
+                c.changed.map(|what| (S::Need, format!("Its settings have changed: {what}. Enter accepts this."))),
             );
             let grows = c.add.as_ref().map(|_| {
-                let paid = if c.payer.starts_with('$') || c.payer.starts_with("paid") { ", paid per request" } else { "" };
+                let paid = if c.payer.starts_with('$') || c.payer.starts_with("metered") { ", metered" } else { "" };
                 format!(
-                    "Role {} may not use {} yet. Let it? Threads in that role, and in roles like it, can then go there{paid}.",
+                    "Role {} doesn't allow {} yet. Allow it? Threads with this role, and with roles that inherit from it, can then use it{paid}.",
                     self.grants, c.name
                 )
             });
@@ -205,13 +208,17 @@ impl App {
                 id: c.name.clone(),
                 cols: vec![
                     c.model,
-                    if c.add.is_some() && group < 3 { format!("{} · not in {role}", c.payer) } else { c.payer },
+                    if c.add.is_some() && group < 3 {
+                        format!("{} · not allowed by {role}", c.payer)
+                    } else {
+                        c.payer
+                    },
                 ],
                 group: match group {
                     0 => "Your favorites".into(),
                     1 => "Lately".into(),
-                    2 => format!("Role {role} may use"),
-                    _ => format!("Role {role} may not use yet"),
+                    2 => format!("Allowed by role {role}"),
+                    _ => format!("Not allowed by role {role} yet"),
                 },
                 mark: kept.contains(&c.name),
                 now: c.goes_by,
@@ -227,9 +234,9 @@ impl App {
         let mut out: Vec<Item> = all.into_iter().map(one).collect();
         out.push(Item {
             id: MORE.into(),
-            name: "Another one…".into(),
+            name: "Other models…".into(),
             cols: vec!["any model at OpenRouter".into(), String::new()],
-            about: vec![(S::Plain, "Enter asks OpenRouter for its public list of models. No key goes there.".into())],
+            about: vec![(S::Plain, "Enter requests OpenRouter's public model list. Your key isn't sent.".into())],
             leads: true,
             ..Item::default()
         });
@@ -239,7 +246,7 @@ impl App {
     fn role_items(&self, text: &str) -> Vec<Item> {
         let of = self.model_of().map(|a| a.name.clone());
         let there = self.model_of().filter(|a| a.is_blind()).and_then(|_| self.world.folder());
-        let there = there.map_or(String::new(), |f| format!(" The copy works in {f}."));
+        let there = there.map_or(String::new(), |f| format!(" The copy uses {f}."));
         let all = self.world.roles();
         let own = self.model_of().and_then(|a| self.world.role_of(&a.who));
         let mut out: Vec<Item> = all
@@ -249,15 +256,17 @@ impl App {
                 let what = match &of {
                     Some(name) if !now => {
                         let there = if r.reach.starts_with("no files") { "" } else { &there };
-                        format!("Enter goes on in a copy of {name} in this role. {name} itself stays as it is.{there}")
+                        format!(
+                            "Enter continues in a copy of {name} with this role. {name} itself is unchanged.{there}"
+                        )
                     }
                     _ => String::new(),
                 };
-                // One that cannot be read at all has no reach either.
-                let reach = if r.trouble.is_some() && !r.reach.is_empty() { "not here" } else { &r.reach };
+                // A role that can't be read has no permissions to display.
+                let reach = if r.trouble.is_some() && !r.reach.is_empty() { "not usable here" } else { &r.reach };
                 Item {
                     cols: vec![reach.into(), r.purpose.clone()],
-                    group: if r.project { "Of this project".into() } else { String::new() },
+                    group: if r.project { "This project".into() } else { String::new() },
                     now,
                     about: vec![
                         (S::Plain, if r.trouble.is_some() { String::new() } else { r.about.clone() }),
@@ -269,28 +278,29 @@ impl App {
             })
             .collect();
         let text = text.trim();
-        // Settings of an older version have none that may change files, and nothing else would tell him.
+        // Settings created by older versions don't include a role that can change files, and nothing else
+        // would mention it.
         let lacks = !all.iter().any(|r| r.about.contains("can change ")) && !all.iter().any(|r| r.name == "edit");
         if lacks {
             out.push(Item {
-                cols: vec!["not there yet".into(), "changes files".into()],
-                trouble: Some("There is no role edit yet: skein config in the shell adds it.".into()),
+                cols: vec!["not created yet".into(), "changes files".into()],
+                trouble: Some("The role edit doesn't exist yet. To create it, run skein config in the shell.".into()),
                 ..item("edit")
             });
         }
         if !all.iter().any(|r| r.name == text) && !(lacks && text == "edit") {
-            let name = if text.is_empty() { "A new one…".into() } else { format!("New: {text}") };
+            let name = if text.is_empty() { "New role…".into() } else { format!("New: {text}") };
             let about = match text {
-                "" => "Type the name it shall have.".into(),
-                _ => format!("Enter makes the role {text}. It begins as {PLAIN}, and you change what you like."),
+                "" => "Type a name.".into(),
+                _ => format!("Enter creates the role {text}, based on {PLAIN}. You can then change it."),
             };
             let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
             let odd = !text.chars().all(plain) || text.starts_with('-') || text.len() > 40;
             out.push(Item {
-                trouble: odd.then(|| "A name has only lower-case letters, digits and hyphens.".into()),
+                trouble: odd.then(|| "A name can contain only lowercase letters, digits and hyphens.".into()),
                 id: NEW.into(),
                 name,
-                cols: vec![String::new(), if text.is_empty() { "type its name".into() } else { String::new() }],
+                cols: vec![String::new(), if text.is_empty() { "type a name".into() } else { String::new() }],
                 about: vec![(S::Plain, about)],
                 leads: true,
                 ..Item::default()
@@ -299,19 +309,19 @@ impl App {
         out
     }
 
-    /// What one setting of the role on the page can be.
+    /// The possible values of a setting of the displayed role.
     fn picks(&self, key: &str, text: &str) -> Vec<Item> {
         let Some(s) = self.role.settings.iter().find(|s| s.key == key) else { return Vec::new() };
         let with = match self.role.followers.as_slice() {
             [] => String::new(),
-            all => format!(" The same goes for {}, where they do not say otherwise.", all.join(", ")),
+            all => format!(" This also applies to {}, unless they override it.", all.join(", ")),
         };
-        let asks = |gains: &str| format!("This gives the role more than it has: {gains}.{with}");
+        let asks = |gains: &str| format!("This gives the role additional permissions: {gains}.{with}");
         let mut about = vec![(S::Dim, with.trim().to_string())];
         if !self.role.his {
             about.push((
                 S::Dim,
-                "It comes with Skein. A change makes it yours, and Skein no longer keeps it up to date.".into(),
+                "This is a built-in role. Changing it creates your own copy, which Skein no longer updates.".into(),
             ));
         }
         let one = |p: &crate::event::Pick| Item {
@@ -323,7 +333,7 @@ impl App {
             ..item(&p.value)
         };
         let mut out: Vec<Item> = s.choices.iter().map(one).collect();
-        // Any number will do, not only those of the list.
+        // Any number is accepted, not only those in the list.
         let number = text.trim().parse::<f64>().ok().filter(|n| *n > 0.0);
         let counts = ["minutes", "requests", "commands", "warn", "stop"].contains(&key);
         if let Some(n) = number.filter(|_| counts && !s.choices.iter().any(|c| c.value == text.trim())) {
@@ -335,9 +345,9 @@ impl App {
                 format!("{} {}", text.trim(), if key == "minutes" { "minutes" } else { key })
             };
             let gains = match key {
-                "warn" => format!("a thread warns only at ${n} and not at ${now}"),
-                "stop" => format!("a thread stops only at ${n} and not at ${now}, by estimate"),
-                _ => format!("a turn may take {means} and not {now}"),
+                "warn" => format!("a thread warns at ${n} instead of ${now}"),
+                "stop" => format!("a thread stops at an estimated ${n} instead of ${now}"),
+                _ => format!("a turn can use {means} instead of {now}"),
             };
             let grows = (n > now).then(|| asks(&gains));
             out.push(Item { cols: vec![means], about: about.clone(), grows, leads: true, ..item(text.trim()) });
@@ -345,7 +355,7 @@ impl App {
         out
     }
 
-    /// Some rows depend on what he types.
+    /// Update the entries that depend on the filter text.
     fn as_typed(&mut self) {
         let Some((what, text)) = self.menus.last().map(|m| (m.what.clone(), m.text.clone())) else { return };
         let items = match &what {
@@ -417,7 +427,7 @@ impl App {
                 let all = self.routes("").into_iter().chain(self.others.iter().cloned());
                 match all.into_iter().find(|c| c.name == id).filter(|c| c.model.contains('/')) {
                     Some(c) => self.choose(What::Providers(c.model), ""),
-                    None => self.note = Some("Only a model at OpenRouter has more than one provider.".into()),
+                    None => self.note = Some("Only models at OpenRouter have several providers.".into()),
                 }
             }
             Key::Ctrl('g') if what == What::Role => {
@@ -440,36 +450,36 @@ impl App {
         self.show_role(who, name);
     }
 
-    /// Enter on the marked one.
+    /// Confirm the selected entry.
     fn take(&mut self) -> Result<bool, String> {
         let burst = self.term.burst;
         let closed = self.closed();
         let Some(m) = self.menus.last_mut() else { return Ok(false) };
         let (what, text) = (m.what.clone(), m.text.trim().to_string());
         let Some(i) = m.marked().cloned() else { return Ok(false) };
-        // Letters and Enter that arrive together were pasted or sent, not read and decided.
-        // Neither did whoever still holds the key down, or could not see all that it means.
+        // If letters and Enter arrive together, they were pasted and not deliberately typed. Enter also
+        // doesn't count if the key is still held down or the confirmation isn't completely visible.
         if m.sure.is_some() && (now() - m.asked.0 < 500 || !m.asked.1) {
             m.asked.0 = now();
             return Ok(false);
         }
         if burst || m.seen.as_ref() != Some(&(i.id.clone(), i.level)) {
-            self.note = Some("Look at the one that is marked, then press Enter again.".into());
+            self.note = Some("Check the selected entry, then press Enter again.".into());
             return Ok(false);
         }
-        // Before a question is asked or a role lets anybody in. It may have begun to work since the menu opened.
-        // Why, the menu says itself, as long as it is so.
+        // Check before asking for confirmation or adding a route. The thread may have started working since
+        // the menu was opened. The menu displays the reason.
         if closed.is_some() && i.id != MORE {
             m.sure = None;
             return Ok(false);
         }
         if i.trouble.is_some() {
-            self.note = Some(format!("{} cannot be used as it is.", i.name));
+            self.note = Some(format!("{} is not usable.", i.name));
             return Ok(false);
         }
         if let Some(sure) = i.grows.as_ref().filter(|_| m.sure.is_none() && !i.now) {
             m.sure = Some(match (&what, i.levels.get(i.level).filter(|_| i.level > 0)) {
-                // The price that is listed is not that of another tier.
+                // The listed price doesn't apply to other tiers.
                 (What::Providers(_), Some(tier)) => format!(
                     "Role {} may then send what its threads hold to {}, and you pay per request, at the tier {tier}. What \
                      that costs is not listed.",
@@ -488,7 +498,7 @@ impl App {
                 let own = self.routes("").into_iter().find(|c| c.name == i.id);
                 let was = own.as_ref().and_then(|c| c.levels.iter().find(|l| l.2)).map(|l| l.0.clone());
                 let level = i.levels.get(i.level).cloned();
-                // What stands beside it is what holds from here on, also where it had another pin.
+                // The displayed effort is the one that will be used, even if a different one was pinned.
                 let as_it_is = |l: &String| own.as_ref().is_some_and(|c| !c.only_effort) && was.as_ref() == Some(l);
                 let effort = level.filter(|l| !as_it_is(l));
                 if own.as_ref().is_some_and(|c| c.current && c.changed.is_none()) && effort.is_none() {
@@ -506,8 +516,8 @@ impl App {
             What::Effort if i.now => self.menus.clear(),
             What::Effort => {
                 let told = match i.id.as_str() {
-                    UNPINNED => "The pin is off: the effort is what the route says.".into(),
-                    level => format!("Effort {level}, also with another model, until you change it."),
+                    UNPINNED => "The pin was removed. The effort of the route is used.".into(),
+                    level => format!("Effort {level} is pinned for all models until you change it."),
                 };
                 if self.act(Act::Effort { who, level: i.id }).is_some() {
                     self.menus.clear();
@@ -516,7 +526,7 @@ impl App {
             }
             What::Role if i.id == NEW => {
                 if text.is_empty() {
-                    self.note = Some("Type its name first.".into());
+                    self.note = Some("Type a name first.".into());
                     return Ok(false);
                 }
                 let folder = self.folder_of(self.place().who());
@@ -525,8 +535,7 @@ impl App {
                         self.menus.clear();
                         let who = self.place().who().map(str::to_string);
                         self.show_role(who, text.clone());
-                        self.note =
-                            Some(format!("The role {text} is there. It does what {PLAIN} does until you change it."));
+                        self.note = Some(format!("Role {text} was created, based on {PLAIN}. You can change it now."));
                     }
                     Err(e) => self.note = Some(e),
                 }
@@ -540,7 +549,7 @@ impl App {
             What::Setting(key) => self.set(&key, &i),
             What::Past => {
                 self.menus.clear();
-                // What stood on the line is the next one back.
+                // Save the draft in the input history.
                 self.keep_aside();
                 let old = std::mem::take(self.editor()).text;
                 if !old.trim().is_empty() && old != i.id && !picture::is_command(&old) {
@@ -553,11 +562,12 @@ impl App {
         Ok(false)
     }
 
-    /// `add`: the role is first allowed to use it, and then it goes by whatever name that has.
+    /// `add`: allow the role to use the route first, then use it under the resulting name.
     fn go_by(&mut self, who: String, route: String, effort: Option<String>, add: Option<String>, tier: Option<String>) {
         let mut name = route;
         if let Some(add) = add {
-            // What is said in another shell is not known here by itself. The role would have it, and the thread not.
+            // Changes made in a different shell aren't detected automatically. Otherwise, the role would
+            // allow the route but the thread couldn't use it.
             if !who.is_empty() {
                 self.look(Some(&who));
                 if self.closed().is_some() {
@@ -566,23 +576,24 @@ impl App {
             }
             let names = |app: &Self| app.world.routes(&who).into_iter().map(|c| c.name).collect::<Vec<_>>();
             let before = names(self);
-            self.say_first(&format!("Letting role {} use {add}…", self.grants));
+            self.say_first(&format!("Adding {add} to role {}…", self.grants));
             let done = self.world.allow(&self.grants.clone(), &add, tier.as_deref());
             if let Err(e) = done.and_then(|()| self.world.need_routes(&who)) {
                 self.note = Some(e);
                 return;
             }
-            // It has it already, or there it is, the last.
+            // The new route is the last one, unless the role already had it.
             let new = names(self).into_iter().rev().find(|n| !before.contains(n));
             let Some(new) = new.or(Some(name).filter(|n| before.contains(n))) else {
                 self.menus.clear();
-                self.note = Some("The role may use it already. /model shows it.".into());
+                self.note = Some("The role already allows it. /model shows it.".into());
                 return;
             };
             name = new;
         }
         let by = effort.as_ref().filter(|e| *e != UNPINNED).map_or(String::new(), |e| format!(", effort {e}"));
-        let whose = self.model_of().map_or("The next new thread begins".to_string(), |a| format!("{} goes on", a.name));
+        let whose =
+            self.model_of().map_or("The next new thread starts".to_string(), |a| format!("{} continues", a.name));
         let act = Act::Route { who: who.clone(), route: name.clone(), effort };
         if self.act(act).is_some() {
             self.menus.clear();
@@ -591,14 +602,14 @@ impl App {
         let _ = self.world.need_routes(&who);
     }
 
-    /// For the next new thread, or a copy of the one he is in. Whether it was done.
+    /// Use a role for the next new thread, or for a copy of the open one. Returns whether it succeeded.
     pub(super) fn use_role(&mut self, role: &str) -> bool {
         let act = match self.model_of() {
             Some(a) if a.busy() => {
-                self.note = Some(format!("{} is still at work.", a.name));
+                self.note = Some(format!("{} is still working.", a.name));
                 return false;
             }
-            // What was said and read under one role stays under it. A copy goes on under the other.
+            // A thread keeps its role. The copy continues with the new one.
             Some(a) => Act::Fork { who: a.who.clone(), name: String::new(), role: Some(role.into()) },
             None => Act::Role { role: role.into() },
         };
@@ -607,7 +618,7 @@ impl App {
                 self.menus.clear();
                 self.go(Place::Talk(name));
             }
-            Some(_) => self.note = Some(format!("The next new thread begins in role {role}.")),
+            Some(_) => self.note = Some(format!("The next new thread uses role {role}.")),
             None => return false,
         }
         true
@@ -617,14 +628,14 @@ impl App {
         let Place::Role(who, name) = self.place().clone() else { return };
         let Some(s) = self.role.settings.iter().find(|s| s.key == key).cloned() else { return };
         let value = if s.many {
-            // The others stay in their order, and a new one comes last.
+            // Preserve the existing order and add a new value at the end.
             let mut all: Vec<String> = s.choices.iter().filter(|c| c.on).map(|c| c.value.clone()).collect();
             match all.iter().position(|v| *v == i.id) {
                 Some(at) => drop(all.remove(at)),
                 None => all.push(i.id.clone()),
             }
             if all.is_empty() {
-                self.note = Some("It needs one at least.".into());
+                self.note = Some("At least one is required.".into());
                 return;
             }
             all.join(",")
@@ -634,12 +645,13 @@ impl App {
         } else {
             i.id.clone()
         };
-        // What he said yes to was held against the role as the page shows it.
+        // Apply the change only if the role is still as displayed when the user confirmed.
         let shown = self.role.settings.clone();
         self.has(&Place::Role(who.clone(), name.clone()));
         if self.role.settings != shown {
             self.menus.clear();
-            self.note = Some(format!("The role {name} was changed elsewhere just now. This is how it is; look again."));
+            self.note =
+                Some(format!("Role {name} was changed elsewhere. This is its current state. Check it and try again."));
             return;
         }
         let folder = self.folder_of(who.as_deref());
@@ -657,7 +669,7 @@ impl App {
             self.menus.pop();
             let is = self.role.settings.iter().find(|x| x.key == key).map_or(String::new(), |x| x.is.clone());
             self.note =
-                Some(format!("Role {name} is changed. {}{}: {is}.", s.label[..1].to_uppercase(), &s.label[1..]));
+                Some(format!("Role {name} was changed. {}{}: {is}.", s.label[..1].to_uppercase(), &s.label[1..]));
         }
     }
 }

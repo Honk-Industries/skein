@@ -1,13 +1,13 @@
-//! What commands changed, so that it can be shown and taken back.
+//! Records the changes made by commands, so that they can be displayed and undone.
 //!
-//! Before the first command of a turn that may change files, each file it could change is copied,
-//! which on this file system takes no room and hardly any time. What is different after a command
-//! goes into the thread, as it was before and after. Only the system decides what may be changed
-//! (`exec`); nothing here does.
+//! Before the first command of a turn that can change files, every file it could change is copied. On APFS,
+//! this takes very little time and no additional space. Differences found after a command are stored in the
+//! thread, with the contents before and after. What can be changed is determined only by the sandbox
+//! (`exec`), not by this module.
 //!
-//! Not seen: files that git ignores or whose names say that they are secret, and an empty folder.
-//! Commands of two threads take turns in a folder, so neither is taken for the other. What anybody
-//! else changes while a command runs counts as the command's.
+//! Not covered: files ignored by Git, files whose names mark them as secret, and empty directories. Threads
+//! take turns running commands in a directory, so their changes are kept apart. Changes made by other
+//! programs while a command is running are attributed to the command.
 
 use crate::config::ViewConfig;
 use crate::durability::{durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock};
@@ -27,30 +27,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The copies of a turn, in the thread's folder. Afterwards they are gone, unless Skein was killed.
+/// The directory for a turn's copies, inside the thread's directory. Deleted after the turn, unless Skein was
+/// killed.
 const COPIES: &str = "before";
 const LIST: &str = "list.json";
-/// A larger file is not kept, and so cannot be brought back. No command can write one.
+/// Larger files are not stored and can't be restored. Commands can't write files of this size.
 const LARGE: u64 = 64 << 20;
-/// Without git nobody says which files matter.
+/// The maximum number of files outside a Git repository, where there is no way to tell which files matter.
 const MOST: usize = 20_000;
-/// Of a patch in the record, in bytes, and of all patches of one command.
+/// The maximum size in bytes of one recorded patch, and of all patches of one command.
 const PATCH: usize = 64 << 10;
 const PATCHES: usize = 1 << 20;
-/// What takes longer to compare is compared when somebody asks for it.
+/// Larger files are compared only on request, because it takes too long.
 const LONG: u64 = 8 << 20;
-const MORE: &str = "(there is more: skein diff)\n";
+const MORE: &str = "(truncated; see skein diff)\n";
 const LINK: u32 = libc::S_IFLNK as u32;
 
-/// A file as it was. A link's content is where it leads.
+/// The previous state of a file. For a symlink, the content is its target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kept {
-    /// `None`: it was too large, or could not be read.
+    /// `None` if the file was too large or couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
     pub len: u64,
-    /// Its kind and its permissions.
+    /// File type and permissions.
     pub mode: u32,
 }
 
@@ -58,17 +59,18 @@ pub struct Kept {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub path: String,
-    /// `None`: it was not there.
+    /// `None` if the file didn't exist.
     pub before: Option<Kept>,
     pub after: Option<Kept>,
-    /// Lines.
+    /// The number of lines.
     pub added: u64,
     pub removed: u64,
-    /// What `diff -u` says of it, up to a limit, so that it can be shown from the record alone.
+    /// The output of `diff -u` up to a size limit, so that the change can be displayed from the journal
+    /// alone.
     pub patch: String,
 }
 
-/// By this a file that was touched is told from one that was not. No program can set the last.
+/// Metadata used to detect modified files. Programs can't set the last field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
     ino: u64,
@@ -77,12 +79,12 @@ struct Stamp {
     changed: (i64, i64),
 }
 
-/// What stands where, by the names as the disk spells them. Several spellings can lead to one file:
-/// upper and lower case, or an accent in two ways.
+/// Looks up files by their names as stored on disk. Several spellings can refer to the same file if they
+/// differ in case or Unicode normalization.
 struct Disk {
-    /// Below these no link is followed.
+    /// Symlinks below these directories are not followed.
     folders: Vec<PathBuf>,
-    /// The names in each folder that was looked at. `None`: it is no folder.
+    /// The entries of each directory read so far. `None` if the path is not a directory.
     known: HashMap<PathBuf, Option<HashMap<OsString, u64>>>,
 }
 
@@ -93,7 +95,7 @@ impl Disk {
 
     fn names(&mut self, folder: &Path) -> io::Result<Option<&HashMap<OsString, u64>>> {
         if !self.known.contains_key(folder) {
-            let is_folder = there(fs::symlink_metadata(folder))?.is_some_and(|m| m.is_dir());
+            let is_folder = none_if_unresolvable(fs::symlink_metadata(folder))?.is_some_and(|m| m.is_dir());
             let names = match is_folder {
                 true => {
                     Some(fs::read_dir(folder)?.map(|e| e.map(|e| (e.file_name(), e.ino()))).collect::<Result<_, _>>()?)
@@ -105,7 +107,7 @@ impl Disk {
         Ok(self.known[folder].as_ref())
     }
 
-    /// The same path in the spelling of the disk. `None`: nothing is there, or a link is on the way.
+    /// The path as spelled on disk. `None` if it doesn't exist or contains a symlink.
     fn spelled(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
         if self.folders.iter().any(|f| f == path) {
             return Ok(Some(path.to_path_buf()));
@@ -116,13 +118,14 @@ impl Disk {
         if names.contains_key(name) {
             return Ok(Some(parent.join(name)));
         }
-        let Some(m) = there(fs::symlink_metadata(parent.join(name)))? else { return Ok(None) };
+        let Some(m) = none_if_unresolvable(fs::symlink_metadata(parent.join(name)))? else { return Ok(None) };
         Ok(names.iter().find(|(_, ino)| **ino == m.ino()).map(|(n, _)| parent.join(n)))
     }
 }
 
-/// `None`, if nothing is there.
-fn there<T>(got: io::Result<T>) -> io::Result<Option<T>> {
+/// Convert errors that mean that a path doesn't lead to a file to `None`: it doesn't exist, a component isn't a
+/// directory, or its symlinks form a loop.
+fn none_if_unresolvable<T>(got: io::Result<T>) -> io::Result<Option<T>> {
     match got {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => Ok(None),
         got => got.map(Some),
@@ -130,7 +133,8 @@ fn there<T>(got: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 impl Stamp {
-    /// Of an ordinary file or a link with exactly this name. An error: nobody can say what is there.
+    /// The state of a regular file or symlink with exactly this name. Returns an error if it can't be
+    /// determined.
     fn of(path: &str, disk: &mut Disk) -> io::Result<Option<Self>> {
         if disk.spelled(Path::new(path))?.is_none_or(|p| p != Path::new(path)) {
             return Ok(None);
@@ -138,9 +142,9 @@ impl Stamp {
         Self::at(path)
     }
 
-    /// Of whatever the system finds there, however it spells it.
+    /// The state of whatever the system finds at this path, regardless of spelling.
     fn at(path: &str) -> io::Result<Option<Self>> {
-        let Some(m) = there(fs::symlink_metadata(path))? else { return Ok(None) };
+        let Some(m) = none_if_unresolvable(fs::symlink_metadata(path))? else { return Ok(None) };
         let kind = m.file_type();
         Ok((kind.is_file() || kind.is_symlink()).then(|| Self {
             ino: m.ino(),
@@ -166,14 +170,15 @@ impl Stamp {
 #[derive(Default, Serialize, Deserialize)]
 struct List {
     folders: Vec<String>,
-    /// Each file, and the number of its copy.
+    /// Each file, with the number of its copy.
     files: BTreeMap<String, (Stamp, u64)>,
     next: u64,
-    /// What git ignores, or what can be made again. A folder of which that is all is one name, with a `/` at its end.
+    /// Files that are ignored by Git or can be regenerated. A directory that contains nothing else is listed
+    /// as one entry ending in `/`.
     ignored: BTreeSet<String>,
 }
 
-/// The files as they were before the next command.
+/// The state of all files before the next command.
 pub struct Before {
     thread: PathBuf,
     list: List,
@@ -191,7 +196,7 @@ impl Drop for Before {
     }
 }
 
-/// Lists files, and can change none.
+/// A read-only view for listing files.
 fn reader(folders: &[String]) -> Result<View, String> {
     let cfg = ViewConfig {
         read: folders.to_vec(),
@@ -206,14 +211,17 @@ fn reader(folders: &[String]) -> Result<View, String> {
     View::open(&cfg, None)
 }
 
-/// Most of the time for a small file is spent waiting for the disk, and four wait at once.
+/// For small files, most of the time is spent waiting for the disk, so four threads work in parallel.
 fn side_by_side<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
     const FEW: usize = 64;
     let share = all.len().div_ceil(4).max(FEW);
     let done: Result<Vec<Vec<R>>, String> = std::thread::scope(|s| {
         let work = &work;
         let hands: Vec<_> = all.chunks(share).map(|some| s.spawn(move || some.iter().map(work).collect())).collect();
-        hands.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a copy was not finished".into()))).collect()
+        hands
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("a copy operation did not complete".into())))
+            .collect()
     });
     Ok(done?.into_iter().flatten().collect())
 }
@@ -222,7 +230,7 @@ fn never() -> bool {
     false
 }
 
-/// What a command changed, why that may not be all, and what it made and deleted that is not followed.
+/// The changes made by a command, why they may be incomplete, and the untracked files it created and deleted.
 struct Found {
     files: Vec<Change>,
     doubt: Option<String>,
@@ -242,8 +250,8 @@ impl Before {
         Ok(b)
     }
 
-    /// Every file a command could change: those git knows or would add, or all if there is no git.
-    /// Beside them, what git ignores.
+    /// All files that a command could change: those that Git tracks or would add, or all files outside a
+    /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         const HOW: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
                            git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
@@ -257,12 +265,12 @@ impl Before {
             let done =
                 self.view.run(&format!("PATH={PATH}; cd -- '{quoted}' && {HOW}"), Duration::from_secs(60), never)?;
             if done.end != End::Exited(0) || done.output.omitted() > 0 {
-                return Err(format!("the files in {folder} could not be listed"));
+                return Err(format!("can't list the files in {folder}"));
             }
             let text = done.output.text();
             let (mut all, mut is_ignored, mut n) = (false, false, 0);
-            // Where there is no git, a folder can say itself that it can be made again. Not one of
-            // which something is followed already, or a command could hide what it does there.
+            // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable. It is ignored if files
+            // in the directory are already tracked here, or a command could use it to hide changes.
             let is_followed = |f: &str| {
                 let folder = format!("{folder}/{}", &f[2..]);
                 self.list.files.range(folder.clone()..).next().is_some_and(|known| known.0.starts_with(&folder))
@@ -274,7 +282,7 @@ impl Before {
             let again: Vec<String> = text.split_terminator('\0').filter_map(tag).collect();
             for name in text.split_terminator('\0') {
                 match name {
-                    // Neither can be the name of a file.
+                    // Neither of these can be a file name.
                     "/" => all = true,
                     "//" => is_ignored = true,
                     _ => {
@@ -283,7 +291,8 @@ impl Before {
                             ignored.insert(Path::new(&folder).join(&f[2..]).to_string_lossy().into_owned());
                             continue;
                         }
-                        // The rules themselves are followed, or one could hide itself and what else is new.
+                        // `.gitignore` files are always tracked. Otherwise, one could hide itself and other
+                        // new files.
                         if is_ignored && !path.ends_with(".gitignore") {
                             ignored.insert(path.to_string_lossy().into_owned());
                             continue;
@@ -292,7 +301,7 @@ impl Before {
                         let is_folder = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
                         let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
                         let real = real.to_string_lossy().trim_end_matches('/').to_string();
-                        // A repository within this one is listed as a folder.
+                        // A nested repository is listed as a directory.
                         if is_folder {
                             folders.push(real);
                         } else {
@@ -303,11 +312,11 @@ impl Before {
                 }
             }
             if all && n > MOST {
-                return Err(format!("{folder} is no git repository and holds more than {MOST} files"));
+                return Err(format!("{folder} is not a Git repository and contains more than {MOST} files"));
             }
         }
         files.extend(self.list.files.keys().cloned());
-        // A folder says it for what is in it.
+        // An ignored directory covers everything inside it.
         let folders: Vec<String> = ignored.iter().filter(|i| i.ends_with('/')).cloned().collect();
         ignored.retain(|i| !folders.iter().any(|f| i != f && i.starts_with(f.as_str())));
         files.retain(|f| !is_hidden(Path::new(f)));
@@ -318,17 +327,17 @@ impl Before {
         self.thread.join(COPIES).join(number.to_string())
     }
 
-    /// Copy what is new or different since the last look.
+    /// Copy files that are new or have changed since the last check.
     fn renew(&mut self) -> Result<(), String> {
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
-        // Also if there is nothing yet, or after a kill nobody could tell what is new.
+        // Written even if there are no files, or new files could not be identified after Skein was killed.
         let file = self.thread.join(COPIES).join(LIST);
         let mut news = self.list.ignored != ignored || !file.exists();
         self.list.ignored = ignored;
         let mut new = Vec::new();
         for path in files {
-            // What cannot be looked at now is as good as not known.
+            // A file that can't be inspected is treated as unknown.
             let now = Stamp::of(&path, &mut disk).unwrap_or(None);
             let old = self.list.files.get(&path);
             if old.map(|o| &o.0) == now.as_ref() {
@@ -355,33 +364,33 @@ impl Before {
         Ok(())
     }
 
-    /// What it is right before it is copied, so that whatever the owner does later is seen as such.
-    /// `None`: it is gone by now, as the temporary files of an editor are.
+    /// Read the metadata immediately before copying, so that later changes by the user are detected. Returns
+    /// `None` if the file no longer exists, such as an editor's temporary file.
     fn copy_one(&self, path: &str, number: u64) -> Result<Option<Stamp>, String> {
-        let bad = |e: io::Error| format!("{path} could not be copied: {e}");
+        let bad = |e: io::Error| format!("can't copy {path}: {e}");
         let Some(now) = Stamp::at(path).map_err(bad)? else { return Ok(None) };
         let to = self.copy(number);
         let made = match now.is_link() {
             true => fs::read_link(path).and_then(|l| symlink(l, &to)),
-            // What takes no room may be large.
+            // The size doesn't matter if the copy takes no space.
             false => fs::copy(path, &to).map(|_| ()),
         };
         match made {
-            // A command cannot read it either. It could still put another in its place.
+            // Commands can't read the file either, but they could replace it.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some(now)),
-            other => Ok(there(other).map_err(bad)?.map(|()| now)),
+            other => Ok(none_if_unresolvable(other).map_err(bad)?.map(|()| now)),
         }
     }
 
-    /// What is different now, why that may not be all, and what is new but ignored by git. `until`: only
-    /// what was touched up to then, in seconds since 1970.
+    /// The changes since the last check, why they may be incomplete, and new files ignored by Git. `until`
+    /// limits this to files modified up to that time, in seconds since 1970.
     fn changes(&self, until: Option<i64>) -> Result<Found, String> {
         let (mut out, mut doubt, mut room) = (Vec::new(), None, PATCHES);
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
         for path in files {
             let old = self.list.files.get(&path);
-            // It was there before, and only now it is no longer ignored. So it is the owner's.
+            // The file already existed and is no longer ignored, so it wasn't created by the command.
             let was_ignored = |i: &String| path == *i || i.ends_with('/') && path.starts_with(i.as_str());
             if old.is_none() && self.list.ignored.iter().any(was_ignored) {
                 continue;
@@ -389,7 +398,7 @@ impl Before {
             let now = match Stamp::of(&path, &mut disk) {
                 Ok(now) => now,
                 Err(e) => {
-                    doubt = old.map(|_| format!("nobody can tell what is in {path}: {e}")).or(doubt);
+                    doubt = old.map(|_| format!("can't read {path}: {e}")).or(doubt);
                     continue;
                 }
             };
@@ -407,7 +416,7 @@ impl Before {
             let keep = |of: Option<(&Stamp, Option<Vec<u8>>)>| -> Result<Option<Kept>, String> {
                 let Some((stamp, content)) = of else { return Ok(None) };
                 let kept = content.map(|c| stage_blob(&self.thread, &c)).transpose();
-                let kept = kept.map_err(|e| format!("{path} could not be kept: {e}"))?;
+                let kept = kept.map_err(|e| format!("can't store {path}: {e}"))?;
                 let len = kept.as_ref().map_or(stamp.len, |k| k.1);
                 Ok(Some(Kept { blob: kept.map(|k| k.0), len, mode: stamp.mode }))
             };
@@ -419,7 +428,7 @@ impl Before {
                 out.push(change);
                 continue;
             }
-            // Behind its two lines of names.
+            // Skip the two header lines that contain the file names.
             for line in change.unified(&self.thread, "").lines().skip(2) {
                 change.added += u64::from(line.starts_with('+'));
                 change.removed += u64::from(line.starts_with('-'));
@@ -433,20 +442,22 @@ impl Before {
             out.push(change);
         }
         if !out.is_empty() {
-            durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("the changes could not be kept: {e}"))?;
+            durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("can't store the changes: {e}"))?;
         }
         // One that is followed, or holds one that is, was there before.
         let known = |new: &String| self.list.files.range(new.clone()..).next().is_some_and(|f| f.0.starts_with(new));
         let mut new: Vec<String> =
             ignored.into_iter().filter(|i| !self.list.ignored.contains(i) && !known(i)).collect();
         new.retain(|i| !is_hidden(Path::new(i)));
-        let is_gone = |i: &&String| there(fs::symlink_metadata(i.trim_end_matches('/'))).is_ok_and(|m| m.is_none());
+        let is_gone = |i: &&String| {
+            none_if_unresolvable(fs::symlink_metadata(i.trim_end_matches('/'))).is_ok_and(|m| m.is_none())
+        };
         let lost = self.list.ignored.iter().filter(is_gone).cloned().collect();
         Ok(Found { files: out, doubt, ignored: new, lost })
     }
 }
 
-/// What `diff -u` says of a file that is new, or gone.
+/// The output of `diff -u` for a file that was created or deleted.
 fn whole(sign: char, text: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(text).ok().filter(|t| !t.is_empty() && !t.contains('\0'))?;
     let lines: Vec<&str> = text.split_terminator('\n').collect();
@@ -466,9 +477,9 @@ impl Kept {
 }
 
 impl Change {
-    /// A patch, as `diff -u` writes it, with the path below `folder`.
+    /// A patch in the format of `diff -u`, with the path relative to `folder`.
     pub fn unified(&self, thread: &Path, folder: &str) -> String {
-        // A name with a line end in it would write lines of the patch itself.
+        // A line break in the file name would add lines to the patch.
         let name = below(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
         let name = name.trim_start_matches('/');
         let side = |k: &Option<Kept>, s: &str| k.as_ref().map_or("/dev/null".to_string(), |_| format!("{s}/{name}"));
@@ -494,23 +505,23 @@ impl Change {
             }
         }
         let what = match (&self.before, &self.after) {
-            (None, _) => "empty, or not text",
-            (_, None) => "was empty, or not text",
-            (Some(x), Some(y)) if x.blob == y.blob && x.blob.is_some() => "other permissions",
-            _ => "not text, or too large to show",
+            (None, _) => "empty or binary",
+            (_, None) => "was empty or binary",
+            (Some(x), Some(y)) if x.blob == y.blob && x.blob.is_some() => "permissions changed",
+            _ => "binary or too large to display",
         };
         format!("--- {a}\n+++ {b}\n{what}\n")
     }
 }
 
-/// A path as it is seen from a folder.
+/// A path relative to a directory.
 fn below(path: &str, folder: &Path) -> String {
     Path::new(path).strip_prefix(folder).unwrap_or(Path::new(path)).to_string_lossy().into_owned()
 }
 
-/// Two threads that change files in one folder, or in a folder and one below it, take turns. The lock
-/// is the folder itself, and those above it are held together with others. `None`: somebody else is at
-/// it, still at the time `until`.
+/// Threads that change files in the same directory, or in one of its subdirectories, take turns. The
+/// directory itself is locked exclusively and its parents are locked shared. Returns `None` if another thread
+/// still holds a conflicting lock at the time `until`.
 fn hold(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<ExclusiveLock>>, String> {
     let mut all: BTreeMap<&Path, bool> = BTreeMap::new();
     for folder in folders {
@@ -519,7 +530,7 @@ fn hold(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<Exclusi
         }
         all.insert(Path::new(folder), true);
     }
-    // Always in the same order, so that no two wait for each other.
+    // Always lock in the same order to prevent deadlocks.
     let mut held = Vec::new();
     for (folder, alone) in all {
         loop {
@@ -527,7 +538,7 @@ fn hold(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<Exclusi
                 Ok(Some(lock)) => break held.push(lock),
                 Ok(None) if until.is_none_or(|u| Instant::now() >= u) || is_cancelled() => return Ok(None),
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                // One that he cannot look into is not one that he works in.
+                // A directory that the user can't read isn't one they work in.
                 Err(_) if !alone => break,
                 Err(e) => return Err(format!("{}: {e}", folder.display())),
             }
@@ -536,7 +547,7 @@ fn hold(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<Exclusi
     Ok(Some(held))
 }
 
-/// Run one command and put on record what it changed.
+/// Run a command and record the changes it made.
 pub fn around<T>(
     before: &mut Option<Before>,
     view: &View,
@@ -551,22 +562,22 @@ pub fn around<T>(
     let turn = if view.held() { Ok(Some(Vec::new())) } else { hold(view.writes(), Some(Instant::now() + wall)) };
     let _held = match turn? {
         Some(held) => held,
-        // It sees that itself, and does not run.
+        // The command detects the cancellation itself and doesn't run.
         None if is_cancelled() => return Ok((run().0, None)),
-        None => return Err("another thread was changing files in this folder all the time".into()),
+        None => return Err("timed out waiting for another thread that is changing files in this directory".into()),
     };
     match before {
         Some(b) => b.renew()?,
         None => {
-            let thread = j.dir().ok_or("files are changed only in a thread that is kept")?;
+            let thread = j.dir().ok_or("changing files requires a stored thread")?;
             *before = Some(Before::take(thread, view.writes())?);
         }
     }
-    // For whoever finds this after a kill: it began now, and not when it was asked for.
+    // Used for recovery if Skein is killed: the command starts now, not when it was requested.
     let list = j.dir().map(|d| d.join(COPIES).join(LIST)).and_then(|l| fs::File::options().write(true).open(l).ok());
     let _ = list.map(|l| l.set_modified(std::time::SystemTime::now()));
     let (done, doubt) = run();
-    // It has run, so whatever is wrong now does not undo that.
+    // The command has run, so errors from here on don't affect its result.
     let trouble = before.as_ref().map_or(Ok(()), |b| record(b, j, id.to_string(), None, doubt));
     Ok((done, trouble.err().map(|e| format!("changes_not_kept: {e}"))))
 }
@@ -575,22 +586,22 @@ fn record(b: &Before, j: &mut Journal, id: String, until: Option<i64>, doubt: Op
     match b.changes(until) {
         Ok(Found { files, doubt: unsure, ignored, lost }) => match doubt.or(unsure) {
             None if files.is_empty() && ignored.is_empty() && lost.is_empty() => Ok(()),
-            // After a kill, and nothing is different.
+            // Skein was killed, but nothing has changed.
             Some(_) if until.is_some() && files.is_empty() => Ok(()),
             doubt => j.append(Record::Changed { id, files, doubt, ignored, lost }),
         },
         Err(e) => {
-            let doubt = Some(format!("what a command changed could not be told: {e}"));
+            let doubt = Some(format!("can't determine what a command changed: {e}"));
             j.append(Record::Changed { id, files: Vec::new(), doubt, ignored: Vec::new(), lost: Vec::new() })
                 .and(Err(e))
         }
     }
 }
 
-/// If Skein was killed during a command, put on record what that had changed.
+/// If Skein was killed during a command, record what the command had changed.
 pub fn recover(j: &mut Journal) -> Result<(), String> {
     const KILLED: &str =
-        "Skein was killed while a command ran, so what was changed soon after that may not be its work";
+        "Skein was killed while a command was running, so changes made shortly afterwards may not be its own";
     let Some(thread) = j.dir().map(Path::to_path_buf) else { return Ok(()) };
     let copies = thread.join(COPIES);
     if fs::symlink_metadata(&copies).is_err() {
@@ -600,14 +611,14 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
     let known = |id: &str| j.thread().records.iter().any(|r| matches!(r, Record::Changed { id: i, .. } if i == id));
     let open = j.thread().open_command().filter(|(id, _)| !known(id));
     if let (Some(list), Some((id, at))) = (list, open) {
-        // A command runs for ten minutes at most, but it may have waited for the folder before that, and
-        // a helper works for as long as it writes to its own record.
+        // A command runs for at most ten minutes, but may have waited for the directory first. A helper is
+        // active as long as it writes to its journal.
         let written = |f: &Path| fs::metadata(f).map_or(0, |m| m.mtime());
         let of_helpers = helpers::of(&thread).into_iter().map(|h| written(&h.join(FILE)));
         let last = of_helpers.fold(written(&copies.join(LIST)), i64::max);
         let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
         match reader(&list.folders) {
-            // That nothing can be told is on record then, and is no reason not to go on.
+            // In that case, it is recorded that the changes are unknown, and the thread can continue.
             Ok(view) => drop(record(&Before { thread, list, view }, j, id, until, Some(KILLED.into()))),
             Err(e) => j.append(Record::Changed {
                 id,
@@ -624,36 +635,36 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
     }
 }
 
-/// What one turn changed.
+/// The changes made by one turn.
 #[derive(Default)]
 pub struct Work {
-    /// The first words of what he had asked for.
+    /// The beginning of the message that started the turn.
     pub asked: String,
-    /// It was not he who asked, but the thread that sent this helper.
+    /// The turn was requested by the lead of this helper, not by the user.
     pub for_lead: bool,
-    /// Those of its commands that changed something.
+    /// The commands that changed something.
     pub commands: Vec<String>,
-    /// Each file once, from first to last.
+    /// Each file once, with its state before the first and after the last change.
     pub files: Vec<Change>,
-    /// Why this may not be all, or not only the work of its commands.
+    /// Why the list may be incomplete or include changes made by something else.
     pub doubt: Option<String>,
-    /// What its commands made that git ignores. That stays.
+    /// Files ignored by Git that the commands created. Undo leaves them in place.
     pub ignored: Vec<String>,
-    /// What they deleted of that kind. It stays away.
+    /// Files of this kind that the commands deleted. Undo can't restore them.
     pub lost: Vec<String>,
-    /// Why a later turn may have changed something as well, of which nothing is known.
+    /// Why a later turn may also have changed something, if its changes are unknown.
     pub later: Option<String>,
-    /// The folders its commands could change, whatever the thread may change now.
+    /// The directories that the commands could change, regardless of the thread's current permissions.
     pub writes: Vec<String>,
     pub undone: bool,
 }
 
-/// The first words, however much he wrote.
+/// The beginning of a text, up to a maximum length.
 fn first_words(text: &str) -> String {
     let mut out = String::new();
     for word in text.split_whitespace() {
         if out.chars().count() + word.chars().count() > 27 {
-            // One that is longer than all of this is a path or an address.
+            // A longer word is a path or an address.
             let begin = if out.is_empty() { word.chars().take(27).collect() } else { String::new() };
             return out + &begin + " …";
         }
@@ -663,8 +674,8 @@ fn first_words(text: &str) -> String {
     out
 }
 
-/// The last turn that changed anything and was not taken back yet. If there is none, the one that was
-/// taken back last. `folder`: the thread's.
+/// The last turn that changed anything and wasn't undone or, if there is none, the one that was undone last.
+/// `folder`: the thread's directory.
 pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
     #[derive(Default)]
     struct Turn<'a> {
@@ -686,7 +697,7 @@ pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
             Record::Receipt { outcome: Outcome::Model(m), .. } => {
                 answered = m.status == ReplyStatus::Completed && m.tool_calls.is_empty();
             }
-            // What he says while it works belongs to the same turn.
+            // Messages sent while the thread is working belong to the same turn.
             Record::Say { note, text, by, .. } if note.is_none() || answered => {
                 turns.push(Turn { asked: text, for_lead: *by == Some(Speaker::Lead), ..Turn::default() });
             }
@@ -707,16 +718,18 @@ pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
                         after: f.before.clone(),
                         ..f.clone()
                     });
-                    // Between two commands it was his to change, and that must not be lost.
+                    // The user may have changed the file between two commands, and these changes must not be
+                    // lost.
                     if known.after != f.before {
-                        let what = format!("{} was also changed by someone else meanwhile", below(&f.path, folder));
+                        let what =
+                            format!("{} was also modified by something else in the meantime", below(&f.path, folder));
                         turn.doubt.get_or_insert(what);
                     }
                     known.after.clone_from(&f.after);
                     known.added += f.added;
                     known.removed += f.removed;
                 }
-                // One that came to nothing in the end is no change.
+                // A file that ends up in its original state counts as unchanged.
                 turn.files.retain(|_, c| c.before != c.after);
             }
             Record::Undone { .. } => {
@@ -748,12 +761,12 @@ pub fn last(records: &[Record], folder: &Path) -> Option<Work> {
     })
 }
 
-/// A file now, beside what a turn made of it.
+/// The current state of a file, compared with the result of a turn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Now {
     AsBefore,
     AsAfter,
-    /// Where a file was is a folder.
+    /// The path is now a directory.
     Folder,
     Other,
 }
@@ -777,7 +790,7 @@ fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
 }
 
 impl Work {
-    /// Whether it still stands, by the files as they are now and not by what is on record.
+    /// Whether the changes are still in place, based on the current files and not on the journal.
     pub fn standing(&self, folder: &Path) -> String {
         let (mut back, mut other) = (Vec::new(), Vec::new());
         let mut disk = Disk::new(&self.writes);
@@ -790,40 +803,40 @@ impl Work {
         }
         let all_back = back.len() == self.files.len();
         match self.doubt.as_ref().filter(|_| !self.undone) {
-            _ if self.undone && all_back => "undone: the files are as they were before".into(),
-            _ if self.undone => "undone, and other changes were made since".into(),
-            Some(doubt) => format!("undo will not touch this: {doubt}"),
-            None if all_back => "not in place any more: the files are as they were before".into(),
+            _ if self.undone && all_back => "undone: the files are in their previous state".into(),
+            _ if self.undone => "undone, but the files have been modified since".into(),
+            Some(doubt) => format!("undo is not possible: {doubt}"),
+            None if all_back => "no longer in place: the files are in their previous state".into(),
             None if !other.is_empty() => {
-                format!("changed since, so undo will not touch any of it: {}", other.join(", "))
+                format!("undo is not possible, because these files have been modified since: {}", other.join(", "))
             }
             None if !back.is_empty() => {
-                format!("in place, except what is as it was before already: {}", back.join(", "))
+                format!("in place, except for files that are already in their previous state: {}", back.join(", "))
             }
-            None => "in place: undo takes all of it back".into(),
+            None => "in place: undo can revert all of it".into(),
         }
     }
 }
 
-pub const FOR_LEAD: &str = "what a helper changed for the thread that sent it is undone with that thread";
+pub const FOR_LEAD: &str = "changes that a helper made for its lead can only be undone in the lead's thread";
 
-/// Bring back the files as they were before the last turn that changed any. None is touched unless all
-/// are as that turn left them, and it is known that nobody else had a hand in them. Broken off, it can
-/// simply be done again: what is back already counts as done. So it is on record once all is.
-/// What was done, file by file.
+/// Restore the files to their state before the last turn that changed any. Nothing is changed unless all
+/// files are still as the turn left them and no other process is known to have modified them. If interrupted,
+/// undo can be repeated: files that were already restored are skipped, and it is recorded only after all
+/// files have been restored. Returns the result for each file.
 pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     recover(j)?;
-    let thread = j.dir().ok_or("this thread is not kept")?.to_path_buf();
+    let thread = j.dir().ok_or("this thread is not stored")?.to_path_buf();
     let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
     let work = last(&j.thread().records, &folder).filter(|w| !w.undone);
-    let work = work.ok_or("no change of this thread is left to undo")?;
+    let work = work.ok_or("there are no changes left to undo in this thread")?;
     if work.for_lead {
-        // They are on record there too, and that model has to be told.
+        // These changes are recorded in the lead's thread too, and its model has to be informed.
         return Err(FOR_LEAD.into());
     }
     let refuse = |why: String| Err(format!("nothing was undone: {why}"));
     let Some(_held) = hold(&work.writes, None)? else {
-        return refuse("another thread is changing files in this folder. Try again when its command is done".into());
+        return refuse("another thread is changing files in this directory; try again when its command is done".into());
     };
     let (mut back, mut todo) = (Vec::new(), Vec::new());
     let mut done = Vec::new();
@@ -832,10 +845,10 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         let name = below(&c.path, &folder);
         let now = match now(c, &mut disk) {
             Err(e) => return refuse(format!("{name}: {e}")),
-            Ok((Now::Folder, _)) => return refuse(format!("{name} is a folder now. Move it away, and try again")),
-            Ok((Now::Other, _)) => return refuse(format!("{name} was changed since")),
+            Ok((Now::Folder, _)) => return refuse(format!("{name} is now a directory; move it away and try again")),
+            Ok((Now::Other, _)) => return refuse(format!("{name} has been modified since")),
             Ok((Now::AsBefore, _)) => {
-                done.push(format!("as before already: {name}"));
+                done.push(format!("already in previous state: {name}"));
                 back.push(name);
                 continue;
             }
@@ -844,22 +857,23 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         let content = match &c.before {
             None => None,
             Some(Kept { blob: Some(b), len, .. }) => Some(verify_blob_readonly(&thread, b, *len)?),
-            Some(_) => return refuse(format!("{name} was too large to be kept")),
+            Some(_) => return refuse(format!("{name} was too large to be stored")),
         };
         todo.push((name, c, now, content));
     }
     if let Some(doubt) = work.doubt.as_ref().filter(|_| !todo.is_empty()) {
         return refuse(doubt.clone());
     }
-    // First what goes. Two names that differ in case only are one file to the disk.
+    // Delete files first. On a case-insensitive file system, two names that differ only in case refer to the
+    // same file.
     todo.sort_by_key(|t| t.3.is_some());
     let mut left = todo.into_iter();
     while let Some((name, c, was, content)) = left.next() {
         let what = if content.is_some() { "restored" } else { "removed" };
-        // Nobody else had time to change it, or it is not touched.
+        // Check the file once more immediately before changing it.
         let result = match Stamp::at(&c.path) {
             Ok(now) if now == was => put(c, content).map_err(|e| e.to_string()),
-            Ok(_) => Err("it was changed just now".to_string()),
+            Ok(_) => Err("it was modified just now".to_string()),
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = result {
@@ -868,7 +882,7 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
             }
             let rest: Vec<_> = std::iter::once(name.clone()).chain(left.map(|l| l.0)).collect();
             return Err(format!(
-                "only a part was undone. {name}: {e}. As before: {}. Not yet: {}. Undo it again for the rest",
+                "undo is incomplete. {name}: {e}. Restored: {}. Remaining: {}. Run undo again to continue",
                 back.join(", "),
                 rest.join(", ")
             ));
@@ -887,7 +901,7 @@ fn put(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     if parent.canonicalize()? != parent {
-        return Err(io::Error::other("a link leads to another folder now"));
+        return Err(io::Error::other("a symbolic link now points to another directory"));
     }
     let new = parent.join(format!(".skein-{}", random_hex().map_err(io::Error::other)?));
     let made = match kept.mode & libc::S_IFMT as u32 == LINK {

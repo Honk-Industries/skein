@@ -1,11 +1,11 @@
-//! Work that outlives its window: following a thread that another process works on, the text it is
-//! writing just now, and asking it to stop.
+//! Threads that keep working after their window is closed: following a thread that another process works on,
+//! reading the response while it is being received, and stopping the work.
 //!
-//! Beside the journal a thread has one file for this, `live`. Whoever works holds a lock on it for
-//! as long as he works, and the system says which process that is, so no process number is ever
-//! written down that could be out of date. The file holds the reply being written, which is not
-//! part of the record. To stop the work is to send that process a SIGTERM. Nobody waits by looking
-//! again and again: the system wakes whoever follows.
+//! Besides the journal, each thread has a file `live`. The worker holds a lock on it while it is working, and
+//! the operating system reports which process holds the lock, so no process ID is ever stored that could
+//! become stale. The file contains the response currently being received, which is not yet part of the
+//! journal. The work is stopped by sending SIGTERM to that process. Followers don't poll; the operating
+//! system wakes them.
 
 use crate::credential::begun;
 use crate::durability::{hold, holder, own_file, plain_file};
@@ -14,7 +14,7 @@ use crate::frame::Tail;
 use crate::http_client::Api;
 use crate::interrupt::is_cancelled;
 use crate::journal::{self, Reader, Thread};
-use crate::wake::{Queue, Woke};
+use crate::wake::{Queue, WakeReason};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -25,15 +25,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LIVE: &str = "live";
-/// Text is passed on at most this often.
+/// The minimum interval between text updates.
 const GAP: Duration = Duration::from_millis(40);
 
-// ---- the reply being written ----
+// ---- the response being received ----
 
-/// For whoever is going to work on a thread: taken before he becomes its writer, and given back
-/// after, so that a writer who can be asked to stop always has a name. The lock is given back when
-/// *any* descriptor of this file is closed in the same process, so it is opened here once, shared,
-/// and never opened or duplicated again.
+/// Acquire the lock that identifies the worker. It is acquired before the journal is opened for writing and
+/// released afterwards, so that a writer that can be stopped can always be identified. Closing *any*
+/// descriptor of this file in the process releases the lock, so the file is opened only here, shared, and
+/// never opened or duplicated again.
 pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
     let open = || {
         let f = own_file(&dir.join(LIVE), OpenOptions::new().read(true).append(true).create(true).mode(0o600))?;
@@ -47,7 +47,7 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
     })
 }
 
-/// The same for a change of a moment, which reads no notes. The file says so.
+/// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
     let f = attend(dir)?;
     (&*f).write_all(BRIEFLY).map_err(|e| format!("{LIVE}: {e}"))?;
@@ -56,36 +56,37 @@ pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
 
 const BRIEFLY: &[u8] = b"-";
 
-/// Whether there is a worker who will still look for notes.
+/// Whether there is a worker that will still check for messages.
 pub fn reads_notes(dir: &Path) -> bool {
     let briefly = || std::fs::read(dir.join(LIVE)).is_ok_and(|b| b == BRIEFLY);
     matches!(worker(dir), Ok(Some(_))) && !briefly()
 }
 
-/// Whether something works on a thread. A worker holds it from one question to the next, when
-/// nobody writes its journal.
+/// Whether a process is working on a thread. The lock is held between turns, even while nothing is written to
+/// the journal.
 pub fn at_work(dir: &Path) -> Result<bool, String> {
     Ok(journal::in_use(dir)? || matches!(worker(dir), Ok(Some(_))))
 }
 
-/// The process that works on a thread and can be asked to stop.
+/// The process that is working on a thread and can be stopped.
 pub fn worker(dir: &Path) -> Result<Option<libc::pid_t>, String> {
-    holder(&dir.join(LIVE)).map_err(|e| format!("who works on it cannot be told: {LIVE}: {e}"))
+    holder(&dir.join(LIVE)).map_err(|e| format!("can't determine which process is working on the thread: {LIVE}: {e}"))
 }
 
-/// Where a reply is written while it comes in. Failing to write it is no failure of the work.
+/// Receives a response while it is streamed. Failing to write it to the file doesn't affect the work.
 pub struct Live {
     file: Option<Arc<File>>,
-    /// All of it so far, also for whoever stops waiting for the rest.
+    /// The text received so far. Also used if the rest is abandoned.
     text: Arc<Mutex<String>>,
-    /// The provider's key never reaches a file. What could be the start of it waits.
+    /// The provider's API key must never be written to a file. Text that could be the beginning of the key is
+    /// held back.
     key: Option<String>,
     written: usize,
     api: Api,
 }
 
 impl Live {
-    /// `file`: none for work that nobody else follows.
+    /// `file` is `None` if the work can't be followed by other processes.
     pub fn begin(file: Option<&Arc<File>>, effect: &str, key: Option<&str>, api: Api) -> Self {
         let file = file.filter(|f| f.set_len(0).and_then(|()| writeln!(&***f, "{effect}")).is_ok()).cloned();
         Self { file, text: Arc::default(), key: key.filter(|k| !k.is_empty()).map(str::to_string), written: 0, api }
@@ -95,7 +96,7 @@ impl Live {
         Arc::clone(&self.text)
     }
 
-    /// One line of a stream, as it arrives.
+    /// Process one line of the stream.
     pub fn hear(&mut self, line: &[u8]) {
         let Some(data) = std::str::from_utf8(line).ok().and_then(|l| l.trim().strip_prefix("data:")) else { return };
         let wanted = match self.api {
@@ -112,7 +113,7 @@ impl Live {
             Api::Responses if v["type"] == "response.output_text.delta" => {
                 text.push_str(v["delta"].as_str().unwrap_or_default())
             }
-            // A second message is set apart, as in the reply that is recorded.
+            // Separate a second message, as in the recorded response.
             Api::Responses if v["item"]["type"] == "message" && !text.is_empty() => text.push_str("\n\n"),
             Api::Responses => {}
             Api::ClaudeCode if v["content_block"]["type"] == "text" && !text.is_empty() => text.push_str("\n\n"),
@@ -126,7 +127,8 @@ impl Live {
             Some(key) => text.len() - begun(&text, key),
             None => text.len(),
         };
-        // Once it is being stopped nobody waits for the rest, and the file is no longer this reply's.
+        // After a stop request, the rest is no longer needed, and the file may already belong to another
+        // response.
         if let Some(f) = self.file.as_ref().filter(|_| end > self.written && !is_cancelled()) {
             if (&**f).write_all(&text.as_bytes()[self.written..end]).is_err() {
                 self.file = None;
@@ -135,7 +137,7 @@ impl Live {
         }
     }
 
-    /// It is recorded now, or never will be.
+    /// Clear the file. The response has been recorded or never will be.
     pub fn end(file: Option<&Arc<File>>) {
         if let Some(f) = file {
             let _ = f.set_len(0);
@@ -143,7 +145,7 @@ impl Live {
     }
 }
 
-/// How much of the reply being written has been told.
+/// How much of the current response has been passed on.
 #[derive(Default)]
 struct Partial {
     effect: String,
@@ -151,8 +153,8 @@ struct Partial {
 }
 
 impl Partial {
-    /// What was added, if it belongs to a request that is still open. The file is read from its
-    /// start each time: it is small, and may hold another reply by now.
+    /// New text, if it belongs to a request that is still open. The file is always read from the beginning,
+    /// because it is small and may contain a different response by now.
     fn more(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
         let mut raw = vec![0; live.metadata().ok()?.len() as usize];
         let n = live.read_at(&mut raw, 0).ok()?;
@@ -160,7 +162,7 @@ impl Partial {
         let end = raw.iter().position(|&b| b == b'\n')?;
         let effect = std::str::from_utf8(&raw[..end]).ok().filter(|id| open(id))?;
         let text = &raw[end + 1..];
-        // The end of the last character may still be to come.
+        // The last character may be incomplete.
         let whole = std::str::from_utf8(text).map_or_else(|e| e.valid_up_to(), str::len);
         if effect != self.effect {
             (self.effect, self.told) = (effect.to_string(), 0);
@@ -173,32 +175,33 @@ impl Partial {
 
 // ---- following ----
 
-/// What a follower hears.
+/// What a follower receives.
 pub enum News<'a> {
-    /// `seq`: the record it comes from. Without one it is true now and not on record.
+    /// `seq` is the record from which the event was derived. `None` if the event describes the current state
+    /// and isn't recorded.
     Event { seq: Option<u64>, at: Option<u64>, event: Event<'a> },
-    /// More of the reply to this request. It may never be recorded.
+    /// More text of the response to this request, which may never be recorded.
     Partial { id: &'a str, text: &'a str },
-    /// Everything so far has been told. `None`: whether something works on it cannot be told.
+    /// All events so far have been reported. `working` is an error if this can't be determined.
     State { working: Result<bool, String>, tail: Result<Tail, String> },
 }
 
 pub trait Listener {
     fn hear(&mut self, thread: &Thread, news: News) -> Result<(), String>;
-    /// Before each wait. `false` leaves.
+    /// Called before each wait. Return `false` to stop following.
     fn stay(&mut self) -> bool {
         true
     }
 }
 
-/// Tell everything after record `after`, and with `on` go on until nothing works on it any more.
+/// Report everything after record `after`. With `on`, continue until the thread is idle.
 pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Result<(), String> {
     let mut waiter = if on { Some(Waiter::new(dir)?) } else { None };
     let (mut reader, mut teller, mut partial) = (Reader::new(dir), Teller::default(), Partial::default());
     let (mut told, mut stated) = (0, false);
     loop {
-        // In this order, so that nothing is missed: what happens from here on wakes the waiter, and
-        // if nobody holds the thread now, everything he wrote is read below.
+        // The order ensures that nothing is missed: later changes wake the waiter, and if no process holds
+        // the thread now, everything it wrote is read below.
         if let Some(w) = &mut waiter {
             w.arm(dir)?;
         }
@@ -216,7 +219,7 @@ pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Resul
         let new = t.records.len() > told;
         told = t.records.len();
         if new && working == Ok(false) && tail == Ok(Tail::Clean) {
-            // Telling can take long, if the reader is slow. Somebody may have begun meanwhile.
+            // Reporting can take a long time if the reader is slow, so work may have started in the meantime.
             continue;
         }
         let sound = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
@@ -254,16 +257,16 @@ pub fn follow(dir: &Path, after: u64, on: bool, ear: &mut dyn Listener) -> Resul
 
 // ---- stopping ----
 
-/// The end of one process.
+/// Waits for a process to exit.
 pub struct Ending(Queue);
 
 impl Ending {
-    /// `false`: it is taking longer than that.
+    /// Returns `false` if the process is still running after this time.
     pub fn wait(&self, most: Duration) -> Result<bool, String> {
         let until = Instant::now() + most;
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            if self.0.wait(Some(left))?.contains(&Woke::Ended) {
+            if self.0.wait(Some(left))?.contains(&WakeReason::Ended) {
                 return Ok(true);
             }
             if left.is_zero() {
@@ -273,18 +276,18 @@ impl Ending {
     }
 }
 
-/// Ask whoever works on a thread to stop. `None`: nobody did. Only whoever is there at the first
-/// look is meant, never somebody who comes later.
+/// Ask the process working on a thread to stop. Returns `None` if the thread is idle. Only the process found
+/// first is stopped, never one that starts later.
 pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     let Some(pid) = worker(dir)? else {
-        // A writer without a name, unless he has just begun.
+        // The writer can't be identified, unless it has just started.
         return match journal::in_use(dir)? && worker(dir)?.is_none() {
-            true => Err("something works on it that cannot be asked to stop from here".to_string()),
+            true => Err("the thread is in use by a process that can't be stopped from here".to_string()),
             false => Ok(None),
         };
     };
-    // First watched, then asked for once more: from here on the number means this process until it
-    // ends, and a later run by the same number is not the one that is meant.
+    // Watch the process, then verify that it is still the worker. From then on, its ID can't be reused
+    // without being noticed.
     let mut queue = Queue::new()?;
     let there = queue.process(pid)?;
     if !there || worker(dir)? != Some(pid) {
@@ -292,40 +295,40 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     }
     match unsafe { libc::kill(pid, libc::SIGTERM) } {
         0 => Ok(Some(Ending(queue))),
-        _ => Err(format!("ask it to stop: {}", std::io::Error::last_os_error())),
+        _ => Err(format!("failed to stop the process: {}", std::io::Error::last_os_error())),
     }
 }
 
 static LEFT_ALONE: AtomicBool = AtomicBool::new(false);
 
-/// Whether that is what stopped it, and not he.
-pub fn left_alone() -> bool {
+/// Whether the helper was stopped because its lead exited, and not by the user.
+pub fn is_orphaned() -> bool {
     LEFT_ALONE.load(Ordering::SeqCst)
 }
 
-/// Stop this process as if he had asked for it once `parent`, which started it, is gone.
+/// Stop this process, as if requested by the user, when its parent process `parent` exits.
 pub fn end_with(parent: u32) -> Result<(), String> {
     let mut queue = Queue::new()?;
     let there = queue.process(parent as libc::pid_t)?;
-    // If it was gone before it was watched, somebody else is the parent by now.
+    // If the parent exited before it was watched, this process already has a different parent.
     if !there || unsafe { libc::getppid() }.unsigned_abs() != parent {
-        return Err("whoever sent this helper is gone".into());
+        return Err("the lead of this helper is no longer running".into());
     }
     std::thread::spawn(move || {
-        while !queue.wait(None).is_ok_and(|got| got.contains(&Woke::Ended)) {}
+        while !queue.wait(None).is_ok_and(|got| got.contains(&WakeReason::Ended)) {}
         LEFT_ALONE.store(true, Ordering::SeqCst);
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
     Ok(())
 }
 
-// ---- being woken ----
+// ---- waiting for changes ----
 
-/// Sleeps until a thread's journal or live text changes, its worker ends, somebody presses Ctrl-C,
-/// or nobody reads standard output any more.
+/// Sleeps until the thread's journal or live text changes, its worker exits, Ctrl-C is pressed or standard
+/// output is closed.
 struct Waiter {
     queue: Queue,
-    /// Watched files must stay open.
+    /// Watched files have to stay open.
     _journal: File,
     live: Option<File>,
     worker: Option<libc::pid_t>,
@@ -348,7 +351,7 @@ impl Waiter {
         Ok(Self { queue, _journal: journal, live: None, worker: None })
     }
 
-    /// Watch what has come since the last time.
+    /// Watch files and processes that appeared since the last call.
     fn arm(&mut self, dir: &Path) -> Result<(), String> {
         if self.live.is_none() {
             self.live = own_file(&dir.join(LIVE), OpenOptions::new().read(true)).ok();
@@ -356,19 +359,20 @@ impl Waiter {
                 self.queue.file(f)?;
             }
         }
-        // Following needs no name. Without one it looks again from time to time.
+        // Following doesn't require the process ID. Without it, `wait` uses a timeout.
         let worker = worker(dir).unwrap_or(None);
         if worker != self.worker {
-            // If that one is gone already there will be no news of it, so it is asked for again.
+            // If the process has already exited, no event will be reported, so the worker is determined
+            // again.
             self.worker = worker.filter(|&p| self.queue.process(p) == Ok(true));
         }
         Ok(())
     }
 
-    /// `false`: nobody reads what is told.
+    /// Returns `false` if standard output was closed.
     fn wait(&mut self) -> Result<bool, String> {
-        // Without a worker to watch, its end would go unnoticed.
+        // Without a process to watch, its exit would not be noticed.
         let most = self.worker.is_none().then_some(Duration::from_secs(1));
-        Ok(!self.queue.wait(most)?.contains(&Woke::Unread))
+        Ok(!self.queue.wait(most)?.contains(&WakeReason::Unread))
     }
 }

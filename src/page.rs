@@ -1,8 +1,8 @@
-//! A page as text: what somebody would see of it, with its headings, tables and code. A page is written
-//! by strangers, so nothing in it is run or fetched. Left out are scripts, styles, comments and what
-//! the page itself hides; what only a style sheet hides cannot be told here.
+//! Converts a web page to text, including headings, tables and code. Pages are untrusted, so nothing in them
+//! is executed or fetched. Scripts, styles, comments and elements hidden by the page's own markup are
+//! omitted. Elements hidden only by a style sheet can't be detected.
 //!
-//! Taking HTML apart is `html5gum`'s work. What is here only decides how the parts look as text.
+//! The HTML is parsed by `html5gum`. This module decides how the elements are represented as text.
 
 use crate::web::Links;
 use html5gum::{State, Token, Tokenizer};
@@ -12,20 +12,21 @@ use std::collections::HashMap;
 pub struct Text {
     pub title: Option<String>,
     pub text: String,
-    /// What is around the part that the page itself calls its main one.
+    /// The text outside the main part, as marked by the page itself.
     pub rest: String,
-    /// What stands for each link, by its number.
+    /// The text of each link, by its number.
     pub labels: Vec<(usize, String)>,
-    /// How many parts the page hides, by its own word.
+    /// The number of elements that the page's markup hides.
     pub hidden: u32,
-    /// Bytes of data in it that only its scripts would show.
+    /// The number of bytes of data that only scripts would display.
     pub for_scripts: usize,
 }
 
-/// Around the number of a link. No page can write these itself.
+/// The delimiters of a link number. They are removed from page content, so pages can't forge one.
 pub const MARKS: [char; 2] = ['⟦', '⟧'];
 
-/// Nobody sees these, but a model reads them. And nothing here may look like a number of Skein's.
+/// Remove characters that are invisible to people but not to a model, and those that could imitate a link
+/// number.
 pub(crate) fn plain(c: char) -> Option<char> {
     match c {
         '\n' | '\t' => Some(c),
@@ -58,20 +59,21 @@ enum Gap {
 #[derive(Default)]
 struct Out {
     text: String,
-    /// What has to stand before the next word, and in front of it.
+    /// The separator and the prefix to insert before the next word.
     gap: Gap,
     front: String,
     pre: usize,
-    /// The tables around this place.
+    /// The enclosing tables.
     tables: Vec<Table>,
-    /// So many bytes were said again, because a cell reaches over several rows or columns.
+    /// The number of bytes repeated for cells that span several rows or columns.
     again: usize,
     lists: usize,
-    /// Code has just begun. A line break there is not part of it.
+    /// Code has just started. A line break here is not part of it.
     begins: bool,
-    /// What stands higher or lower has just begun: a note at a number is no digit of it.
+    /// Superscript or subscript text has just started. A footnote reference must not be mistaken for a digit
+    /// of the preceding number.
     raised: Option<char>,
-    /// It was marked, so a digit after its end is one of another number.
+    /// It has been marked, so a digit that follows belongs to a different number.
     marked: bool,
     parted: bool,
 }
@@ -80,13 +82,13 @@ struct Out {
 struct Table {
     in_cell: bool,
     col: usize,
-    /// The cell this stands in: where it began, and over how many rows and columns it reaches.
+    /// The current cell: its start, and the number of rows and columns it spans.
     cell: Option<(usize, usize, usize)>,
-    /// What reaches down to the next rows: its column, how many of them, and what it says.
+    /// Cells that extend into following rows: column, remaining rows and text.
     down: Vec<(usize, usize, String)>,
 }
 
-/// So many bytes a page can have said again, or a small one could be made to fill the memory.
+/// The maximum number of repeated bytes per page. Without a limit, a small page could exhaust the memory.
 const MOST_AGAIN: usize = 200_000;
 
 impl Out {
@@ -111,8 +113,8 @@ impl Out {
         self.front.push_str("| ");
     }
 
-    /// A cell that belongs to several rows or columns stands in each of them. Otherwise what is right of it
-    /// would seem to belong to another column, and a row found by itself would not say what it is about.
+    /// Repeat a cell that spans several rows or columns in each of them. Otherwise, the cells to its right
+    /// would appear in the wrong column, and a row read in isolation would lack context.
     fn say_again(&mut self, words: &str) {
         self.next_cell();
         self.again += words.len() + 3;
@@ -150,12 +152,12 @@ impl Out {
             return;
         }
         let said = self.text.get(from..).unwrap_or("").trim().trim_start_matches("| ");
-        // What is long is not said twice, only that it goes on.
+        // Long text is not repeated but replaced by a ditto mark.
         let said = if said.len() > 80 || said.contains('\n') { "″".to_string() } else { said.to_string() };
         if rows > 1 && t.down.len() + cols <= 40 {
             t.down.extend((col..col + cols).map(|c| (c, rows - 1, said.clone())));
         }
-        // One that begins a row and goes on is a heading of it.
+        // In the first column, a cell that spans columns is a heading for the row.
         for _ in 1..if col == 0 { 1 } else { cols } {
             self.say_again(&said);
         }
@@ -163,7 +165,7 @@ impl Out {
 
     fn apart(&mut self, by: Gap) {
         if !self.front.is_empty() && self.gap != Gap::None {
-            // The first block in an item or a cell begins where that does.
+            // The first block in a list item or a cell starts on the same line.
             return;
         }
         let in_cell = self.in_cell();
@@ -183,7 +185,7 @@ impl Out {
         self.text.push_str(&std::mem::take(&mut self.front));
     }
 
-    fn say(&mut self, words: &str) {
+    fn push_text(&mut self, words: &str) {
         for c in words.chars().filter_map(plain) {
             if std::mem::take(&mut self.begins) && c == '\n' {
                 continue;
@@ -211,7 +213,7 @@ impl Out {
     }
 }
 
-/// Whether an element hides itself, by its own word and not by a style sheet.
+/// Whether an element is hidden by its own attributes. Style sheets are not evaluated.
 fn is_hidden(name: &str, attr: &dyn Fn(&str) -> Option<String>) -> bool {
     let styled = |s: String| {
         s.to_ascii_lowercase().split(';').filter_map(|p| p.split_once(':')).any(|(k, v)| {
@@ -228,15 +230,15 @@ fn is_hidden(name: &str, attr: &dyn Fn(&str) -> Option<String>) -> bool {
     attr("hidden").is_some() || attr("style").is_some_and(styled) || (name == "dialog" && attr("open").is_none())
 }
 
-/// Parts of a formula whose order says how they belong together. In a row they would say something else:
-/// one half would be twelve.
+/// Elements of a formula whose structure affects its meaning. As plain text, they would be misread: one half
+/// would become twelve.
 const MATH: [&str; 11] =
     ["mfrac", "mover", "mroot", "msqrt", "msub", "msubsup", "msup", "munder", "munderover", "mmultiscripts", "mtable"];
 
-/// Nothing stands in these, so they do not end either.
+/// Void elements, which have no content and no end tag.
 const EMPTY: [&str; 14] =
     ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
-/// Nothing in these is for reading.
+/// Elements without readable content.
 const SKIPPED: [&str; 20] = [
     "annotation",
     "annotation-xml",
@@ -259,7 +261,7 @@ const SKIPPED: [&str; 20] = [
     "applet",
     "plaintext",
 ];
-/// The next one of its kind ends the one before.
+/// Elements that are closed implicitly by the next one of the same kind.
 const OPEN_ENDED: [&str; 10] = ["p", "li", "td", "th", "tr", "dt", "dd", "option", "tbody", "thead"];
 const BLOCKS: [&str; 32] = [
     "address",
@@ -300,15 +302,15 @@ struct Render<'a> {
     links: &'a mut Links,
     out: Out,
     done: Text,
-    /// What is open in an element that is left out, that one first.
+    /// The open elements within an element that is being omitted, starting with that element.
     skipped: Vec<String>,
-    /// How many of each of the `BLOCKS` are open around it.
+    /// The number of enclosing elements for each of the `BLOCKS`.
     around: [u32; BLOCKS.len()],
     in_title: bool,
     in_math: bool,
-    /// The link this stands in, and where that began.
+    /// The current link and its start.
     link: Option<(String, usize)>,
-    /// The place of what the page calls its main part.
+    /// The start and end of the main part, as marked by the page.
     main: (Option<usize>, Option<usize>),
 }
 
@@ -328,21 +330,21 @@ impl<'a> Render<'a> {
         }
     }
 
-    fn say(&mut self, words: &str) {
+    fn push_text(&mut self, words: &str) {
         if self.in_title {
             self.done.title.get_or_insert_default().extend(words.chars().filter_map(plain));
         } else if self.skipped.is_empty() {
-            self.out.say(words);
+            self.out.push_text(words);
         }
     }
 
-    /// Whether a tag still belongs to what is left out.
+    /// Whether a tag is still part of the omitted element.
     fn swallows(&mut self, name: &str, closes: bool) -> bool {
         let open = &mut self.skipped;
         let Some(first) = open.first() else { return false };
         if closes {
             let last = open.iter().rposition(|n| n == name);
-            // Without its own end it ends with what is around it. An end that nothing began is nothing.
+            // An element without an end tag ends with its parent. An end tag without a start tag is ignored.
             let around = BLOCKS.iter().position(|b| *b == name).is_some_and(|i| self.around[i] > 0);
             let ends = last.is_none() && around && (name != "p" || !BLOCKS.contains(&first.as_str()));
             open.truncate(if ends { 0 } else { last.unwrap_or(open.len()) });
@@ -358,7 +360,7 @@ impl<'a> Render<'a> {
                 return false;
             }
         }
-        // Nobody nests deeper in earnest. What is not counted ends with what is around it.
+        // Legitimate pages don't nest more deeply. Elements beyond the limit end with their parent.
         if open.len() < 512 {
             open.push(name.to_string());
         }
@@ -383,9 +385,9 @@ impl<'a> Render<'a> {
             return;
         }
         if name == "math" {
-            // Its own short form says more than its parts in a row.
+            // The text alternative of a formula is more accurate than its elements in sequence.
             if let Some(short) = attr("alttext").filter(|_| attr("hidden").is_none()) {
-                self.out.say(&format!(" {short} "));
+                self.out.push_text(&format!(" {short} "));
                 self.skipped.push(name.to_string());
                 return;
             }
@@ -405,11 +407,11 @@ impl<'a> Render<'a> {
             "title" => self.in_title = self.done.title.is_none(),
             "base" => attr("href").iter().for_each(|h| self.links.based_on(h)),
             "a" => {
-                // One in another is none.
+                // Links can't be nested.
                 self.end_link();
                 self.link = attr("href").map(|h| (h, self.out.text.len()));
             }
-            "br" if out.pre > 0 => out.say("\n"),
+            "br" if out.pre > 0 => out.push_text("\n"),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !out.in_cell() => {
                 out.apart(Gap::Paragraph);
                 out.front = "#".repeat(usize::from(name.as_bytes()[1] - b'0')) + " ";
@@ -422,7 +424,7 @@ impl<'a> Render<'a> {
                     out.begins = true;
                 }
             }
-            // What no longer holds has to look like it.
+            // Mark deleted text, because it is no longer valid.
             "del" | "s" | "strike" if out.pre == 0 => out.front.push_str("~~"),
             "sup" => out.raised = Some('^'),
             "sub" => out.raised = Some('_'),
@@ -451,11 +453,11 @@ impl<'a> Render<'a> {
                 let alt = attr("alt").unwrap_or_default();
                 let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !alt.is_empty() {
-                    out.say(&format!("[picture: {}]", alt.chars().take(300).collect::<String>()));
+                    out.push_text(&format!("[picture: {}]", alt.chars().take(300).collect::<String>()));
                 }
             }
             "mn" | "mi" | "mo" | "mtext" if self.in_math => out.gap = out.gap.max(Gap::Space),
-            _ if self.in_math && MATH.contains(&name) => out.say(&format!(" {}(", &name[1..])),
+            _ if self.in_math && MATH.contains(&name) => out.push_text(&format!(" {}(", &name[1..])),
             "main" => {
                 out.apart(Gap::Paragraph);
                 self.main.0 = self.main.0.or(Some(out.text.len()));
@@ -500,7 +502,7 @@ impl<'a> Render<'a> {
                 out.parted = std::mem::take(&mut out.marked);
             }
             "math" => self.in_math = false,
-            _ if self.in_math && MATH.contains(&name) => out.say(")"),
+            _ if self.in_math && MATH.contains(&name) => out.push_text(")"),
             "td" | "th" => out.end_cell(),
             "table" => {
                 out.row();
@@ -534,7 +536,7 @@ impl<'a> Render<'a> {
         self.end_link();
         let (whole, mut done) = (self.out.text, self.done);
         let main = self.main.0.map(|from| from..self.main.1.unwrap_or(whole.len()).max(from));
-        // A main part that says next to nothing is filled by a script.
+        // A main part with very little text is probably filled by a script.
         let says = |part: &str| part.trim().len() > 200 || part.trim().len() * 2 > whole.trim().len();
         match main.filter(|m| whole.get(m.clone()).is_some_and(says)) {
             Some(main) => {
@@ -549,10 +551,11 @@ impl<'a> Render<'a> {
     }
 }
 
-/// A page in HTML. Whoever would rather have another program read it puts that in the place of this one:
-/// bytes that are here already go in, and what comes out has no numbers but those `links` gives.
+/// Convert an HTML page. To use a different converter, replace this function. Its input consists of bytes
+/// that have already been fetched, and the only link numbers in its output are those assigned by `links`.
 pub fn html(page: &str, links: &mut Links) -> Text {
-    // It reports each of these as a mistake, and a page made of nothing else would fill the memory.
+    // The parser reports each of these characters as an error, so a page consisting only of them would
+    // exhaust the memory.
     let sound = |c: &char| {
         let is_none = ('\u{fdd0}'..='\u{fdef}').contains(c) || *c as u32 & 0xfffe == 0xfffe;
         matches!(c, '\n' | '\t' | '\r') || !(c.is_control() || is_none)
@@ -581,18 +584,18 @@ pub fn html(page: &str, links: &mut Links) -> Text {
                 render.close(&String::from_utf8_lossy(&tag.name));
             }
             Token::String(words) if is_data => render.done.for_scripts += words.len(),
-            Token::String(words) => render.say(&String::from_utf8_lossy(&words)),
+            Token::String(words) => render.push_text(&String::from_utf8_lossy(&words)),
             _ => {}
         }
     }
     render.end()
 }
 
-/// Text of any other kind stays as it is. Its links only get numbers.
+/// Other text formats are left unchanged, except that links are numbered.
 pub fn other(page: &str, links: &mut Links) -> Text {
     let text: String = page.chars().filter_map(plain).collect();
     let mut labels = Vec::new();
-    // A page can be made of nothing but beginnings of links, so none is looked at for long.
+    // A page could consist entirely of the beginnings of links, so the search for each is limited.
     let near = |from: usize, to: usize| {
         let from = (from..=to).find(|i| text.is_char_boundary(*i)).unwrap_or(to);
         let to = (from..=to).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(from);
@@ -609,9 +612,9 @@ pub fn other(page: &str, links: &mut Links) -> Text {
     Text { text: text.trim_end().to_string(), labels, ..Text::default() }
 }
 
-// ---- what of it is shown first ----
+// ---- excerpts ----
 
-/// Its headings, each with its line, those of the highest ranks if there are many.
+/// The headings of a page with their line numbers. If there are many, only the highest levels are included.
 pub fn outline(text: &str) -> String {
     const MOST: usize = 40;
     let mut in_code = false;
@@ -644,7 +647,7 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
         "the", "an", "of", "to", "is", "in", "on", "for", "and", "or", "what", "which", "how", "does", "do", "by",
         "when", "it", "be", "at", "with", "from", "not", "are", "that", "this", "as", "find", "page", "all",
     ];
-    // Chinese, Japanese and Thai leave no space between words, so there each two signs are one.
+    // Chinese, Japanese and Thai are written without spaces, so each pair of characters is treated as a word.
     let is_dense = |c: char| matches!(c, '\u{e00}'..='\u{eff}' | '\u{2e80}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}');
     let all = s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(str::to_lowercase);
     all.filter(|w| !COMMON.contains(&w.as_str())).flat_map(move |w| match w.chars().any(is_dense) {
@@ -656,11 +659,11 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// The parts that have most to do with these words, in their order and each line with its number, as
-/// `grep -n` shows them. Counted, not understood: a rare word weighs more than a common one.
+/// The excerpts most relevant to these words, in their original order and with line numbers, like the output
+/// of `grep -n`. Relevance is based on word frequency only: rare words have a higher weight than common ones.
 pub fn passages(text: &str, wanted: &str, room: usize) -> String {
     const PART: usize = 500;
-    // A long line is several parts, or nothing else would fit.
+    // Split long lines, so that one of them can't use up the available space.
     let mut pieces: Vec<(usize, &str)> = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let mut rest = line;
@@ -710,7 +713,7 @@ pub fn passages(text: &str, wanted: &str, room: usize) -> String {
     let mut order: Vec<(usize, f64)> = counted.iter().map(score).enumerate().filter(|s| s.1 > 0.0).collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
     if order.is_empty() {
-        // Nothing of it is there, so how it begins.
+        // If nothing matches, show the beginning.
         order = (0..parts.len()).map(|i| (i, 0.0)).collect();
     }
     let (mut chosen, mut used) = (Vec::new(), 0);

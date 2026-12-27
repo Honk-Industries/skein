@@ -109,7 +109,7 @@ const MINI_SIT: Art = &[".......", "...bbk.", "dbbbs..", "bbbbb.."];
 const MINI_FLAP: Art = &["d..bbk.", "dd..s..", ".dbbb..", "..f.f.."];
 const MINI_HONK: Art = &["...bb.k", "....sk.", "dbbbb..", "..f.f.."];
 
-/// What colour a letter in a drawing stands for. Nothing is black: the terminal may be.
+/// The color for a letter in a drawing. Black isn't used, because the terminal background may be black.
 pub fn shade(b: u8, yarn: u8) -> u8 {
     let (y, dark) = yarn_pair(yarn);
     match b {
@@ -144,7 +144,7 @@ pub fn shade(b: u8, yarn: u8) -> u8 {
     }
 }
 
-/// Pixels become half-height blocks, two to a character.
+/// Convert pixels to half blocks, two per character.
 fn draw(art: Art, yarn: u8) -> Vec<Row> {
     let color = |b: u8| shade(b, yarn);
     art.chunks(2)
@@ -159,7 +159,7 @@ fn draw(art: Art, yarn: u8) -> Vec<Row> {
 
 pub const WIDE: usize = 11;
 
-/// Moves one drawing of her to the right by some columns; what sticks out on the left is cut.
+/// Move a drawing to the right by this number of columns. Anything beyond the left edge is cut off.
 fn shifted(rows: Vec<Row>, by: isize) -> Vec<Row> {
     rows.into_iter()
         .map(|r| {
@@ -172,7 +172,7 @@ fn shifted(rows: Vec<Row>, by: isize) -> Vec<Row> {
         .collect()
 }
 
-/// A drawing, and when the next one is due. `None`: nothing moves until something happens.
+/// A drawing, and the time until the next one. `None`: nothing moves until there is an event.
 pub struct Look {
     pub rows: Vec<Row>,
     pub next: Option<Ms>,
@@ -193,7 +193,7 @@ const AWAKE: Ms = 25_000;
 pub const COMPANY: Ms = 70_000;
 const WALK_IN: Ms = 960;
 
-/// At the door. `opened` and `key` say when Skein was opened and when a key was last pressed.
+/// At the door, which is the start page. `opened` and `key`: when Skein was opened and when a key was last pressed.
 pub fn greeting(now: Ms, opened: Ms, key: Ms, honk: Ms, letter: bool, yarn: u8) -> Look {
     let t = now.saturating_sub(opened);
     if t < WALK_IN {
@@ -250,8 +250,8 @@ pub fn asleep(yarn: u8) -> Vec<Row> {
     draw(SLEEP, yarn)
 }
 
-/// Two rows beside the line that says what is happening. `last`: the last event of the work;
-/// `pulse` counts them; `flows`: words are arriving right now.
+/// Two rows next to the description of the current activity. `last`: the last event of the thread. `pulse`:
+/// the number of events. `flows`: whether text is being received.
 pub fn at_work(now: Ms, last: Ms, pulse: u32, flows: bool, honk: Ms, yarn: u8) -> Look {
     if now < honk {
         return Look { rows: draw(MINI_HONK, yarn), next: Some(honk) };
@@ -301,13 +301,13 @@ pub fn flock(birds: usize, pulse: u32, yarn: u8, w: usize) -> Vec<Row> {
     grid.into_iter().map(|r| vec![(S::Yarn(yarn), r.into_iter().collect::<String>().trim_end().to_string())]).collect()
 }
 
-/// The mark that she was sent away, in the folder where Skein keeps its state. Nothing else there
-/// is hers, and nobody who tidies up elsewhere brings her back.
+/// The file that records that she was sent away, in Skein's state directory. It is separate from all other
+/// data.
 fn mark() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state/skein/goose-away"))
 }
 
-/// A mark that cannot be read may be there, so she stays away.
+/// If the file can't be read, it may exist, so she stays away.
 pub fn is_away() -> bool {
     mark().is_some_and(|f| f.try_exists().unwrap_or(true))
 }

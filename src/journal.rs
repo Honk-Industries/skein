@@ -1,11 +1,11 @@
-//! The journal: one append-only record of a thread, and the only authority over it.
+//! The journal: the append-only record of a thread and the only authority on its state.
 //!
-//! An intent is written before an effect and a receipt after it. An assistant message is
-//! the receipt of a model call. Everything else is derived: what the model sees (`render`), what
-//! happens next (`next`) and which effects are open.
+//! An intent is written before an action and a receipt after it. An assistant message is the receipt of a
+//! model call. Everything else is derived: the conversation sent to the model (`render`), the next step
+//! (`next`) and the actions without a receipt.
 //!
-//! Every record carries the time it was written. Records from before that have none, and nothing
-//! here makes one up.
+//! Every record contains the time it was written. Records from older versions have no time, and none is
+//! invented for them.
 
 use crate::changes::Change;
 use crate::claude_code;
@@ -37,9 +37,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const FILE: &str = "journal.hlog";
 const LOCK: &str = "writer.lock";
 const LAYOUT: Layout = Layout { magic: "HJNL2", meta: &[] };
-/// Changes whenever `render` would turn old records into different messages.
+/// Must change whenever `render` would produce different messages from existing records.
 const RENDERER: u32 = 1;
-/// Records at least this large are stored as a blob, with a reference in the log.
+/// Records of at least this size are stored as a separate blob, with a reference in the log.
 const BLOB_THRESHOLD: usize = 32 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,39 +49,39 @@ pub enum Record {
         thread: String,
         renderer: u32,
         unix_ms: u64,
-        /// The role the thread belongs to. Its routes are the only ones meant to see it.
+        /// The role of the thread. Only the routes of this role may receive its data.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
-        /// The Skein that began it.
+        /// The version of Skein that created the thread.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forked_from: Option<Origin>,
     },
-    /// What the thread goes by from here on.
+    /// The terms of the thread from this record on.
     Terms(Terms),
     Say {
         text: String,
-        /// Whose words these are. Not known for older threads.
+        /// The author of the message. Unknown for threads from older versions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<Speaker>,
-        /// Text that came through a pipe beside the words. Never the speaker's own.
+        /// Piped input that accompanied the message. It is never attributed to the author.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         piped: Option<String>,
-        /// What he sent along to look at.
+        /// Attached images.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pictures: Vec<Picture>,
-        /// Which note it was, if it was said while the work went on.
+        /// The ID of the note, if the message was sent while the thread was working.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        /// Whom he had work on it first, as he named them. So a retry knows it too.
+        /// Helpers the user requested for this message. Recorded so that a retry includes them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         with: Vec<String>,
-        /// The addresses a helper on the web may open from here on, each by the next number.
+        /// Addresses that a web helper can open from here on, numbered consecutively.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         offers: Vec<String>,
-        /// How many records the thread had when he said it, if that was told. The same words with the
-        /// same number are one request that arrived twice.
+        /// The number of records the sender had seen, if known. The same message with the same number is a
+        /// duplicate request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
     },
@@ -94,58 +94,59 @@ pub enum Record {
         duration_ms: u64,
         outcome: Outcome,
     },
-    /// What a command changed. Before its receipt, so that no result is told whose changes are not known.
+    /// The files changed by a command. Written before its receipt, so that a result never exists without its
+    /// changes.
     Changed {
         id: String,
         files: Vec<Change>,
-        /// Why these may not be all of them, or not only what the command did.
+        /// Why the list may be incomplete or include changes made by something else.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         doubt: Option<String>,
-        /// What it made that is not followed, because git ignores it or it can be made again. By name only.
+        /// Untracked files it created, because Git ignores them or they can be regenerated. Names only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ignored: Vec<String>,
-        /// What it deleted of that kind. No undo brings it back.
+        /// Files of this kind that it deleted. Undo can't restore them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lost: Vec<String>,
     },
-    /// A public page that was read, as the model has it from here on in `NUMBER.txt`. Before its receipt.
-    /// Its links go on with the numbers after those that were known.
+    /// A web page, available to the model from here on as `NUMBER.txt`. Written before the receipt.
+    /// A web page. Its links are numbered consecutively after the addresses already known.
     Page {
         id: String,
         number: u64,
-        /// The addresses it went through on its site. The page is at the last.
+        /// The redirects followed within the site. The last entry is the address of the page.
         way: Vec<String>,
-        /// When the site was asked, and whether another helper had done so already.
+        /// When the site was contacted, and whether the page was reused from another helper.
         read_at: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shared: bool,
-        /// Of what came, before it was made into text.
+        /// The hash of the original response, before conversion to text.
         sha256: String,
         bytes: u64,
-        /// How many parts were left out because the page hides them.
+        /// The number of elements omitted because the page hides them.
         #[serde(default, skip_serializing_if = "is_zero")]
         hidden: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dated: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        /// Empty, if it only leads to another site.
+        /// Empty if the page only redirects to another site.
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<String>,
     },
-    /// What a search brought, as the model has it from here on in `sNUMBER.txt`. Before its receipt. Its
-    /// addresses go on with the numbers, as those of a page do.
+    /// The results of a search, available to the model from here on as `sNUMBER.txt`. Written before the
+    /// receipt. The addresses are numbered like those of a page.
     Search {
         id: String,
         number: u64,
-        /// The service, by the name of its settings.
+        /// The name of the search service in the settings.
         by: String,
-        /// To the letter.
+        /// The queries, verbatim.
         queries: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<String>,
-        /// When the service was asked, and whether that was done before in this turn.
+        /// When the service was contacted, and whether the results were reused from earlier in the turn.
         asked_at: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shared: bool,
@@ -154,20 +155,21 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<String>,
     },
-    /// He took back what a turn had changed.
+    /// The user undid the changes of a turn.
     Undone {
         files: Vec<String>,
-        /// The first words of what he had asked for in that turn, and the commands it ran for that.
+        /// The beginning of the message that started that turn, and the commands it ran.
         asked: String,
         commands: Vec<String>,
     },
-    /// Room was made: what the commands before this printed is not sent any more. It stays on record.
+    /// Context was freed up: the output of earlier commands is no longer sent. It remains in the journal.
     Shortened {
-        /// Skein did it by itself, as the route says or for a helper, and kept the newest.
+        /// Set if Skein did this automatically, as configured in the route or for a helper, and kept the most
+        /// recent output.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept: Option<Newest>,
     },
-    /// The work ended without an answer, and Skein was still there to say why.
+    /// The turn ended without an answer, and Skein was able to record the reason.
     End {
         why: Why,
         detail: String,
@@ -178,7 +180,7 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// The outputs that are still sent: those after the first `after` records, about so many tokens.
+/// The command output that is still sent: everything after the first `after` records, about this many tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Newest {
@@ -187,7 +189,7 @@ pub struct Newest {
 }
 
 impl Record {
-    /// Words of the operator.
+    /// A message from the user.
     pub fn say(text: impl Into<String>) -> Self {
         Self::Say {
             text: text.into(),
@@ -205,33 +207,33 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Speaker {
-    /// Whoever started Skein as him. A program that does so cannot be told apart from him.
+    /// The user who runs Skein. A program running as that user can't be distinguished from them.
     Owner,
-    /// The question itself came through a pipe.
+    /// The question itself was piped in.
     Piped,
-    /// The model that sent this helper.
+    /// The lead of this helper.
     Lead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// The operator stopped it, and meant to.
+    /// Stopped deliberately by the user.
     Stopped,
     Limit,
     Failed,
 }
 
-/// Where the records at the start of a fork come from.
+/// The source of the copied records at the beginning of a fork.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
     pub thread: String,
-    /// How many records were copied, the first one not counted.
+    /// The number of copied records, not including the first.
     pub records: u64,
 }
 
-/// A record as it is stored: with the time it was written, if that is known.
+/// The stored form of a record, with the time it was written, if known.
 #[derive(Serialize)]
 struct Stamped<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,22 +254,22 @@ pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// An action whose outcome Skein must learn.
+/// An action whose outcome Skein has to determine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum Effect {
     Model(ModelRequest),
     Tool(ToolCall),
-    /// A request to a search service, within the call that asked for it.
+    /// A request to a search service, as part of a tool call.
     Search(search::Sent),
-    /// Renew the ChatGPT sign-in. A network request, but not inference. Its outcome is kept in the
-    /// credential file, so a missing receipt here blocks nothing.
+    /// Renewal of the ChatGPT sign-in. This is a network request, but not an inference request. Its result is
+    /// stored in the credential file, so a missing receipt doesn't block anything.
     Renewal {
         url: String,
     },
 }
 
-/// Whether an outcome is of the kind an effect can have.
+/// Checks whether an outcome has the right type for an action.
 type Fits = fn(&Outcome) -> bool;
 
 impl Effect {
@@ -281,30 +283,30 @@ impl Effect {
     }
 }
 
-/// Everything needed, with the earlier records, to rebuild the request byte for byte.
+/// Everything needed, together with the earlier records, to rebuild the request byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelRequest {
     #[serde(default)]
     pub api: Api,
     pub base_url: String,
-    /// Who pays. Not recorded by older versions.
+    /// How the request is billed. Not recorded by older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<Billing>,
     pub system: Option<String>,
     /// The request body without its messages.
     pub params: Value,
     pub request_sha256: String,
-    /// What the route file said it costs, on the day of the request. A later price changes nothing here.
+    /// The price in the route file at the time of the request. Later price changes don't affect it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<PriceConfig>,
-    /// What a strict cap had set aside for it. There are none any more, so this is zero in new
-    /// records and stays readable in old ones.
+    /// The amount reserved by a strict spending cap. Such caps no longer exist, so this is zero in new
+    /// records and is kept only to read old ones.
     pub reserved: PicoUsd,
 }
 
 impl ModelRequest {
-    /// Whether money may be owed for it if its outcome is unknown. Never on a plan.
+    /// Whether the request may have cost money if its outcome is unknown. Never true for subscriptions.
     pub fn may_cost(&self) -> bool {
         self.api == Api::Chat
     }
@@ -316,7 +318,7 @@ pub enum Outcome {
     Model(Box<ModelReply>),
     Tool(ToolResult),
     Search(search::Ended),
-    /// `sent` is false if nothing left this machine.
+    /// `sent` is false if nothing was sent over the network.
     Renewal {
         sent: bool,
         error: Option<String>,
@@ -326,26 +328,28 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolResult {
-    /// False when Skein refused the call before running anything.
+    /// False if Skein rejected the call without running anything.
     pub ran: bool,
     pub error: Option<String>,
-    /// Exactly what the model is shown.
+    /// The exact text shown to the model.
     pub content: String,
-    /// What the command used. The system says it once, when it ends. Not recorded by older versions.
+    /// The resources used by the command. The system reports them once, when it ends. Not recorded by older
+    /// versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
 }
 
-/// What a command and the processes it started used, as the system counted it. More may have been used,
-/// and nobody can tell: missing is what left the command and ended before it, and what a process had
-/// waited for before it became another program, as with `exec`.
+/// The resources used by a command and its child processes, as reported by the operating system. The actual
+/// usage can be higher: processes that detached from the command and ended before it are missing, as are the
+/// children of a process that later replaced itself using `exec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Used {
-    /// Processor time in its own code, and in the system for it, added up over all cores.
+    /// User and system CPU time, summed over all cores.
     pub user_us: u64,
     pub system_us: u64,
-    /// The most memory that one of the processes held, not all together. Unknown if some had to be ended.
+    /// The peak memory of the largest process, not of all processes together. Unknown if processes had to be
+    /// killed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_rss_bytes: Option<u64>,
 }
@@ -356,17 +360,17 @@ impl Used {
     }
 }
 
-/// What the thread needs in order to go on.
+/// What the thread needs in order to continue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
-    /// The operator's next message.
+    /// The next message from the user.
     Wait,
     CallModel,
-    /// Calls the model asked for that were never started, and under the reach the thread still has.
+    /// Tool calls that were requested but never started, and whose permissions still apply.
     RunTools(Vec<ToolCall>),
 }
 
-/// The stored form of a record too large for the log.
+/// The stored form of a record that is too large for the log.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlobRef {
@@ -379,18 +383,19 @@ pub struct Thread {
     pub records: Vec<Record>,
     /// The frame hash of each record. Empty for a thread that is not stored.
     pub shas: Vec<String>,
-    /// When each record was written, where that is known.
+    /// The time each record was written, if known.
     pub times: Vec<Option<u64>>,
-    /// Effect id to (the only outcome that fits it, has a receipt).
+    /// Maps each action ID to its outcome type and whether it has a receipt.
     effects: HashMap<String, (Fits, bool)>,
 }
 
 impl Thread {
-    /// Accept a record only if it fits what came before.
+    /// Add a record, if it is consistent with the preceding ones.
     fn admit(&mut self, r: Record) -> Result<(), String> {
         match &r {
             Record::Open { renderer, thread, .. } if self.records.is_empty() => {
-                // It names a file outside the thread, so it can be nothing but what Skein makes.
+                // The ID is used as a file name outside the thread's directory, so only the format generated
+                // by Skein is accepted.
                 let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
                 if !thread.is_empty() && !(thread.len() == 32 && thread.bytes().all(hex)) {
                     return Err("malformed thread id".to_string());
@@ -435,7 +440,7 @@ impl Thread {
         }
     }
 
-    /// What it goes by now. `None` for a thread from before that was recorded.
+    /// The current terms. `None` for threads that predate recorded terms.
     pub fn terms(&self) -> Option<&Terms> {
         self.records.iter().rev().find_map(|r| match r {
             Record::Terms(t) => Some(t),
@@ -443,25 +448,25 @@ impl Thread {
         })
     }
 
-    /// Whether a picture is still sent with each request.
+    /// Whether images are still included in requests.
     pub fn shows_pictures(&self) -> bool {
         let new = self.records.iter().skip(last_shortened(&self.records).map_or(0, |s| s.1));
         new.into_iter().any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty()))
     }
 
-    /// Whether a request that was made with the first `after` records in view has been taken
-    /// already: these very words, with what was sent along, came next or, for one without words,
-    /// the work went on. An error if something else happened. So a request counts once, however
-    /// often it arrives.
+    /// Whether a request made when the thread had `after` records was already accepted: the next record is
+    /// the same message with the same attachments or, for a request without a message, work resumed. Returns
+    /// an error if something else happened. This way, a request is carried out only once, however often it is
+    /// submitted.
     pub fn has_taken(&self, after: u64, say: Option<(&str, Option<&str>, &[Picture])>) -> Result<bool, String> {
         let new = usize::try_from(after).ok().and_then(|n| self.records.get(n..));
-        // What waited while the work went on is put before new words.
+        // Messages that were waiting during the previous turn are recorded before a new one.
         let aside =
             |r: &&Record| matches!(r, Record::Open { .. } | Record::Terms(_) | Record::Say { note: Some(_), .. });
         let next = new.map(|new| new.iter().find(|r| !aside(r)));
         match (next, say) {
-            // A thread that has only been opened. Later, terms on their own are news too: whoever
-            // asks has not seen them.
+            // The thread has only been opened. Later on, changed terms alone also count as a change, because
+            // the sender has not seen them.
             (Some(None), _) if after == 0 || new.is_some_and(<[Record]>::is_empty) => Ok(false),
             (Some(Some(Record::Say { text, piped, pictures, .. })), Some(words))
                 if (text.as_str(), piped.as_deref(), pictures.as_slice()) == words =>
@@ -469,12 +474,12 @@ impl Thread {
                 Ok(true)
             }
             (Some(Some(Record::Intent { .. })), None) => Ok(true),
-            _ => Err("something else has happened in this thread since you looked; nothing was sent".to_string()),
+            _ => Err("the thread has changed since it was displayed; nothing was sent".to_string()),
         }
     }
 
-    /// Whether this is on record: these very words, with what was sent along, by somebody who had
-    /// seen the first `after` records. Who says the same once more has seen more of them.
+    /// Whether this message, with its attachments, was recorded from a sender that had seen the first `after`
+    /// records. Someone deliberately sending the same message again has seen more records.
     pub fn has_said(&self, after: u64, words: (&str, Option<&str>, &[Picture])) -> bool {
         self.records.iter().any(|r| {
             matches!(r, Record::Say { text, piped, pictures, after: Some(a), .. }
@@ -490,7 +495,7 @@ impl Thread {
         self.effects.get(id).is_some_and(|(_, done)| !done)
     }
 
-    /// Whether the last thing begun is a request that may cost something, and has no reply.
+    /// Whether the last action is a request that may cost money and has no response.
     pub fn awaits_reply(&self) -> bool {
         let last = self.records.iter().rev().find_map(|r| match r {
             Record::Intent { id, effect } => Some((id, effect)),
@@ -503,7 +508,7 @@ impl Thread {
         self.effects.contains_key(id)
     }
 
-    /// Effects with an intent and no receipt: their outcome is unknown.
+    /// Actions with an intent but no receipt, whose outcome is unknown.
     pub fn open_effects(&self) -> Vec<&str> {
         self.records
             .iter()
@@ -514,7 +519,7 @@ impl Thread {
             .collect()
     }
 
-    /// The last command that was started and has no result, and when that was.
+    /// The last command that was started and has no result, with its start time.
     pub fn open_command(&self) -> Option<(String, Option<u64>)> {
         self.records.iter().zip(&self.times).rev().find_map(|(r, at)| match r {
             Record::Intent { id, effect: Effect::Tool(_) } if self.is_open(id) => Some((id.clone(), *at)),
@@ -522,7 +527,7 @@ impl Thread {
         })
     }
 
-    /// What the last call that has no result asks for, and when it was begun.
+    /// The last tool call without a result, with its start time.
     pub fn open_call(&self) -> Option<(&ToolCallFunction, Option<u64>)> {
         self.records.iter().zip(&self.times).rev().find_map(|(r, at)| match r {
             Record::Intent { id, effect: Effect::Tool(call) } if self.is_open(id) => Some((&call.function, *at)),
@@ -530,13 +535,13 @@ impl Thread {
         })
     }
 
-    /// When the last thing happened of which that is on record.
+    /// The time of the last record, if known.
     pub fn last_time(&self) -> Option<u64> {
         self.times.iter().rev().find_map(|at| *at)
     }
 
-    /// Whether the latest model call was sent, or may have been, without giving a usable reply.
-    /// Sending it again could cost twice, so that is the operator's decision.
+    /// Whether the latest model request was sent, or may have been sent, without a usable response. Repeating
+    /// it could cost money twice, so the user decides.
     pub fn last_call_unanswered(&self) -> bool {
         for r in self.records.iter().rev() {
             match r {
@@ -560,7 +565,8 @@ impl Thread {
                     if reply.tool_calls.is_empty() {
                         return Next::Wait;
                     }
-                    // What it asked for where it could only read is not run where it can write.
+                    // A command that was requested when the thread had read-only access must not run after
+                    // write access was granted.
                     let then = self.records[..i].iter().rev().find_map(|r| match r {
                         Record::Terms(t) => Some(t),
                         _ => None,
@@ -583,7 +589,7 @@ impl Thread {
     }
 }
 
-/// The records that can answer a reply's tool calls: up to the next message or reply.
+/// The records that can contain results for the tool calls of a response: up to the next message or response.
 fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     after.iter().take_while(|r| match r {
         Record::Say { .. } => false,
@@ -599,7 +605,7 @@ fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
     })
 }
 
-/// What a call is answered with, and where in `after` that is on record.
+/// The result of a tool call, and its position in `after`.
 fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
     let Some(intent) = tool_intent(after, call_id) else {
         return (None, json!({"error": "not_run: the run stopped before this call"}).to_string());
@@ -615,7 +621,7 @@ fn unknown() -> String {
     json!({"error": "outcome_unknown: the run stopped during this call; it was not repeated"}).to_string()
 }
 
-/// What was last sent for a question before any reply to it, and what came of that if it is known.
+/// The last group of helpers started for a question before the model responded, with their result, if known.
 pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolResult>)> {
     let (id, call) = answers(after)
         .filter_map(|r| match r {
@@ -630,8 +636,8 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
     Some((call, result))
 }
 
-/// A result without what the command printed, or nothing if that would save little. How it ended stays.
-/// `by_him`: he left it out, and not Skein by itself.
+/// A tool result without the command's output, or `None` if this would save little. The exit status is kept.
+/// `by_him`: requested by the user rather than done automatically.
 pub fn shortened(content: &str, by_him: bool) -> Option<String> {
     let mut v: Value = serde_json::from_str(content).ok()?;
     let output = v["output"].as_str().filter(|o| o.len() > 300)?;
@@ -642,21 +648,22 @@ pub fn shortened(content: &str, by_him: bool) -> Option<String> {
         output.len(),
         if by_him { "The user has" } else { "Skein has" }
     ));
-    // It counted what was missing in the middle of that.
+    // It refers to an omission within the output that is now removed.
     v.as_object_mut()?.remove("omitted_bytes");
     Some(v.to_string())
 }
 
-/// One step of the conversation as the model sees it, in no particular wire format.
+/// One turn of the conversation as seen by the model, independent of the API format.
 pub enum Turn<'a> {
-    /// With what he sent along to look at.
+    /// With attached images.
     User(Cow<'a, str>, &'a [Picture]),
-    /// Also the request that brought it.
+    /// With the request that produced it.
     Reply(&'a ModelReply, Option<&'a ModelRequest>),
     Answer(&'a ToolCall, String),
 }
 
-/// Where room was made last, before which record outputs are left out since, and whether he did it.
+/// The position where output was last omitted, the record before which output is omitted since, and whether
+/// the user requested it.
 fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
     records.iter().enumerate().rev().find_map(|(i, r)| match r {
         Record::Shortened { kept: None } => Some((i, i, true)),
@@ -665,8 +672,8 @@ fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
     })
 }
 
-/// The newest outputs that take no more than `room` tokens by their length, if older ones are left
-/// to leave out. What came after its last reply is always kept, or the model would never see it.
+/// The most recent output that fits into `room` tokens, estimated by length, if that leaves older output to
+/// omit. Output after the last response is always kept, because the model hasn't seen it yet.
 pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     let before = last_shortened(records).map_or(0, |s| s.1);
     let saves = |r: &Record| match r {
@@ -698,16 +705,16 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
             Record::Say { text, by, piped, pictures, offers, .. } => {
                 let mut words = Cow::Borrowed(text.as_str());
                 match piped {
-                    // It says itself which part is whose.
+                    // The text already identifies the source of each part.
                     Some(p) if *by == Some(Speaker::Lead) => words.to_mut().push_str(&format!("\n\n{p}")),
-                    // It cannot end itself and go on in the owner's name.
+                    // Enclose it, so that it can't close its own tag and continue in the user's name.
                     Some(p) => {
                         words.to_mut().push_str(&format!("\n\n<stdin>\n{}\n</stdin>", p.replace("</", "<\\/")));
                     }
                     None => {}
                 }
                 if !offers.is_empty() {
-                    words.to_mut().push_str(&format!("\n\n{}", crate::web::told(offers, numbers)));
+                    words.to_mut().push_str(&format!("\n\n{}", crate::web::offer_text(offers, numbers)));
                     numbers += offers.len();
                 }
                 if i < short && !pictures.is_empty() {
@@ -718,7 +725,8 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                         names.join(", ")
                     ));
                 }
-                // No reply asked for these: he did, and they went before the first request.
+                // These helpers were requested by the user and not by a response, and ran before the first
+                // request.
                 if let Some((c, back)) = first_sent(&records[i + 1..]) {
                     let back = back.map_or_else(unknown, |t| t.content.clone());
                     words.to_mut().push_str(&format!("\n\n{}", crate::helpers::brought(c, &back, text)));
@@ -726,7 +734,7 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
             }
             Record::Page { links, .. } | Record::Search { links, .. } => numbers += links.len(),
-            // Otherwise it would go on from files that are not so any more.
+            // Otherwise the model would assume that its changes are still in place.
             Record::Undone { files, asked, .. } => out.push(Turn::User(
                 Cow::Owned(format!(
                 "[from Skein, not from the user: what you changed for {asked:?} was undone. These files are as they \
@@ -740,8 +748,8 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                     Record::Intent { effect: Effect::Model(m), .. } => Some(m),
                     _ => None,
                 });
-                // What it was told with that request stays before it: a prompt that is changed
-                // afterwards costs the provider's cache, and Claude its reasoning.
+                // Text that was added to a request must remain in later ones. Changing the history would
+                // invalidate the provider's cache and Claude's reasoning.
                 tell_last(&mut out, asked.and_then(|a| a.params[LAST].as_str()));
                 out.push(Turn::Reply(m, asked));
                 let answers = m.tool_calls.iter();
@@ -757,16 +765,17 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
     out
 }
 
-/// What stands in `params` of a request for the answer of a turn: the words it was told with it. On
-/// record, so that the request can be built again whatever is said by then. It is not sent as such.
+/// The name of the parameter that contains the instruction added to the last request of a turn. It is
+/// recorded, so that the request can be rebuilt even if the wording changes, but isn't itself sent as a
+/// parameter.
 pub(crate) const LAST: &str = "last";
 
-/// Said to the model then. Not in the output of a command: what stands there is data, and some models
-/// rightly take an order in it for somebody else's.
+/// The instruction to answer now. It isn't placed in command output, because that is data, and some models
+/// rightly ignore instructions found there.
 pub(crate) const ANSWER_NOW: &str = "[from Skein, not from the user: this turn is at its end, and nothing more is \
     run in it. Answer now: give the result as far as you have it, and say what is missing.]";
 
-/// The history as it goes with these parameters.
+/// The history as sent with these parameters.
 fn sent<'a>(records: &'a [Record], params: &Value) -> Vec<Turn<'a>> {
     let mut all = turns(records);
     tell_last(&mut all, params[LAST].as_str());
@@ -781,7 +790,7 @@ fn tell_last(turns: &mut Vec<Turn<'_>>, told: Option<&str>) {
     }
 }
 
-/// The results of the last reply's commands, by the id of the call.
+/// The results of the tool calls in the last response, by call ID.
 pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
     let last = turns(records).into_iter().rev().map_while(|t| match t {
         Turn::Answer(call, content) => Some((call.id.clone(), content)),
@@ -790,18 +799,18 @@ pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
     last.collect()
 }
 
-/// The history as chat messages. The same records always give the same bytes.
+/// The history as chat messages. The same records always produce the same bytes.
 ///
-/// Reasoning goes back to its model. Claude ties its own to all that was sent before it, and refuses
-/// it once the prompt, the tools or an output are different. It also takes no gaps, so all from before
-/// such a change stays out.
+/// Reasoning is returned to the model that produced it. Claude binds its reasoning to everything sent before
+/// it and rejects it if the prompt, the tools or an output have changed. It also doesn't accept gaps, so all
+/// reasoning from before such a change is omitted.
 pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[Record]) -> Vec<ChatMessage> {
     let turns = sent(records, params);
     let of_model = |r: &ModelRequest| r.params["model"] == params["model"];
     let fits = |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
     let bound = params["model"].as_str().is_some_and(|m| m.contains("claude"));
-    // DeepSeek itself refuses a history with tools where a reply lacks this, also one that another
-    // model wrote.
+    // The DeepSeek API rejects a history with tool calls if this field is missing from any response,
+    // including responses from other models.
     let owed = host(base_url) == "api.deepseek.com";
     let changed = turns.iter().rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
     let short =
@@ -816,11 +825,11 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
             } else {
                 ChatMessage::assistant_tool_calls((!m.text.is_empty()).then(|| m.text.clone()), m.tool_calls.clone())
             };
-            // Output items of the other format are no reasoning beside a message.
+            // Output items in the other API format aren't reasoning.
             let kept = |v: &&Value| v["type"].as_str().is_some_and(|t| t.starts_with("reasoning."));
             if asked.is_some_and(of_model) && changed.is_none_or(|c| i > c) {
                 message.reasoning_details = m.items.iter().filter(kept).cloned().collect();
-                // Some send both, and one is enough.
+                // Some providers send both formats. One is sufficient.
                 let thought = m.items.iter().find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
                 message.reasoning_content = thought.and_then(|v| v["text"].as_str()).map(Into::into);
             }
@@ -834,7 +843,7 @@ pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[R
     system.into_iter().chain(turns).collect()
 }
 
-/// The exact request body for a history. The only place that builds one.
+/// Build the exact request body for a history. All request bodies are built here.
 pub fn request(
     api: Api,
     base_url: &str,
@@ -858,7 +867,7 @@ pub fn request(
     }
 }
 
-/// Rebuild the exact request body behind the model intent at `index`.
+/// Rebuild the exact request body for the model intent at `index`.
 pub fn rebuild_request(records: &[Record], index: usize) -> Result<Vec<u8>, String> {
     match records.get(index) {
         Some(Record::Intent { effect: Effect::Model(m), .. }) => {
@@ -875,7 +884,7 @@ pub fn read(dir: &Path) -> Result<(Thread, Tail), String> {
     Ok((r.thread, tail))
 }
 
-/// Reads a thread, and later only what was added since.
+/// Reads a thread, and then only the records added since.
 pub struct Reader {
     dir: PathBuf,
     pub thread: Thread,
@@ -887,7 +896,7 @@ impl Reader {
         Self { dir: dir.to_path_buf(), thread: Thread::default(), at: 0 }
     }
 
-    /// Take what is there now. While something writes, a torn tail is only a record on its way.
+    /// Read new records. While another process is writing, an incomplete last record is normal.
     pub fn more(&mut self) -> Result<Tail, String> {
         let bad = |e: std::io::Error| format!("read {FILE}: {e}");
         let mut file = plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(bad)?;
@@ -929,13 +938,13 @@ impl Reader {
     }
 }
 
-/// Whether a process works on this thread. Asks without taking the lock or creating it.
+/// Whether a process is working on this thread. Doesn't acquire or create the lock.
 pub fn in_use(dir: &Path) -> Result<bool, String> {
-    is_locked(&dir.join(LOCK)).map_err(|e| format!("whether something works on it cannot be told: {LOCK}: {e}"))
+    is_locked(&dir.join(LOCK)).map_err(|e| format!("can't determine whether the thread is in use: {LOCK}: {e}"))
 }
 
-/// A thread that went on elsewhere. Only a fork of it goes on.
-pub const COPY: &str = "this is a copy of the thread, or an old state of it";
+/// The thread was continued elsewhere. This copy can only be continued as a fork.
+pub const COPY: &str = "this is a duplicate or outdated copy of the thread";
 
 pub const OTHER_WRITER: &str = "writer_locked: another process is using this thread";
 
@@ -945,20 +954,20 @@ fn lock(dir: &Path) -> Result<ExclusiveLock, String> {
         .ok_or_else(|| OTHER_WRITER.to_string())
 }
 
-/// The single writer of a thread, or a thread kept only in memory.
+/// The single writer of a thread, or a thread that exists only in memory.
 pub struct Journal {
     thread: Thread,
     store: Option<(PathBuf, Log, ExclusiveLock)>,
-    /// Outside the thread: the last effect this computer started in it.
+    /// Stored outside the thread: the last action this computer started in it.
     anchor: Option<(PathBuf, String)>,
     watch: Option<Watch>,
 }
 
-/// Sees every record once it is stored.
+/// Called with each record after it has been stored.
 pub type Watch = Box<dyn FnMut(&Record)>;
 
 impl Journal {
-    /// Nothing is read, written or created.
+    /// Create a journal in memory, without any files.
     pub fn in_memory() -> Result<Self, String> {
         let mut j = Self { thread: Thread::default(), store: None, anchor: None, watch: None };
         j.append(Record::Open {
@@ -977,14 +986,14 @@ impl Journal {
         Self::open_for(dir, None)
     }
 
-    /// The same, for a role. An existing thread stays with the role it was started in.
+    /// Like `open`, but verifies the role. An existing thread keeps its role.
     pub fn open_for(dir: &Path, role: Option<&str>) -> Result<Self, String> {
         Self::open_or_begin(dir, role, None)
     }
 
     fn open_or_begin(dir: &Path, role: Option<&str>, forked_from: Option<Origin>) -> Result<Self, String> {
         if v1::exists(dir) {
-            return Err("this thread is in an old format, which can only be read".to_string());
+            return Err("this thread uses an old format that is read-only".to_string());
         }
         DirBuilder::new()
             .recursive(true)
@@ -997,7 +1006,7 @@ impl Journal {
             let (t, tail) = read(dir)?;
             match tail {
                 Tail::Clean => t,
-                Tail::Torn { detail, .. } => return Err(format!("the last record is unfinished: {detail}")),
+                Tail::Torn { detail, .. } => return Err(format!("the last record is incomplete: {detail}")),
                 Tail::Corrupt { detail, .. } => return Err(format!("refused_corruption: {detail}")),
             }
         } else {
@@ -1020,14 +1029,14 @@ impl Journal {
         }
         if j.thread.role() != role {
             return Err(match j.thread.role() {
-                Some(own) => format!("this thread belongs to role {own:?}"),
-                None => "this thread belongs to no role".to_string(),
+                Some(own) => format!("this thread uses role {own:?}"),
+                None => "this thread has no role".to_string(),
             });
         }
         Ok(j)
     }
 
-    /// Open a thread that must already exist, and finish any sync a killed writer missed.
+    /// Open an existing thread and complete any sync that was interrupted.
     pub fn open_existing(dir: &Path, role: Option<&str>) -> Result<Self, String> {
         if !dir.join(FILE).is_file() || !dir.join(LOCK).is_file() {
             return Err("not a live thread: journal or writer lock is missing".to_string());
@@ -1043,7 +1052,7 @@ impl Journal {
         &self.thread
     }
 
-    /// Where it is stored.
+    /// The directory in which the thread is stored.
     pub fn dir(&self) -> Option<&Path> {
         self.store.as_ref().map(|s| s.0.as_path())
     }
@@ -1052,16 +1061,16 @@ impl Journal {
         self.watch = Some(watch);
     }
 
-    /// Refuse a copy that lacks an effect this computer already started, such as one restored
-    /// from a backup. Restoring the whole computer restores the anchor too, and nothing
-    /// here can notice that. Also refuse a second folder with the same thread, because the two
-    /// would go separate ways under one identity.
+    /// Reject a copy that lacks an action this computer already started, for example one restored from a
+    /// backup. If the entire computer is restored, the anchor is restored as well, which can't be detected
+    /// here. Also reject a second directory with the same thread, because the two would diverge under one
+    /// identity.
     pub fn anchor(&mut self, anchors: &Path) -> Result<(), String> {
         let (Some((dir, ..)), false) = (&self.store, self.thread.id().is_empty()) else {
             return Err("only a stored thread can have an anchor".to_string());
         };
-        let own = fs::canonicalize(dir).map_err(|e| format!("thread folder: {e}"))?;
-        let own = own.to_str().ok_or("the thread folder's path is not plain text")?.to_string();
+        let own = fs::canonicalize(dir).map_err(|e| format!("thread directory: {e}"))?;
+        let own = own.to_str().ok_or("the path of the thread directory is not valid UTF-8")?.to_string();
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -1069,8 +1078,8 @@ impl Journal {
             .map_err(|e| format!("create {}: {e}", anchors.display()))?;
         let file = anchors.join(self.thread.id());
         let last = self.thread.shas.last().map_or("", |s| s);
-        // The first folder to come here owns the thread, even before anything is started in it.
-        // Linking a finished file is all or nothing, so a crash cannot leave an empty claim.
+        // The first directory to register owns the thread, even before any action. Creating a hard link to a
+        // complete file is atomic, so a crash can't leave an empty claim.
         let claim = file.with_extension(random_hex()?);
         let linked = fs::write(&claim, format!("{last}\n{own}")).and_then(|()| fs::hard_link(&claim, &file));
         let _ = fs::remove_file(&claim);
@@ -1089,19 +1098,19 @@ impl Journal {
         Ok(())
     }
 
-    /// Give the thread's folder another name. It stays the same thread, so its anchor goes along. If
-    /// a crash comes between the two, it counts as moved, and a fork of it goes on.
+    /// Rename the thread's directory and update its anchor. After a crash between the two steps, the thread
+    /// counts as moved and can be continued as a fork.
     pub fn rename(self, to: &Path) -> Result<(), String> {
         let (Some((dir, ..)), Some((anchor, own))) = (&self.store, &self.anchor) else {
-            return Err("only a stored thread with an anchor can have another name".to_string());
+            return Err("only a stored thread with an anchor can be renamed".to_string());
         };
         let bad = |e: std::io::Error| format!("rename {}: {e}", dir.display());
-        // An empty folder would be replaced without a word.
+        // `rename` would silently replace an empty directory.
         if to.symlink_metadata().is_ok() {
-            return Err(format!("{} is there already", to.display()));
+            return Err(format!("{} already exists", to.display()));
         }
-        let new = Path::new(own).with_file_name(to.file_name().ok_or("a thread needs a name")?);
-        let new = new.to_str().ok_or("the thread folder's path is not plain text")?;
+        let new = Path::new(own).with_file_name(to.file_name().ok_or("a thread requires a name")?);
+        let new = new.to_str().ok_or("the path of the thread directory is not valid UTF-8")?;
         let old = fs::read_to_string(anchor).map_err(|e| format!("read anchor: {e}"))?;
         let sha = old.lines().next().unwrap_or("");
         let claim = anchor.with_extension(random_hex()?);
@@ -1113,7 +1122,7 @@ impl Journal {
         })
     }
 
-    /// The same for a thread in a folder that was given another name.
+    /// Update the anchor of a thread whose parent directory was renamed.
     pub fn followed(&self, to: &Path) -> Result<(), String> {
         let (Some((anchor, _)), Some(to)) = (&self.anchor, to.to_str()) else {
             return Err("only a stored thread with an anchor can be moved".to_string());
@@ -1124,11 +1133,11 @@ impl Journal {
         fs::rename(&claim, anchor).map_err(bad)
     }
 
-    /// Copy a thread's records into a new thread with an identity of its own. `role`: another one than
-    /// it had, with what goes for it there.
+    /// Copy the records of a thread into a new thread with its own identity. `role` is the new role and its
+    /// terms, if they change.
     pub fn fork(from: &Path, to: &Path, role: Option<(&str, Terms)>) -> Result<(), String> {
         let (t, tail) = read(from)?;
-        // A last record that was cut short is not taken over.
+        // An incomplete last record is not copied.
         if let Tail::Corrupt { detail, .. } = tail {
             return Err(format!("the thread is damaged: {detail}"));
         }
@@ -1140,7 +1149,7 @@ impl Journal {
         let (role, terms) = role.map_or((own.as_deref(), None), |(r, terms)| (Some(r), Some(terms)));
         let mut new = Self::open_or_begin(to, role, Some(origin))?;
         for r in &t.records {
-            // The files a change refers to are the thread's own.
+            // The files referenced by a change are stored in the thread.
             let Record::Changed { files, .. } = r else { continue };
             for k in files.iter().flat_map(|f| [&f.before, &f.after]).flatten() {
                 if let Some(b) = &k.blob {
@@ -1149,7 +1158,7 @@ impl Journal {
             }
         }
         new.in_one_go(true);
-        // With their own times, or none.
+        // Keep the original times, if known.
         t.records.into_iter().zip(t.times).skip(1).try_for_each(|(r, at)| new.put(r, at))?;
         terms.map_or(Ok(()), |terms| new.append(Record::Terms(terms)))?;
         new.in_one_go(false);
@@ -1166,7 +1175,7 @@ impl Journal {
         }
     }
 
-    /// Append one record durably. A record that does not fit the thread is refused unwritten.
+    /// Append a record durably. A record that is inconsistent with the thread is rejected and not written.
     pub fn append(&mut self, r: Record) -> Result<(), String> {
         self.put(r, Some(now_ms()))
     }
@@ -1190,7 +1199,8 @@ impl Journal {
         };
         self.thread.shas.push(sha.to_string());
         if let (Some((anchor, own)), Some(Record::Intent { .. })) = (&self.anchor, self.thread.records.last()) {
-            // Before the effect starts. Not synced: losing it only makes detection weaker.
+            // Written before the action starts. Not synced, because losing it only weakens the detection of
+            // copies.
             let new = anchor.with_extension(random_hex()?);
             fs::write(&new, format!("{}\n{own}", self.thread.shas.last().map_or("", |s| s)))
                 .and_then(|()| fs::rename(&new, anchor))
@@ -1207,21 +1217,21 @@ impl Journal {
     }
 }
 
-/// Remove an unfinished last record. Returns the number of bytes removed.
+/// Remove an incomplete last record. Returns the number of bytes removed.
 pub fn recover(dir: &Path) -> Result<u64, String> {
     if v1::exists(dir) {
-        return Err("this thread is in an old format, which can only be read".into());
+        return Err("this thread uses an old format that is read-only".into());
     }
     if !dir.join(FILE).is_file() {
         return Err(format!("no {FILE} in {}", dir.display()));
     }
     let _held = lock(dir)?;
-    // Every earlier record must be sound before anything is removed.
+    // Verify all earlier records before removing anything.
     read(dir)?;
     frame::repair_torn_tail(&dir.join(FILE), &LAYOUT)
 }
 
-/// A whole thread as JSON, in either format. Read-only.
+/// Export a complete thread in either format as JSON. Read-only.
 pub fn export(dir: &Path) -> Result<Value, String> {
     let (format, records, tail) = if v1::exists(dir) {
         let (events, tail) = v1::read(dir)?;

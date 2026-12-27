@@ -1,12 +1,12 @@
-//! What front ends are told about a thread.
+//! The events that user interfaces receive about a thread.
 //!
-//! Records say what was written down. Events say what that means: who pays, what a reply cost,
-//! what was lost, whether it is over and why. That is worked out here and nowhere else.
+//! Records contain what was stored. Events describe what it means: who pays, what a response cost, whether
+//! something was lost, whether the work has ended and why. This is determined only here.
 //!
-//! Each line has the version of this protocol, the thread, and the number of the record it comes
-//! from. A client that names the last number it saw is told everything after it. Lines without a
-//! number are true now and are not part of the record: text still being written, and how things
-//! stand. Fields may be added. A client refuses a version or an event it does not know.
+//! Each line contains the protocol version, the thread and the number of the record from which the event was
+//! derived. A client that specifies the last number it received gets all later events. Lines without a number
+//! describe the current state and are not part of the journal, such as text that is still being received.
+//! Fields may be added. A client must reject protocol versions and events that it doesn't know.
 
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing};
@@ -24,25 +24,25 @@ use std::borrow::Cow;
 
 pub const VERSION: u32 = 1;
 
-/// Who pays for the requests of a route.
+/// How the requests of a route are billed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Payer {
     Plan,
     Metered,
-    /// Nobody: it runs on this computer.
+    /// Not billed, because the model runs on this computer.
     Local,
     NotRecorded,
 }
 
-/// What one request cost, as far as anybody said. Never an estimate.
+/// The reported cost of a request. Never an estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cost {
     Settled {
         picos: PicoUsd,
     },
-    /// Nothing, and it is known why.
+    /// No cost, for a known reason.
     Zero,
     NotMetered,
     Unknown,
@@ -53,7 +53,7 @@ pub enum Cost {
 pub enum Reason {
     Owner,
     Limit,
-    /// Nobody was left to say why.
+    /// The process ended without recording a reason.
     BrokeOff,
 }
 
@@ -65,30 +65,30 @@ pub enum Event<'a> {
         version: Option<&'a str>,
         forked_from: Option<&'a Origin>,
     },
-    /// What the thread goes by from here on.
+    /// The settings that apply to the thread from this point on.
     Terms {
         folder: &'a str,
         reads: &'a [String],
         writes: &'a [String],
-        /// It reads public pages, and none of the files.
+        /// The thread can read public web pages and has no file access.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         web: bool,
-        /// It searches, and what it writes for that goes to this service.
+        /// The search service to which queries are sent, if the thread can search.
         #[serde(skip_serializing_if = "Option::is_none")]
         search: Option<String>,
         route: &'a str,
         model: &'a str,
         base_url: &'a str,
-        /// Whoever is sent the thread, by name.
+        /// The name of the provider that receives the thread.
         provider: String,
         effort: Option<&'a str>,
         effort_pinned: bool,
         tier: Option<&'a str>,
         payer: Payer,
-        /// The model, its effort and who pays, in as few words as tell him what he uses.
+        /// A brief description of the model, effort and billing.
         brief: String,
     },
-    /// Another model answers from here on.
+    /// A different model is used from this point on.
     Model {
         model: &'a str,
         base_url: &'a str,
@@ -97,12 +97,12 @@ pub enum Event<'a> {
         text: &'a str,
         by: Option<Speaker>,
         piped: Option<&'a str>,
-        /// The names and sizes of what he sent along to look at.
+        /// The names and sizes of attached images.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         pictures: Vec<Value>,
-        /// The note it was, if it was said while something worked on the thread.
+        /// The ID of the message, if it was sent while the thread was working.
         note: Option<&'a str>,
-        /// It was read between two steps, and the work goes on with it.
+        /// The message was read between two steps, and the turn continues with it.
         midway: bool,
     },
     Request {
@@ -115,23 +115,23 @@ pub enum Event<'a> {
         text: &'a str,
         cost: Cost,
         tokens_in: Option<u64>,
-        /// Of these, what came out of the provider's cache, and what was put into it.
+        /// The input tokens read from and written to the provider's cache.
         tokens_cached: Option<u64>,
         tokens_cache_written: Option<u64>,
         tokens_out: Option<u64>,
-        /// What the thread holds now (`Context`).
+        /// The current context usage (`Context`).
         context_measured: Option<u64>,
         context_estimated: u64,
-        /// The effort the provider says it used where none was asked for.
+        /// The effort reported by the provider if none was requested.
         effort_used: Option<String>,
-        /// What it says it did otherwise than it was asked.
+        /// Deviations from the request, as reported by the provider.
         differs: Option<String>,
     },
     Tool {
         id: &'a str,
         name: &'a str,
         argument: Option<String>,
-        /// Those that are sent to do parts of the work.
+        /// The helpers started by this call.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         helpers: Vec<Assignment>,
     },
@@ -139,53 +139,54 @@ pub enum Event<'a> {
         id: &'a str,
         ms: u64,
         ok: bool,
-        /// Nothing if nobody recorded it.
+        /// `None` if it was not recorded.
         used: Option<Used>,
         end: String,
         output: String,
         omitted_bytes: u64,
-        /// What came of each helper. What they answered is in `output`.
+        /// The result of each helper. Their answers are in `output`.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         helpers: Vec<Back>,
     },
-    /// A search was sent to a service, which does not say what it costs.
+    /// A query was sent to a search service. The service doesn't report a cost.
     Search {
         by: String,
-        /// What the settings said it costs. Only the estimate for the stop line goes by it.
+        /// The price according to the settings, used only for the spending threshold.
         price: PicoUsd,
     },
-    /// What a command changed.
+    /// The changes made by a command.
     Changed {
-        /// Of the command.
+        /// The ID of the command.
         id: &'a str,
         files: Vec<ChangedFile<'a>>,
-        /// Why these may not be all of them, or not only what the command did.
+        /// Why the list may be incomplete or include changes made by something else.
         doubt: Option<&'a str>,
-        /// What it made and what it deleted that is not followed, by name only.
+        /// The names of files ignored by Git that were created or deleted.
         ignored: &'a [String],
         lost: &'a [String],
     },
-    /// He took back what a turn had changed.
+    /// The user reverted the changes of a turn.
     Undone {
         files: &'a [String],
-        /// The first words of what he had asked for in that turn, and the commands it ran for that.
+        /// The beginning of the message that started the turn, and the commands it ran.
         asked: &'a str,
         commands: &'a [String],
     },
-    /// What the commands before this printed is not sent any more.
+    /// The output of earlier commands is no longer sent.
     Shortened {
-        /// Skein did it by itself, and about so many tokens of the newest output are still sent.
+        /// Set if Skein did this automatically: the approximate number of tokens of recent output that is
+        /// still sent.
         #[serde(skip_serializing_if = "Option::is_none")]
         kept_tokens: Option<u64>,
     },
-    /// The provider was only busy, and is asked again after so many seconds.
+    /// The provider was busy, and the request will be retried after this number of seconds.
     Busy {
         why: String,
         seconds: u64,
     },
     /// The ChatGPT sign-in was renewed.
     Renewed,
-    /// It was started, and nothing is recorded about how it ended. `cost` is for requests.
+    /// A step was started, but its result was not recorded. `cost` applies to requests.
     Lost {
         id: String,
         cost: Option<Cost>,
@@ -205,7 +206,7 @@ pub struct ChangedFile<'a> {
     pub path: &'a str,
     /// `new`, `gone` or `changed`.
     pub how: &'static str,
-    /// Lines.
+    /// The number of lines.
     pub added: u64,
     pub removed: u64,
     pub patch: &'a str,
@@ -237,7 +238,7 @@ pub fn payer(billing: Billing) -> Payer {
 }
 
 impl Route {
-    /// Whether requests can cost money at a provider.
+    /// Whether requests can incur costs.
     pub fn spends_money(&self) -> bool {
         self.billing == Billing::Metered && !is_loopback_base_url(&self.base_url)
     }
@@ -252,7 +253,7 @@ fn cost(b: &BillingOutcome) -> Cost {
     }
 }
 
-/// Some errors begin with a code, for whoever looks for it in a record. He gets the words.
+/// Remove the error code with which some stored errors begin.
 pub fn plain(error: &str) -> &str {
     let is_code = |c: &str| c.contains('_') && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     match error.split_once(": ") {
@@ -261,19 +262,19 @@ pub fn plain(error: &str) -> &str {
     }
 }
 
-/// Why a reply is no answer. A provider can refuse without a word.
+/// Why a response isn't a usable answer. A provider can reject a request without a message.
 fn trouble(m: &ModelReply) -> Option<Cow<'_, str>> {
     let said = m.error.as_deref().filter(|e| !e.is_empty()).map(plain);
     match (m.http_status.filter(|_| m.status == ReplyStatus::Refused), said) {
-        (Some(http), Some(e)) => Some(format!("the provider refused the request, HTTP {http}: {e}").into()),
-        (Some(http), None) => Some(format!("the provider refused the request, HTTP {http}").into()),
+        (Some(http), Some(e)) => Some(format!("the provider rejected the request, HTTP {http}: {e}").into()),
+        (Some(http), None) => Some(format!("the provider rejected the request, HTTP {http}").into()),
         (None, Some(e)) => Some(e.into()),
         (None, None) if m.status == ReplyStatus::Completed => None,
-        (None, None) => Some("the last request gave no usable reply".into()),
+        (None, None) => Some("the last request returned no usable response".into()),
     }
 }
 
-/// How helpers ended, as in `2 finished, 1 failed`.
+/// A summary of the results of helpers, such as `2 finished, 1 failed`.
 fn ends(back: &[Back]) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for b in back {
@@ -285,8 +286,8 @@ fn ends(back: &[Back]) -> String {
     counts.iter().map(|(state, n)| format!("{n} {state}")).collect::<Vec<_>>().join(", ")
 }
 
-/// What one of them brought back, as text.
-fn said(b: &Back) -> String {
+/// The result of a helper as text.
+fn helper_result(b: &Back) -> String {
     let why = b.why.as_ref().map_or(String::new(), |w| format!(": {w}"));
     let words = match (&b.answer, &b.unfinished) {
         (Some(a), _) => format!("{a}\n"),
@@ -297,32 +298,32 @@ fn said(b: &Back) -> String {
     format!("{}, {}{why}\n{searched}{words}", b.name, b.state)
 }
 
-/// Turns records into events, one after the other.
+/// Converts records to events, in order.
 #[derive(Default)]
 pub struct Teller {
-    /// Leave out pictures and what commands printed.
+    /// Omit images and command output.
     pub brief: bool,
-    /// Started and not ended yet: its number, and what it may cost if it is a request.
+    /// Steps that were started and have not ended: ID and, for requests, the possible cost.
     open: Vec<(String, Option<Cost>)>,
     model: Option<(String, String)>,
-    /// Whether something was asked, and whether it came to an end.
+    /// Whether a question was asked, and whether its turn has ended.
     asked: bool,
     over: bool,
-    /// The last thing was a note, and more words may come before there is a request.
+    /// The last record was a message, and more may follow before the next request.
     noted: bool,
     context: Context,
-    /// The effort and the tier the last request asked for.
+    /// The effort and tier of the last request.
     wanted: (Option<String>, Option<String>),
     /// See `Event::Reply`.
     effort_used: Option<String>,
-    /// The addresses it may open, by their numbers.
+    /// The addresses that the thread can open, by number.
     addresses: Vec<String>,
-    /// The service that was asked last and has not answered.
+    /// The search service that has received a query but not responded yet.
     asking: Option<(String, PicoUsd)>,
 }
 
-/// What a reply says of the effort and the tier, held against what was asked for. A provider can
-/// be wrong about itself, so it is its word that is passed on.
+/// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
+/// differences are attributed to the provider.
 fn held_against(wanted: &(Option<String>, Option<String>), m: &ModelReply) -> (Option<String>, Option<String>) {
     let same = |t: &str| match t {
         "fast" => "priority".to_string(),
@@ -332,17 +333,17 @@ fn held_against(wanted: &(Option<String>, Option<String>), m: &ModelReply) -> (O
     let (mut used, mut differs) = (None, Vec::new());
     match (&wanted.0, &m.response_effort) {
         (Some(asked), Some(says)) if asked != says => {
-            differs.push(format!("effort {asked} was asked for, and the provider reports {says}"))
+            differs.push(format!("effort {asked} was requested, but the provider reports {says}"))
         }
         (None, Some(says)) => used = Some(says.clone()),
         _ => {}
     }
     match (wanted.1.as_deref().map(same), m.response_tier.as_deref().map(same)) {
         (Some(asked), Some(says)) if asked != says => {
-            differs.push(format!("the {asked} tier was asked for, and the provider reports {says}"))
+            differs.push(format!("the {asked} tier was requested, but the provider reports {says}"))
         }
         (None, Some(says)) if says != "default" && says != "auto" => {
-            differs.push(format!("no tier was asked for, and the provider reports {says}"))
+            differs.push(format!("no tier was requested, but the provider reports {says}"))
         }
         _ => {}
     }
@@ -356,21 +357,21 @@ impl Teller {
 
     fn lost<'a>(&mut self, out: &mut Vec<Event<'a>>) -> Option<&'static str> {
         let last = self.open.last().map(|(_, cost)| match cost {
-            Some(_) => "a request was sent, and nothing is recorded about how it ended",
-            None => "a command was started, and nothing is recorded about how it ended",
+            Some(_) => "a request was sent, but its result was not recorded",
+            None => "a command was started, but its result was not recorded",
         });
-        // Whatever became of it, it was sent.
+        // The query was sent, regardless of its result.
         out.extend(self.asking.take().map(|(by, price)| Event::Search { by, price }));
         out.extend(self.open.drain(..).map(|(id, cost)| Event::Lost { id, cost }));
         last
     }
 
-    /// What is left to say if nothing works on the thread any more.
+    /// The remaining events, if the thread is no longer working.
     pub fn rest<'a>(&mut self) -> Vec<Event<'a>> {
         let mut out = Vec::new();
         let lost = self.lost(&mut out);
         if self.asked && (!self.over || lost.is_some()) {
-            let why = lost.unwrap_or("it ended before there was an answer").into();
+            let why = lost.unwrap_or("the thread ended before there was an answer").into();
             out.push(Event::Stopped { reason: Reason::BrokeOff, why });
             self.over = true;
         }
@@ -385,7 +386,8 @@ impl Teller {
             self.model = Some((model.to_string(), m.base_url.clone()));
             out.push(Event::Model { model, base_url: &m.base_url });
         }
-        // Only a plan is spoken to in this format, so older records tell that much.
+        // This format is used only for subscriptions, so the type of billing is known for older records as
+        // well.
         let payer = m.billing.map_or(if m.may_cost() { Payer::NotRecorded } else { Payer::Plan }, payer);
         self.open.push((id.to_string(), Some(if m.may_cost() { Cost::Unknown } else { Cost::NotMetered })));
         out.push(Event::Request { id, payer });
@@ -408,7 +410,7 @@ impl Teller {
                     reads: &t.reads,
                     writes: &t.writes,
                     web: t.web,
-                    search: t.search.as_ref().map(|s| s.who()),
+                    search: t.search.as_ref().map(|s| s.recipient()),
                     route: &t.route.name,
                     model: &t.route.model,
                     base_url: &t.route.base_url,
@@ -434,7 +436,7 @@ impl Teller {
                 out.push(Event::Said { text, by: *by, piped, pictures, note, midway });
             }
             Record::Intent { id, effect: Effect::Model(m) } => {
-                // Work went on without a receipt for the step before: that one is lost.
+                // Work continued without a recorded result for the previous step, so that result is lost.
                 self.lost(&mut out);
                 (self.over, self.noted) = (false, false);
                 self.request(id, m, &mut out);
@@ -465,7 +467,7 @@ impl Teller {
                 out.push(Event::Tool { id, name: &call.function.name, argument, helpers: sent });
             }
             Record::Intent { effect: Effect::Renewal { .. }, .. } => {}
-            // Said with the call that opened it.
+            // Reported with the corresponding call.
             Record::Page { .. } | Record::Search { .. } => {}
             Record::Intent { effect: Effect::Search(sent), .. } => {
                 let price = PicoUsd::parse_decimal_str(&sent.price_usd, false).unwrap_or_default();
@@ -497,7 +499,7 @@ impl Teller {
     fn receipt<'a>(&mut self, id: &'a str, ms: u64, outcome: &'a Outcome, out: &mut Vec<Event<'a>>) {
         match outcome {
             Outcome::Model(m) => {
-                // What was never sent took nothing.
+                // A request that was never sent used no tokens.
                 let count = |n: Option<u64>| n.or((m.status == ReplyStatus::NotSent).then_some(0));
                 let (used, differs) = held_against(&self.wanted, m);
                 self.effort_used.clone_from(&used);
@@ -542,8 +544,8 @@ impl Teller {
                 let end = if back.is_empty() || t.error.is_some() { end } else { ends(&back) };
                 let mut output =
                     ["output", "content"].iter().find_map(|k| c[*k].as_str()).unwrap_or_default().to_string();
-                output += &back.iter().map(said).collect::<Vec<_>>().join("\n");
-                // A command says how much was left out, a read only that it stopped.
+                output += &back.iter().map(helper_result).collect::<Vec<_>>().join("\n");
+                // A command reports how much output was omitted, a read only that it was truncated.
                 let n = |k: &str| c[k].as_u64();
                 let unread = n("file_size").unwrap_or(0).saturating_sub(n("bytes_read").unwrap_or(0)).max(1);
                 let of_helpers = back.iter().filter_map(|b| b.omitted_bytes).reduce(|a, b| a + b);
@@ -573,14 +575,14 @@ impl Teller {
     }
 }
 
-/// The effort the provider says it used, where none was asked for.
+/// The effort reported by the provider if none was requested.
 pub fn effort_used(t: &Thread) -> Option<String> {
     let mut teller = Teller { brief: true, ..Teller::default() };
     t.records.iter().for_each(|r| drop(teller.tell(r)));
     teller.effort_used
 }
 
-/// How a thread ended that nothing works on: `finished`, `failed` or `stopped`, and why.
+/// The result of a thread that isn't working: `finished`, `failed` or `stopped`, and the reason.
 pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
     let mut teller = Teller { brief: true, ..Teller::default() };
     let mut last = None;
@@ -598,18 +600,18 @@ pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
         Some(Event::Finished) => ("finished", None),
         Some(Event::Failed { why }) => ("failed", Some(why.into_owned())),
         Some(Event::Stopped { why, .. }) => ("stopped", Some(why.into_owned())),
-        _ => ("stopped", Some("nothing was asked in it".into())),
+        _ => ("stopped", Some("the thread contains no question".into())),
     }
 }
 
-/// One event as front ends get it.
+/// An event as sent to user interfaces.
 #[derive(Serialize)]
 pub struct Line<'a, T: Serialize> {
     pub v: u32,
     pub thread: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
-    /// When it was written down, where that is known.
+    /// The time at which it was recorded, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     #[serde(flatten)]

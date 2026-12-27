@@ -1,5 +1,5 @@
-//! `skein cost`: what the stored threads have used, by day, model and who was asked. What was settled, what nobody
-//! reported and what went on a plan stand beside each other and are never added up.
+//! `skein cost`: the usage of all stored threads by day, model and provider. Settled costs, unreported costs
+//! and subscription usage are listed separately and never added together.
 
 use crate::ask::{state_folder, Fail};
 use crate::desk::{part, places, when};
@@ -17,15 +17,15 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// One request that was sent, or may have been.
+/// A request that was sent or may have been sent.
 #[derive(Serialize, Deserialize)]
 struct Call {
     day: String,
     model: String,
-    /// Who was asked. Not kept by older versions.
+    /// The provider. Not recorded by older versions.
     #[serde(default)]
     through: String,
-    /// `None`: nothing is recorded about how it ended.
+    /// `None` if no result was recorded.
     billing: Option<BillingOutcome>,
     on_a_plan: bool,
 }
@@ -65,8 +65,8 @@ impl Sum {
     }
 }
 
-/// A fork holds copies of requests that were made once. The number of a request is its own, and a
-/// copy that knows how it ended says more than one that does not.
+/// Collect the requests of a thread. A fork contains copies of the original's requests, which are identified
+/// by their ID. If only one copy has a recorded result, that one is used.
 fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
     let mut open: HashMap<&str, (&ModelRequest, String)> = HashMap::new();
     let mut searches: HashMap<&str, Call> = HashMap::new();
@@ -74,7 +74,7 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
     for (r, at) in records.iter().zip(times) {
         match r {
             Record::Intent { id, effect: Effect::Model(m) } => {
-                // Older records do not say when they were written.
+                // Older records have no time.
                 open.insert(id, (m, day(at)));
             }
             Record::Receipt { id, outcome: Outcome::Model(reply), .. } => {
@@ -107,7 +107,8 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
 fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call {
     let model = one_line(m.params["model"].as_str().unwrap_or("unknown model"));
     let host = m.base_url.split('/').nth(2).unwrap_or(&m.base_url);
-    // Nobody else than the named ones may answer, so these also say who a lost request was for.
+    // Only the providers named in the request can answer it, so they also identify the recipient if the
+    // response was lost.
     let named = m.params["provider"]["only"].as_array().into_iter().flatten().filter_map(|p| p.as_str());
     let named = named.collect::<Vec<_>>().join(", ");
     let through = match m.api {
@@ -120,15 +121,15 @@ fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call 
     Call { day, model, through, billing, on_a_plan: !m.may_cost() }
 }
 
-/// Where the requests of deleted threads are: the day, the model and the cost of each, no words.
+/// The file for requests of deleted threads. It contains the date, model and cost of each, but no text.
 fn spent() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("spent"))
 }
 
 type Calls = HashMap<String, Option<Call>>;
 
-/// A request that is in several places counts once, and whoever knows how it ended is believed.
-/// `None`: it was never sent.
+/// Count a request once, even if it exists in several threads, and prefer the copy with a recorded result.
+/// `None`: the request was never sent.
 fn count(all: &mut Calls, id: String, call: Option<Call>) {
     let open = |c: &Option<Call>| c.as_ref().is_some_and(|c| c.billing.is_none());
     if all.get(&id).is_none_or(open) {
@@ -141,11 +142,11 @@ fn read_spent(file: &Path) -> Result<Calls, String> {
     serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Before a thread is deleted. A copy of it has the same id, and may know of other requests.
+/// Save the costs of a thread before it is deleted. A copy with the same ID may contain other requests.
 pub fn keep(t: &Thread) -> Result<(), String> {
     let dir = spent()?;
     let file = dir.join(format!("{}.json", t.id()));
-    let bad = |e: std::io::Error| format!("what it cost could not be kept: {}: {e}", file.display());
+    let bad = |e: std::io::Error| format!("failed to save its cost: {}: {e}", file.display());
     let mut all = if file.exists() { read_spent(&file)? } else { Calls::new() };
     calls(&t.records, &t.times, &mut all);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(bad)?;
@@ -156,7 +157,7 @@ pub fn keep(t: &Thread) -> Result<(), String> {
     durable_sync_dir(&dir).map(|_| ()).map_err(bad)
 }
 
-/// What is missing is said, and the rest is counted.
+/// Add the requests of deleted threads. Returns a description of anything that couldn't be read.
 fn deleted(all: &mut Calls) -> Vec<String> {
     let files = spent().map(|dir| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
     let files = match files {
@@ -182,18 +183,18 @@ pub fn cost(_: &Given) -> Result<i32, Fail> {
                 calls(&t.records, &t.times, &mut all);
                 part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true))
             }
-            // It was deleted since, and is counted below.
+            // The thread was deleted in the meantime, and is counted below.
             Err(_) if !p.dir.exists() => None,
             Err(e) => Some(e),
         };
         if let Some(why) = missing {
             whole = false;
-            eprintln!("{}", Fail::from(format!("not all of {} could be counted: {why}", p.typed())));
+            eprintln!("{}", Fail::from(format!("{} is not completely included: {why}", p.typed())));
         }
     }
     for why in deleted(&mut all) {
         whole = false;
-        eprintln!("{}", Fail::from(format!("not all of what was deleted could be counted: {why}")));
+        eprintln!("{}", Fail::from(format!("deleted threads are not completely included: {why}")));
     }
     let (mut rows, mut total) = (BTreeMap::<(&str, &str, &str), Sum>::new(), Sum::default());
     for c in all.values().flatten() {
@@ -205,7 +206,7 @@ pub fn cost(_: &Given) -> Result<i32, Fail> {
         let [settled, unknown, plan] = sum.cells();
         [day.to_string(), model.to_string(), through.to_string(), settled, unknown, plan]
     };
-    // Those without a date are older than any that has one.
+    // Entries without a date are older than all others.
     let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == "undated");
     table.extend(old.into_iter().chain(dated).map(|((day, model, through), sum)| line(day, model, through, sum)));
     table.push(line("total", "", "", &total));

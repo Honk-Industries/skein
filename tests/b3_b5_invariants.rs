@@ -1,8 +1,7 @@
-//! Accounting and recovery after a crash, offline (strictly $0.00, loopback only).
+//! Cost accounting and crash recovery, offline: loopback only, without any cost.
 //!
-//! Exercises the real `skein` library and the compiled `skein` binary against a local
-//! `std::net::TcpListener` mock HTTP server. Zero external network calls, zero live
-//! inference, zero external crates beyond the crate's existing dependencies.
+//! Uses the real `skein` library and binary with a mock HTTP server based on `std::net::TcpListener`, and no
+//! additional crates.
 
 use serde_json::{json, Value};
 use skein::config::SkeinConfig;
@@ -236,15 +235,15 @@ struct CmdResult {
     stderr: String,
 }
 
-/// The folder that holds the thread stands in for the operator's home, so that no test touches the
-/// real one.
+/// The directory that contains the thread is used as the home directory, so that no test accesses the real
+/// one.
 fn home_of(args: &[&str]) -> PathBuf {
     let thread = args.iter().position(|a| *a == "--thread").map(|i| Path::new(args[i + 1]));
     thread.and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_path_buf)
 }
 
 fn skein_cmd(args: &[&str]) -> Command {
-    // The engine without its command (`examples/run.rs`).
+    // The engine without the command-line interface (`examples/run.rs`).
     let mut cmd = Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"));
     cmd.args(args).env("HOME", home_of(args)).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd
@@ -331,7 +330,7 @@ fn metered(url: &str) -> Value {
     json!({"route": {"base_url": url, "model": "mock-model", "billing": "metered", "timeout_seconds": 10}})
 }
 
-/// The same, with a folder commands may read.
+/// The same, with a directory that commands can read.
 fn with_commands(url: &str, folder: &Path) -> Value {
     let mut v = metered(url);
     v["view"] = json!({"read": [folder.canonicalize().unwrap()]});
@@ -349,7 +348,7 @@ fn spend(thread: &Path) -> Spend {
 }
 
 #[test]
-fn exit_paid_zero_needs_explicit_valid_counts() {
+fn zero_cost_requires_explicit_valid_token_counts() {
     for u in [
         json!({"cost":0}),
         json!({"cost":0,"prompt_tokens":false,"completion_tokens":0}),
@@ -361,7 +360,7 @@ fn exit_paid_zero_needs_explicit_valid_counts() {
 }
 
 #[test]
-fn exit_corrupt_length_cannot_erase_committed_frames() {
+fn corrupt_length_cannot_erase_committed_frames() {
     let dir = TestDir::new("bad-length");
     let mut w = Journal::open(&dir.path).unwrap();
     for op in ["one", "two"] {
@@ -374,12 +373,12 @@ fn exit_corrupt_length_cannot_erase_committed_frames() {
     bytes[pos] = if bytes[pos] == b'9' { b'8' } else { b'9' };
     fs::write(&path, &bytes).unwrap();
     assert!(journal::recover(&dir.path).is_err());
-    assert_eq!(bytes, fs::read(&path).unwrap(), "it must not truncate");
+    assert_eq!(bytes, fs::read(&path).unwrap(), "a damaged journal must not be truncated");
 }
 
-/// A cost that cannot be read exactly is unknown. A cost that can is kept, also of a useless reply.
+/// A cost that can't be parsed exactly is unknown. A valid cost is kept, even for an unusable response.
 #[test]
-fn exit_what_a_reply_cost_is_kept_or_unknown_and_never_guessed() {
+fn response_cost_is_recorded_or_unknown() {
     let chunk = r#"data: {"choices":[{"delta":{"content":"partial"}}],"usage":{"cost":0.0001}}"#;
     let odd =
         r#"{"model":"mock-model","choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.000100000000000000001}}"#;
@@ -411,7 +410,7 @@ fn exit_what_a_reply_cost_is_kept_or_unknown_and_never_guessed() {
 }
 
 #[test]
-fn exit_interrupted_turn_continues_without_repeating_or_losing_history() {
+fn interrupted_turn_continues_without_repeating_or_losing_history() {
     use skein::engine::CrashStep;
     let dir = TestDir::new("partial-turn");
     let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
@@ -426,17 +425,17 @@ fn exit_interrupted_turn_continues_without_repeating_or_losing_history() {
         prefix.to_vec()
     };
 
-    // The receipt is missing: the outcome is unknown, and the thread goes on.
+    // The receipt is missing: the result is unknown, and the thread can continue.
     let prefix = cut_before("HJNL2 4 ");
     execute_run(&cfg, "next", "continue", Some(&thread), CrashStep::None).unwrap();
-    assert!(fs::read(&path).unwrap().starts_with(&prefix), "history is only appended to");
+    assert!(fs::read(&path).unwrap().starts_with(&prefix), "the journal must only be appended to");
     assert_eq!(mock.request_count(), 2);
     let (_, open, _) = inspect_thread_clean(&thread);
-    assert_eq!(open, ["one"], "the interrupted call stays recorded as unknown");
+    assert_eq!(open, ["one"], "the interrupted call must remain recorded as unknown");
     let sent: Value = serde_json::from_slice(&mock.requests()[1].body).unwrap();
-    assert_eq!(sent["messages"].as_array().unwrap().len(), 2, "both messages, no invented reply");
+    assert_eq!(sent["messages"].as_array().unwrap().len(), 2, "both messages must be sent, without an invented reply");
 
-    // The intent is missing too: that is an older copy, and it may not spend.
+    // The intent is missing too, so this is an outdated copy that must not send requests.
     let prefix = cut_before("HJNL2 3 ");
     let err = execute_run(&cfg, "stale", "continue", Some(&thread), CrashStep::None).unwrap_err();
     assert!(err.contains("copy of the thread"), "{err}");
@@ -445,7 +444,7 @@ fn exit_interrupted_turn_continues_without_repeating_or_losing_history() {
 }
 
 #[test]
-fn exit_restored_backup_cannot_dispatch_after_original_uncertain_effect() {
+fn restored_backup_cannot_send_after_an_uncertain_request() {
     use std::os::unix::process::ExitStatusExt;
     let dir = TestDir::new("restored-uncertain");
     let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
@@ -482,7 +481,7 @@ fn exit_restored_backup_cannot_dispatch_after_original_uncertain_effect() {
     assert!(!stale.status.success(), "stale restored copy must not dispatch");
     assert!(stale.stderr.contains("copy of the thread"), "expected the anchor's refusal, got: {}", stale.stderr);
     assert_eq!(mock.request_count(), 2, "restored copy must not create a third POST");
-    assert_eq!(spend(&original).unknown, 1, "the original keeps what is in doubt");
+    assert_eq!(spend(&original).unknown, 1, "the original must keep the request with an unknown outcome");
 }
 
 fn entries_in(dir: &Path) -> usize {
@@ -494,7 +493,7 @@ fn entries_in(dir: &Path) -> usize {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_b5_exact_pico_usd_conservation_and_rounding() {
+fn pico_usd_amounts_are_exact_and_conserved() {
     // 1,000 fractional $0.000007725 bills aggregate with zero float drift.
     let unit = PicoUsd::parse_decimal_str("0.000007725", false).unwrap();
     assert_eq!(unit.as_picos(), 7_725_000);
@@ -517,7 +516,7 @@ fn test_b5_exact_pico_usd_conservation_and_rounding() {
     assert!(PicoUsd::parse_decimal_str("-0.01", false).is_err());
     assert!(PicoUsd::parse_decimal_str("NaN", false).is_err());
 
-    // With a provider's key of his own, the cost is OpenRouter's fee and what the provider takes.
+    // With the user's own provider key, the cost consists of OpenRouter's fee and the provider's price.
     let own = |details: Value| {
         let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.005, "is_byok": true, "cost_details": details});
         parse_usage_and_billing(Some(&usage), false, None).4
@@ -525,10 +524,10 @@ fn test_b5_exact_pico_usd_conservation_and_rounding() {
     let whole = PicoUsd::parse_decimal_str("0.105", false).unwrap();
     assert_eq!(own(json!({"upstream_inference_cost": 0.1})), BillingOutcome::Settled { cost_picos: whole });
     for missing in [json!({"upstream_inference_cost": null}), json!({}), Value::Null] {
-        assert!(matches!(own(missing), BillingOutcome::Unknown { .. }), "the fee is not the cost");
+        assert!(matches!(own(missing), BillingOutcome::Unknown { .. }), "the fee must not be reported as the cost");
     }
-    // If it does not say whose key it was, a charge by the provider may come on top. If it says
-    // that it was its own, that charge is in the cost.
+    // If the response doesn't specify whose key was used, the provider may charge separately. If it was
+    // OpenRouter's key, the cost includes that charge.
     let mut usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.95,
         "cost_details": {"upstream_inference_cost": 19}});
     assert!(matches!(parse_usage_and_billing(Some(&usage), false, None).4, BillingOutcome::Unknown { .. }));
@@ -690,13 +689,13 @@ fn test_b5_exact_pico_usd_conservation_and_rounding() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Real SIGKILL and SIGTERM at every step.
+// 2. SIGKILL and SIGTERM at every step.
 // ---------------------------------------------------------------------------
 
-/// Killed between any two steps, the record says what is known, nothing is sent or run again by
-/// itself, and the thread goes on.
+/// After a kill between any two steps, the journal describes what is known, nothing is automatically sent or
+/// run again, and the thread can continue.
 #[test]
-fn test_real_sigkill_crash_matrix() {
+fn sigkill_at_every_step_is_recoverable() {
     use std::os::unix::process::ExitStatusExt;
     let run = |cfg: &Path, thread: &Path, op: &str, more: &[&str]| {
         let all = [
@@ -706,7 +705,7 @@ fn test_real_sigkill_crash_matrix() {
         .concat();
         run_skein(&all)
     };
-    // The step, whether commands are used, what had been sent, what is in doubt, and what is on record.
+    // The step, whether commands are used, what had been sent, what is uncertain, and what is recorded.
     let one = ["open", "say", "model_intent"];
     let two = [&one[..], &["model_receipt", "tool_intent"]].concat();
     for (step, commands, sent, doubt, known) in [
@@ -737,17 +736,17 @@ fn test_real_sigkill_crash_matrix() {
         let (_, open, kinds) = inspect_thread_clean(&thread);
         assert_eq!((open.first().map(String::as_str), kinds.as_slice()), (doubt, known), "{step}");
         let s = spend(&thread);
-        assert_eq!(s.unknown > 0, doubt == Some("op"), "{step}: a request in doubt is never free");
+        assert_eq!(s.unknown > 0, doubt == Some("op"), "{step}: a request with an unknown outcome must not be free");
 
         let next = run(&cfg, &thread, "next", &[]);
         assert!(next.status.success(), "{step}: {}", next.stderr);
-        assert_eq!(mock.request_count(), sent + 1, "{step}: only the new message is sent");
+        assert_eq!(mock.request_count(), sent + 1, "{step}: only the new message may be sent");
         let (_, open, kinds) = inspect_thread_clean(&thread);
-        assert_eq!(open.first().map(String::as_str), doubt, "{step}: history keeps what is in doubt");
+        assert_eq!(open.first().map(String::as_str), doubt, "{step}: the journal must keep the unknown outcome");
         assert_eq!(
             kinds.iter().filter(|k| **k == "tool_intent").count(),
             usize::from(commands),
-            "{step}: never run again"
+            "{step}: the command must not run again"
         );
         if commands {
             let told = String::from_utf8_lossy(&mock.requests()[1].body).into_owned();
@@ -756,10 +755,10 @@ fn test_real_sigkill_crash_matrix() {
     }
 }
 
-/// A SIGTERM during a request lets it end, and stops before the command it asks for.
+/// SIGTERM during a request lets it finish, and stops before the command that it requests.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_stop_waits_for_a_boundary_and_leaves_nothing_in_doubt() {
+fn stop_takes_effect_at_a_step_boundary() {
     let root = TestDir::new("boundary");
     let (thread, folder) = (root.join("thread"), root.join("folder"));
     fs::create_dir(&folder).unwrap();
@@ -792,7 +791,7 @@ fn a_stop_waits_for_a_boundary_and_leaves_nothing_in_doubt() {
     assert_eq!(kinds, ["open", "say", "model_intent", "model_receipt"]);
     assert_eq!((spend(&thread).settled.as_picos(), mock.request_count()), (100_000_000, 1));
 
-    // Before the first request nothing is left behind at all.
+    // Before the first request, no files are created.
     let never = root.join("never");
     let words = args(&never, &["--cancel-at", "before_first_request"]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -800,9 +799,9 @@ fn a_stop_waits_for_a_boundary_and_leaves_nothing_in_doubt() {
     assert_eq!(mock.request_count(), 1);
 }
 
-/// The reply never came. That is on record, its cost is unknown, and the thread can go on.
+/// The response never arrived. This is recorded with an unknown cost, and the thread can continue.
 #[test]
-fn a_lost_connection_is_a_receipt_with_an_unknown_cost() {
+fn lost_connection_is_recorded_with_unknown_cost() {
     let root = TestDir::new("lost");
     let gone = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", gone.local_addr().unwrap());
@@ -827,10 +826,10 @@ fn a_lost_connection_is_a_receipt_with_an_unknown_cost() {
     assert_eq!(spend(&thread).unknown, 2);
 }
 
-/// A refusal has a cost nobody knows where money is paid, and none on this computer. Its words are
-/// taken out of the form they come in, and what came stays on record as it was.
+/// The cost of a rejected request is unknown on a metered route and zero on a local one. The error message
+/// is extracted from the response, which is recorded unchanged.
 #[test]
-fn a_refusal_is_told_in_its_words_and_its_cost_is_unknown() {
+fn rejection_keeps_the_provider_message_and_unknown_cost() {
     let root = TestDir::new("refused");
     let bodies = [
         (r#"{"error": {"message": "No such model."}}"#, "No such model."),
@@ -846,7 +845,7 @@ fn a_refusal_is_told_in_its_words_and_its_cost_is_unknown() {
         (r#"{"error": {"message": "Invalid value", "param": "effort"}}"#, r#""param": "effort"}}"#),
         (r#"{"error": {"message": "Flagged", "metadata": {"reasons": ["why"]}}}"#, r#"["why"]}}}"#),
         (r#"{"error": {"message": "Too long", "param": null, "code": 400}}"#, "Too long"),
-        // As OpenRouter says it.
+        // In OpenRouter's format.
         (
             r#"{"error": {"message": "Provider returned error", "code": 429, "metadata": {"raw": "m is rate-limited",
             "provider_name": "Acme", "is_byok": false, "provider_error_code": "RATE_LIMIT_EXCEEDED",
@@ -887,12 +886,12 @@ fn a_refusal_is_told_in_its_words_and_its_cost_is_unknown() {
     }
 }
 
-/// Something on this computer may pass requests on to somebody who is paid. What fails there costs
-/// nothing only once it has answered for nothing, and not after it has named a price.
+/// A local proxy can forward requests to a paid provider. Failed requests are free only if previous ones
+/// were answered at no cost, and not once a price has been reported.
 #[test]
-fn a_local_route_is_free_when_it_fails_only_if_its_answers_were() {
+fn failed_local_request_is_free_only_if_previous_ones_were() {
     let root = TestDir::new("proxy");
-    // Refused, broken off where a price would have stood, a failure told as an answer, and one cut short.
+    // Rejected, disconnected before the price, an error in place of an answer, and a truncated response.
     let failures = [
         ("500 No", "no"),
         ("200 OK", r#"{"choices": [{"message": {"content": "Half"#),
@@ -934,10 +933,10 @@ fn a_local_route_is_free_when_it_fails_only_if_its_answers_were() {
     }
 }
 
-/// A header cut off in the middle of writing is an unfinished record: reported, repaired
-/// only by whoever goes on with the thread, and never mistaken for damage.
+/// A partially written header is an incomplete record. It is reported, repaired only when the thread
+/// continues, and never treated as damage.
 #[test]
-fn a_header_cut_off_is_repaired_on_request_only() {
+fn truncated_header_is_repaired_only_on_request() {
     let dir = TestDir::new("torn-header");
     for (i, torn) in ["H", "HJNL2", "HJNL2 ", "HJNL2 3", "HJNL2 3 12", "HJNL2 3 120 "].iter().enumerate() {
         let thread = dir.join(&format!("case-{i}"));
@@ -946,7 +945,7 @@ fn a_header_cut_off_is_repaired_on_request_only() {
         f.write_all(torn.as_bytes()).unwrap();
         let (t, tail) = journal::read(&thread).unwrap();
         assert!(t.records.len() == 2 && matches!(tail, Tail::Torn { .. }), "{torn:?}: {tail:?}");
-        assert!(Journal::open(&thread).is_err(), "{torn:?}: a writer needs an explicit repair");
+        assert!(Journal::open(&thread).is_err(), "{torn:?}: writing must require an explicit repair");
         assert_eq!(unlocked(|| journal::recover(&thread)), Ok(torn.len() as u64), "{torn:?}");
         let (t, tail) = journal::read(&thread).unwrap();
         assert!(t.records.len() == 2 && t.open_effects().is_empty() && tail == Tail::Clean, "{torn:?}");
@@ -954,8 +953,7 @@ fn a_header_cut_off_is_repaired_on_request_only() {
     }
 }
 
-/// Another test may start a program at this moment, and until that has begun it holds every lock
-/// of this process too.
+/// A program being started by a different test briefly holds copies of all locks of this process.
 fn unlocked<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     for _ in 0..200 {
         match f() {
@@ -966,9 +964,9 @@ fn unlocked<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     f()
 }
 
-/// What was sent before is sent again byte for byte, which is what a cache is paid for.
+/// Earlier messages are sent again byte for byte, because caching depends on it.
 #[test]
-fn turns_over_a_stream_keep_their_prefix_and_their_cost() {
+fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
     let root = TestDir::new("multiturn-sse");
     let expected_turns: [(&str, &str, i64); 3] =
         [("alpha", "0.00005", 50_000_000), ("beta", "0.00006", 60_000_000), ("gamma", "0.00007", 70_000_000)];
@@ -1055,9 +1053,9 @@ fn turns_over_a_stream_keep_their_prefix_and_their_cost() {
     expected_lengths.clear();
 }
 
-/// Somebody else answered, and may be paid. Nothing of it is used.
+/// A different provider responded and may have charged for it. The response isn't used.
 #[test]
-fn a_reply_from_another_provider_is_refused() {
+fn response_from_a_different_provider_is_rejected() {
     let root = TestDir::new("provider-escape");
     let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("OtherProvider", "escaped text", "0.0001")));
     let cfg = write_config(
@@ -1092,22 +1090,22 @@ fn a_reply_from_another_provider_is_refused() {
     assert_eq!(kinds, ["open", "say", "model_intent", "model_receipt"]);
     let (t, _) = journal::read(&thread_dir).unwrap();
     let Some(Record::Receipt { outcome: Outcome::Model(reply), .. }) = t.records.last() else {
-        panic!("model receipt expected");
+        panic!("the last record must be a model receipt");
     };
     assert_eq!(reply.status, ReplyStatus::Failed);
     assert!(reply.error.as_deref().unwrap().contains("provider_escape"));
     assert!(
         journal::render("", None, &json!({}), &t.records).iter().all(|m| m.role != "assistant"),
-        "an escaped reply is never shown to the model again"
+        "a rejected reply must not be sent to the model again"
     );
 }
 
 // ---------------------------------------------------------------------------
-// 4. What must never happen. The gate requires these tests by name.
+// 4. Critical guarantees. The gate requires these tests by name.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_zero_tolerance_idle_and_unsolicited_inference() {
+fn no_request_is_sent_without_user_input() {
     let root = TestDir::new("zt-idle");
     let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "idle-reply", "0.00")));
     let cfg = write_config(
@@ -1136,7 +1134,7 @@ fn test_zero_tolerance_idle_and_unsolicited_inference() {
 }
 
 #[test]
-fn test_zero_tolerance_disabled_component_zero_storage_io() {
+fn disabled_storage_performs_no_io() {
     let root = TestDir::new("zt-nostore");
     let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "nostore-reply", "0.00")));
     let cfg = write_config(
@@ -1163,7 +1161,7 @@ fn test_zero_tolerance_disabled_component_zero_storage_io() {
 }
 
 #[test]
-fn test_zero_tolerance_policy_enforcement_fail_closed() {
+fn invalid_settings_fail_closed() {
     let route_ok = r#"{"base_url":"http://127.0.0.1:9/v1","model":"m","billing":"metered"}"#;
     let baseline = format!(r#"{{"route":{route_ok}}}"#);
     assert!(SkeinConfig::parse_strict_json(&baseline).is_ok());
@@ -1183,7 +1181,7 @@ fn test_zero_tolerance_policy_enforcement_fail_closed() {
         assert!(SkeinConfig::parse_strict_json(raw).is_err(), "strict config must fail closed on {label}");
     }
 
-    // What was removed is refused like anything unknown, and not ignored: he may count on it.
+    // Removed settings are rejected like unknown ones and not ignored, because the user may rely on them.
     for old in [
         r#""budget":{"cap_usd":"1.00","ledger_dir":"/tmp/x"}"#,
         r#""tools":{"read":{"enabled":true}}"#,
@@ -1212,7 +1210,7 @@ fn test_zero_tolerance_policy_enforcement_fail_closed() {
     assert!(!revoked.status.success() && revoked.stderr.contains("authority_revoked"));
 }
 
-/// Extract the raw serialized bytes inside the `messages` array of a wire request body.
+/// Extract the serialized bytes of the `messages` array from a request body.
 fn extract_messages_inner(body: &[u8]) -> Vec<u8> {
     let key = b"\"messages\":";
     let key_pos = find_subslice(body, key).expect("messages key present");

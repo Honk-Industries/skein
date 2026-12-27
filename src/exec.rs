@@ -1,21 +1,21 @@
-//! Shell commands in a view.
+//! Shell commands that run inside a view.
 //!
-//! The view is the permission. A command may do anything the operating system lets it, and it lets
-//! it read the named folders and the system's own programs, write to a temporary folder that is
-//! deleted afterwards, and nothing else: no network, no home folder, no key. Where the view says so,
-//! it may also change the files of a folder, which `changes` puts on record.
+//! The view is the permission: a command can do anything the operating system allows. The sandbox allows it
+//! to read the directories in the view and the system's programs, and to write to a temporary directory that
+//! is deleted afterwards. It has no access to the network, to the rest of the home directory or to API keys.
+//! If the view allows it, a command can also change files in a directory; `changes` records these changes.
 //!
-//! Known limits, all on macOS:
-//! - A command can read the environment and arguments of other programs of the same user.
-//!   No sandbox rule prevents it, so secrets do not belong in environments.
-//! - If Skein is killed outright, a process that has left the group of its command, or that has
-//!   killed the companion first, goes on. It stays confined and limited in processor time.
-//! - If Skein is killed outright, the command ends with it but its temporary folder stays until
-//!   macOS clears old ones.
-//! - Files with secrets are known by their names only (`SECRETS`). A key in any other file can be
-//!   read, and so can one that was committed, through git.
-//! - The names of this computer and user, its main disk and what software it has are visible.
-//! - Programs that insist on `/tmp` fail. Apple's `diff` does when it compares a pipe.
+//! Known limitations, all on macOS:
+//! - Commands can read the environment and arguments of the user's other processes. The sandbox can't prevent
+//!   this, so environments must not contain secrets.
+//! - If Skein is killed with SIGKILL, a process continues to run if it left the process group of its command
+//!   or killed the watchdog process first. It remains sandboxed, and its CPU time is limited.
+//! - If Skein is killed with SIGKILL, the command is terminated too, but its temporary directory remains
+//!   until macOS cleans it up.
+//! - Files that contain secrets are recognized only by name (`SECRETS`). A key in any other file can be read,
+//!   and so can one that was committed, through Git.
+//! - The computer name, user name, main volume and installed software are visible.
+//! - Programs that require `/tmp` fail. This includes Apple's `diff` when it compares a pipe.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -31,26 +31,27 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Whether this system can keep a command to its folders. Nothing runs where none can.
+/// Whether commands can be sandboxed on this system. If not, no commands are run.
 pub const POSSIBLE: bool = cfg!(target_os = "macos");
-const NOT_HERE: &str = "commands need macOS for now: nothing here would keep them to their folders. A role whose \
-                        view is null only talks";
+const UNSUPPORTED: &str =
+    "commands require macOS, because sandboxing is not implemented on this system. Only roles whose view is null can \
+                        be used";
 
-/// A view whose folders exist and were checked.
+/// A view whose directories have been validated.
 #[derive(Debug, Clone)]
 pub struct View {
     folders: Vec<String>,
-    /// Whose files a command may change.
+    /// The directories in which commands can change files.
     writes: Vec<String>,
-    /// Skein's own, which no command can read.
+    /// Skein's own directories, which commands can never access.
     own: Vec<String>,
-    /// No command can read a path that starts with one of these.
+    /// Credential files. Any path that starts with one of these is inaccessible.
     keys: Vec<String>,
     timeout: Duration,
     max_output: usize,
-    /// Whoever sent this helper has the folders to himself already.
+    /// The lead already holds the lock on the directories, so this helper doesn't acquire it.
     held: bool,
-    /// It holds public pages and nothing of the owner's.
+    /// The view contains only downloaded pages, and none of the user's files.
     pages: bool,
 }
 
@@ -67,15 +68,15 @@ pub enum End {
 pub struct Finished {
     pub end: End,
     pub output: Output,
-    /// Why something it started may still be running.
+    /// Why a process started by the command may still be running, if so.
     pub left: Option<String>,
     pub used: Option<Used>,
-    /// Its temporary folder, if that was not deleted, because it moved a `.git` or a secret there.
+    /// The temporary directory, if it was kept because the command moved a repository or a secret into it.
     pub kept: Option<String>,
 }
 
-/// The start and the end of what a command printed. A read-only command can simply be run again
-/// for the rest.
+/// The beginning and end of a command's output. To see the omitted part, a read-only command can be run
+/// again.
 #[derive(Debug, Default)]
 pub struct Output {
     head: Vec<u8>,
@@ -106,21 +107,21 @@ impl Output {
     }
 }
 
-/// Skein's own places, which no command can read.
+/// Skein's own directories, which commands can never access.
 fn own_places(homes: &[PathBuf]) -> Result<Vec<String>, String> {
     let all = homes.iter().flat_map(|h| OWN.map(|o| h.join(o)));
     all.map(|o| plain_path(&o.canonicalize().unwrap_or(o))).collect()
 }
 
-/// Why no view may hold this folder, whatever a role says.
+/// Why this directory can't be part of any view, regardless of the role.
 fn shut(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'static str> {
     if homes.iter().any(|h| h.starts_with(real)) {
-        return Some("would expose the whole home folder");
+        return Some("would expose the entire home directory");
     }
-    own.iter().any(|o| real.starts_with(o)).then_some("is where Skein keeps keys and other threads")
+    own.iter().any(|o| real.starts_with(o)).then_some("contains Skein's keys and threads")
 }
 
-/// Whether that is so of this folder.
+/// Whether this directory can't be part of any view.
 pub fn is_shut(folder: &Path) -> bool {
     let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
     let own = own_places(&homes).unwrap_or_default();
@@ -130,24 +131,24 @@ pub fn is_shut(folder: &Path) -> bool {
 impl View {
     pub fn open(cfg: &ViewConfig, credential_file: Option<&str>) -> Result<Self, String> {
         if !POSSIBLE {
-            return Err(NOT_HERE.to_string());
+            return Err(UNSUPPORTED.to_string());
         }
         let homes = homes(std::env::var_os("HOME").as_deref())?;
         let own = own_places(&homes)?;
         let mut folders = Vec::new();
         for folder in &cfg.read {
-            let real = real_path("view folder", folder)?;
+            let real = real_path("view directory", folder)?;
             if !real.is_dir() {
-                return Err(format!("view folder {folder:?} is not a folder"));
+                return Err(format!("view directory {folder:?} is not a directory"));
             }
             if cfg.resolved && plain_path(&real)? != *folder {
                 return Err(format!(
-                    "view folder {folder:?} leads to {} since a moment ago; nothing was run",
+                    "view directory {folder:?} was redirected to {} in the meantime; nothing was run",
                     real.display()
                 ));
             }
             if let Some(why) = shut(&real, &homes, &own) {
-                return Err(format!("view folder {folder:?} {why}"));
+                return Err(format!("view directory {folder:?} {why}"));
             }
             folders.push(plain_path(&real)?);
         }
@@ -155,22 +156,23 @@ impl View {
         if let Some(file) = credential_file {
             keys.push(plain_path(&real_path("credential_file", file)?)?);
         }
-        // Those of other routes need not exist.
+        // Credential files of unused routes may be missing.
         for file in cfg.keys.iter().filter(|f| Path::new(f).exists()) {
             keys.push(plain_path(&real_path("credential_file", file)?)?);
         }
         let mut writes = Vec::new();
         for folder in &cfg.write {
-            let real = real_path("view folder", folder)?;
+            let real = real_path("view directory", folder)?;
             if !real.is_dir() || !folders.iter().any(|f| real.starts_with(f)) {
-                return Err(format!("view.write: {folder:?} is not a folder in one that view.read names"));
+                return Err(format!("view.write: {folder:?} is not inside a directory listed in view.read"));
             }
             if cfg.resolved && plain_path(&real)? != *folder {
-                return Err(format!("view folder {folder:?} leads elsewhere since a moment ago; nothing was run"));
+                return Err(format!("view directory {folder:?} was redirected in the meantime; nothing was run"));
             }
-            // A folder on the way to them could be given another name, and they would be found by it.
+            // If a parent directory of a protected path were writable, a command could rename it and access
+            // the path under its new name.
             if let Some(p) = own.iter().chain(&keys).find(|p| Path::new(p).starts_with(&real)) {
-                return Err(format!("view.write: {folder:?} holds {p}, which no command may touch"));
+                return Err(format!("view.write: {folder:?} contains {p}, which commands must not access"));
             }
             writes.push(plain_path(&real)?);
         }
@@ -190,13 +192,13 @@ impl View {
         self.held
     }
 
-    /// The folders whose files a command may change.
+    /// The directories in which commands can change files.
     pub fn writes(&self) -> &[String] {
         &self.writes
     }
 
-    /// `requests`: how many the role allows for one turn. Whoever does not know that spends them all on
-    /// reading.
+    /// The tool definition. `requests` is the limit for one turn. Models that aren't told about it tend to
+    /// use all requests for reading.
     pub fn tool_schema(&self, requests: u32) -> Value {
         self.schema(
             requests,
@@ -204,8 +206,8 @@ impl View {
         )
     }
 
-    /// For the one that reads the web. The name of its folder is another one each time, and none of its
-    /// business.
+    /// The tool definition for web helpers. It omits the path of the page directory, which changes every time
+    /// and is irrelevant to the model.
     pub fn pages_schema(&self, requests: u32, what: &str) -> Value {
         let there = format!(
             "in the folder of {what}. Beside them there is nothing to read, nothing \
@@ -217,7 +219,8 @@ impl View {
 
     fn may(&self) -> String {
         match self.writes.as_slice() {
-            // Otherwise "I can't" is all he hears, and nothing tells him that another role can.
+            // Otherwise the model only answers that it can't change files, without mentioning that another
+            // role can.
             [] => "Nothing there can be changed and there is no network. If the user asks for a change, say what it \
                    would be, and that they can go on in a role that may make it: /role lists them"
                 .to_string(),
@@ -253,9 +256,10 @@ impl View {
         })
     }
 
-    /// Folder names enter as parameters, never as part of the profile's text. A clone of a folder would
-    /// take along what is closed by its place, since only the folder itself is looked at. One of a file
-    /// is asked about like any reading of it, and many programs copy that way and no other.
+    /// Directory names are passed as parameters and never inserted into the text of the profile. Cloning a
+    /// directory would include protected files, because the sandbox checks only the directory itself, so it
+    /// is denied. Cloning a single file is checked like reading it and is allowed, because many programs copy
+    /// files this way.
     fn profile(&self) -> String {
         let params = |f: &dyn Fn(usize) -> String| -> String { (0..self.folders.len()).map(f).collect() };
         let folders = params(&|i| format!(" (subpath (param \"FOLDER{i}\"))"));
@@ -264,7 +268,8 @@ impl View {
             0 => String::new(),
             n => {
                 let all: String = (0..n).map(|i| format!(" (subpath (param \"WRITE{i}\"))")).collect();
-                // The folder itself stays where it is, and with it what is closed in it.
+                // The directory itself can't be moved or deleted, which also protects the paths denied inside
+                // it.
                 let itself = all.replace("(subpath ", "(literal ");
                 format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{ELSEWHERE}")
             }
@@ -290,19 +295,19 @@ impl View {
     }
 }
 
-/// The home folders no view may hold: the one the system has on record, and the one `HOME` names,
-/// which anybody can change and so cannot hide the first.
+/// The home directories that no view can include: the one in the user database and the one in `HOME`. `HOME`
+/// can be set by anyone, so it must not replace the first.
 pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
     let own = passwd_home()?;
     let named = named.filter(|h| !h.is_empty()).map_or_else(|| own.clone(), PathBuf::from);
     let real = |what: &str, home: PathBuf| {
         let climbs = home.components().any(|c| c == std::path::Component::ParentDir);
         if !home.is_absolute() || climbs || plain_path(&home).is_err() {
-            return Err(format!("{what} is not a plain path: {home:?}"));
+            return Err(format!("{what} is not a valid path: {home:?}"));
         }
         Ok(home.canonicalize().unwrap_or(home))
     };
-    Ok([real("the home folder on record", own)?, real("HOME", named)?])
+    Ok([real("the home directory in the user database", own)?, real("HOME", named)?])
 }
 
 fn passwd_home() -> Result<PathBuf, String> {
@@ -316,20 +321,20 @@ fn passwd_home() -> Result<PathBuf, String> {
                 let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
                 return Ok(PathBuf::from(OsStr::from_bytes(dir.to_bytes())));
             }
-            0 => return Err("the system has no home folder on record for this user".to_string()),
+            0 => return Err("the user database has no home directory for this user".to_string()),
             libc::EINTR => {}
             libc::ERANGE if buf.len() < 1_048_576 => buf.resize(buf.len() * 2, 0),
-            _ => return Err(format!("the home folder on record: {}", std::io::Error::from_raw_os_error(rc))),
+            _ => return Err(format!("home directory in the user database: {}", std::io::Error::from_raw_os_error(rc))),
         }
     }
 }
 
-/// The path the kernel will check. `/System/Volumes/Data` is a second spelling of every user
-/// folder that resolving does not remove, and no rule here would recognize it.
+/// The path as the kernel checks it. `/System/Volumes/Data` is an alias for every user directory that isn't
+/// removed by canonicalization and wouldn't match the sandbox rules.
 fn real_path(what: &str, path: &str) -> Result<PathBuf, String> {
     let real = fs::canonicalize(path).map_err(|e| format!("{what} {path:?}: {e}"))?;
     if real.starts_with("/System/Volumes") {
-        return Err(format!("{what} {path:?}: use its ordinary path"));
+        return Err(format!("{what} {path:?}: use its canonical path"));
     }
     Ok(real)
 }
@@ -337,13 +342,13 @@ fn real_path(what: &str, path: &str) -> Result<PathBuf, String> {
 pub(crate) fn plain_path(path: &Path) -> Result<String, String> {
     match path.to_str() {
         Some(p) if !p.bytes().any(|b| b.is_ascii_control()) => Ok(p.to_string()),
-        _ => Err(format!("path {path:?} is not plain text")),
+        _ => Err(format!("path {path:?} is not valid UTF-8")),
     }
 }
 
-/// Everything is denied, then what programs need is named. Apple's usual `system.sb` is not
-/// imported: it opens services such as preferences, and a later blanket `deny` does not take back
-/// an earlier `allow` that names something.
+/// Deny everything, then allow what programs need. Apple's `system.sb` is not imported, because it allows
+/// access to services such as preferences, and a later general `deny` doesn't override an earlier specific
+/// `allow`.
 const BASE: &str = r#"(version 1)
 (deny default)
 (deny file-test-existence)
@@ -376,15 +381,15 @@ const BASE: &str = r#"(version 1)
   (literal "/opt/homebrew") (literal "/Applications") (literal "/Library") (literal "/private/var/db"))
 "#;
 
-/// What a command of a web helper can start. No program that others are written in is among them: one could
-/// read the arguments of the owner's other programs, which no rule of the sandbox prevents.
+/// The programs that commands of a web helper can run. Interpreters are excluded: they could read the
+/// arguments of the user's other processes, which the sandbox can't prevent.
 const READERS: [&str; 20] = [
     "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls", "nl", "paste", "sed",
     "sort", "tail", "tr", "uniq", "wc",
 ];
 
-/// The sandbox of such a helper: a stranger may be speaking through it. So it can't tell who the owner is, what
-/// this computer is called or what is installed on it.
+/// The sandbox profile for web helpers, whose behavior may be influenced by an untrusted page. They can't
+/// determine the user's name, the computer's name or the installed software.
 fn for_pages() -> String {
     let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"].map(String::from).into_iter();
     let all = mine.chain(READERS.iter().flat_map(|r| [format!("/bin/{r}"), format!("/usr/bin/{r}")]));
@@ -403,25 +408,26 @@ fn for_pages() -> String {
     )
 }
 
-/// Skein's own folders in a home: settings and keys of every route, and all threads.
+/// Skein's directories within the home directory: settings, including keys, and threads.
 const OWN: [&str; 2] = [".config/skein", ".local/state/skein"];
 
-/// The settings of a repository can hold a token in an address. Refused, every git command would
-/// fail; as a file that is not there, git goes on without it. The temporary folder is exempt.
+/// Git configuration can contain an access token in a URL. If access were denied with a permission error,
+/// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
+/// exempt.
 const GIT: &str = r#"(deny (with errno ENOENT) file-read* file-test-existence
   (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]/.*/)?[cC][oO][nN][fF][iI][gG]$"))"#;
 
-/// What programs outside of the sandbox run or obey without being asked: git, hooks, editors and
-/// agents. A command that could write there would get out by it. Any folder with a `HEAD` can be a
-/// repository. `.docker` and `.cargo` hold a secret, which another name of the folder would uncover. In the
-/// temporary folder too, or it could be made there and moved.
+/// Files that programs outside the sandbox execute or trust automatically: Git, hooks, editors and agents.
+/// Writing to them would allow a command to escape the sandbox. Any directory that contains `HEAD` can be a
+/// repository. `.docker` and `.cargo` contain secrets that would become readable if the directory were
+/// renamed. The rules also apply to the temporary directory, because files could be created there and moved.
 const ELSEWHERE: &str = r#"(deny file-write*
   (regex #"\.[gG][iI][tT](/|$)")
   (regex #"/[hH][eE][aA][dD]$")
   (regex #"/\.[cC][aA][rR][gG][oO]$")
   (regex #"/\.([hH][uU][sS][kK][yY]|[gG][iI][tT][hH][oO][oO][kK][sS]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[sS][kK][eE][iI][nN]|[aA][gG][eE][nN][tT][sS]|[cC][uU][rR][sS][oO][rR]|[gG][eE][mM][iI][nN][iI]|[vV][sS][cC][oO][dD][eE]|[iI][dD][eE][aA]|[zZ][eE][dD]|[dD][eE][vV][cC][oO][nN][tT][aA][iI][nN][eE][rR]|[dD][oO][cC][kK][eE][rR]|[mM][cC][pP]\.[jJ][sS][oO][nN])(/|$)"))"#;
 
-/// The same names, and those of `SECRETS`, for what is not asked of the system.
+/// The same names, and those in `SECRETS`, for checks made by Skein itself.
 fn is_closed(name: &str) -> bool {
     const NAMES: [&str; 15] = [
         "head",
@@ -444,7 +450,8 @@ fn is_closed(name: &str) -> bool {
     is_secret(&name) || name.ends_with(".git") || NAMES.contains(&name.as_str())
 }
 
-/// Whether a file or folder of this name is taken to hold a secret. `SECRETS` says the same to the system.
+/// Whether a file or directory with this name is assumed to contain a secret. Must match `SECRETS`, which
+/// defines the same rule for the sandbox.
 fn is_secret(name: &str) -> bool {
     let name = name.to_lowercase();
     let names = [
@@ -473,17 +480,17 @@ fn is_secret(name: &str) -> bool {
         || [".pem", ".key", ".p12", ".pfx"].iter().any(|e| name.ends_with(e))
 }
 
-/// Whether no command can read or change this file, because of its name or of a folder it is in.
+/// Whether commands can neither read nor change this file, because of its name or that of a parent directory.
 pub fn is_hidden(path: &Path) -> bool {
     let of_cargo = [".cargo/credentials", ".cargo/credentials.toml"];
     path.iter().any(|name| is_secret(&name.to_string_lossy())) || of_cargo.iter().any(|f| path.ends_with(f))
 }
 
-/// Something in a folder that no command can have made there.
+/// Whether a directory contains a protected file, which a command can only have moved there, not created.
 fn holds_closed(folder: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let open = fs::read_dir(folder).or_else(|_| {
-        // A command can take away the permission to look.
+        // A command can remove the permission to list a directory.
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         fs::read_dir(folder)
     });
@@ -494,7 +501,7 @@ fn holds_closed(folder: &Path) -> bool {
     })
 }
 
-/// Names that hold secrets by convention, wherever they are. The README lists them.
+/// File names that conventionally indicate secrets, in any directory. They are listed in the README.
 const SECRETS: &str = r#"(deny file-read* file-test-existence file-write*
   (subpath "/Library/Keychains")
   (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[gG][nN][uU][pP][gG]|[hH][eE][rR][mM][eE][sS]|[nN][eE][tT][rR][cC]|[kK][uU][bB][eE])(/|$)")
@@ -507,22 +514,22 @@ const SECRETS: &str = r#"(deny file-read* file-test-existence file-write*
   (regex #"/\.[eE][nN][vV]([rR][cC])?([./]|$)")
   (regex #"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)"))"#;
 
-/// A folder of its own for each command, and for Claude Code.
+/// A temporary directory for a single command, or for Claude Code.
 pub(crate) struct PrivateFolder(pub(crate) PathBuf);
 
 impl PrivateFolder {
     pub(crate) fn new() -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
-        let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("temporary folder: {e}"))?;
+        let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("temporary directory: {e}"))?;
         let path = base.join(format!("skein-{}", crate::durability::random_hex()?));
-        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("create temporary folder: {e}"))?;
+        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("create temporary directory: {e}"))?;
         Ok(Self(path))
     }
 }
 
 impl Drop for PrivateFolder {
     fn drop(&mut self) {
-        // A command can take away the permission to delete.
+        // A command can remove the permission to delete files.
         if fs::remove_dir_all(&self.0).is_err() {
             unlock(&self.0);
             let _ = fs::remove_dir_all(&self.0);
@@ -530,7 +537,7 @@ impl Drop for PrivateFolder {
     }
 }
 
-/// Make every folder below this one ours to change again. Never follows a link.
+/// Restore write permission on this directory and all its subdirectories. Never follows symlinks.
 fn unlock(folder: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
@@ -541,27 +548,34 @@ fn unlock(folder: &Path) {
     }
 }
 
-/// Runs first, already confined. Standard input is a pipe that Skein holds open: if Skein dies,
-/// a companion process sees it close and ends the whole group. A command that signals its own group,
-/// as `kill 0` does, must not end the companion instead of itself. The rest limits processor time and
-/// file size, then becomes the command. Processor time adds up over threads, so the limit is what
-/// all cores together can give: only a process that outlives its command ever reaches it.
-/// Not `/bin/sh` for the command itself: Apple's writes here-documents outside `$TMPDIR`. There `-f`
-/// would not leave out the start files but the meaning of `*`.
-/// The `trap` keeps zsh from becoming the last program of the command: macOS then forgets what zsh had
-/// waited for, and `make && ls` would seem to have used nothing.
+/// The wrapper that starts each command, already sandboxed. Its standard input is a pipe that Skein keeps
+/// open. If Skein dies, a watchdog process detects that the pipe was closed and kills the process group.
+/// Signals are ignored in the watchdog, so that a command that signals its own group, for example with `kill
+/// 0`, doesn't terminate it.
+///
+/// The wrapper then limits CPU time and file size and executes the command. CPU time is summed over all
+/// threads, so the limit is what all cores together can provide in the time allowed. Only a process that
+/// outlives its command can reach it.
+///
+/// The command itself doesn't run in `/bin/sh`, because Apple's version writes here-documents outside
+/// `$TMPDIR`. With `sh`, `-f` would disable globbing instead of skipping startup files.
+///
+/// The `trap` prevents zsh from replacing itself with the last program of the command. macOS would then
+/// discard the resource usage of the processes zsh had waited for, and `make && ls` would appear to have used
+/// nothing.
 #[cfg(target_os = "macos")]
 const START: &str = "s='HUP INT QUIT ABRT PIPE ALRM TERM XCPU VTALRM PROF USR1 USR2'; trap '' $s; \
                      { read -r _; kill -9 0; } <&0 >&- 2>&- & trap - $s; ulimit -c 0 -f 131072 -t \"$1\" && exec /bin/zsh --emulate sh -o no_rcs -c \"trap : EXIT; $2\" </dev/null";
 
 pub const PATH: &str = "/opt/homebrew/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-/// Where Apple's compiler and `make` look. They would ask a service, and there is none to ask.
+/// Where Apple's compiler and `make` look for tools. They would otherwise query a service that is not
+/// accessible.
 #[cfg(target_os = "macos")]
 const SDK: &str = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
 
 #[cfg(target_os = "macos")]
 impl View {
-    /// The folders of the owner's `PATH` that commands may read anyway, each with a `:` behind it.
+    /// The directories in the user's `PATH` that are inside the view, each followed by `:`.
     fn programs(&self) -> String {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let real = std::env::split_paths(&path)
@@ -572,8 +586,8 @@ impl View {
             .collect()
     }
 
-    /// Run one command to its end, its time limit or the operator's Ctrl-C. When this returns,
-    /// everything it started has been ended, or `left` says why not.
+    /// Run one command until it exits, reaches its timeout or is cancelled with Ctrl-C. On return, all
+    /// processes it started have been terminated, unless `left` explains why not.
     pub fn run(&self, command: &str, limit: Duration, cancelled: fn() -> bool) -> Result<Finished, String> {
         let tmp = PrivateFolder::new()?;
         let tmp_path = plain_path(&tmp.0)?;
@@ -613,13 +627,14 @@ impl View {
             env.push(format!("SDKROOT={SDK}"));
             env.extend(SDK.split_once("/SDKs/").map(|(tools, _)| format!("DEVELOPER_DIR={tools}")));
         }
-        // By its real place, or everything would be built again for each command.
+        // Use the actual location, or everything would be rebuilt for each command.
         if let Some(home) = self.folders.iter().find_map(|f| Path::new(f).ancestors().find(|a| a.ends_with(".cargo"))) {
             env.extend([format!("CARGO_HOME={}", home.display()), "CARGO_NET_OFFLINE=true".into()]);
         }
         let mut done =
             crate::spawn::run_group(&argv, &env, &self.folders[0], limit, self.max_output, cancelled, &mark)?;
-        // Something of the owner's was moved here in its folder. It would be deleted with this one.
+        // A command moved one of the user's protected files here. It would be deleted together with this
+        // directory.
         if !self.writes.is_empty() && holds_closed(&tmp.0) {
             done.kept = Some(tmp_path);
             std::mem::forget(tmp);
@@ -631,6 +646,6 @@ impl View {
 #[cfg(not(target_os = "macos"))]
 impl View {
     pub fn run(&self, _: &str, _: Duration, _: fn() -> bool) -> Result<Finished, String> {
-        Err(NOT_HERE.to_string())
+        Err(UNSUPPORTED.to_string())
     }
 }

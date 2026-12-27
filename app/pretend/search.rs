@@ -1,4 +1,4 @@
-//! What the stand-in that cannot think does instead: it looks for the words of a question.
+//! The replacement for a model: a search for the words of the question.
 
 use skein_app::code;
 use std::sync::{Arc, OnceLock};
@@ -16,7 +16,7 @@ const KINDS: [&str; 14] = ["rs", "py", "c", "h", "md", "toml", "sh", "js", "ts",
 
 struct Folder {
     texts: Vec<(String, Lines)>,
-    /// Source files that were too large, too many or unreadable.
+    /// The number of source files that were skipped because they were too large, too many or unreadable.
     skipped: usize,
 }
 
@@ -39,12 +39,12 @@ fn folder() -> &'static Folder {
     })
 }
 
-/// How many files a search looks through, and how many it cannot.
+/// The number of files that were searched, and of those that couldn't be.
 pub fn scope() -> (usize, usize) {
     (folder().texts.len(), folder().skipped)
 }
 
-/// The words of a question worth looking for.
+/// The significant words of a question.
 pub fn words(question: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in question.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -57,7 +57,7 @@ pub fn words(question: &str) -> Vec<String> {
     out
 }
 
-/// The lines in which most of the words occur, rare words first, at most two from one file.
+/// The lines that contain most of the words, prioritizing rare words, with a maximum of two per file.
 pub fn search(words: &[String]) -> (Vec<Hit>, usize, usize) {
     let (mut hits, mut seen, mut in_files) = (Vec::<(f64, Hit)>::new(), 0, 0);
     let texts = &folder().texts;
@@ -92,7 +92,7 @@ pub fn search(words: &[String]) -> (Vec<Hit>, usize, usize) {
     (out, seen, in_files)
 }
 
-/// A line of source inside prose: short, and without marks that prose would interpret.
+/// A source line within prose: short, and without characters that have a meaning in prose.
 pub fn plain(l: &str) -> String {
     let t: String = l.trim().chars().filter(|c| !"`*|".contains(*c)).collect();
     skein_app::text::cut(&t, 70)

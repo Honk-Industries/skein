@@ -1,4 +1,4 @@
-//! The long conversation, and a stand-in that really looks at the source but cannot think.
+//! The long conversation, and a simulated model that searches the real source code but can't reason.
 
 use crate::search::{self, Hit};
 use skein_app::{cited, code, view};
@@ -64,18 +64,18 @@ fn parse(text: &str) -> Vec<Turn> {
     turns
 }
 
-/// What the stand-in does with a question: the command it would run, what that found, the answer.
+/// The simulated response to a question: the command, its result and the answer.
 #[derive(Clone)]
 pub struct Found {
     pub command: String,
     pub result: String,
     pub output: String,
-    /// What it looked at more closely after that: places and their text.
+    /// The locations inspected more closely afterwards, with their text.
     pub reads: Vec<(String, String)>,
     pub answer: String,
 }
 
-/// Nothing yet while the folder is still being read.
+/// `None` while the directory is still being read.
 pub fn look(question: &str) -> Option<Found> {
     static SEEN: Mutex<Option<HashMap<String, Found>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());

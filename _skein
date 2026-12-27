@@ -1,13 +1,13 @@
 #compdef skein
-# Completion for zsh: commands, options, threads, routes and roles. All of it comes from skein and
-# its folders, so there is no list here to keep. Nothing is sent.
+# Completion for zsh: commands, options, threads, routes and roles. All of them are read from skein and
+# its directories, so there is no list to maintain here. Nothing is sent.
 
 local config=~/.config/skein cmd=$words[2] usage word
 local -a threads routes efforts flags operands
 routes=($config/routes/*.json(N:t:r))
 efforts=(none minimal low medium high xhigh max)
 
-# His, those of the project he stands in, and those that come with Skein.
+# User roles, roles of the current project, and built-in roles.
 roles() { compadd -- ${(f)"$(skein role 2>/dev/null | sed 's/ .*//')"} }
 
 if (( CURRENT == 2 )); then
@@ -38,7 +38,7 @@ if [[ $PREFIX == -* ]]; then
   return
 fi
 
-# Which operand this is, without the options and what belongs to them.
+# The index of this operand, without options and their values.
 integer i
 for (( i = 3; i < CURRENT; i++ )); do
   case $words[i] in
@@ -54,11 +54,11 @@ case $cmd:$#operands in
   role:0) roles ;;
   login:0) compadd claude chatgpt openrouter ;;
   (diff|effort|fork|list|model|name|put-away|reply|retry|rm|shorten|show|stop|undo|unsend):0)
-    # Behind a slash, the helpers of that thread.
+    # After a slash, the helpers of that thread.
     [[ $PREFIX == */* ]] && word=${PREFIX%%/*} || word=-a
     threads=(${(f)"$(skein list $word 2>/dev/null | sed 's/:/\\:/g; s/  */:/')"})
     _describe thread threads
     ;;
-  # A question may name files.
+  # A question can contain file names.
   ask:* | reply:*) _files ;;
 esac

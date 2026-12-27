@@ -1,4 +1,4 @@
-//! `skein add` and `skein refresh` against a list on this machine, in the form of OpenRouter's.
+//! `skein add` and `skein refresh` with a mock of OpenRouter's model list on this computer.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -11,7 +11,7 @@ use std::thread;
 
 struct Home {
     dir: PathBuf,
-    /// What the list says now, and the requests it has had, head and all.
+    /// The current content of the list, and the requests received, including headers.
     list: Arc<Mutex<Value>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -59,17 +59,17 @@ impl Home {
                     write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        // Where his key goes is where the list is.
+        // The key is sent to the address of the list.
         let key = home.dir.join(".config/skein/openrouter.key");
         home.write(
-            "routes/his.json",
+            "routes/own.json",
             &json!({"base_url": url, "model": "acme/old", "billing": "metered",
             "provider_only": ["acme", "other"], "credential_file": key})
             .to_string(),
         );
         home.write(
             "roles/look.json",
-            "{\n  \"view\": {\"read\": [\".\"]},\n  \"routes\": [\"his\"], \"system_prompt\": \"Mine.\"\n}\n",
+            "{\n  \"view\": {\"read\": [\".\"]},\n  \"routes\": [\"own\"], \"system_prompt\": \"Mine.\"\n}\n",
         );
         home.write("openrouter.key", "sk-planted-key");
         home
@@ -103,20 +103,20 @@ impl Drop for Home {
 }
 
 #[test]
-fn a_model_is_added_with_who_answers_and_no_role_gets_it_unasked() {
+fn add_requires_a_provider_and_changes_no_role() {
     let home = Home::new("add");
     let role = home.read("roles/look.json");
-    // Without a provider he sees who there is, and nothing is chosen for him.
+    // Without a provider, the available ones are listed and none is selected.
     let (code, said) = home.skein(&["add", "acme/swift-2.5"]);
     assert!(code == 0 && said.contains("acme/flex  $0.75 in, $0.0375 cached, $3.75 out"), "{said}");
-    assert!(said.ends_with("who may answer, such as its maker: skein add acme/swift-2.5@acme\n"), "{said}");
-    assert!(said.contains("Prices are per million tokens. It takes 1048k tokens"), "{said}");
+    assert!(said.ends_with("Specify a provider, such as its maker: skein add acme/swift-2.5@acme\n"), "{said}");
+    assert!(said.contains("Prices are per million tokens. The context size is 1048k tokens"), "{said}");
     assert!(said.contains("efforts: low, high") && said.contains("Nothing was added") && home.routes() == 1, "{said}");
     for (wrong, why) in [
-        ("acme/swift-2.5@nobody", "does not serve"),
-        ("acme/swift-2.5@acme:max", "takes the efforts low, high, not \"max\""),
-        ("acme/none@acme", "has no model"),
-        ("acme/../x@acme", "is not the name of a model"),
+        ("acme/swift-2.5@nobody", "is not a provider of"),
+        ("acme/swift-2.5@acme:max", "supports the efforts low, high, not \"max\""),
+        ("acme/none@acme", "doesn't offer a model"),
+        ("acme/../x@acme", "is not a valid OpenRouter model name"),
         ("swift", "is neither a route nor a model of a plan"),
     ] {
         let (code, said) = home.skein(&["add", wrong]);
@@ -124,72 +124,80 @@ fn a_model_is_added_with_who_answers_and_no_role_gets_it_unasked() {
     }
 
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme/flex:high"]);
-    assert!(code == 0 && said.contains("No role may use it yet"), "{said}");
+    assert!(code == 0 && said.contains("No role allows it yet"), "{said}");
     let r = home.route("swift-2-5");
     assert_eq!((&r["provider_only"], &r["expected_response_provider"]), (&json!(["acme/flex"]), &json!("Acme")));
     assert_eq!((&r["reasoning_effort"], &r["efforts"]), (&json!("high"), &json!(["low", "high"])));
     assert_eq!((&r["price"]["input_usd"], &r["context_tokens"]), (&json!("0.75"), &json!(1_048_576)));
     assert_eq!(r["request"]["provider"]["data_collection"], "deny");
     assert_eq!(home.read("roles/look.json"), role);
-    assert!(home.skein(&["ask", "-m", "swift-2-5", "hi"]).1.contains("swift-2-5"), "and is refused there");
+    assert!(
+        home.skein(&["ask", "-m", "swift-2-5", "hi"]).1.contains("swift-2-5"),
+        "adding a route the role may use must be refused"
+    );
 
-    // Only with -r, and only at the end of the list. The rest of the file is his.
+    // Only with -r, and only at the end of the list. The rest of the file is unchanged.
     let (code, said) = home.skein(&["add", "-r", "look", "swift-2-5"]);
-    assert!(code == 0 && said.contains("look may use it"), "{said}");
+    assert!(code == 0 && said.contains("look can now use it"), "{said}");
     let now = home.read("roles/look.json");
     assert!(
         now.starts_with("{\n  \"view\": {\"read\": [\".\"]},\n")
             && now.ends_with(", \"system_prompt\": \"Mine.\"\n}\n")
     );
-    assert_eq!(serde_json::from_str::<Value>(&now).unwrap()["routes"], json!(["his", "swift-2-5"]));
+    assert_eq!(serde_json::from_str::<Value>(&now).unwrap()["routes"], json!(["own", "swift-2-5"]));
     home.skein(&["add", "-r", "look", "acme/swift-2.5@acme/flex:high"]);
-    assert_eq!((home.read("roles/look.json"), home.routes()), (now.clone(), 2), "a second time changes nothing");
+    assert_eq!((home.read("roles/look.json"), home.routes()), (now.clone(), 2), "adding it again must change nothing");
 
-    // A role that has its models from another one keeps those, and nothing is written that would not work.
-    home.write("roles/patient.json", "{\n  \"like\": \"look\", \"helpers\": [\"his\"]\n}\n");
+    // A role that inherits its models keeps them, and no invalid setting is written.
+    home.write("roles/patient.json", "{\n  \"like\": \"look\", \"helpers\": [\"own\"]\n}\n");
     home.write("roles/look.json", &role);
     let (code, said) = home.skein(&["add", "-r", "patient", "swift-2-5"]);
     assert!(code == 0, "{said}");
     let patient: Value = serde_json::from_str(&home.read("roles/patient.json")).unwrap();
-    assert_eq!(patient["routes"], json!(["his", "swift-2-5"]));
+    assert_eq!(patient["routes"], json!(["own", "swift-2-5"]));
     home.write("roles/look.json", &now);
 
-    // Another way to the same model is another route, and never takes the place of one.
+    // A different provider for the same model gets a separate route and never replaces an existing one.
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme"]);
     assert!(code == 2 && said.contains("acme/flex") && said.contains("-n"), "{said}");
     assert_eq!(home.skein(&["add", "-n", "swift-now", "acme/swift-2.5@acme"]).0, 0);
     assert_eq!((home.route("swift-2-5"), &home.route("swift-now")["provider_only"]), (r, &json!(["acme"])));
-    // The first route of a role is broken: nobody else is asked, but he is told where to look.
-    home.write("routes/his.json", "{}");
+    // The first route of the role is invalid: no request is sent to others, and the error names the file.
+    home.write("routes/own.json", "{}");
     let (code, said) = home.skein(&["ask", "hi"]);
-    assert!(code == 2 && said.contains("routes/his.json") && said.ends_with("; try: skein model\n"), "{said}");
-    assert!(!home.skein(&["ask", "-m", "his", "hi"]).1.contains("try: skein model"));
-    // The list is public, and is asked without his key.
+    assert!(code == 2 && said.contains("routes/own.json") && said.ends_with("; try: skein model\n"), "{said}");
+    assert!(!home.skein(&["ask", "-m", "own", "hi"]).1.contains("try: skein model"));
+    // The list is public, so it is requested without the key.
     let asked = home.asked.lock().unwrap();
     assert!(!asked.is_empty() && asked.iter().all(|a| a.starts_with("GET ") && !a.contains("planted")), "{asked:?}");
 }
 
 #[test]
-fn looking_up_again_changes_what_is_known_and_never_what_was_chosen() {
+fn refresh_updates_facts_and_keeps_user_settings() {
     let home = Home::new("refresh");
     assert_eq!(home.skein(&["add", "-n", "x", "acme/swift-2.5@acme/flex:high"]).0, 0);
-    // With settings and a layout of his own.
-    let his = home.read("routes/x.json").replace("\"stream\": true", "\"prompt_cache\":true,   \"stream\": true");
-    home.write("routes/x.json", &his);
+    // With custom settings and formatting.
+    let original = home.read("routes/x.json").replace("\"stream\": true", "\"prompt_cache\":true,   \"stream\": true");
+    home.write("routes/x.json", &original);
     let (code, said) = home.skein(&["refresh", "x"]);
-    assert!(code == 0 && said == "x: costs the same\n" && home.read("routes/x.json") == his, "{said}");
+    assert!(code == 0 && said == "x: price unchanged\n" && home.read("routes/x.json") == original, "{said}");
 
-    let mut dearer = served("acme/flex", "Acme", "0.000002");
-    dearer["max_prompt_tokens"] = json!(500_000);
+    let mut price_change = served("acme/flex", "Acme", "0.000002");
+    price_change["max_prompt_tokens"] = json!(500_000);
     let other = served("acme", "Acme", "0.000001");
-    home.list.lock().unwrap()["endpoints"] = json!([dearer, other]);
+    home.list.lock().unwrap()["endpoints"] = json!([price_change, other]);
     let (code, said) = home.skein(&["refresh", "x"]);
     assert!(code == 0 && said.contains("$2.00 in") && said.contains("instead of $0.75 in"), "{said}");
     assert!(said.contains("takes 500000 tokens instead of 1048576"), "{said}");
     let now = home.read("routes/x.json");
-    assert_eq!(now, his.replace("\"0.75\"", "\"2.00\"").replace("1048576", "500000"), "and not a letter more");
+    assert_eq!(
+        now,
+        original.replace("\"0.75\"", "\"2.00\"").replace("1048576", "500000"),
+        "only the price and context size may change"
+    );
 
-    // What four amounts do not say is said beside them. Digits without end do not break the file.
+    // Prices that don't fit into four amounts are listed separately. Repeating decimals don't corrupt the
+    // file.
     {
         let mut list = home.list.lock().unwrap();
         let price = &mut list["endpoints"][0]["pricing"];
@@ -200,11 +208,11 @@ fn looking_up_again_changes_what_is_known_and_never_what_was_chosen() {
     }
     let (code, said) = home.skein(&["refresh", "x"]);
     let also = "$0.005 for each request; above 272000 tokens: $4.00 in, $15.00 out; from 15:00 to 01:00 UTC: $1.00 in";
-    assert!(code == 0 && said.contains("$0.041667 in for the cache") && said.contains(also), "{said}");
+    assert!(code == 0 && said.contains("$0.041667 cache write") && said.contains(also), "{said}");
     assert_eq!(home.route("x")["price"]["also"], also);
     home.write("roles/look.json", &json!({"routes": ["x"]}).to_string());
     assert!(home.skein(&["model"]).1.contains(also));
-    // The list names every hour of the week. What costs the same as always is not worth a word.
+    // The list contains every hour of the week. Hours with the standard price aren't mentioned.
     {
         let work = json!(["monday", "tuesday", "wednesday", "thursday", "friday"]);
         let at =
@@ -220,75 +228,81 @@ fn looking_up_again_changes_what_is_known_and_never_what_was_chosen() {
     let also = "from 01:00 to 04:00 and 06:00 to 10:00 UTC, Monday to Friday: $4.00 in";
     assert!(said.contains(also), "{said}");
     assert_eq!(home.route("x")["price"]["also"], also);
-    // Its tier has a price of its own, which the list does not name.
+    // The tier has its own price, which the list doesn't contain.
     let mine = home.read("routes/x.json");
     home.write("routes/x.json", &mine.replacen('{', "{\"service_tier\": \"priority\",", 1));
     let (code, said) = home.skein(&["refresh", "x"]);
-    assert!(code == 1 && said.contains("tier priority costs; nothing was changed"), "{said}");
+    assert!(code == 1 && said.contains("a price for tier priority; nothing was changed"), "{said}");
     let (code, said) = home.skein(&["add", "-r", "look", "acme/swift-2.5@acme/flex:high"]);
-    assert!(code == 0 && said.contains("-m swift-2-5") && !said.contains("tier"), "that is another route: {said}");
+    assert!(
+        code == 0 && said.contains("-m swift-2-5") && !said.contains("tier"),
+        "a different provider must be a different route: {said}"
+    );
     fs::remove_file(home.dir.join(".config/skein/routes/swift-2-5.json")).unwrap();
     home.write("routes/x.json", &mine);
     home.write("routes/torn.json", "\u{feff}{\"base_url\": \"https://openrouter.ai/api/v1/\"}");
-    assert!(home.skein(&["refresh"]).1.contains("torn: "), "one that cannot be read is named");
+    assert!(home.skein(&["refresh"]).1.contains("torn: "), "an unreadable route must be named");
     fs::remove_file(home.dir.join(".config/skein/routes/torn.json")).unwrap();
     let now = mine;
 
-    // What he chose is gone: it is said, and nothing takes its place.
+    // The selected provider is no longer available: this is reported, and it isn't replaced.
     home.list.lock().unwrap()["about"]["reasoning"]["supported_efforts"] = json!(["low"]);
     let (code, said) = home.skein(&["refresh", "x"]);
-    assert!(code == 1 && said.contains("no longer takes the effort high; nothing was changed"), "{said}");
+    assert!(code == 1 && said.contains("no longer supports effort high; nothing was changed"), "{said}");
     home.list.lock().unwrap()["endpoints"] = json!([served("acme", "Acme", "0.000001")]);
     let (code, said) = home.skein(&["refresh"]);
-    assert!(code == 1 && said.contains("x: acme/flex no longer serves acme/swift-2.5; nothing was changed"), "{said}");
-    assert!(said.contains("his: it names more than one provider"), "{said}");
+    assert!(code == 1 && said.contains("x: acme/flex no longer offers acme/swift-2.5; nothing was changed"), "{said}");
+    assert!(said.contains("own: it allows several providers"), "{said}");
     assert_eq!(home.read("routes/x.json"), now);
     assert_eq!(home.skein(&["refresh", "none"]).0, 2);
 }
 
 #[test]
-fn another_model_of_a_plan_goes_the_way_of_the_one_he_has() {
+fn new_subscription_model_reuses_the_existing_route_settings() {
     let home = Home::new("plan");
-    let his = json!({"base_url": "https://api.openai.com/v1", "model": "gpt-6-luna", "billing": "subscription",
-        "stream": true, "credential_file": "/his/other.json", "credits_blocked_on": "2026-12-24", "reasoning_effort": "low"});
-    home.write("routes/small.json", &his.to_string());
+    let original = json!({"base_url": "https://api.openai.com/v1", "model": "gpt-6-luna", "billing": "subscription",
+        "stream": true, "credential_file": "/keys/other.json", "credits_blocked_on": "2026-12-24", "reasoning_effort": "low"});
+    home.write("routes/small.json", &original.to_string());
     let (code, said) = home.skein(&["add", "sol:high"]);
-    assert!(code == 0 && said.contains("gpt-6.2-sol · on your ChatGPT plan · effort high"), "{said}");
+    assert!(code == 0 && said.contains("gpt-6.2-sol · on your ChatGPT subscription · effort high"), "{said}");
     let sol = home.route("sol");
     for same in ["base_url", "billing", "credential_file", "credits_blocked_on", "stream"] {
-        assert_eq!(sol[same], his[same], "{same}");
+        assert_eq!(sol[same], original[same], "{same}");
     }
     assert_eq!((&sol["reasoning_effort"], &sol["context_tokens"]), (&json!("high"), &json!(500_000)));
-    // The one he has is found by its model, whatever he calls it.
+    // The existing route is found by its model, regardless of its name.
     let (code, said) = home.skein(&["add", "-r", "look", "luna"]);
     assert!(code == 0 && said.contains("-m small") && home.routes() == 3, "{said}");
-    assert!(home.skein(&["config"]).1.contains("also on your ChatGPT plan: astra, terra; try: skein add astra"));
-    assert!(home.asked.lock().unwrap().is_empty(), "nobody is asked");
-    // A new sign-in gets routes of its own, and none goes by the yes for another account.
+    assert!(home
+        .skein(&["config"])
+        .1
+        .contains("also included in your ChatGPT subscription: astra, terra; to add one: skein add astra"));
+    assert!(home.asked.lock().unwrap().is_empty(), "no request may be sent");
+    // A new sign-in gets separate routes, which don't use the confirmation for a different account.
     for name in ["sol", "small"] {
         fs::remove_file(home.dir.join(format!(".config/skein/routes/{name}.json"))).unwrap();
     }
-    home.write("routes/other.json", &his.to_string());
+    home.write("routes/other.json", &original.to_string());
     home.write("chatgpt.json", "{}");
     home.skein(&["config"]);
     let sol = home.route("sol");
     assert!(sol["credential_file"].as_str().unwrap().ends_with("/.config/skein/chatgpt.json"), "{sol}");
-    assert!(sol["credits_blocked_on"].as_str().unwrap().contains("the day you saw"), "{sol}");
+    assert!(sol["credits_blocked_on"].as_str().unwrap().contains("the date you confirmed"), "{sol}");
 }
 
 #[test]
-fn models_are_found_by_a_part_of_their_name_and_nothing_is_written() {
+fn model_search_matches_substrings_and_writes_nothing() {
     let home = Home::new("like");
     let (code, said) = home.skein(&["add", "-l", "SWIFT"]);
     assert!(code == 0 && said.contains("acme/swift-2.5") && said.contains("other/swift"), "{said}");
     assert!(!said.contains("acme/old") && said.contains("$1.00 in, $2.00 out"), "{said}");
     let (code, said) = home.skein(&["add", "-l", "nothing-like-it"]);
-    assert!(code == 1 && said.contains("has no model"), "{said}");
+    assert!(code == 1 && said.contains("No model at OpenRouter matches"), "{said}");
     let (code, said) = home.skein(&["add", "-j", "acme/swift-2.5"]);
     let page: Value = serde_json::from_str(&said).unwrap();
     assert!(code == 0 && page["providers"].as_array().unwrap().len() == 2, "{said}");
     assert_eq!(home.routes(), 1);
-    // Neither his key nor what he looks for goes along.
+    // Neither the key nor the search text is sent.
     let asked = home.asked.lock().unwrap().join("\n").to_lowercase();
     assert!(
         !asked.contains("authorization") && !asked.contains("sk-planted") && !asked.contains("nothing-like"),
@@ -297,13 +311,13 @@ fn models_are_found_by_a_part_of_their_name_and_nothing_is_written() {
 }
 
 #[test]
-fn a_tier_is_asked_for_and_only_one_there_is() {
+fn only_known_service_tiers_are_accepted() {
     let home = Home::new("tier");
     let (code, said) = home.skein(&["add", "-t", "priority", "-n", "fast", "acme/swift-2.5@acme"]);
     assert!(code == 0, "{said}");
     assert_eq!(home.route("fast")["service_tier"], "priority");
-    // What that costs, the list does not say, and nothing is made up.
+    // The list doesn't contain this price, and none is invented.
     assert!(home.route("fast").get("price").is_none(), "{}", home.route("fast"));
     let (code, said) = home.skein(&["add", "-t", "sooner", "acme/swift-2.5@acme"]);
-    assert!(code == 2 && said.contains("a tier is default, flex or priority") && home.routes() == 2, "{said}");
+    assert!(code == 2 && said.contains("the tier must be default, flex or priority") && home.routes() == 2, "{said}");
 }

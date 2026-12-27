@@ -1,4 +1,5 @@
-//! What is known, folded from events. Nothing here is guessed: every state has an event behind it.
+//! The state of all threads, derived from their events. Every state is based on an event, and nothing is
+//! estimated.
 
 use crate::cited::Evidence;
 use crate::context::Context;
@@ -6,12 +7,13 @@ pub use crate::event::Ms;
 use crate::event::{Act, Ask, Cost, Did, Ev, Event, Kind, Sent, Used, World};
 use std::collections::HashMap;
 
-/// How it is said that no thread has a name.
-pub const NOBODY: &str = "nothing here is called";
+/// The beginning of the message for an unknown thread name.
+pub const NOBODY: &str = "there is no thread named";
 
-/// A fetch or a model call without any sign for this long is called silent.
+/// A page request or model request without any activity for this long is reported as silent.
 pub const SILENT_AFTER: Ms = 5 * 60 * 1000;
-/// Finished work the owner has seen leaves the desk after this long. Open problems never do.
+/// Finished threads that the user has viewed are removed from the list after this time. Threads with
+/// unresolved problems are never removed.
 const FOLD_AFTER: Ms = 24 * 3600 * 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,15 +23,15 @@ pub enum State {
     NeedsYou,
     Stopped,
     Failed,
-    /// The record itself cannot be trusted to its end.
+    /// The journal is damaged and can't be read completely.
     Damaged,
-    /// Whether something works on it cannot be told.
+    /// It can't be determined whether the thread is working.
     Unknown,
     Finished,
 }
 
 impl State {
-    /// From the word Skein has for it.
+    /// Convert the state reported by Skein.
     pub fn of(word: &str) -> Self {
         match word {
             "working" => State::Working,
@@ -66,7 +68,7 @@ impl State {
     }
 }
 
-/// A sum over replies that may not all report it.
+/// A sum of values that may be missing from some responses.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Count {
     pub sum: u64,
@@ -95,12 +97,13 @@ pub struct Spend {
     pub largest: u64,
     pub unknown: u64,
     pub plan: u64,
-    /// Searches, and what they come to by the settings. Shown by number, as nobody reported a price.
+    /// The number of searches and their price according to the settings. Only the number is displayed,
+    /// because the service doesn't report a price.
     pub searches: u64,
     pub searched: u64,
-    /// Requests on their way.
+    /// The number of requests in progress.
     pub open: u64,
-    /// How many of them may have to be paid for, however they end.
+    /// The number of these that may be billed, regardless of their result.
     pub owed: u64,
     asked: Vec<(String, bool)>,
     pub tin: Count,
@@ -126,8 +129,8 @@ impl Spend {
         self.tout.join(o.tout);
     }
 
-    /// Settled, plus the largest settled cost for each unknown one. An
-    /// estimate that limits nothing by itself, and `None` if there is nothing to go by.
+    /// The settled cost, plus the highest settled cost for each unknown one. This estimate is not an upper
+    /// bound. `None` if there is no settled cost.
     pub fn estimate(&self) -> Option<u64> {
         (self.unknown == 0 || self.settled_n > 0).then(|| {
             self.settled.saturating_add(self.unknown.saturating_mul(self.largest)).saturating_add(self.searched)
@@ -135,10 +138,10 @@ impl Spend {
     }
 }
 
-/// One line of a conversation, or a few.
+/// An entry of a conversation, which occupies one or more rows.
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// `steer`: said while the work was under way. `lead`: by the model that sent this helper.
+    /// `steer`: sent while the thread was working. `lead`: written by the model that started this helper.
     You {
         text: String,
         steer: bool,
@@ -179,7 +182,7 @@ pub enum Entry {
         way: String,
     },
     Stopped(String),
-    /// The end of one piece of work, with what it took.
+    /// The end of a turn, with its usage.
     End {
         ms: Ms,
         waited: Ms,
@@ -194,7 +197,7 @@ pub struct Agent {
     pub name: String,
     pub title: String,
     pub route: String,
-    /// The route it began with.
+    /// The initial route.
     pub first_route: String,
     pub reach: String,
     pub state: State,
@@ -204,31 +207,31 @@ pub struct Agent {
     pub turn: Ms,
     pub entries: Vec<(Ms, Entry)>,
     pub ask: Option<Ask>,
-    /// Words that arrived at Skein and that the agent has not been given yet.
+    /// Messages received by Skein but not yet passed on to the model.
     pub pending: Vec<(String, String, bool)>,
     pub partial: Option<String>,
     pub spend: Spend,
     turn_spend: Spend,
     turn_from: usize,
-    /// In a recording, what the owner is typing.
+    /// Used only in recordings: the text being typed by the user.
     pub draft: String,
-    /// How long this piece of work has waited for the owner.
+    /// How long the current turn has waited for the user.
     waited: Ms,
     pub asked: usize,
     pub seen: Ms,
     pub away: bool,
-    /// The colour of its assignment.
+    /// The color of the thread.
     pub yarn: u8,
-    /// Whether the times of its entries are real.
+    /// Whether the times of its entries are the actual ones.
     pub timed: bool,
-    /// When Skein was asked about it, if it does not say by itself what happens.
+    /// The time of the last refresh, if updates aren't automatic.
     pub looked: Option<Ms>,
-    /// What Skein says besides its state, and the commands that go on with it.
+    /// Details from Skein in addition to the state, and the commands to continue the thread.
     pub detail: String,
     pub go_on: Option<String>,
-    /// Grows with every event of the assignment. Turns the spindle, which nothing else does.
+    /// Incremented with every event of the thread. The activity indicator changes only when this does.
     pub pulse: u32,
-    /// What it is about, if that is on record.
+    /// The directory of the thread, if recorded.
     pub folder: Option<String>,
     /// See `Fact`.
     pub here: bool,
@@ -236,18 +239,18 @@ pub struct Agent {
     pub new_provider: Option<String>,
     pub new_price: Option<String>,
     pub effort_used: Option<String>,
-    /// How full its context is, and how much its model takes in, as far as Skein says so.
+    /// The context usage and the context size of the model, if known.
     pub context: Option<(Context, Option<u64>)>,
-    /// How much of the last request came out of the provider's cache, in percent.
+    /// The percentage of the last request that was read from the provider's cache.
     pub cache: Option<u64>,
-    /// What its outputs showed of which file. Read only when a reference is looked at.
+    /// The file contents shown in its output. Analyzed only when a reference is displayed.
     evidence: std::cell::OnceCell<Evidence>,
 }
 
 impl Agent {
-    /// Whether it saw no files, so that its folder means nothing.
+    /// Whether the thread has no file access, so that its directory is irrelevant.
     pub fn is_blind(&self) -> bool {
-        self.reach.ends_with("sees no files")
+        self.reach.ends_with("no file access")
     }
 
     pub fn evidence(&self) -> &Evidence {
@@ -270,7 +273,7 @@ impl Agent {
         self.last > self.seen && !self.busy()
     }
 
-    /// What it is doing now, as something being done.
+    /// A description of the current activity.
     pub fn doing_now(&self) -> String {
         let Some(d) = self.doing() else {
             return match self.entries.last() {
@@ -294,7 +297,7 @@ impl Agent {
         format!("{verb} {arg}")
     }
 
-    /// Those it has sent and waits for.
+    /// The helpers for which it is waiting.
     pub fn waits_for(&self) -> &[Sent] {
         let open = self.entries.iter().rev().find_map(|(_, e)| match e {
             Entry::Tool { sent, end: None, .. } => Some(sent.as_slice()),
@@ -310,7 +313,7 @@ impl Agent {
         })
     }
 
-    /// Where each piece of work begins: the owner's words, except those said on the way.
+    /// The start of each turn, not including messages sent while the thread was working.
     pub fn turns(&self) -> Vec<usize> {
         (0..self.entries.len()).filter(|&i| matches!(self.entries[i].1, Entry::You { steer: false, .. })).collect()
     }
@@ -332,26 +335,26 @@ impl Agent {
 
 pub struct Model {
     pub now: Ms,
-    /// In the order they were started. That order never changes.
+    /// In order of creation, which never changes.
     pub agents: Vec<Agent>,
     index: HashMap<String, usize>,
-    /// The next moment at which something will look different without a new event.
+    /// The next time at which the display changes without a new event.
     pub silent_at: Option<Ms>,
-    /// When Skein was asked how things stand, if it does not say so by itself.
+    /// The time of the last refresh, if updates aren't automatic.
     pub looked: Option<Ms>,
 }
 
 impl Model {
     pub fn build(world: &dyn World, events: &[Event], now: Ms) -> Self {
         let mut m = Self { now, agents: Vec::new(), index: HashMap::new(), silent_at: None, looked: world.looked() };
-        // What Skein has on record has happened, whatever a journal says about time.
+        // Recorded events are in the past, even if their time is in the future because the clock was changed.
         for e in events.iter().take_while(|e| e.at <= now || world.looked().is_some()) {
             m.apply(e);
         }
         for d in world.did().iter().filter(|d| d.at <= now) {
             m.apply_act(d);
         }
-        // A lead whose helpers are busy is not silent. It is waiting for them.
+        // A lead that is waiting for active helpers isn't silent.
         let waits: std::collections::HashSet<String> = m
             .agents
             .iter()
@@ -370,14 +373,14 @@ impl Model {
                 if !f.live {
                     (a.last, a.since, a.seen) = (f.changed, f.changed, f.changed);
                     a.looked = Some(f.asked);
-                    // Nothing is known of the time since.
+                    // The state since then is unknown.
                     continue;
                 }
             }
             if a.ask.is_some() {
                 a.state = State::NeedsYou;
             }
-            // A command has a time limit of its own. A fetch or a request should say something.
+            // Commands have their own time limit. Page and model requests should show activity.
             let running = a.doing().is_some_and(|d| d.starts_with("ran "));
             if a.state == State::Working && !running && !waits.contains(&a.who) {
                 let at = a.last + SILENT_AFTER;
@@ -539,13 +542,13 @@ impl Model {
             }
             Ev::Reply { id, cost, tin, cached, written, tout } => {
                 a.partial = None;
-                // Nothing is said of a cache that has never held anything.
+                // Cache usage is displayed only if the cache has been used.
                 let part = tin.filter(|n| *n > 0).and_then(|n| Some((*cached)?.min(n) * 100 / n));
                 if tin.is_some() {
                     a.cache = part.filter(|p| *p > 0 || a.cache.is_some());
                 }
                 for s in [&mut a.spend, &mut a.turn_spend] {
-                    // A request is counted once, whatever else arrives for it.
+                    // Count each request once, regardless of how many events refer to it.
                     let Some(i) = s.asked.iter().position(|r| r.0 == *id) else { continue };
                     s.open -= 1;
                     s.owed -= u64::from(s.asked.remove(i).1);
@@ -593,7 +596,7 @@ impl Model {
                 set(a, State::Failed);
             }
             Ev::Stopped(by) => {
-                // What was sent has no receipt now, so its cost is unknown, each of them.
+                // No results will be received for these requests, so their cost is unknown.
                 for s in [&mut a.spend, &mut a.turn_spend] {
                     for (_, owed) in std::mem::take(&mut s.asked) {
                         if owed {
@@ -653,8 +656,8 @@ impl Model {
         self.agents.iter().filter(|a| a.who.strip_prefix(who).is_some_and(|r| r.starts_with('/'))).collect()
     }
 
-    /// Its helpers that failed, while it has not taken that up. Once it goes on, it has been told, and what it makes
-    /// of it stands in its answer.
+    /// The number of failed helpers whose results the lead has not processed yet. Once the lead continues, it
+    /// has been informed and its answer takes this into account.
     pub fn failed_helpers(&self, a: &Agent) -> usize {
         let failed = |x: &&&Agent| x.state == State::Failed && x.last >= a.last;
         if a.busy() {
@@ -668,7 +671,8 @@ impl Model {
         self.agents.iter().filter(|a| !a.is_helper())
     }
 
-    /// Whether an assignment has left the desk. A problem or a question never does by itself.
+    /// Whether a thread has been removed from the list. Problems and questions are never removed
+    /// automatically.
     pub fn is_earlier(&self, a: &Agent) -> bool {
         let settled = self.looked.is_none() && a.state == State::Finished && self.asks_of(&a.who).is_empty();
         a.away || (settled && a.seen >= a.last && self.now.saturating_sub(a.last) > FOLD_AFTER)
@@ -682,7 +686,7 @@ impl Model {
         s
     }
 
-    /// Everyone in this assignment who waits for the owner.
+    /// All agents in this thread that are waiting for the user.
     pub fn asks_of(&self, who: &str) -> Vec<&Agent> {
         self.agents
             .iter()
@@ -694,16 +698,16 @@ impl Model {
         self.agents.iter().filter(|a| a.ask.is_some()).collect()
     }
 
-    /// Whether anything in the assignment still moves.
+    /// Whether the thread or one of its helpers is working.
     pub fn is_busy(&self, who: &str) -> bool {
         self.get(who).is_some_and(Agent::busy) || self.helpers(who).iter().any(|w| w.busy())
     }
 
-    /// An assignment by name, by full path, or by the unmistakable beginning of either.
+    /// Find a thread by name, full path, or an unambiguous prefix of either.
     pub fn find(&self, text: &str) -> Result<&Agent, String> {
         let text = text.trim();
         if text.is_empty() {
-            return Err("which one? give its name".into());
+            return Err("specify a thread name".into());
         }
         if let Some(a) = self.agents.iter().find(|a| a.name == text || a.who == text) {
             return Ok(a);
@@ -721,13 +725,18 @@ impl Model {
             _ => {
                 let all = if hits.is_empty() { &helpers } else { &hits };
                 let some: Vec<&str> = all.iter().take(6).map(|a| a.name.as_str()).collect();
-                Err(format!("{text:?} could be {}{}", some.join(", "), if all.len() > 6 { " or others" } else { "" }))
+                Err(format!(
+                    "{text:?} is ambiguous: {}{}",
+                    some.join(", "),
+                    if all.len() > 6 { " or others" } else { "" }
+                ))
             }
         }
     }
 }
 
-/// Whether plain words can settle the question. More reach and unknown outcomes need a number.
+/// Whether a message is sufficient to answer the question. Additional permissions and unknown results require
+/// a numbered choice.
 pub fn words_settle(ask: &Ask) -> bool {
     ask.kind == Kind::Choice
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""From a question to the screen, with the real `skein`, the real application and a model on this
-computer that says what it is told to. Everything lives in a home folder of its own.
+"""End-to-end tests with the real `skein`, the real application and a mock model on this computer. All files
+are in a temporary home directory.
 
-usage: real.py [FOLDER]     where both programs are; default: target/release
+usage: real.py [DIRECTORY]     the directory of both programs; default: target/release
 """
 import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 sys.dont_write_bytecode = True
@@ -17,9 +17,9 @@ SKEIN = BIN + "/skein"
 
 
 class Model(http.server.BaseHTTPRequestHandler):
-    """Answers with the next of `replies`: a text, or a command it wants to run. Of a pair, the first
-    is written at once and the second when `hold` is set. Whoever begins with a task named in `to` has
-    replies of its own, as several ask at once."""
+    """Returns the next of `replies`: a text, or a command to run. The first part of a pair is sent
+    immediately and the second when `hold` is set. Conversations that start with a task in `to` have
+    their own replies, because several can send requests concurrently."""
     replies, asked, hold, bodies, wrote, cache, to, where, looked = [], 0, threading.Event(), [], 0, {}, {}, [], []
 
     def do_POST(self):
@@ -135,7 +135,7 @@ class Window(check.T):
         self.tmux("kill-server")
 
     def murder(self):
-        """The application of this window, and of no other."""
+        """The application process in this window only."""
         tty = self.tmux("display", "-p", "-t", "t", "#{pane_tty}").strip().removeprefix("/dev/")
         subprocess.run(["pkill", "-9", "-t", tty, "skein-app"])
         time.sleep(0.2)
@@ -145,7 +145,7 @@ class Window(check.T):
 
 
 def many(url):
-    """More threads than fit, about two folders."""
+    """More threads than fit on the screen, in two directories."""
     h = Home(url)
     other = h.dir + "/elsewhere"
     os.makedirs(other)
@@ -160,28 +160,28 @@ def many(url):
     h.work = home
 
     t = Window(h, 90, 17, desk=False)
-    ok("Enter goes on with the last thread about this folder", t.until("goes on with near-7") and "far-last" not in t.screen(), t.screen())
+    ok("Enter continues the last thread of this directory", t.until("continues with near-7") and "far-last" not in t.screen(), t.screen())
     t.type("/list")
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("where there are many, each has one row, and the one he is at its answer too",
+    ok("with many threads each has one row, and the selected one also shows its answer",
        all(re.search(rf"(?m)^[› ] ● near-{n} +What is near {n}\?", s) for n in range(8)) and re.findall(r"Near answer \d", s) == ["Near answer 7"], s)
-    ok("what is out of sight is counted in threads", (n := re.search(r"(?m)^(\d) above", s)) and int(n[1]) + len(re.findall("What (?:is|came)", s)) == 11, s)
+    ok("the counter above the list counts hidden threads", (n := re.search(r"(?m)^(\d) above", s)) and int(n[1]) + len(re.findall("What (?:is|came)", s)) == 11, s)
     t.key("Up", wait=0.2)
-    ok("the answer comes along with him", re.findall(r"Near answer \d", t.screen()) == ["Near answer 6"], t.screen())
+    ok("only the selected thread shows its answer", re.findall(r"Near answer \d", t.screen()) == ["Near answer 6"], t.screen())
     for _ in range(12):
         t.key("Up", wait=0.03)
     s = t.screen()
-    ok("of another folder there are the latest three", re.search(r"(?m)^  ~/elsewhere +9 threads\n› +6 older\n +● far-6 .*\n +● far-7 .*\n +● far-last ", s), s)
-    ok("and this folder comes after it", re.search(r"far-last.*\n\n  ~/work +8 threads\n +● near-0", s), s)
+    ok("the list shows the three latest threads of another directory", re.search(r"(?m)^  ~/elsewhere +9 threads\n› +6 older\n +● far-6 .*\n +● far-7 .*\n +● far-last ", s), s)
+    ok("the current directory follows the other directories", re.search(r"far-last.*\n\n  ~/work +8 threads\n +● near-0", s), s)
     t.key("Enter", wait=0.3)
-    ok("Enter shows the others too", "far-0" in t.screen() and "the latest only" in t.screen(), t.screen())
+    ok("Enter shows all threads of the other directory", "far-0" in t.screen() and "most recent only" in t.screen(), t.screen())
     t.key("Enter", wait=0.3)
-    ok("and folds them again", "far-0" not in t.screen() and "6 older" in t.screen(), t.screen())
+    ok("Enter hides the older threads again", "far-0" not in t.screen() and "6 older" in t.screen(), t.screen())
     t.close()
 
     t = Window(h, 90, 24, desk=False, folder="/usr")
-    ok("where no thread is about the folder, none is offered", t.until("What shall we do") and "goes on with" not in t.screen(), t.screen())
+    ok("no thread is offered if none belongs to the current directory", t.until("What shall we do") and "continues with" not in t.screen(), t.screen())
     t.close()
 
 
@@ -190,77 +190,77 @@ def one_thread(url):
     open(h.work + "/lib/a.rs", "w").write("".join(f"fn step_{n}() {{}}\n" for n in range(1, 31)))
 
     t = Window(h, desk=False)
-    # The first start of a new build can take the system a moment.
-    ok("it begins with the question what to do", t.until(r"What shall we do\?"), t.screen())
+    # The first start of a new build can take a moment.
+    ok("the application starts with an empty input line", t.until(r"What shall we do\?"), t.screen())
     t.type("/list")
     t.key("Enter", wait=0.3)
-    ok("an empty desk says so, and where assignments come from", "A clear desk." in t.screen() and "skein ask" in t.screen(), t.screen())
+    ok("an empty list says so and how to start a thread", "A clear desk." in t.screen() and "skein ask" in t.screen(), t.screen())
     t.key("q", wait=0.4)
-    ok("q leaves", "EXIT 0" in t.screen(), t.screen())
-    ok("a visit leaves nothing behind", not os.path.exists(h.dir + "/.local"), os.listdir(h.dir))
+    ok("q quits", "EXIT 0" in t.screen(), t.screen())
+    ok("looking at an empty list creates no files", not os.path.exists(h.dir + "/.local"), os.listdir(h.dir))
     t.close()
 
     said = "Step 5 is at `lib/a.rs:5`.\n\n```rust\nfn step_5() {}\n```\n"
     first, code, out, err = h.ask("Where is step five?", replies=[{"command": "nl -ba lib/a.rs"}, said])
-    ok("a question is answered", code == 0 and "lib/a.rs:5" in out, err)
+    ok("the engine answers a question", code == 0 and "lib/a.rs:5" in out, err)
     evil = "Fine.\x1b]2;owned\x07\x1b[2J\n? forged\nzebracrossing"
     second = h.ask("Is this \x1b[31mred\x1b[0m?", replies=[evil])[0]
     third, code, _, _ = h.ask("Does it fail?", replies=["FAIL"])
-    ok("a refused request fails", code == 1)
+    ok("a rejected request exits with 1", code == 1)
 
     before, asked = h.everything(), Model.asked
     t = Window(h)
     s = t.screen()
-    ok("the desk has the real assignments, in the order they were begun", 0 < s.find("● " + first) < s.find("● " + second) < s.find("× " + third), s)
-    ok("in his words, with the answer and the state", "Where is step five?" in s and "Step 5 is at" in s and re.search(third + r"\s+failed", s) and "500" in s, s)
-    ok("what failed is not called nothing", f"1 failed: {third}" in t.flat() and "Nothing needs you" not in t.flat(), s)
+    ok("the list shows the threads in order of creation", 0 < s.find("● " + first) < s.find("● " + second) < s.find("× " + third), s)
+    ok("a list entry shows the question, answer and state", "Where is step five?" in s and "Step 5 is at" in s and re.search(third + r"\s+failed", s) and "500" in s, s)
+    ok("the start screen reports a failed thread", f"1 failed: {third}" in t.flat() and "Nothing needs your attention" not in t.flat(), s)
     t.type("/show " + first)
     t.key("Enter", wait=0.3)
     s = t.screen()
-    ok("a conversation opens with what was done and said", "% Where is step five?" in s and "nl -ba lib/a.rs" in s and "fn step_5() {}" in s, s)
+    ok("an opened conversation shows commands and answers", "% Where is step five?" in s and "nl -ba lib/a.rs" in s and "fn step_5() {}" in s, s)
     t.key("Right", "Enter", wait=0.3)
-    ok("a reference opens the file at its line", re.search(r"(?m)^› +5 .*step_5", t.screen()), t.screen())
+    ok("a source reference opens the file at its line", re.search(r"(?m)^› +5 .*step_5", t.screen()), t.screen())
     t.key("Escape", "Escape", wait=0.3)
     t.type("/later x")
-    ok("/later where nothing works sends now, and says so", "Enter sends this to step-five now, as it is done" in t.flat(), t.screen())
+    ok("/later sends the message now if the thread is not working", "Enter sends this to step-five now, because it is not working" in t.flat(), t.screen())
     t.key("C-u")
-    for word, way in (("help", "/help shows"), ("quit", "/quit leaves"), ("exit", "/quit leaves"), ("-h", "/help shows"), ("--help", "/help shows")):
+    for word, way in (("help", "/help shows"), ("quit", "To quit: /quit"), ("exit", "To quit: /quit"), ("-h", "/help shows"), ("--help", "/help shows")):
         t.type(word)
         t.key("Enter", wait=0.2)
-        ok(f"{word}: not sent, and it says what to type", "Not sent" in t.flat() and way in t.flat() and Model.asked == asked, t.screen())
+        ok(f"{word}: is not sent, and the hint names the command", "Not sent" in t.flat() and way in t.flat() and Model.asked == asked, t.screen())
         t.key("C-u")
     t.type("- a list item")
-    ok("words that begin with a dash can be sent", "Enter sends this to" in t.flat(), t.screen())
+    ok("text that begins with a dash can be sent", "Enter sends this to" in t.flat(), t.screen())
     t.key("C-u")
     t.key("C-c")
-    ok("Ctrl-C offers nothing it cannot do", "/stop" not in t.screen(), t.screen())
+    ok("Ctrl-C does not offer to stop an idle thread", "/stop" not in t.screen(), t.screen())
     t.type("/search zebracrossing")
-    ok("find looks into conversations that were never opened", t.until(f"Enter opens {second}", 5), t.screen())
+    ok("search includes conversations that were never opened", t.until(f"Enter opens {second}", 5), t.screen())
     t.key("Enter", wait=0.3)
     s = t.screen()
-    ok("a model cannot steer the terminal, nor speak as Skein", "owned" not in t.tmux("display", "-p", "-t", "t", "#{pane_title}") and "zebracrossing" in s and not re.search(r"(?m)^\? forged", s), s)
+    ok("model output can't control the terminal or imitate Skein's messages", "owned" not in t.tmux("display", "-p", "-t", "t", "#{pane_title}") and "zebracrossing" in s and not re.search(r"(?m)^\? forged", s), s)
     t.type("/show " + first)
     t.key("Enter", wait=0.3)
     t.type("/1")
     t.key("Enter", wait=0.3)
-    ok("a command says what it used", re.search(r"exit 0 · \d+ ms · processor \d+ ms · memory [\d,]+ (kB|MB)", t.screen()), t.screen())
+    ok("a command page shows its resource usage", re.search(r"exit 0 · \d+ ms · processor \d+ ms · memory [\d,]+ (kB|MB)", t.screen()), t.screen())
     t.type("/cost " + first)
     t.key("Enter", wait=0.3)
-    ok("and a thread adds it up", re.search(r"Commands +1 · \d+ ms of processor time · one process held [\d,]+ (kB|MB)", t.screen()), t.screen())
+    ok("/cost shows the total resource usage of a thread", re.search(r"Commands +1 · \d+ ms CPU time · peak memory of one process [\d,]+ (kB|MB)", t.screen()), t.screen())
     for page in ("/cost", "/cost " + first, "/refs " + first, "/show " + first, "/show", "/help", "/list"):
         t.type(page, wait=0.05)
         t.key("Enter", wait=0.2)
-        ok(f"{page.split()[0]} shows a page", re.search(r"(?m)^%|← |Enter opens", t.screen()) and "EXIT" not in t.screen(), t.screen())
+        ok(f"{page.split()[0]} opens a page", re.search(r"(?m)^%|← |Enter opens", t.screen()) and "EXIT" not in t.screen(), t.screen())
     t.key("q", wait=0.4)
-    ok("leaving", "EXIT 0" in t.screen(), t.screen())
+    ok("the application quits", "EXIT 0" in t.screen(), t.screen())
     t.close()
-    ok("looking around wrote nothing and asked no model", h.everything() == before and Model.asked == asked, set(h.everything().items()) ^ set(before.items()))
+    ok("viewing pages writes nothing and sends no request", h.everything() == before and Model.asked == asked, set(h.everything().items()) ^ set(before.items()))
 
     run = h.run
     code, desk, _ = run("list")
-    ok("the threads in the shell, one line each", code == 0 and [l.split()[0] for l in desk.splitlines()] == [first, second, third] and "\x1b" not in desk, desk)
+    ok("skein list prints one line per thread", code == 0 and [l.split()[0] for l in desk.splitlines()] == [first, second, third] and "\x1b" not in desk, desk)
     data = json.loads(run("list", "-j")[1])["threads"]
-    ok("and as data", [a["name"] for a in data] == [first, second, third] and data[0]["answer"].strip() == said.strip(), data)
+    ok("skein list --json prints the threads as data", [a["name"] for a in data] == [first, second, third] and data[0]["answer"].strip() == said.strip(), data)
     if shutil.which("zsh"):
         z = Window(h, 100, 24, shell=True)
         z.type(f"PATH={os.path.dirname(SKEIN)}:$PATH PS1='> ' exec zsh -f -i")
@@ -275,51 +275,51 @@ def one_thread(url):
         z.close()
         os.remove(h.dir + "/zcompdump")
     code, text, err = run("show", first)
-    ok("a thread as text: what was asked, done and said", code == 0 and not err and "% Where is step five?" in text and "nl -ba lib/a.rs" in text and "Step 5 is at" in text, text + err)
-    ok("and what it cost, and nothing about lines that still say the same", text.rstrip().endswith("Cost: $0") and "Sources worth" not in text, text)
-    ok("a beginning is enough for a name", run("show", first[:6])[1] == text)
-    ok("on a screen it says the same", "Step 5 is at" in (t := Window(h, args="show " + first, desk=False)).screen() and "EXIT 0" in t.screen(), t.screen())
+    ok("skein show prints the question, commands and answer", code == 0 and not err and "% Where is step five?" in text and "nl -ba lib/a.rs" in text and "Step 5 is at" in text, text + err)
+    ok("skein show prints the cost and no notice about unchanged sources", text.rstrip().endswith("Cost: $0") and "Sources that should be checked" not in text, text)
+    ok("a unique prefix identifies a thread", run("show", first[:6])[1] == text)
+    ok("skein show prints the same text on a terminal", "Step 5 is at" in (t := Window(h, args="show " + first, desk=False)).screen() and "EXIT 0" in t.screen(), t.screen())
     t.close()
-    ok("following what is over ends at once", run("show", "-f", first)[:2] == (0, text), run("show", "-f", first))
-    ok("a hostile text is harmless there too", not re.search(r"[\x00-\x09\x0b-\x1f\x7f]", run("show", second)[1]), repr(run("show", second)[1]))
-    ok("the last answer, as it was written", run("show", "-l", first)[1].strip() == said.strip(), run("show", "-l", first))
+    ok("skein show -f exits at once for a finished thread", run("show", "-f", first)[:2] == (0, text), run("show", "-f", first))
+    ok("skein show removes terminal control sequences", not re.search(r"[\x00-\x09\x0b-\x1f\x7f]", run("show", second)[1]), repr(run("show", second)[1]))
+    ok("skein show -l prints the last answer verbatim", run("show", "-l", first)[1].strip() == said.strip(), run("show", "-l", first))
     code, text, _ = run("show", "-f", third)
-    ok("a failure says what goes on, and following it says so in its exit code", code == 1 and "try: skein retry " + third in text, text)
+    ok("skein show -f on a failed thread exits with 1 and names the retry command", code == 1 and "try: skein retry " + third in text, text)
     code, text, _ = run("search", "zebracrossing")
-    ok("search in the shell", code == 0 and text == second + ": zebracrossing\n", text)
+    ok("skein search prints the matching thread", code == 0 and text == second + ": zebracrossing\n", text)
     for args in (["show", "nobody"], ["show"], ["show", "-x", first]):
         code, out, err = run(*args)
-        ok(f"{' '.join(args)}: refused", code == 2 and not out and err.startswith("skein: "), (code, out, err))
+        ok(f"{' '.join(args)}: is rejected", code == 2 and not out and err.startswith("skein: "), (code, out, err))
     t = Window(h, desk=False)
     t.type("/show " + first)
     t.key("Enter", wait=0.4)
-    ok("(what still says the same is not mentioned)", "Step 5 is at" in t.screen() and "has changed" not in t.flat(), t.screen())
+    ok("the notice about changed sources is absent while the source is unchanged", "Step 5 is at" in t.screen() and "has changed" not in t.flat(), t.screen())
     t.close()
     os.rename(h.work + "/lib/a.rs", h.work + "/lib/b.rs")
     t = Window(h, desk=False)
     t.type("/show " + first)
     t.key("Enter", wait=0.4)
-    ok("an old answer says itself what is no longer so", "This source has changed since it was cited: lib/a.rs:5. See /refs." in t.flat(), t.screen())
+    ok("an old answer reports a cited source that has changed", "This source has changed since it was cited: lib/a.rs:5. See /refs." in t.flat(), t.screen())
     t.close()
     text = run("show", first)[1]
-    ok("a line that is not there any more is named", "Sources worth checking again:\nlib/a.rs:5" in text, text)
+    ok("skein show names a cited line that no longer exists", "Sources that should be checked again:\nlib/a.rs:5" in text, text)
     os.rename(h.work + "/lib/b.rs", h.work + "/lib/a.rs")
 
-    # What the application does not open is not called changed.
+    # A file that the application doesn't open isn't reported as changed.
     os.makedirs(h.work + "/.hidden")
     shutil.copy(h.work + "/lib/a.rs", h.work + "/.hidden/a.rs")
     closed = h.ask("And the hidden one?", replies=[{"command": "nl -ba .hidden/a.rs"}, "It is at .hidden/a.rs:5."])[0]
     t = Window(h, desk=False)
     t.type("/show " + closed)
     t.key("Enter", wait=0.4)
-    ok("a file that is only closed to the application is not called changed", "It is at .hidden/a.rs:5" in t.flat() and "has changed" not in t.flat(), t.screen())
+    ok("a file the application may not open is not reported as changed", "It is at .hidden/a.rs:5" in t.flat() and "has changed" not in t.flat(), t.screen())
     t.close()
     text = run("show", closed)[1]
-    ok("and it says that it cannot tell", "Skein does not open this file itself, so it cannot tell" in " ".join(text.split()) and "not here" not in text, text)
-    ok("(it is deleted)", run("rm", closed)[0] == 0)
+    ok("skein show says that it can't check a file it may not open", "Skein doesn't open this file, so it can't determine" in " ".join(text.split()) and "not usable here" not in text, text)
+    ok("the thread is deleted", run("rm", closed)[0] == 0)
     shutil.rmtree(h.work + "/.hidden")
 
-    # A name opens wherever it stands, if it can only mean one file.
+    # A file name is linked wherever it occurs if it is unambiguous.
     open(h.work + "/notes.md", "w").write("# Notes\n\nThe fifth step: lib/a.rs:5.\nNo file: lib/none.rs:5.\n")
     os.makedirs(h.work + "/part/src/lib")
     open(h.work + "/part/src/x.md", "w").write("It is at lib/a.rs:5.\n")
@@ -337,30 +337,30 @@ def one_thread(url):
         t.type("/show " + x)
         t.key("Enter", wait=0.4)
         t.key("C-o", wait=0.3)
-        ok("in an output, what may not be a line of that file is only text", re.search(r"(?m)^  lib/a.rs:\d", t.screen()) and "Enter opens" not in t.screen(), t.screen())
+        ok("ambiguous output text is not a link", re.search(r"(?m)^  lib/a.rs:\d", t.screen()) and "Enter opens" not in t.screen(), t.screen())
     t.type("/show " + listed)
     t.key("Enter", wait=0.4)
     t.key("C-o", wait=0.3)
-    ok("a file that was listed opens", "Enter opens lib/a.rs" in t.flat(), t.screen())
+    ok("a listed file name is a link", "Enter opens lib/a.rs" in t.flat(), t.screen())
     t.type("/show " + both)
     t.key("Enter", wait=0.4)
     t.key("C-o", wait=0.3)
-    ok("a row opens where it comes from, and what its text names is only text", "Enter opens notes.md at 3" in t.flat() and "step: lib/a.rs:5." in t.tmux("capture-pane", "-p", "-e", "-t", "t"), t.screen())
+    ok("a row of search output links to its file, not to text within the row", "Enter opens notes.md at 3" in t.flat() and "step: lib/a.rs:5." in t.tmux("capture-pane", "-p", "-e", "-t", "t"), t.screen())
     t.type("/show " + plain)
     t.key("Enter", wait=0.4)
-    ok("where there is nothing to open, nothing says so", "Nothing." in t.screen() and "choose what to open" not in t.screen(), t.screen())
+    ok("no link hint is shown on a page without links", "Nothing." in t.screen() and "choose what to open" not in t.screen(), t.screen())
     t.type("/show " + linked)
     t.key("Enter", wait=0.4)
-    ok("under a printed answer stands how to open what it names", "→ choose what to open" in t.screen(), t.screen())
+    ok("the hint below an answer says how to open a reference", "→ choose what to open" in t.screen(), t.screen())
     t.key("Right", wait=0.3)
-    ok("(the answer's own line comes first)", "Enter opens notes.md at 3" in t.flat(), t.screen())
+    ok("the reference in the answer is selected first", "Enter opens notes.md at 3" in t.flat(), t.screen())
     t.key("Space", wait=0.2)
-    ok("Space turns the page and is not typed", "Enter opens" in t.screen(), t.screen())
+    ok("Space scrolls the page and is not typed", "Enter opens" in t.screen(), t.screen())
     t.key("Enter", wait=0.3)
-    ok("the line that was named is chosen", re.search(r"(?m)^› ?.*3  The fifth step", t.screen()), t.screen())
+    ok("the referenced line is selected", re.search(r"(?m)^› ?.*3  The fifth step", t.screen()), t.screen())
     t.key("Down", wait=0.2)
-    ok("a name in a file opens too", "Enter opens lib/a.rs at 5" in t.flat(), t.screen())
-    # His own editor: this one notes what it was given, and adds a word to what he writes.
+    ok("a file name within a file is a link", "Enter opens lib/a.rs at 5" in t.flat(), t.screen())
+    # The user's editor: this one records its arguments and appends a word to the text.
     editor = h.dir + "/editor"
     open(editor, "w").write(f"#!/bin/sh\necho \"$@\" > {h.dir}/given\ncase $1 in (*.md) echo 'and why' >> $1;; esac\n")
     os.chmod(editor, 0o700)
@@ -370,51 +370,51 @@ def one_thread(url):
     e.key("Enter", wait=0.4)
     e.type("Tell me")
     e.key("C-g", wait=0.6)
-    ok("what he writes comes back from his editor, unsent", re.search(r"(?m)^% Tell me *$", e.screen()) is None and "% Tell meand why" in e.screen() and "Enter sends this" in e.flat(), e.screen())
-    ok("and leaves no file behind", given()[0].endswith(".md") and not os.path.exists(given()[0]), given())
+    ok("text written in the editor returns to the input line unsent", re.search(r"(?m)^% Tell me *$", e.screen()) is None and "% Tell meand why" in e.screen() and "Enter sends this" in e.flat(), e.screen())
+    ok("the temporary file of the editor is deleted", given()[0].endswith(".md") and not os.path.exists(given()[0]), given())
     e.key("C-u", wait=0.2)
     e.key("Right", wait=0.4)
     e.key("Enter", wait=0.4)
     line = re.search(r"(?m)^› +(\d+)", e.screen())
     e.key("C-g", wait=0.6)
-    ok("a file opens there at its line", line and given() == ["+" + line[1], h.work + "/lib/a.rs"], e.screen() + str(given()))
-    ok("and he is where he was", re.search(r"(?m)^› +" + line[1], e.screen()), e.screen())
+    ok("e opens the file in the editor at the selected line", line and given() == ["+" + line[1], h.work + "/lib/a.rs"], e.screen() + str(given()))
+    ok("the selected line is preserved after the editor exits", re.search(r"(?m)^› +" + line[1], e.screen()), e.screen())
     e.close()
     os.remove(editor)
     os.remove(h.dir + "/given")
     t.key("i")
     t.type("why?")
-    ok("and what is typed there is about its line", "Enter asks this about notes.md:3" in t.flat(), t.screen())
+    ok("a question typed on a source page refers to the selected line", "Enter asks this about notes.md:3" in t.flat(), t.screen())
     t.key("C-u", "Escape", wait=0.1)
     t.key("Down", wait=0.2)
-    ok("(the next line)", "lib/a.rs at 5" not in t.flat(), t.screen())
+    ok("the next line is selected", "lib/a.rs at 5" not in t.flat(), t.screen())
     t.key("Down", wait=0.2)
-    ok("a file that is not there is no link", "Enter opens" not in t.flat(), t.screen())
+    ok("the name of a nonexistent file is not a link", "Enter opens" not in t.flat(), t.screen())
     t.key("Up", "Enter", wait=0.3)
-    ok("Enter goes there", re.search(r"(?m)^› ?.*5  .*step_5", t.screen()), t.screen())
+    ok("Enter opens the linked file at its line", re.search(r"(?m)^› ?.*5  .*step_5", t.screen()), t.screen())
     t.type("/show " + linked)
     t.key("Enter", wait=0.4)
     t.key("Right", wait=0.3)
     t.key("C-o", wait=0.3)
-    ok("a name in an output opens where it stands", "ran" in t.screen() and "Enter opens lib/a.rs at 5" in t.flat(), t.screen())
+    ok("a file name in command output links to its line", "ran" in t.screen() and "Enter opens lib/a.rs at 5" in t.flat(), t.screen())
     t.key("Right", wait=0.3)
-    ok("and → opens it as Enter does", re.search(r"(?m)^› ?.*5  .*step_5", t.screen()), t.screen())
+    ok("→ opens a link like Enter", re.search(r"(?m)^› ?.*5  .*step_5", t.screen()), t.screen())
     t.type("/show " + two)
     t.key("Enter", wait=0.4)
     t.key("Right", wait=0.3)
     t.key("Enter", wait=0.3)
     t.key("Down", wait=0.2)
-    ok("a name in a file that fits two files is only text", "It is at lib/a.rs:5" in t.screen() and "Enter opens" not in t.screen(), t.screen())
+    ok("a file name that matches two files is not a link", "It is at lib/a.rs:5" in t.screen() and "Enter opens" not in t.screen(), t.screen())
     t.type("/refs " + linked)
     t.key("Enter", wait=0.3)
-    ok("a line of /refs opens too", "Enter opens notes.md at 3" in t.flat(), t.screen())
+    ok("an entry of /refs is a link", "Enter opens notes.md at 3" in t.flat(), t.screen())
     t.close()
-    ok("(they are deleted too)", all(run("rm", x)[0] == 0 for x in (linked, both, two, listed, plain, *moved)))
+    ok("the threads are deleted", all(run("rm", x)[0] == 0 for x in (linked, both, two, listed, plain, *moved)))
     os.remove(h.work + "/notes.md")
     shutil.rmtree(h.work + "/part")
     asked = Model.asked
 
-    # Work that goes on elsewhere while he looks.
+    # Work that continues in a different process while the user is watching.
     Model.replies[:] = [{"command": "ls lib"}, ("Late, ", "but here.")]
     Model.hold.clear()
     p = h.run("ask", "What takes long?", wait=False)
@@ -422,31 +422,31 @@ def one_thread(url):
         time.sleep(0.05)
     fourth = json.loads(run("list", "-j")[1])["threads"][-1]["name"]
     t = Window(h)
-    ok("work in another window is seen", re.search(fourth + r"\s+working", t.screen()) and re.search(r"1 at work. As of \d\d:\d\d. Ctrl-L looks again.", t.screen()), t.screen())
+    ok("a thread started in another window is shown as working", re.search(fourth + r"\s+working", t.screen()) and re.search(r"1 working. As of \d\d:\d\d. Ctrl-L refreshes.", t.screen()), t.screen())
     t.key("Enter", wait=0.3)
-    ok("and what it has done so far, and is writing", "ls lib" in t.screen() and "Late," in t.screen() and re.search(r"writing .*since \d\d:\d\d", t.screen()) and "nothing is recorded" not in t.screen(), t.screen())
+    ok("a working thread shows its commands and partial response", "ls lib" in t.screen() and "Late," in t.screen() and re.search(r"writing .*since \d\d:\d\d", t.screen()) and "its result was not recorded" not in t.screen(), t.screen())
     lock = f"{h.state}/threads/look/{fourth}/writer.lock"
     os.chmod(lock, 0)
     text = " ".join(run("show", fourth)[1].split())
-    ok("if it cannot be told whether it goes on, nothing says that it ended", "may still be going on" in text and "Stopped" not in text and "try:" not in text, text)
-    ok("nor does the list", re.search(fourth + r" +unknown ", run("list")[1]), run("list")[1])
+    ok("if the state can't be determined, skein show does not report an end", "may still be working" in text and "Stopped" not in text and "try:" not in text, text)
+    ok("if the state can't be determined, skein list shows unknown", re.search(fourth + r" +unknown ", run("list")[1]), run("list")[1])
     os.chmod(lock, 0o600)
     f, g = h.run("show", "-f", fourth, wait=False), h.run("show", "-fl", fourth, wait=False)
     time.sleep(0.5)
     Model.hold.set()
     p.wait(30)
     out = f.communicate(timeout=10)[0]
-    ok("show -f in the shell goes on until the work ends", f.returncode == 0 and out == run("show", fourth)[1] and out.count("Late, but here.") == 1, out)
-    ok("show -fl waits, and prints the answer once", g.communicate(timeout=10)[0] == "Late, but here.\n" and g.returncode == 0)
-    ok("the open conversation goes on by itself", t.until("Late, but here."), t.screen())
+    ok("skein show -f follows a thread until the work ends", f.returncode == 0 and out == run("show", fourth)[1] and out.count("Late, but here.") == 1, out)
+    ok("skein show -fl waits and prints the answer once", g.communicate(timeout=10)[0] == "Late, but here.\n" and g.returncode == 0)
+    ok("the open conversation shows the answer without a key press", t.until("Late, but here."), t.screen())
     t.key("C-l", wait=0.4)
     s = t.history()
-    ok("looking again changes nothing of it, and what was printed stays", s.count("Late, but here.") == 1 and s.count("│ $ ls lib") == 1 and "thinking" not in t.screen(), s)
+    ok("refreshing preserves the printed text and adds nothing twice", s.count("Late, but here.") == 1 and s.count("│ $ ls lib") == 1 and "thinking" not in t.screen(), s)
     t.key("Left", wait=0.3)
-    ok("and so does the desk", re.search(fourth + r"\s+finished", t.screen()) and "Nothing is running." in t.screen(), t.screen())
+    ok("the list shows the thread as finished", re.search(fourth + r"\s+finished", t.screen()) and "Nothing is running." in t.screen(), t.screen())
     t.close()
 
-    # Killed in the middle.
+    # Killed while working.
     unknown = lambda: int(run("cost")[1].splitlines()[-1].split()[2].replace("-", "0"))
     costs = unknown()
     Model.replies[:] = [("Too ", "late.")]
@@ -455,28 +455,28 @@ def one_thread(url):
     p = h.run("ask", "What was lost?", wait=False)
     while Model.asked == n:
         time.sleep(0.05)
-    # The work and whoever follows it.
+    # The working process and its follower.
     subprocess.run(["pkill", "-9", "-f", "What was lost"])
     p.wait()
     fifth = json.loads(run("list", "-j")[1])["threads"][-1]
-    ok("killed: stopped, and what is unknown is named", fifth["state"] == "stopped" and "nothing is recorded about how it ended" in fifth["detail"], fifth)
-    ok("skein cost does not call it free either", unknown() == costs + 1, run("cost")[1])
+    ok("a killed engine leaves the thread stopped, with the outcome unknown", fifth["state"] == "stopped" and "its result was not recorded" in fifth["detail"], fifth)
+    ok("skein cost counts the interrupted request as unknown", unknown() == costs + 1, run("cost")[1])
     t = Window(h)
     t.key("Enter", wait=0.4)
-    ok("the application shows it, and says what helps", "/retry goes on" in t.flat() and "nothing is recorded" in t.flat(), t.screen())
+    ok("the application shows the unknown outcome and offers /retry", "/retry continues" in t.flat() and "its result was not recorded" in t.flat(), t.screen())
     t.type("/retry")
-    ok("and before he does, that it may cost twice", "sends the last request once more, which may already count" in t.flat(), t.screen())
+    ok("/retry warns that the last request may already have been billed", "repeats the last request, which may already have been billed" in t.flat(), t.screen())
     t.key("C-u")
     go_on = fifth["go_on"].split()
     Model.replies[:] = ["Found again."]
     Model.hold.set()
-    ok("the command it names goes on with it", go_on[0] == "skein" and run(*go_on[1:])[0] == 0, go_on)
+    ok("the suggested command continues the thread", go_on[0] == "skein" and run(*go_on[1:])[0] == 0, go_on)
     t.key("C-l", wait=0.4)
     s = t.history()
-    ok("and the interface follows from there", s.count("Found again.") == 1, s)
+    ok("the application shows the continued work once", s.count("Found again.") == 1, s)
     t.close()
 
-    # Killed during a command, then taken up again: what came after is not hidden behind it.
+    # Killed during a command and then resumed: later output isn't hidden behind it.
     Model.replies[:] = [{"command": "sleep 20; echo a command long enough to have a page of its own"}]
     n = Model.asked
     p = h.run("ask", "What about the command?", wait=False)
@@ -493,46 +493,46 @@ def one_thread(url):
     t = Window(h)
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("after a lost command the conversation goes on to its end", code == 0 and "outcome unknown" in s and "Went on without it." in s, err + s)
+    ok("the thread continues after a command with an unknown outcome", code == 0 and "outcome unknown" in s and "Went on without it." in s, err + s)
 
     t.type("/1")
     t.key("Enter", wait=0.3)
-    ok("how long it took is unknown too, and not zero", re.search(r"(?m)^  outcome unknown$", t.screen()) and t.screen().startswith("ran"), t.screen())
+    ok("the duration of a lost command is shown as unknown, not as zero", re.search(r"(?m)^  outcome unknown$", t.screen()) and t.screen().startswith("ran"), t.screen())
     t.key("Escape", wait=0.3)
 
-    # Another window goes on with it meanwhile.
+    # Meanwhile, a different window continues the thread.
     h.ask(name, "And then?", replies=["Newer words."], word="reply")
     t.type("/show")
     t.key("Enter", wait=0.4)
-    ok("every page of a conversation is asked for anew, and says when", "Newer words." in t.screen() and re.search(r"last checked \d\d:\d\d", t.screen()), t.screen())
+    ok("a conversation page reloads its thread and shows when it was checked", "Newer words." in t.screen() and re.search(r"last checked \d\d:\d\d", t.screen()), t.screen())
     t.close()
 
     journal = f"{h.state}/threads/look/{second}/journal.hlog"
     whole = open(journal, "rb").read()
     open(journal, "wb").write(whole[:-7])
     t = Window(h)
-    ok("a damaged record is named on the desk", re.search(second + r"\s+damaged", t.screen()) and "1 damaged: " + second in t.screen(), t.screen())
+    ok("the list reports a damaged thread", re.search(second + r"\s+damaged", t.screen()) and "1 damaged: " + second in t.screen(), t.screen())
     t.type("/show " + second)
     t.key("Enter", wait=0.3)
-    ok("and shown as far as it can be read", "The record is damaged" in t.flat() and "What stands above could still be read" in t.flat(), t.screen())
+    ok("a damaged thread is shown up to the damaged record", "The thread is damaged" in t.flat() and "The part shown above is still readable" in t.flat(), t.screen())
     t.close()
     open(journal, "wb").write(whole)
 
     # She stays away, whoever sent her.
     pixels = lambda t: bool(re.search("[▀▄█]", t.screen()))
     t = Window(h, h=40)
-    ok("Gossamer sleeps under a desk where nothing runs", pixels(t), t.screen())
+    ok("the goose is visible while nothing is running", pixels(t), t.screen())
     t.type("/goose")
     t.key("Enter", wait=0.3)
-    ok("sent away, she goes", not pixels(t), t.screen())
+    ok("/goose dismisses the goose", not pixels(t), t.screen())
     t.close()
     t = Window(h, h=40)
-    ok("and is not here at the next start", not pixels(t), t.screen())
+    ok("the goose stays dismissed after a restart", not pixels(t), t.screen())
     t.close()
     t = Window(h, h=40)
     t.type("/goose")
     t.key("Enter", wait=0.3)
-    ok("called, she comes back", pixels(t), t.screen())
+    ok("/goose calls the goose back", pixels(t), t.screen())
     if sys.platform == "darwin":
         time.sleep(1)
         pid = int(t.tmux("display", "-p", "-t", "t", "#{pane_pid}"))
@@ -540,42 +540,42 @@ def one_thread(url):
         a = measure.usage(pid)
         time.sleep(10)
         b = measure.usage(pid)
-        ok(f"an idle desk is idle: {b[1] - a[1]} wakeups in 10 s, {b[2]:.1f} MB", b[1] - a[1] <= 1 and b[0] - a[0] < 1, (a, b))
+        ok(f"an idle list uses no CPU time: {b[1] - a[1]} wakeups in 10 s, {b[2]:.1f} MB", b[1] - a[1] <= 1 and b[0] - a[0] < 1, (a, b))
     t.close()
 
     for w, high in [(5, 3), (16, 6), (24, 8), (36, 12), (200, 60)]:
         t = Window(h, w, high)
         t.key("Enter", "Right", "Left", "Left", wait=0.2)
         lines = t.screen().split("\n")
-        ok(f"{w}x{high} survives", "EXIT" not in t.screen() and "panick" not in t.history() and max(map(len, lines)) <= w, t.screen())
+        ok(f"{w}x{high}: the application does not crash", "EXIT" not in t.screen() and "panick" not in t.history() and max(map(len, lines)) <= w, t.screen())
         t.close()
 
     acting(h)
 
-    # Without its other half, or with a wrong one.
+    # Without the engine, or with a different version.
     alone = tempfile.mkdtemp(prefix="skein-alone-")
     shutil.copy(BIN + "/skein-app", alone)
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
-    ok("the application without skein says what is missing", r.returncode == 2 and "/skein:" in r.stderr, r)
-    for what, prints in (("another version", '{"v": 2, "event": "state"}'), ("no data", "hello")):
+    ok("the application reports a missing skein executable", r.returncode == 2 and "/skein:" in r.stderr, r)
+    for what, prints in (("different versions", '{"v": 2, "event": "state"}'), ("no data", "hello")):
         open(alone + "/skein", "w").write(f"#!/bin/sh\necho '{prints}'\n")
         os.chmod(alone + "/skein", 0o755)
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
-        ok(f"{what} is refused, not guessed at", r.returncode == 2 and not r.stdout, r)
+        ok(f"{what} is rejected", r.returncode == 2 and not r.stdout, r)
     stands = lambda r: json.dumps({"v": 1, "thread": "0" * 32, "event": "state", **r}) + "\n"
     row = {"name": "x", "role": "look", "state": "finished", "detail": None, "asked": "q", "answer": "a", "began_unix_ms": 1, "changed_unix_ms": 1, "go_on": None, "needs": None, "folder": None, "resend": False, "records": 1, "id": "", "away": False, "new_provider": None, "new_price": None, "waiting": [], "effort_used": None, "context_measured": None, "context_estimated": 0, "context_limit": None}
     for gone in ("name", "role", "state", "asked", "changed_unix_ms", "go_on", "id", "away", "new_provider", "effort_used", "context_measured", "context_limit"):
         part = {k: v for k, v in row.items() if k != gone}
         open(alone + "/skein", "w").write("#!/bin/sh\necho '" + stands(part).strip() + "'\n")
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
-        ok(f"an assignment without {gone} is refused", r.returncode == 2 and gone in r.stderr and not r.stdout, r)
+        ok(f"thread data without {gone} is rejected", r.returncode == 2 and gone in r.stderr and not r.stdout, r)
     json.dump({"skein_list": 1, "threads": [row]}, open(alone + "/desk", "w"))
     open(alone + "/x", "w").write(check.told([{"kind": "open"}, {"kind": "say", "text": "q"}]))
     open(alone + "/skein", "w").write(f"#!/bin/sh\n[ $1 = list ] && exec cat {alone}/desk\nexec cat {alone}/$3\n")
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
-    ok("a conversation that does not say how it stands is refused", r.returncode == 2 and "another version" in r.stderr and not r.stdout, r)
+    ok("thread data without a state is rejected", r.returncode == 2 and "different versions" in r.stderr and not r.stdout, r)
 
-    # Records as odd as a journal can hold: a plan and a paid route, a time far ahead, sums too large.
+    # Records with unusual but valid content: subscription and metered routes, a time in the far future, very large amounts.
     model = lambda i, api: {"kind": "intent", "id": i, "effect": {"effect": "model", "api": api, "base_url": "http://x", "params": {"model": "m"}}}
     done = lambda i, bill, ms=5: {"kind": "receipt", "id": i, "duration_ms": ms, "outcome": {"outcome": "model", "status": "completed", "text": f"answer {i}", "tool_calls": [], "billing": bill}}
     say = lambda t: {"kind": "say", "text": t}
@@ -594,10 +594,10 @@ def one_thread(url):
     open(alone + "/skein", "w").write(f"#!/bin/sh\n[ $1 = list ] && exec cat {alone}/desk\nexec cat {alone}/$3\n")
     app = lambda *a: subprocess.run([alone + "/skein-app", *a], env=h.env, capture_output=True, text=True)
     cost = lambda n: app("show", n).stdout.rstrip().splitlines()[-1]
-    ok("a lost request on a paid route is unknown, whatever a plan did before", cost("mixed") == "Cost: 1 request at unknown cost + 1 request on your plan", cost("mixed"))
-    ok("a time far ahead hides nothing, there or elsewhere", "answer b" in app("show", "ahead").stdout and "laterword" in app("show", "later").stdout, app("show", "later"))
-    ok("nor does it invent how long something took", app("show", "ahead").stdout.count("2562047788015 h") == 2, app("show", "ahead").stdout)
-    ok("sums too large do not wrap round to small ones", "$18446744.07" in cost("ahead"), cost("ahead"))
+    ok("a lost request on a metered route has an unknown cost, even after subscription use", cost("mixed") == "Cost: 1 request at unknown cost + 1 request on your subscription", cost("mixed"))
+    ok("a timestamp in the far future hides no thread", "answer b" in app("show", "ahead").stdout and "laterword" in app("show", "later").stdout, app("show", "later"))
+    ok("a timestamp in the far future does not produce a false duration", app("show", "ahead").stdout.count("2562047788015 h") == 2, app("show", "ahead").stdout)
+    ok("a cost total saturates instead of overflowing", "$18446744.07" in cost("ahead"), cost("ahead"))
     t = Window(h, shell=True)
     t.type(f"{alone}/skein-app")
     t.key("Enter", wait=0.6)
@@ -605,14 +605,14 @@ def one_thread(url):
     t.key("Enter", wait=0.4)
     t.type("/1")
     t.key("Enter", wait=0.4)
-    ok("a recorded zero is shown as one", "exit 0 · 0 ms" in t.screen(), t.screen())
-    ok("and what nobody recorded is not", "processor" not in t.screen(), t.screen())
+    ok("a recorded value of zero is displayed as zero", "exit 0 · 0 ms" in t.screen(), t.screen())
+    ok("a value that was not recorded is not displayed", "processor" not in t.screen(), t.screen())
     t.type("/cost used")
     t.key("Enter", wait=0.4)
-    ok("a sum says what is missing from it, and a refused command is none", "3 · at least 3.0 s of processor time, as it is not known for 1 · one process held 90 MB" in t.flat(), t.screen())
+    ok("a total says how many commands lack a value and excludes rejected ones", "3 · at least 3.0 s CPU time, unknown for 1 · peak memory of one process 90 MB" in t.flat(), t.screen())
     t.close()
 
-    # A slow reading for a search ends after a newer one of the same conversation.
+    # A slow read for a search finishes after a newer one of the same conversation.
     old, new = {**row, "name": "x"}, {**row, "name": "x", "answer": "NEWER", "changed_unix_ms": 2}
     talk = lambda *r: check.told([{"kind": "open"}, say("q"), model("a", "chat"), done("a", {"status": "unknown", "reason": "x"}), *r])
     more = [say("r"), model("b", "chat"), {**done("b", {"status": "unknown", "reason": "x"}), "outcome": {"outcome": "model", "status": "completed", "text": "NEWER", "tool_calls": [], "billing": {"status": "unknown", "reason": "x"}}}]
@@ -628,9 +628,9 @@ def one_thread(url):
     t.type("/show x")
     t.key("Enter", wait=2)
     t.key("C-l", wait=0.4)
-    ok("an older reading does not replace a newer one, nor print it twice", t.history().count("NEWER") == 1, t.history())
+    ok("an older refresh does not replace or repeat a newer one", t.history().count("NEWER") == 1, t.history())
     t.close()
-    # The same, but the older reading failed.
+    # The same, but the older read failed.
     os.rmdir(alone + "/once")
     open(alone + "/skein", "w").write(f"#!/bin/sh\ncd {alone}\n[ $1 = list ] && exec cat desk\n[ $1 = model -o $1 = role ] && exit 1\nmkdir once 2>/dev/null && {{ sleep 1.5; exit 1; }}\nexec cat new\n")
     t = Window(h, shell=True)
@@ -641,22 +641,22 @@ def one_thread(url):
     t.type("/show x")
     t.key("Enter", wait=2)
     t.type("/search q")
-    ok("a failure that is out of date is forgotten", t.until("Enter opens", 3) and "not every thread" not in t.flat(), t.screen())
+    ok("an outdated error is removed", t.until("Enter opens", 3) and "some threads could not be read" not in t.flat(), t.screen())
     t.close()
     shutil.rmtree(alone)
     shutil.rmtree(h.dir)
 
 
 def picking(url):
-    """Models and roles from the menus: what is near at hand, and what needs his word before it reaches further."""
+    """Models and roles in the menus: quick selection, and confirmation before permissions are extended."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     route = lambda name, **more: json.dump({"base_url": url, "model": name, "billing": "local", "stream": True, **more}, open(f"{conf}routes/{name}.json", "w"))
     route("near", efforts=["low", "high"])
     route("far", billing="metered")
     open(conf + "openrouter.key", "w").write("sk-planted")
-    route("his", billing="metered", credential_file=conf + "openrouter.key", provider_only=["acme"])
-    json.dump({"routes": ["mock", "near", "his"], "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
+    route("own", billing="metered", credential_file=conf + "openrouter.key", provider_only=["acme"])
+    json.dump({"routes": ["mock", "near", "own"], "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
     allowed = lambda role="look": json.load(open(f"{conf}roles/{role}.json"))
     Model.replies[:] = ["One.", "Two.", "Three."]
     n = Model.asked
@@ -664,23 +664,23 @@ def picking(url):
     t.type("First")
     t.key("Enter", wait=0)
     t.until("One\\.[\\s\\S]*●")
-    # Favourites, and an effort in the same step.
+    # Favorites, and an effort in the same step.
     t.type("/model near", wait=0.3)
     t.key("Tab", "Right", "Right", wait=0.3)
-    ok("Tab keeps a favorite, and → another effort", re.search(r"(?m)^› ★ near .*high", t.screen()), t.screen())
+    ok("Tab adds a favorite, and → changes the effort", re.search(r"(?m)^› ★ near .*high", t.screen()), t.screen())
     t.key("Enter", wait=0.5)
-    ok("Enter takes both", "goes on with near, effort high" in t.flat() and "* near" in h.run("model", "first")[1] and "* high" in h.run("effort", "first")[1], t.screen())
+    ok("Enter applies the model and the effort", "continues with near, effort high" in t.flat() and "* near" in h.run("model", "first")[1] and "* high" in h.run("effort", "first")[1], t.screen())
     t.type("/model ", wait=0.4)
     s = t.flat()
-    ok("favorites come first, then the latest, then the role's own, then what it may not use yet", 0 < s.find("Your favorites") < s.find("Role look may use") < s.find("Role look may not use yet") < s.find("far"), t.screen())
-    # More than the role has.
+    ok("models are grouped as favorites, recent, allowed by the role, and not yet allowed", 0 < s.find("Your favorites") < s.find("Allowed by role look") < s.find("Not allowed by role look yet") < s.find("far"), t.screen())
+    # More than the role allows.
     t.key("C-u")
     t.type("far", wait=0.3)
     t.key("Enter", wait=0.3)
-    ok("another one's reach and price are said before anything changes", "Role look may not use far yet. Let it?" in t.flat() and "paid per request" in t.flat() and "far" not in allowed()["routes"], t.screen())
+    ok("a model outside the role shows its recipients and price before confirmation", "Role look doesn't allow far yet. Allow it?" in t.flat() and "metered" in t.flat() and "far" not in allowed()["routes"], t.screen())
     t.key("Escape", wait=0.2)
-    ok("Esc takes only the question away", "Let it?" not in t.flat() and "Model for" in t.flat(), t.screen())
-    # Meanwhile another shell sends the thread on.
+    ok("Esc cancels only the confirmation", "Allow it?" not in t.flat() and "Model for" in t.flat(), t.screen())
+    # Meanwhile, the thread is continued from a different shell.
     Model.hold.clear()
     Model.replies[:] = [("Slow", "ly.")]
     other = h.run("reply", "first", "More", wait=False)
@@ -689,41 +689,41 @@ def picking(url):
         time.sleep(0.1)
     t.key("Enter", wait=0.7)
     t.key("Enter", wait=1)
-    ok("where the thread has begun to work, the role gets nothing either", "far" not in allowed()["routes"] and "first is at work" in t.flat() and "Let it?" not in t.flat(), t.screen())
+    ok("a role gains no route if the thread started working during the confirmation", "far" not in allowed()["routes"] and "first is working" in t.flat() and "Allow it?" not in t.flat(), t.screen())
     Model.hold.set()
     other.communicate(timeout=20)
     n += 1
-    ok("and it says so no longer than that is true", t.until("Enter takes it") and "is at work" not in t.flat(), t.screen())
+    ok("the notice that the thread is working disappears when the work ends", t.until("Enter selects") and "is working" not in t.flat(), t.screen())
     t.key("Enter", "Enter", wait=0.1)
-    ok("Enter that is held down is no answer", "Let it?" in t.flat() and "far" not in allowed()["routes"], t.screen())
+    ok("a held Enter key does not confirm", "Allow it?" in t.flat() and "far" not in allowed()["routes"], t.screen())
     time.sleep(0.6)
     t.key("Enter", wait=0.6)
-    ok("a second Enter lets the role and goes on with it", allowed()["routes"][-1] == "far" and "* far" in h.run("model", "first")[1], t.screen())
-    # Any model there is.
+    ok("a second Enter adds the route to the role and selects it", allowed()["routes"][-1] == "far" and "* far" in h.run("model", "first")[1], t.screen())
+    # Any available model.
     t.type("/model another", wait=0.3)
     t.key("Enter", wait=0.8)
-    ok("another one: all that OpenRouter has", "acme/swift" in t.screen() and "acme/slow" in t.screen(), t.screen())
+    ok("Other models lists all OpenRouter models", "acme/swift" in t.screen() and "acme/slow" in t.screen(), t.screen())
     t.type("swi", wait=0.3)
     t.key("Enter", wait=0.8)
-    ok("then who serves it, and what that costs", "bolt" in t.screen() and "$1.00 in" in t.screen(), t.screen())
+    ok("the next page lists the providers and their prices", "bolt" in t.screen() and "$1.00 in" in t.screen(), t.screen())
     t.type("bolt", wait=0.3)
     t.key("Right", wait=0.2)
     t.key("Enter", wait=0.3)
-    ok("the price of another tier is not made up", "at the tier flex" in t.flat() and "$1.00" not in t.flat().split("then send")[1], t.screen())
+    ok("an unknown price for a service tier is not estimated", "at the tier flex" in t.flat() and "$1.00" not in t.flat().split("then send")[1], t.screen())
     t.key("Escape", "Left", wait=0.2)
     t.key("Enter", wait=0.6)
     before = allowed()["routes"]
     t.key("Enter", wait=1)
     new = [r for r in allowed()["routes"] if r not in before]
-    ok("and then it is his", before[-1] == "far" and len(new) == 1 and json.load(open(f"{conf}routes/{new[0]}.json"))["provider_only"] == ["bolt"], (new, t.screen()))
-    ok("no key went along, and nobody was asked anything", Model.looked and not any(key for _, key in Model.looked) and Model.asked == n + 1, Model.looked)
+    ok("the selected model is stored as a new route", before[-1] == "far" and len(new) == 1 and json.load(open(f"{conf}routes/{new[0]}.json"))["provider_only"] == ["bolt"], (new, t.screen()))
+    ok("fetching the model list sends no key and no model request", Model.looked and not any(key for _, key in Model.looked) and Model.asked == n + 1, Model.looked)
     t.type("/model another", wait=0.3)
     t.key("Escape", wait=0.2)
-    ok("Esc closes the menu and leaves the thread", "Say something to first" in t.screen(), t.screen())
-    # A role of his own, without an editor.
+    ok("Esc closes the menu and keeps the thread open", "Say something to first" in t.screen(), t.screen())
+    # Create a role without an editor.
     t.type("/role mine", wait=0.4)
     t.key("Enter", wait=0.8)
-    ok("a name that is not there makes a role", "The role mine" in t.screen() and "The role mine is there" in t.flat(), t.screen())
+    ok("typing a new name creates a role", "Role mine" in t.screen() and "Role mine was created" in t.flat(), t.screen())
     def to(row):
         t.key("g")
         for _ in range(14):
@@ -735,84 +735,84 @@ def picking(url):
     t.type("chang", wait=0.3)
     t.key("Enter", wait=0.6)
     before = h.run("role", "mine")[1]
-    ok("more reach is written out first", "This gives the role more than it has" in t.flat() and "can change" not in before, t.screen() + before)
+    ok("an increase in permissions is listed before confirmation", "This gives the role additional permissions" in t.flat() and "can change" not in before, t.screen() + before)
     t.key("Enter", wait=0.6)
-    ok("and is there after a second Enter", "Role mine is changed" in t.flat() and "can change" in h.run("role", "mine")[1], t.screen())
+    ok("the permission is added after a second Enter", "Role mine was changed" in t.flat() and "can change" in h.run("role", "mine")[1], t.screen())
     to("time")
     t.key("Enter", wait=0.3)
     t.type("7", wait=0.3)
     h.run("role", "-s", "requests=9", "mine")
     t.key("Enter", wait=0.6)
-    ok("what was changed elsewhere meanwhile is shown first", "was changed elsewhere" in t.flat() and "after 9 requests" in t.screen() and "after 7" not in t.screen(), t.screen())
+    ok("a role that was changed elsewhere is reloaded before saving", "was changed elsewhere" in t.flat() and "after 9 requests" in t.screen() and "after 7" not in t.screen(), t.screen())
     t.key("Enter", wait=0.3)
     t.type("7", wait=0.3)
     t.key("Enter", wait=0.6)
-    ok("a number that no list has is typed", re.search("(?m)^› time +after 7 minutes", t.screen()), t.screen())
-    ok("the role it is like has kept its own", "write" not in allowed()["view"] and "after 7" not in h.run("role", "look")[1], allowed())
+    ok("a number outside the list can be typed", re.search("(?m)^› time +after 7 minutes", t.screen()), t.screen())
+    ok("the parent role is unchanged", "write" not in allowed()["view"] and "after 7" not in h.run("role", "look")[1], allowed())
     for w, w_h in ((60, 20), (170, 46), (100, 40)):
         t.size(w, w_h)
-        ok(f"at {w} by {w_h} he is still at that row", re.search("(?m)^› time", t.screen()), t.screen())
-    ok("all this asked no model", Model.asked == n + 1)
+        ok(f"{w}x{w_h}: the selected row is preserved", re.search("(?m)^› time", t.screen()), t.screen())
+    ok("editing roles sends no request", Model.asked == n + 1)
     t.close()
     shutil.rmtree(h.dir)
 
 
 def roles(url):
-    """A role is chosen, looked at and written without leaving."""
+    """Select, inspect and edit a role within the application."""
     h = Home(url)
     os.makedirs(h.work + "/.skein/roles")
     open(h.work + "/.skein/roles/notes.md", "w").write("# Writes the notes\n\nAs CHANGES.md does.\n")
-    his = h.dir + "/.config/skein/roles/"
-    json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(his + "edit.json", "w"))
+    config = h.dir + "/.config/skein/roles/"
+    json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(config + "edit.json", "w"))
     t = Window(h, 110, 44, desk=False, env="EDITOR='sh -c \"echo Added. >> \\$0\"'")
     t.until("What shall we do")
     t.type("/role ", wait=0.4)
     s = " ".join(t.screen().split())
-    ok("the roles say what they are for, what they reach and whose they are", re.search("Of this project notes .*Writes the notes", s) and re.search("review .*Looks for faults in a change", s), t.screen())
+    ok("the role menu shows purpose, access and origin", re.search("This project notes .*Writes the notes", s) and re.search("review .*Looks for faults in a change", s), t.screen())
     t.type("rev", wait=0.3)
     t.key("Right", wait=0.4)
     s = t.screen()
-    ok("→ shows all that one can do, before it is used", all(w in s for w in ("The role review", "can read this folder", "not reached", "after 20 requests", "What the model is told", "e your editor")), s)
+    ok("→ shows all permissions of a role before it is selected", all(w in s for w in ("Role review", "can read this directory", "no access", "after 20 requests", "  Prompt", "e edit")), s)
     t.key("Right", "l", wait=0.3)
-    ok("and → uses nothing", "The role review" in t.screen() and "Enter uses it" in t.flat(), t.screen())
+    ok("→ does not select the role", "Role review" in t.screen() and "Press Enter to use it" in t.flat(), t.screen())
     for w, wide in ((40, 12), (160, 50), (110, 44)):
         t.size(w, wide)
-        ok(f"and at {w} columns", "The role review" in t.screen() and "Use it for the next new thread" in t.flat(), t.screen())
+        ok(f"{w} columns: the role page can be displayed", "Role review" in t.screen() and "Use it for the next new thread" in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
-    ok("Enter takes it for the next thread, and the line below says so", "role review" in t.flat() and "What shall we do" in t.screen(), t.screen())
+    ok("Enter selects the role for the next thread, and the status line shows it", "role review" in t.flat() and "What shall we do" in t.screen(), t.screen())
     n = Model.asked
     Model.replies[:] = ["No fault found."]
     t.type("Is it right?")
     t.key("Enter")
     t.until("No fault found")
     system = Model.bodies[-1]["messages"][0]["content"]
-    ok("the model is told what the page showed", Model.asked == n + 1 and "Find what is wrong with a change" in system and "# Looks for" not in system, system)
-    # His editor from a page takes up what he was writing, and shows it.
+    ok("the model receives the prompt that the page displayed", Model.asked == n + 1 and "Find what is wrong with a change" in system and "# Looks for" not in system, system)
+    # An editor opened from a page contains the message being written, and the page shows the result.
     t.type("Half of it")
     t.key("C-t", wait=0.3)
     t.key("C-g", wait=0.8)
-    ok("what he was writing is not lost to the editor", re.search("(?m)^% Half of it", t.screen()) and "Added." in t.screen(), t.screen())
+    ok("the draft is preserved while the editor is open", re.search("(?m)^% Half of it", t.screen()) and "Added." in t.screen(), t.screen())
     t.key("Escape", "Left", wait=0.3)
     t.key("C-u", "Up", wait=0.2)
     t.key("C-c", wait=0.2)
-    # From inside a thread, it is about a copy of that one.
+    # Within a thread, this offers a copy of that thread.
     t.type("/role notes", wait=0.4)
     t.key("Right", wait=0.4)
-    ok("in a thread it offers a copy", "goes on in a copy" in t.flat().lower() or "go on in a copy" in t.flat().lower(), t.screen())
+    ok("selecting a role in a thread offers a copy", "continue in a copy" in t.flat().lower(), t.screen())
     t.key("Left", wait=0.3)
-    ok("← goes back to the thread", "Say something to" in t.screen(), t.screen())
+    ok("← returns to the thread", "Say something to" in t.screen(), t.screen())
     t.key("Left", wait=0.4)
     t.type("/role mine", wait=0.3)
-    ok("one that is not there can be made or written", "New: mine" in t.flat() and "Ctrl-G write it" in t.flat(), t.screen())
+    ok("an unknown role name offers to create or write it", "New: mine" in t.flat() and "Ctrl-G edit prompt" in t.flat(), t.screen())
     t.key("C-g", wait=0.8)
-    ok("he writes it in his editor and sees what became of it", t.until("The role mine") and "Added." in t.screen() and os.path.exists(his + "mine.md"), t.screen())
+    ok("a role written in the editor is displayed after saving", t.until("Role mine") and "Added." in t.screen() and os.path.exists(config + "mine.md"), t.screen())
     t.key("C-g", wait=0.8)
-    ok("and changes it there again", open(his + "mine.md").read().count("Added.") == 2 and t.screen().count("Added.") == 2, t.screen())
-    open(his + "mine.json", "w").write('{"like": "nobody"}')
+    ok("e opens the new role in the editor again", open(config + "mine.md").read().count("Added.") == 2 and t.screen().count("Added.") == 2, t.screen())
+    open(config + "mine.json", "w").write('{"like": "nobody"}')
     t.key("C-g", wait=0.8)
-    ok("what is wrong with it is said at once", "you have no such role" in t.flat(), t.screen())
-    # Two whose names begin alike: the page takes the one it shows.
-    shutil.copy(his + "edit.json", his + "look-write.json")
+    ok("an error in a role file is shown immediately", "which is not one of your roles" in t.flat(), t.screen())
+    # Two roles whose names start with the same letters: the page uses the one displayed.
+    shutil.copy(config + "edit.json", config + "look-write.json")
     t.key("Escape", "Escape", wait=0.3)
     t.type("/list")
     t.key("Enter", wait=0.4)
@@ -826,24 +826,24 @@ def roles(url):
     t.key("Right", wait=0.4)
     shown = t.screen()
     t.key("Enter", wait=0.4)
-    ok("Enter on a page takes the role it shows, and not one whose name begins like it", "The role look" in shown and "look-write" not in t.flat() and "role review" not in t.flat(), shown + t.screen())
-    # A role he chose somewhere else is not the one a project here calls the same.
+    ok("Enter on a role page selects that role, not one with the same prefix", "Role look" in shown and "look-write" not in t.flat() and "role review" not in t.flat(), shown + t.screen())
+    # A role selected in a different directory isn't replaced by a project role with the same name.
     t.type("/role review", wait=0.3)
     t.key("Enter", wait=0.4)
-    ok("one that comes with Skein is still chosen the next time", "role review" in t.flat(), t.screen())
+    ok("a built-in role remains selected after a restart", "role review" in t.flat(), t.screen())
     t.close()
     json.dump({"like": "edit"}, open(h.work + "/.skein/roles/review.json", "w"))
     t = Window(h, 110, 44, desk=False)
     t.until("Say something to") or t.until("What shall we do")
     t.type("/list")
     t.key("Enter", wait=0.4)
-    ok("but not where a project has another one by that name", "role review" not in t.flat(), t.screen())
+    ok("a selected role is dropped if the project defines another with the same name", "role review" not in t.flat(), t.screen())
     t.close()
     shutil.rmtree(h.dir)
 
 
 def widening(url):
-    """The window changes while an answer is being written."""
+    """The window is resized while a response is being received."""
     words = [f"w{n:03}" for n in range(400)]
     text = "\n\n".join(" ".join(words[i:i + 40]) for i in range(0, 400, 40)) + "\n\n"
     half = text.index("w200")
@@ -858,16 +858,16 @@ def widening(url):
         t.size(b, 30)
         Model.hold.set()
         t.until("● ")
-        # Joined, where the terminal itself has broken a row.
+        # Join rows that the terminal itself has wrapped.
         seen = t.tmux("capture-pane", "-p", "-J", "-S", "-", "-t", "t")
         wrong = [w for w in words if seen.count(w) != 1]
-        ok(f"every word of it stands there once, from {a} to {b} columns", not wrong, wrong)
+        ok(f"the role page shows every word exactly once from {a} to {b} columns", not wrong, wrong)
         t.close()
         shutil.rmtree(h.dir)
 
 
 def elsewhere(url):
-    """Work goes on while he reads something else, and says at the edge when it ended."""
+    """Work continues while the user reads something else, and its end is reported in the status line."""
     h = Home(url)
     h.ask("-n", "old", "What was that?", replies=["An old answer."])
     Model.hold.clear()
@@ -878,19 +878,19 @@ def elsewhere(url):
     t.key("Enter")
     t.until("Slow")
     slow = re.search(r"Say something to ([\w-]+)", t.screen())[1]
-    ok("a tab says what is at work in it", title() == f"skein: {slow} at work", title())
+    ok("the terminal title names the working thread", title() == f"skein: {slow} working", title())
     t.type("/show old")
     t.key("Enter")
-    ok("while it goes on he reads something else, and nothing is said", t.until("Say something to old") and "Ctrl-N" not in t.screen(), t.screen())
+    ok("work in another thread shows no notice while it continues", t.until("Say something to old") and "Ctrl-N" not in t.screen(), t.screen())
     t.type("/stop")
-    ok("/stop is not offered where nothing works", t.until("old is not at work: it finished."), t.screen())
+    ok("/stop is rejected if the thread is not working", t.until("old is not working: it finished."), t.screen())
     t.key("C-u")
     Model.hold.set()
-    ok("when it has ended, the edge says so", t.until(f"Ctrl-N {slow} finished"), t.screen())
-    ok("and so does the tab", title() == f"skein: {slow} finished", title())
+    ok("a notice appears when work in another thread finishes", t.until(f"Ctrl-N {slow} finished"), t.screen())
+    ok("the terminal title shows the finished thread", title() == f"skein: {slow} finished", title())
     t.key("C-n")
-    ok("Ctrl-N goes there, and then it is no news any more", t.until("Slow, but done") and f"Say something to {slow}" in t.screen() and "Ctrl-N" not in t.screen(), t.screen())
-    # What he stops himself is no news, and neither is what the list has shown.
+    ok("Ctrl-N opens the finished thread and removes the notice", t.until("Slow, but done") and f"Say something to {slow}" in t.screen() and "Ctrl-N" not in t.screen(), t.screen())
+    # Work stopped by the user isn't reported, and neither is anything already shown in the list.
     Model.hold.clear()
     Model.replies[:] = [("Again", " done.")]
     t.type("Once more")
@@ -900,8 +900,8 @@ def elsewhere(url):
     t.until("What shall we do")
     t.type(f"/stop {slow}")
     t.key("Enter", wait=1)
-    ok("what he stops himself is no news", "Ctrl-N" not in t.screen(), t.screen())
-    # While he reads one that is at work, he does something to another. The one he reads goes on being followed.
+    ok("a thread stopped by the user produces no notice", "Ctrl-N" not in t.screen(), t.screen())
+    # While reading a working thread, the user changes a different one. The open thread is still updated.
     Model.replies[:] = [("One", " end."), ("Two", " end.")]
     for word, text in (("One", "First of two"), ("Two", "Second of two")):
         t.type(text)
@@ -913,8 +913,8 @@ def elsewhere(url):
     t.type(f"/stop {first}")
     t.key("Enter", wait=1)
     Model.hold.set()
-    ok("what he does to another thread leaves the open one followed", t.until("Two end.") and "Ctrl-N" not in t.screen(), t.screen())
-    # Also where that comes to nothing.
+    ok("a command for another thread does not interrupt following the open one", t.until("Two end.") and "Ctrl-N" not in t.screen(), t.screen())
+    # Also if the change fails.
     Model.hold.clear()
     Model.replies[:] = [("Kept", " end.")]
     t.type("Go on once more")
@@ -922,11 +922,11 @@ def elsewhere(url):
     t.until("Kept")
     t.type("/undo old")
     t.key("Enter")
-    said = t.until("no change of this thread is left to undo")
+    said = t.until("there are no changes left to undo in this thread")
     t.key("C-u")
     Model.hold.set()
-    ok("and so does what fails there", said and t.until("Kept end.") and "Ctrl-N" not in t.screen(), t.screen())
-    # What was news is none any more once the list has been looked at again.
+    ok("a failed command for another thread does not interrupt following the open one", said and t.until("Kept end.") and "Ctrl-N" not in t.screen(), t.screen())
+    # A notification disappears once the list has been viewed again.
     Model.hold.clear()
     Model.replies[:] = [("Third", " end."), "Later."]
     t.type("And a third")
@@ -941,17 +941,17 @@ def elsewhere(url):
     h.run("reply", "-d", third, "Go on")
     t.type("/list")
     t.key("Enter", wait=1)
-    ok("the list tells it, and the edge doesn't any more", "Good" in t.screen() and "Ctrl-N" not in t.screen(), t.screen())
+    ok("opening the list removes the notice", "Good" in t.screen() and "Ctrl-N" not in t.screen(), t.screen())
     Model.hold.set()
     t.close()
     time.sleep(0.3)
     left = subprocess.run(["pgrep", "-f", f"show -fj {slow}"], capture_output=True, text=True).stdout
-    ok("nobody goes on listening when he has left", not left, left)
+    ok("no follower process remains after quitting", not left, left)
     shutil.rmtree(h.dir)
 
 
 def helping(url):
-    """A model that sends others, and what he sees of them while they work and after."""
+    """A model that starts helpers, and what the user sees during and after their work."""
     h = Home(url)
     other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=other.serve_forever, daemon=True).start()
@@ -969,61 +969,61 @@ def helping(url):
     Model.to["Wait for me."] = [("Waiting", " no more.")]
     h.run("ask", "-d", "-n", "old", "Wait for me.")
     t = Window(h, 100, 40, desk=False)
-    # Long enough to fill the window. In an emptier one tmux moves rows out of reach as it wraps them.
-    t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of his." for n in range(24)))
+    # Long enough to fill the window. In an emptier one, tmux moves rows out of reach when wrapping them.
+    t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of text." for n in range(24)))
     t.key("Enter")
     ok("each helper has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 helpers" in t.screen(), t.screen())
-    # Whoever only glances is told where one failed, in every form of the list, and not as a failure of the thread.
+    # The list states where a helper failed, in every layout, and not as a failure of the thread.
     for w, high in ((151, 44), (80, 24), (50, 30), (60, 14), (40, 20)):
         g = Window(h, w, high, desk=False)
-        said = g.until("What shall we do") and re.search(r"2 at work\. 1 helper failed in [\w-]+\.", g.flat())
+        said = g.until("What shall we do") and re.search(r"2 working\. 1 helper failed in [\w-]+\.", g.flat())
         g.type("/list")
         g.key("Enter", wait=0.4)
-        ok("in a low window it stands above the list too", high > 15 or "2 working · 1 helper failed" in g.flat(), g.screen())
-        ok(f"at {w} columns, the start and the list say that a helper failed", said and "1 failed:" not in g.flat() and re.search(r"working.* 1 helper failed|3 helpers, 1 failed, 2 at work", g.flat()), g.screen())
+        ok(f"{w}x{high}: a failed helper is reported next to the list", high > 15 or "2 working · 1 helper failed" in g.flat(), g.screen())
+        ok(f"{w} columns: the start screen and the list report a failed helper", said and "1 failed:" not in g.flat() and re.search(r"working.* 1 helper failed|3 helpers, 1 failed, 2 working", g.flat()), g.screen())
         g.close()
     first = t.tmux("display", "-p", "-t", "t", "#{window_width} #{window_height}").split()
-    # Each narrower one wraps the rows of the one before.
+    # Each narrower window wraps the rows of the previous one.
     for w, high in ((200, 58), (130, 40), (130, 18), (90, 34), tuple(map(int, first))):
         t.size(w, high)
         rows = [len(re.findall(rf"(?m)^\W*{n} +(?:writing|failed)", t.screen())) for n in ("finder", "counter", "moon")]
-        ok(f"at {w} columns, each still has one", rows == [1, 1, 1] and "waiting for 2 helpers" in t.flat(), t.screen())
+        ok(f"{w} columns: each helper has its own row", rows == [1, 1, 1] and "waiting for 2 helpers" in t.flat(), t.screen())
     here = int(re.search(r":(\d+)", url)[1])
-    ok("each at its own provider, with its own model and effort", {w for w in Model.where if w[1] == "small-mock"} == {(other.server_port, "small-mock", "low")} and (here, "mock", None) in Model.where and other.server_port != here, Model.where)
+    ok("each helper uses its own provider, model and effort", {w for w in Model.where if w[1] == "small-mock"} == {(other.server_port, "small-mock", "low")} and (here, "mock", None) in Model.where and other.server_port != here, Model.where)
     show(t, "live")
     t.type("/helpers")
     t.key("Enter", wait=0.3)
     s = t.screen()
-    ok("/helpers says what each was told and how it stands", "Count the steps." in s and s.count("moon  ") == 1 and re.search(r"finder  working", s) and re.search(r"moon  failed", s), s)
+    ok("/helpers shows the task and state of each helper", "Count the steps." in s and s.count("moon  ") == 1 and re.search(r"finder  working", s) and re.search(r"moon  failed", s), s)
     show(t, "page")
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("Enter opens one, with what it did and is writing", "> Find step five." in s and "grep -n step_5" in s and "It is" in s, s)
+    ok("Enter opens a helper with its commands and partial response", "> Find step five." in s and "grep -n step_5" in s and "It is" in s, s)
     show(t, "one")
     t.key("Left", "Left", wait=0.4)
-    ok("← leads back to the one that sent it, which is still followed", "waiting for 2 helpers" in t.screen(), t.screen())
+    ok("← returns to the lead, which is still followed", "waiting for 2 helpers" in t.screen(), t.screen())
     t.type("/stop counter")
-    ok("one can be stopped alone", "Enter, or Ctrl-C again, stops" in t.flat(), t.screen())
+    ok("/stop can stop a single helper", "Enter, or Ctrl-C again, stops" in t.flat(), t.screen())
     t.key("Enter")
-    ok("and the others go on", t.until(r"counter +stopped") and "waiting for 1 helper" in t.screen(), t.screen())
-    # He looks into the one that goes on, and does something to another from there.
+    ok("the other helpers continue after one is stopped", t.until(r"counter +stopped") and "waiting for 1 helper" in t.screen(), t.screen())
+    # The user opens the helper that is still working, and changes a different one from there.
     t.type("/helpers")
     t.key("Enter", wait=0.3)
     t.key("Enter", wait=0.4)
     t.type("/stop old")
     t.key("Enter", wait=0.8)
     Model.hold.set()
-    ok("a helper that is open is followed to its end, whatever he does to another", t.until("says quaggafinch"), t.screen())
+    ok("an open helper is followed to its end while another is stopped", t.until("says quaggafinch"), t.screen())
     t.key("C-u")
     t.key("Left", "Left", wait=0.4)
-    ok("the answer comes when the last one is done", t.until("the moon cannot be read"), t.screen())
+    ok("the lead answers after its last helper has ended", t.until("the moon cannot be read"), t.screen())
     time.sleep(0.5)
-    ok("the end of a helper he looked into is no news from elsewhere", "Ctrl-N" not in t.screen(), t.screen())
+    ok("the end of a helper opened by the user produces no notice", "Ctrl-N" not in t.screen(), t.screen())
     g = Window(h, 80, 24, desk=False)
-    ok("once the thread has gone on, the glance is quiet again", g.until("What shall we do") and "helper failed" not in g.flat(), g.screen())
+    ok("the start screen stops reporting a failed helper once the lead has continued", g.until("What shall we do") and "helper failed" not in g.flat(), g.screen())
     g.close()
     s = t.history()
-    ok("what came of each stays in the record", re.search(r"sent +3 helpers", s) and re.search(r"● finder +small-mock · 2 requests", s) and re.search(r"– counter +stopped: the user stopped it", s) and re.search(r"× moon +failed: ", s), s)
+    ok("the thread records the outcome of each helper", re.search(r"sent +3 helpers", s) and re.search(r"● finder +small-mock · 2 requests", s) and re.search(r"– counter +stopped: the user stopped it", s) and re.search(r"× moon +failed: ", s), s)
     show(t, "done")
     t.key("Right", wait=0.3)
     for _ in range(8):
@@ -1032,84 +1032,84 @@ def helping(url):
         t.key("Up", wait=0.05)
     show(t, "turn")
     t.key("Enter", wait=0.4)
-    ok("and its name leads to it", "says quaggafinch" in t.screen() and "Say something to finder" in t.screen(), t.screen())
+    ok("a helper's name links to its conversation", "says quaggafinch" in t.screen() and "Say something to finder" in t.screen(), t.screen())
     Model.to["Find step five."].append("Sure.")
     t.type("Are you sure?")
     t.key("Enter")
-    ok("he can go on with a helper himself", t.until(r"% Are you sure\?") and t.until(r"  Sure\."), t.screen())
-    ok("and it still cannot send anybody", "delegate" not in json.dumps(Model.bodies[-1]["tools"]), Model.bodies[-1]["tools"])
+    ok("the user can send a message to a helper", t.until(r"% Are you sure\?") and t.until(r"  Sure\."), t.screen())
+    ok("a helper continued by the user still can't start helpers", "delegate" not in json.dumps(Model.bodies[-1]["tools"]), Model.bodies[-1]["tools"])
     t.key("Escape")
     t.type("/list")
     t.key("Enter", wait=0.4)
-    ok("the list has the one that he asked, and says that it had helpers", "3 helpers" in t.screen() and "/finder" not in t.screen(), t.screen())
+    ok("the list shows the helper the user messaged and the lead's helper count", "3 helpers" in t.screen() and "/finder" not in t.screen(), t.screen())
     show(t, "list")
     t.type("/search quaggafinch")
-    ok("what a helper said is found", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
-    # Those he sends himself: the model that answers has no say in it.
+    ok("search finds text from a helper", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
+    # Helpers started by the user, which the lead model can't prevent.
     t.key("C-u", "Escape")
     t.key("n", wait=0.2)
     t.type("/with ")
-    ok("/with shows whom he can name", re.search(r"mock .*\n.*\n +small", t.screen()) and "a comma adds another" in t.flat(), t.screen())
+    ok("/with lists the models that can be used", re.search(r"mock .*\n.*\n +small", t.screen()) and "Separate several with commas" in t.flat(), t.screen())
     show(t, "with")
     t.type("sm")
     t.key("Tab", wait=0.2)
     t.type(",moc")
     t.key("Tab", wait=0.2)
-    ok("Tab completes one after the other", "/with small,mock" in t.screen(), t.screen())
+    ok("Tab completes several names in /with", "/with small,mock" in t.screen(), t.screen())
     t.type(" What is new?")
-    ok("and it says what Enter does", re.search(r"Enter starts new, which asks small and mock first|Enter asks small and mock first, and then", t.flat()), t.screen())
+    ok("the hint says that the helpers answer first", re.search(r"Enter starts new, which asks small and mock first|Enter asks small and mock first, and then", t.flat()), t.screen())
     Model.to = {"What is new?": ["The roof.", "The door."]}
     Model.replies[:] = ["The roof and the door."]
     t.key("Enter")
-    ok("their answers are there before it is asked", t.until(r"The roof and the door\."), t.screen())
-    ok("and /with, too, asks two providers", sorted(p for p, *_ in Model.where[-3:]) == sorted([here, here, other.server_port]), Model.where[-3:])
+    ok("the helpers' answers are shown before the lead is asked", t.until(r"The roof and the door\."), t.screen())
+    ok("/with sends the question to both providers", sorted(p for p, *_ in Model.where[-3:]) == sorted([here, here, other.server_port]), Model.where[-3:])
     asked = Model.bodies[-1]["messages"][-1]["content"]
-    ok("and it reads them with his question", all(w in asked for w in ("What is new?", '<helper name="small">', '<helper name="mock">', "The roof.", "The door.")), asked)
-    ok("he sees whom he sent, and not what Skein adds for the model", re.search(r"sent +2 helpers", t.screen()) and "from Skein" not in t.screen(), t.screen())
+    ok("the lead receives the helpers' answers with the question", all(w in asked for w in ("What is new?", '<helper name="small">', '<helper name="mock">', "The roof.", "The door.")), asked)
+    ok("the thread shows the helpers, but not the text Skein adds for the model", re.search(r"sent +2 helpers", t.screen()) and "from Skein" not in t.screen(), t.screen())
     show(t, "with-done")
     t.close()
     Model.to = {}
     lead = next(n for n in os.listdir(h.state + "/threads/look") if n.startswith("step-five"))
-    # Two that cost something, looked at by somebody who was not there.
+    # Two metered helpers, viewed afterwards.
     json.dump({"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True}, open(h.dir + "/.config/skein/routes/paid.json", "w"))
     json.dump({"routes": ["mock", "paid"], "helpers": ["paid"], "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/paid.json", "w"))
     Model.cost = 0.25
     out = h.ask("-r", "paid", "-n", "dear", "Send two.", replies=[{"helpers": [{"name": n, "task": f"Look at {n}.", "model": "paid"} for n in ("one", "two")]}, "One.", "Two.", "Both are done."])
     del Model.cost
-    ok("what helpers cost is in the shell's sum", out[1] == 0 and "this thread cost $0.50" in out[3], out)
-    ok("also afterwards", h.run("show", "dear")[1].rstrip().endswith("Cost: $0.50, with its helpers"), h.run("show", "dear"))
+    ok("skein ask includes the helpers' cost in its total", out[1] == 0 and "this thread cost $0.50" in out[3], out)
+    ok("skein show includes the helpers' cost in its total", h.run("show", "dear")[1].rstrip().endswith("Cost: $0.50, with its helpers"), h.run("show", "dear"))
     t = Window(h, 100, 34)
     t.type("/show dear")
     t.key("Enter", wait=0.4)
-    ok("and in the application's, whoever looks first", re.search(r"on this computer +\$0\.50", t.screen()), t.screen())
+    ok("the application shows the same total cost", re.search(r"on this computer +\$0\.50", t.screen()), t.screen())
     t.type("/helpers")
     t.key("Enter", wait=0.3)
-    ok("for each of them", len(re.findall(r"paid-mock · \$0\.25", t.screen())) == 2, t.screen())
+    ok("/helpers shows the cost of each helper", len(re.findall(r"paid-mock · \$0\.25", t.screen())) == 2, t.screen())
     t.type("/cost dear")
     t.key("Enter", wait=0.3)
-    ok("and exactly", "$0.500000000 for 4 requests" in t.flat() and "Of that, helpers $0.50" in t.flat(), t.screen())
+    ok("/cost shows the exact total and the helpers' share", "$0.500000000 for 4 requests" in t.flat() and "Helpers $0.50 of this" in t.flat(), t.screen())
     t.close()
-    # One on the web. The name cannot exist, so nothing is reached.
+    # A web helper. The host name can't exist, so no request is sent.
     json.dump({"routes": ["mock"], "web": True, "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/far.json", "w"))
     out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"helpers": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
-    ok("a helper on the web says where it went and what came of it", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "was not found" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
-    # One that searches. The key file is not there, so nothing is sent.
+    ok("skein show lists the pages a web helper requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "was not found" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
+    # A search helper. The key file doesn't exist, so no request is sent.
     os.makedirs(h.dir + "/.config/skein/search", exist_ok=True)
     json.dump({"service": "parallel", "url": "https://eu.parallel.ai/v1/search", "mode": "fast", "credential_file": h.dir + "/none.key", "price_usd": "0.001", "checked_on": "2026-12-26"}, open(h.dir + "/.config/skein/search/parallel.json", "w"))
     json.dump({"routes": ["mock"], "search": "parallel", "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/seek.json", "w"))
     out = h.ask("-r", "seek", "-n", "seek", "Who made the goose?", replies=[{"helpers": [{"name": "who", "task": "Find it.", "search": True}]}, {"queries": ["goose maker", "goose origin"]}, "I could not search.", "Nobody knows."])
     shown = h.run("show", "seek/who")[1]
-    ok("a helper that searches says for what, with whom, and why it came to nothing", out[1] == 0 and "goose maker · goose origin" in shown and "eu.parallel.ai, fast" in shown and "nothing was sent" in shown, (out, shown))
+    ok("skein show lists queries, service and error of a search helper", out[1] == 0 and "goose maker · goose origin" in shown and "eu.parallel.ai, fast" in shown and "nothing was sent" in shown, (out, shown))
     t = Window(h, 100, 34)
     t.type("/show far/page")
     t.key("Enter", wait=0.4)
-    ok("so does the application, and that it sees no files", re.search(r"opened +https://nobody\.invalid/x", t.screen()) and "reads public pages, none of your files" in t.flat(), t.screen())
+    ok("the application shows the same requests and that the helper has no file access", re.search(r"opened +https://nobody\.invalid/x", t.screen()) and "reads public pages, none of your files" in t.flat(), t.screen())
     t.type("/show seek/who")
     t.key("Enter", wait=0.4)
-    ok("and one that searches", "searched goose maker · goose origin" in t.flat() and "searches with Parallel" in t.flat(), t.screen())
+    ok("the application shows the queries and the search service", "searched goose maker · goose origin" in t.flat() and "searches with Parallel" in t.flat(), t.screen())
     t.close()
     rows = h.run("list", lead)[1].splitlines()
-    ok("in the shell they are listed with it", rows[0].split()[0] == lead and {r.split()[0] for r in rows[1:]} == {f"{lead}/{n}" for n in ("counter", "finder", "moon")}, rows)
+    ok("skein list prints helpers below their lead", rows[0].split()[0] == lead and {r.split()[0] for r in rows[1:]} == {f"{lead}/{n}" for n in ("counter", "finder", "moon")}, rows)
     if shutil.which("zsh"):
         z = Window(h, 110, 20, shell=True)
         z.type(f"PATH={BIN}:$PATH PS1='> ' exec zsh -f -i")
@@ -1118,26 +1118,26 @@ def helping(url):
         z.key("Enter", wait=1)
         z.type(f"skein show {lead}/f")
         z.key("Tab", wait=0)
-        ok("and completed", z.until(f"skein show {lead}/finder"), z.screen())
+        ok("zsh completes the name of a helper", z.until(f"skein show {lead}/finder"), z.screen())
         z.close()
 
 
 def show(t, name):
-    """For looking at it: with SHOW=1 the screens are printed."""
+    """For visual inspection: SHOW=1 prints the screens."""
     if os.environ.get("SHOW"):
         print(f"----- {name}\n{t.screen()}\n-----")
 
 
 def typing(url):
-    """The line, by the keys a shell has taught; and what a role may do that sets no limits."""
+    """The input line with the usual shell keys, and the description of a role without restrictions."""
     h = Home(url)
     r = h.ask("Look around.", replies=[{"command": "ls"}, {"command": "ls lib"}, {"command": "ls -a"}, "Three."])
-    ok("a role without limits can run more than one command", r[1] == 0 and "Three." in r[2], r)
+    ok("a role without limits can run several commands", r[1] == 0 and "Three." in r[2], r)
     t = Window(h, desk=False)
     t.until("What shall we do")
 
     def line():
-        """The line with the cursor in it."""
+        """The row that contains the cursor."""
         x, y = map(int, t.tmux("display-message", "-p", "-t", "t", "#{cursor_x} #{cursor_y}").split())
         row = t.screen().splitlines()[y].ljust(x)
         return (row[:x] + "|" + row[x:]).rstrip()
@@ -1162,92 +1162,92 @@ def typing(url):
 
 
 def conversing(url):
-    """A new thread where no file may be seen, what it may be allowed, and how it goes on where there are files."""
+    """A new thread where file access isn't possible: its permissions, and continuing where files are available."""
     h = Home(url)
     conf, work = h.dir + "/.config/skein/roles/", h.work
     json.dump({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}}, open(conf + "look.json", "w"))
     json.dump({"routes": ["mock"], "system_prompt": "Do.", "view": {"read": ["."], "write": ["."]}}, open(conf + "edit.json", "w"))
-    # He chose it for a new thread elsewhere, and it can do nothing in his whole home.
+    # The role was selected for a new thread elsewhere, but can't be used in the home directory.
     drafts = h.dir + "/.local/state/skein/drafts"
     os.makedirs(drafts, exist_ok=True)
     open(drafts + "/new.role", "w").write("edit")
     h.work = h.dir
     t = Window(h, 100, 34, desk=False)
     n = Model.asked
-    ok("one he chose is not swapped for another: why it cannot work here is said", t.until("Role edit cannot work here") and "/role talk" in t.flat() and "What shall we do" in t.screen(), t.screen())
+    ok("a selected role that can't be used here is kept, with the reason", t.until("Role edit cannot work here") and "/role talk" in t.flat() and "What shall we do" in t.screen(), t.screen())
     t.type("Something for that role alone")
     t.key("Enter", wait=0.6)
-    ok("and what he says goes to nobody", Model.asked == n and "Something for that role alone" in t.screen(), t.screen())
+    ok("a message is not sent while the selected role can't be used", Model.asked == n and "Something for that role alone" in t.screen(), t.screen())
     t.close()
-    ok("it is kept for elsewhere", open(drafts + "/new.role").read() == "edit")
+    ok("the selected role is stored for later use", open(drafts + "/new.role").read() == "edit")
     os.remove(drafts + "/new.role")
     os.remove(drafts + "/new")
-    # What a file says of a role is not what Skein knows of it.
-    open(conf + "spy.md", "w").write("# Checks a thing; sees no files\nCheck.")
+    # The description in a role file is not information verified by Skein.
+    open(conf + "spy.md", "w").write("# Checks a thing; no file access\nCheck.")
     open(drafts + "/new.role", "w").write("spy")
     h.work = work
     t = Window(h, 100, 34, desk=False)
-    ok("nor does Skein say it", t.until("role spy · a new thread") and "Say or ask anything" not in t.flat(), t.screen())
+    ok("the start screen does not describe an unusable role as ready", t.until("role spy · a new thread") and "Ask anything" not in t.flat(), t.screen())
     t.close()
     os.remove(drafts + "/new.role")
     h.work = h.dir
     t = Window(h, 100, 34, desk=False)
-    ok("in his home folder a new thread is a conversation", t.until("role talk · a new thread in ~") and "sees no files" in t.flat() and "Ask something about this folder" not in t.flat(), t.screen())
+    ok("in the home directory a new thread uses talk", t.until("role talk · a new thread in ~") and "no file access" in t.flat() and "Ask about this directory" not in t.flat(), t.screen())
     t.type("/role", wait=0.3)
     t.key("Enter", wait=0.8)
-    ok("which roles can do nothing here stands beside them", re.search(r"(?m)^ +look +not here", t.screen()) and re.search(r"(?m)^› talk +no files +For conversation +now$", t.screen()), t.screen())
+    ok("the role menu marks roles that can't be used here", re.search(r"(?m)^ +look +not usable here", t.screen()) and re.search(r"(?m)^› talk +no files +For conversation +now$", t.screen()), t.screen())
     t.key("Up", wait=0.4)
     t.key("Enter", wait=0.4)
-    ok("why, and taking one changes nothing", "Not here: this folder would expose the whole home folder." in t.flat() and "cannot be used" in t.flat(), t.screen())
+    ok("selecting an unusable role shows the reason and changes nothing", "would expose the entire home directory" in t.flat() and "is not usable" in t.flat(), t.screen())
     t.key("Escape", wait=0.3)
     Model.replies[:] = ["Wheat rises higher."]
     t.type("Rye or wheat?")
     t.key("Enter", wait=0)
-    ok("it answers", t.until("Wheat rises higher.") and "role talk · sees no files" in t.flat(), t.screen())
+    ok("talk answers in the home directory", t.until("Wheat rises higher.") and "role talk · no file access" in t.flat(), t.screen())
     body = Model.bodies[-1]
-    ok("with no tool, and in words of its own", "tools" not in body and body["messages"][0]["content"].startswith("Talk with the person.") and h.dir not in json.dumps(body), body)
+    ok("talk sends its own prompt and no tools", "tools" not in body and body["messages"][0]["content"].startswith("Talk with the person.") and h.dir not in json.dumps(body), body)
 
-    # The web is one yes away, on the page of the role.
+    # Web access can be allowed with one confirmation on the page of the role.
     t.type("/role talk", wait=0.6)
     t.key("Right", wait=0.8)
     t.key("Down", wait=0.4)
     t.key("Enter", wait=0.6)
     t.key("Down", wait=0.5)
     t.key("Enter", wait=1.0)
-    ok("what it would gain is said first", "This gives the role more than it has: its helpers may read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
+    ok("enabling web access for talk lists the new permission first", "This gives the role additional permissions: helpers can read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
     t.key("Enter", wait=1.0)
-    ok("and holds after his yes", t.until("Role talk is changed") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
+    ok("web access for talk is stored after confirmation", t.until("Role talk was changed") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
     t.key("Left", wait=0.5)
     Model.replies[:] = ["I have not looked it up."]
     t.type("And now?")
     t.key("Enter", wait=0)
     t.until("not looked it up")
-    ok("the thread that is open has it at once, and still sees no files", [x["function"]["name"] for x in Model.bodies[-1].get("tools", [])] == ["delegate"], Model.bodies[-1])
+    ok("the open talk thread can start helpers and still has no file access", [x["function"]["name"] for x in Model.bodies[-1].get("tools", [])] == ["delegate"], Model.bodies[-1])
     t.close()
 
     t = Window(h, 100, 34, desk=False)
-    ok("the next one is a conversation too", t.until("role talk · a new thread in ~"), t.screen())
+    ok("the next new thread in the home directory also uses talk", t.until("role talk · a new thread in ~"), t.screen())
     t.close()
 
-    # Where there are files, the same words go on with them.
+    # In a directory with readable files, the same conversation can continue with file access.
     h.work = work
     t = Window(h, 100, 34)
-    ok("elsewhere all is as before", t.until("a new thread in ~/work") and "role talk" not in t.flat(), t.screen())
+    ok("in a project directory a new thread uses the default role", t.until("a new thread in ~/work") and "role talk" not in t.flat(), t.screen())
     t.key("Enter", wait=0.8)
     t.type("/role look", wait=0.6)
-    ok("where the copy will work is said", "The copy works in ~/work." in t.flat() and "not here" not in t.flat().lower(), t.screen())
+    ok("changing the role names the directory of the copy", "The copy uses ~/work." in t.flat() and "not usable here" not in t.flat().lower(), t.screen())
     t.key("Enter", wait=0)
-    ok("and there it goes on", t.until("from here on ~/work") and "Wheat rises higher." in t.flat(), t.screen())
+    ok("the copy uses the current directory and keeps the conversation", t.until("now in ~/work") and "Wheat rises higher." in t.flat(), t.screen())
     Model.replies[:] = [{"command": "ls"}, "Seen."]
     t.type("What is here?")
     t.key("Enter", wait=0)
-    ok("with files", t.until("Seen\\.") and Model.bodies[-1]["messages"][0]["content"] == "Look.", Model.bodies[-1])
+    ok("the copy has file access", t.until("Seen\\.") and Model.bodies[-1]["messages"][0]["content"] == "Look.", Model.bodies[-1])
     t.close()
     shutil.rmtree(h.dir)
 
 
 def beginning(url):
-    """The first minute: nothing is set up, and a Claude Code is installed that must not be started."""
+    """The first start: no settings, and Claude Code is installed but must not be started."""
     h = Home(url)
     conf = h.dir + "/.config/skein"
     shutil.rmtree(conf)
@@ -1261,65 +1261,65 @@ def beginning(url):
         t.key("Enter", wait=0.2)
 
     t = Window(h, desk=False)
-    t.until("write them now")
+    t.until("Create them now")
     answer(t, "n")
-    ok("without settings he can look around, and is told what is missing", t.until("What shall we do") and "Skein cannot ask yet" in t.flat() and "~/.config/skein/roles/look.json is" in t.flat() and "Nothing needs you" not in t.flat() and not os.path.exists(conf), t.screen())
-    ok("what helps stands below", "cannot ask yet: skein config in the shell, then Enter here" in t.flat(), t.screen())
+    ok("without settings the application starts and says what is missing", t.until("What shall we do") and "Skein is not ready yet" in t.flat() and "~/.config/skein/roles/look.json is" in t.flat() and "Nothing needs your attention" not in t.flat() and not os.path.exists(conf), t.screen())
+    ok("without settings the status line names the command that creates them", "not ready: run skein config in the shell, then press Enter here" in t.flat(), t.screen())
     t.type("/role ", wait=0.3)
-    ok("and it does not look for a role where there are none", "There are no roles yet: skein config" in t.flat(), t.screen())
+    ok("/role says that no roles are available", "No roles are available: run skein config" in t.flat(), t.screen())
     t.key("C-u")
     t.type("/model ", wait=0.3)
-    ok("nor for a thread, to choose a model", "Open a thread first" not in t.flat() and "there is no role" in t.flat().lower(), t.screen())
+    ok("/model says that the role does not exist yet", "Open a thread first" not in t.flat() and "role \"look\" doesn't exist yet" in t.flat(), t.screen())
     t.key("C-u")
     t.type("Is it repaired?")
     t.key("Enter", wait=0.6)
-    ok("what cannot be asked stays where it was typed", "% Is it repaired?" in t.flat(), t.screen())
-    # Meanwhile, in another window.
+    ok("a message that can't be sent remains in the input line", "% Is it repaired?" in t.flat(), t.screen())
+    # Meanwhile, in a different window.
     for d in ("roles", "routes"):
         os.makedirs(f"{conf}/{d}")
     json.dump({"base_url": url, "model": "mock", "billing": "local", "stream": True}, open(conf + "/routes/mock.json", "w"))
     json.dump({"routes": ["mock"]}, open(conf + "/roles/look.json", "w"))
     Model.replies[:] = ["It is."]
     t.key("Enter", wait=0.6)
-    ok("repaired elsewhere, it is told what counts now", "Enter again sends it" in t.flat() and "cannot ask" not in t.flat(), t.screen())
+    ok("after the settings were created, the application asks to press Enter again", "Press Enter again to send" in t.flat() and "not ready" not in t.flat(), t.screen())
     t.key("Enter")
-    ok("and then it goes, without beginning anew", t.until("It is\\."), t.screen())
+    ok("the message is sent without restarting the application", t.until("It is\\."), t.screen())
     t.close()
-    # The plan is confirmed, and only the sign-in is missing.
+    # The subscription is confirmed, and only the sign-in is missing.
     json.dump({"base_url": "https://api.openai.com/v1", "model": "x", "billing": "subscription", "stream": True, "credential_file": conf + "/chatgpt.json", "credits_blocked_on": "2026-12-24"}, open(conf + "/routes/mock.json", "w"))
     t = Window(h, desk=False)
-    ok("without a sign-in it does not promise a new thread", t.until("cannot ask yet: skein login chatgpt in the shell") and "a new thread in" not in t.flat(), t.screen())
+    ok("without a sign-in no new thread is offered", t.until("not ready: run skein login chatgpt in the shell") and "a new thread in" not in t.flat(), t.screen())
     t.close()
-    # One wrong letter in a file he wrote. `skein config` would leave that file alone.
+    # A typing error in a file edited by the user, which `skein config` doesn't overwrite.
     json.dump({"base_url": url, "model": "mock", "billing": "local", "streem": True}, open(conf + "/routes/mock.json", "w"))
     t = Window(h, desk=False)
-    ok("a mistake in a file is said in a line, with what was probably meant", t.until("Skein cannot ask yet") and 'there is no setting "streem"; perhaps it is "stream"' in t.flat() and "?." not in t.flat() and "Nothing needs you" not in t.flat() and "cannot ask yet: correct that file, then Enter here" in t.flat(), t.screen())
+    ok("a misspelled setting is reported with a suggestion", t.until("Skein is not ready yet") and 'unknown setting "streem"; did you mean "stream"?' in t.flat() and "?." not in t.flat() and "Nothing needs your attention" not in t.flat() and "not ready: correct that file, then press Enter here" in t.flat(), t.screen())
     t.close()
     shutil.rmtree(conf)
     shutil.rmtree(h.state)
 
     t = Window(h, desk=False)
-    t.until("write them now")
+    t.until("Create them now")
     answer(t, "y")
-    ok("it asks what only he can know", t.until("Is extra usage off") and "claude.ai/settings/usage" in t.screen() and "credit purchases" not in t.screen(), t.screen())
+    ok("setup asks the user to confirm that extra usage is off", t.until("Is extra usage off") and "claude.ai/settings/usage" in t.screen() and "credit purchases" not in t.screen(), t.screen())
     answer(t, "")
-    ok("without a plain yes the plan stays unused", t.until("What shall we do") and "stay unused" in t.flat() and re.search(r"Or sign in with:[\s▀▄█]+skein login chatgpt\.", t.screen()) and "credits_blocked_on" not in t.flat() and "nobody has confirmed yet" in t.flat().lower() and "YYYY-MM-DD" in open(file).read(), t.screen())
+    ok("without an explicit yes the subscription stays disabled", t.until("What shall we do") and "stay disabled" in t.flat() and re.search(r"Or sign in[\s▀▄█]+with:[\s▀▄█]+skein login chatgpt\.", t.screen()) and "credits_blocked_on" not in t.flat() and "you haven't confirmed yet" in t.flat().lower() and "YYYY-MM-DD" in open(file).read(), t.screen())
     t.close()
 
-    # It is a link into a folder of his, with words of his own where the day belongs.
+    # A symbolic link into another directory of the user, with other text in place of the date.
     os.rename(file, h.dir + "/mine.json")
     os.symlink(h.dir + "/mine.json", file)
     os.chmod(h.dir + "/mine.json", 0o644)
-    before = open(file).read().replace("YYYY-MM-DD, the day you saw that extra usage or credits are off", "the day, as YYYY-MM-DD")
+    before = open(file).read().replace("YYYY-MM-DD, the date you confirmed that extra usage or credits are off", "the day, as YYYY-MM-DD")
     open(file, "w").write(before)
     t = Window(h, shell=True)
     t.type(f"sleep 1; {SKEIN} config")
     t.key("Enter", wait=0)
     answer(t, "y")
-    ok("what was typed before the question is no answer to it", t.until("Is extra usage off") and "look with" not in t.screen() and open(file).read() == before, t.screen())
+    ok("input typed before the question does not answer it", t.until("Is extra usage off") and "look with" not in t.screen() and open(file).read() == before, t.screen())
     open(file, "a").write(" ")
     answer(t, "y")
-    ok("a file that changed in the meantime is left as it is", t.until("was changed just now") and open(file).read() == before + " ", t.screen())
+    ok("a settings file changed by another process is not overwritten", t.until("was modified by another process") and open(file).read() == before + " ", t.screen())
     open(file, "w").write(before)
     t.type("clear")
     t.key("Enter")
@@ -1329,20 +1329,20 @@ def beginning(url):
     answer(t, "y")
     t.until("look with sonnet, opus, haiku, fable: ready")
     after, day = open(file).read(), time.strftime("%Y-%m-%d")
-    ok("his yes puts the day into the file, and nothing else changes", "look with sonnet, opus, haiku, fable: ready" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], (t.screen(), after))
+    ok("confirmation writes the date to the route file and changes nothing else", "look with sonnet, opus, haiku, fable: ready" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], (t.screen(), after))
     open(conf + "/chatgpt.json", "w").write("{}")
     t.type(f"clear; {SKEIN} config")
     t.key("Enter")
-    ok("once he has signed in, it asks about the other plan too, and only about that", t.until("Are all three so") and "Is extra usage off" not in t.screen(), t.screen())
+    ok("after a ChatGPT sign-in only that subscription is asked about", t.until("Are all three so") and "Is extra usage off" not in t.screen(), t.screen())
     answer(t, "n")
     t.close()
     t = Window(h, desk=False)
-    ok("then he can begin", t.until("What shall we do") and "Ask something about this folder" in t.flat() and "claude-sonnet-5-6 · your Claude plan" in t.flat(), t.screen())
+    ok("the user can start a thread after setup", t.until("What shall we do") and "Ask about this directory" in t.flat() and "claude-sonnet-5-6 · your Claude plan" in t.flat(), t.screen())
     t.close()
 
 
 def known(url):
-    """What a thread holds, what of it the provider had ready, and what it costs are three things."""
+    """Context usage, cached tokens and cost are three separate values."""
     h = Home(url)
     route = {"base_url": url, "model": "mock", "billing": "metered", "stream": True, "provider_only": ["acme"], "context_tokens": 2000, "price": {"input_usd": "1", "output_usd": "4", "checked_on": time.strftime("%Y-%m-%d")}}
     save = lambda: json.dump(route, open(h.dir + "/.config/skein/routes/mock.json", "w"))
@@ -1352,144 +1352,144 @@ def known(url):
     Model.replies[:] = ["One."]
     t.type("First")
     t.key("Enter", wait=0)
-    ok("nothing is said of a cache nobody reported", t.until("One.") and t.until("context 61%") and "cache" not in t.screen(), t.screen())
+    ok("cache usage is not shown if the provider did not report it", t.until("One.") and t.until("context 61%") and "cache" not in t.screen(), t.screen())
     Model.cache = {"cached_tokens": 900, "cache_write_tokens": 200}
     Model.replies[:] = ["Two."]
     t.type("Second")
     t.key("Enter", wait=0)
-    ok("beside how full it is stands how much of that came out of the cache", t.until("Two.") and t.until("context 61% · cache 75%"), t.screen())
+    ok("cache usage is shown next to context usage", t.until("Two.") and t.until("context 61% · cache 75%"), t.screen())
     route["price"]["input_usd"] = "3"
     save()
     n = Model.asked
     t.type("Third")
     t.key("Enter", wait=0.8)
-    ok("a new price stops what was typed before it was seen", Model.asked == n and "nothing was sent" in t.flat() and "% Third" in t.flat(), t.screen())
+    ok("a changed price blocks a message typed before it was shown", Model.asked == n and "nothing was sent" in t.flat() and "% Third" in t.flat(), t.screen())
     t.type(" time")
-    ok("then it is said before Enter", t.until("Third time") and "The price has changed since the last request here, from $1 in, $4 out per million tokens to $3 in, $4 out per million tokens." in t.flat(), t.screen())
+    ok("the changed price is shown before Enter", t.until("Third time") and "The price has changed since the last request here, from $1 in, $4 out per million tokens to $3 in, $4 out per million tokens." in t.flat(), t.screen())
     Model.replies[:] = [{"command": "cat long.txt"}, "TOO LONG"]
     t.key("Enter", wait=0)
-    ok("when it is too long, what helps comes first", t.until("maximum context length exceeded") and t.until("/shorten, then /retry goes on"), t.screen())
+    ok("if the context is exceeded, the hint offers /shorten first", t.until("maximum context length exceeded") and t.until("/shorten, then /retry continues"), t.screen())
     t.type("/shorten")
     t.key("Enter", wait=0.5)
-    ok("after that the same turn can go on", t.until("are not sent any more") and "/shorten, then" not in t.screen() and "/retry goes on" in t.flat(), t.screen())
+    ok("the same turn can continue after /shorten", t.until("are no longer sent") and "/shorten, then" not in t.screen() and "/retry continues" in t.flat(), t.screen())
     Model.replies[:] = ["Three."]
     Model.cache = {"cached_tokens": 0, "cache_write_tokens": 1100}
     t.type("/retry")
     t.key("Enter", wait=0)
-    ok("and the cache begins anew, which is seen", t.until("Three.") and t.until("cache 0%") and "words\\nwords" not in json.dumps(Model.bodies[-1]), t.screen())
-    # A setting that he has to agree to: said in the words of this program, and before Enter once it is known.
+    ok("after /shorten the cache starts at 0% and the output is no longer sent", t.until("Three.") and t.until("cache 0%") and "words\\nwords" not in json.dumps(Model.bodies[-1]), t.screen())
+    # A setting that requires confirmation: described by Skein, and displayed before Enter if known.
     route["max_tokens"] = 77
     save()
     n = Model.asked
     t.type("Fourth")
     t.key("Enter", wait=0.8)
-    said = "mock has changed since: max tokens was not set, is 77. /model mock accepts that."
-    ok("a changed route is refused with the way on from here", Model.asked == n and said in t.flat() and "% Fourth" in t.flat(), t.screen())
+    said = "mock has changed: max tokens was not set, is 77. To accept this: /model mock"
+    ok("a changed route is refused with the command that accepts it", Model.asked == n and said in t.flat() and "% Fourth" in t.flat(), t.screen())
     t.type("!")
-    ok("and then said before Enter", t.until("Fourth!") and said in t.flat(), t.screen())
+    ok("the changed route is shown before Enter", t.until("Fourth!") and said in t.flat(), t.screen())
     t.key("C-u")
     t.type("/model ", wait=0.4)
-    ok("the list says it too", "Its file says something else since: max tokens was not set, is 77. Enter accepts that." in t.flat(), t.screen())
+    ok("the model menu shows the changed setting", "Its settings have changed: max tokens was not set, is 77. Enter accepts this." in t.flat(), t.screen())
     t.key("Enter", wait=0.6)
     Model.replies[:] = ["Four."]
     t.type("Fourth")
     t.key("Enter", wait=0)
-    ok("once accepted it goes on", t.until("Four\\.") and Model.bodies[-1]["max_tokens"] == 77, t.screen())
+    ok("the thread continues after the change is accepted", t.until("Four\\.") and Model.bodies[-1]["max_tokens"] == 77, t.screen())
     t.type("/cost first")
     t.key("Enter", wait=0.4)
-    ok("the exact counts are on the page of what it used", "1,800 tokens read from it · at least 2,600 written to it, as the provider counted" in t.flat(), t.screen())
+    ok("/cost shows exact token counts for the cache", "1,800 tokens read · at least 2,600 written, as counted by the provider" in t.flat(), t.screen())
     Model.cache = {}
     t.close()
-    # Many models: the usable ones first, in his order, and the rest by typing.
+    # Many models: usable ones first, in the configured order, others by typing.
     good = {"base_url": url, "model": "m", "billing": "local"}
     for i in range(14):
         json.dump({**good, "model": f"Maker/m{i}", **({"credential_file": "/gone"} if i == 0 else {})}, open(f"{h.dir}/.config/skein/routes/m{i}.json", "w"))
     json.dump({"routes": ["mock", *(f"m{i}" for i in range(14))]}, open(h.dir + "/.config/skein/roles/look.json", "w"))
     t = Window(h, desk=False)
     t.type("/model ", wait=0.4)
-    ok("many models are one list, and what cannot be used comes last", re.search(r"(?m)^› +mock [\s\S]*^ +m13 .*\n +m0$", t.screen()), t.screen())
+    ok("the model menu lists unusable models last", re.search(r"(?m)^› +mock [\s\S]*^ +m13 .*\n +m0$", t.screen()), t.screen())
     t.type("maker/M13", wait=0.3)
-    ok("by the name the provider has for it, in any case", re.search("(?m)^› +m13 ", t.screen()) and "m12" not in t.screen(), t.screen())
+    ok("the model menu finds a model by the provider's name, ignoring case", re.search("(?m)^› +m13 ", t.screen()) and "m12" not in t.screen(), t.screen())
     t.key("C-u", wait=0.2)
     t.type("m0", wait=0.3)
-    ok("what cannot be used says why", "/gone" in t.flat(), t.screen())
+    ok("an unusable model shows the reason", "/gone" in t.flat(), t.screen())
     t.key("Enter", wait=0.3)
-    ok("and Enter does not take it", "m0 cannot be used as it is" in t.flat() and "Model for" in t.flat(), t.screen())
+    ok("Enter does not select an unusable model", "m0 is not usable" in t.flat() and "Model for" in t.flat(), t.screen())
     t.key("Escape")
-    # A whole name is that one, wherever it stands, and the list begins with the one that counts.
+    # A complete name selects that model regardless of its position, and the list starts with the current one.
     json.dump({"routes": ["m13", "m12", "m1", "mock"]}, open(h.dir + "/.config/skein/roles/look.json", "w"))
     t.close()
     t = Window(h, desk=False)
     t.type("/model m1", wait=0.3)
-    ok("a name typed whole is not taken for another that begins with it", re.search("(?m)^› +m1 ", t.screen()), t.screen())
+    ok("an exact name takes precedence over a longer name with the same prefix", re.search("(?m)^› +m1 ", t.screen()), t.screen())
     t.key("Enter", wait=0.4)
     t.type("/model ", wait=0.3)
-    ok("the list starts at the one that counts", re.search("(?m)^› +m1 .* now$", t.screen()), t.screen())
+    ok("the menu opens at the current model", re.search("(?m)^› +m1 .* now$", t.screen()), t.screen())
     t.key("Escape")
     t.close()
-    # In a small window the way out is whole, and what it costs stays.
+    # In a small window, the suggested command isn't truncated, and the cost stays visible.
     json.dump({**good, "model": "mock", "stream": True, "context_tokens": 100}, open(h.dir + "/.config/skein/routes/m1.json", "w"))
     t = Window(h, 50, 16, desk=False)
     Model.replies[:] = ["Done."]
     t.type("Is it full?")
     t.key("Enter", wait=0)
-    ok("in a small window a full thread leaves the model and the cost in sight", t.until("Done\\.") and t.until("! Too full to ask\\. /shorten makes room\\.\\n +mock .*\\$0"), t.screen())
+    ok("a small window shows the context warning, the model and the cost", t.until("Done\\.") and t.until("! Context full\\. Use /shorten to continue\\.\\n +mock .*\\$0"), t.screen())
     t.close()
 
 
 def editing(url):
-    """A role that may change files: what is shown, and the way back."""
+    """A role that can change files: how changes are displayed and undone."""
     h = Home(url)
-    # Settings from a time when no role could change files.
+    # Settings from before roles could change files.
     t = Window(h, desk=False)
     t.type("/role ", wait=0.3)
-    ok("who has no role that may change files is told so", re.search(r"(?m)^ +edit +not there yet", t.screen()), t.screen())
+    ok("the role menu shows that edit has not been created", re.search(r"(?m)^ +edit +not created yet", t.screen()), t.screen())
     t.type("edit")
-    ok("and how to get it", "There is no role edit yet: skein config in the shell adds it" in t.flat() and "New: edit" not in t.flat(), t.screen())
+    ok("the role menu says how to create edit", "The role edit doesn't exist yet. To create it, run skein config in the shell" in t.flat() and "New: edit" not in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
-    ok("Enter makes no other one by that name", not os.path.exists(h.dir + "/.config/skein/roles/edit.md") and "cannot be used as it is" in t.flat(), t.screen())
+    ok("Enter does not create a different role named edit", not os.path.exists(h.dir + "/.config/skein/roles/edit.md") and "is not usable" in t.flat(), t.screen())
     t.key("Escape")
     said = subprocess.run([SKEIN, "ask", "-r", "edit", "x"], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True, text=True).stderr
-    ok("and the shell says the same", "no role \"edit\" yet" in said and "try: skein config" in said, said)
+    ok("the shell says that edit does not exist and how to create it", "role \"edit\" doesn't exist yet" in said and "try: skein config" in said, said)
     subprocess.run([SKEIN, "config"], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True)
     t.type("/role edit", wait=0.4)
-    ok("after that it is there without starting again", re.search(r"(?m)^› +edit +changes files", t.screen()), t.screen())
+    ok("edit is available without restarting the application", re.search(r"(?m)^› +edit +changes files", t.screen()), t.screen())
     t.close()
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
     file = h.work + "/lib/a.rs"
     old = "".join(f"fn step_{n}() {{}}\n" for n in range(1, 31))
     open(file, "w").write(old)
     t = Window(h, desk=False)
-    ok("a role that only reads says so", t.until("Ask something about this folder") and re.search(r"you choose\s+(that\s+)?[▀▄█ ]*(that\s+)?with /role", t.screen()), t.screen())
+    ok("the start screen of a read-only role says how to allow changes", t.until("Ask about this directory") and "To allow changes, use" in t.flat(), t.screen())
     t.type("/role edit")
     t.key("Enter", wait=0.4)
-    ok("one that may change files says that instead", t.until("Its files can be changed, except") and "not changed unless" not in t.flat(), t.screen())
+    ok("the start screen of edit says that files can be changed", t.until("Its files can be changed, except") and "can be read but not changed" not in t.flat(), t.screen())
     Model.replies[:] = [{"command": "perl -pi -e 's/step_9/stage_9/' lib/a.rs; echo hi > new.txt"}, "Renamed."]
     t.type("Rename nine")
     t.key("Enter", wait=0)
-    ok("what was changed stands where it was changed", t.until("Renamed\\.") and re.search(r"edited +lib/a.rs +\+1 \u22121", t.screen()) and re.search(r"created +new.txt +\+1", t.screen()), t.screen())
-    ok("with the lines that are different, and no others", "-fn step_9() {}" in t.screen() and "+fn stage_9() {}" in t.screen() and "step_8" not in t.screen(), t.screen())
-    ok("the thread says that it can, and where", "can change files here only" in t.history(), t.history())
-    ok("that nothing ran after the change is said by Skein, whatever the answer says", t.until("2 files changed, no command since · "), t.screen())
+    ok("a changed file is shown below the command that changed it", t.until("Renamed\\.") and re.search(r"edited +lib/a.rs +\+1 \u22121", t.screen()) and re.search(r"created +new.txt +\+1", t.screen()), t.screen())
+    ok("the thread shows exactly the changed lines", "-fn step_9() {}" in t.screen() and "+fn stage_9() {}" in t.screen() and "step_8" not in t.screen(), t.screen())
+    ok("the thread says which directory it can change", "can change files here only" in t.history(), t.history())
+    ok("Skein reports that no command ran after the change", t.until("2 files changed, no command since · "), t.screen())
     t.type("/diff")
     t.key("Enter", wait=0.5)
-    ok("/diff shows all of it, with the lines around", re.search(r"Last change  2 files · \+2 \u22121\nfor “Rename nine”\nin place: undo takes all of it back\n", t.screen()) and re.search(r"(?m)^    8  fn step_8\(\) \{\}$", t.screen()) and re.search(r"(?m)^    9 \+fn stage_9", t.screen()) and re.search(r"created new.txt  \+1", t.screen()), t.screen())
-    ok("the name of a changed file leads to its first change", t.until("Enter opens lib/a.rs at 9"), t.screen())
+    ok("/diff shows the changes with context lines", re.search(r"Last change  2 files · \+2 \u22121\nfor “Rename nine”\nin place: undo can revert all of it\n", t.screen()) and re.search(r"(?m)^    8  fn step_8\(\) \{\}$", t.screen()) and re.search(r"(?m)^    9 \+fn stage_9", t.screen()) and re.search(r"created new.txt  \+1", t.screen()), t.screen())
+    ok("the name of a changed file links to its first change", t.until("Enter opens lib/a.rs at 9"), t.screen())
     t.key("Enter", wait=0.5)
-    ok("and the file opens at it", "as it is now" in t.screen() and re.search(r"›  9  fn stage_9", t.screen()), t.screen())
+    ok("the file opens at the first change", "current version" in t.screen() and re.search(r"›  9  fn stage_9", t.screen()), t.screen())
     t.key("Left", wait=0.3)
     t.key("Left", wait=0.4)
     now = open(file).read()
     open(file, "w").write("// top\n" * 5 + now)
     t.type("/diff")
     t.key("Enter", wait=0.5)
-    ok("also when the line has moved", t.until("Enter opens lib/a.rs at 14"), t.screen())
+    ok("the link follows a line that has moved", t.until("Enter opens lib/a.rs at 14"), t.screen())
     t.key("Left", wait=0.4)
     open(file, "w").write(now)
-    open(file, "a").write("// his own\n")
+    open(file, "a").write("// changed by the user\n")
     t.type("/undo")
     t.key("Enter", wait=0.6)
-    ok("a file he has changed since is not overwritten", "lib/a.rs was changed since" in t.flat() and "stage_9" in open(file).read() and os.path.exists(h.work + "/new.txt"), t.screen())
+    ok("/undo does not overwrite a file that was modified since", "lib/a.rs has been modified since" in t.flat() and "stage_9" in open(file).read() and os.path.exists(h.work + "/new.txt"), t.screen())
     for _ in range(8):
         t.key("BSpace", wait=0.02)
     open(file, "w").write(old.replace("step_9", "stage_9"))
@@ -1497,35 +1497,35 @@ def editing(url):
     t.key("Enter", wait=0.5)
     t.type("/undo")
     t.key("Enter", wait=0.6)
-    ok("a page that shows a change says when it is undone", t.until("undone since") and "in place" not in t.screen() and "stage_9" in t.screen(), t.screen())
+    ok("an open diff page says that the change was undone", t.until("undone since") and "in place" not in t.screen() and "stage_9" in t.screen(), t.screen())
     t.key("Left", wait=0.4)
-    ok("/undo brings back all of it", t.until("undone +lib/a.rs and new.txt are as they were before “Rename nine”") and open(file).read() == old and not os.path.exists(h.work + "/new.txt"), t.screen())
+    ok("/undo restores all files of the turn", t.until("undone +lib/a.rs and new.txt are as they were before “Rename nine”") and open(file).read() == old and not os.path.exists(h.work + "/new.txt"), t.screen())
     t.type("/undo")
     t.key("Enter", wait=0.6)
-    ok("and then there is nothing left to undo", "no change of this thread is left" in t.flat().lower(), t.screen())
+    ok("a second /undo says that nothing is left to undo", "no changes left to undo in this thread" in t.flat().lower(), t.screen())
     for _ in range(8):
         t.key("BSpace", wait=0.02)
     t.type("/2")
     t.key("Enter", wait=0.4)
-    ok("a step whose change was undone says so when it is opened", re.search(r"\+1 \u22121 · undone since", t.screen()), t.screen())
+    ok("a command page marks a change that was undone", re.search(r"\+1 \u22121 · undone since", t.screen()), t.screen())
     t.key("Left", wait=0.4)
     t.type("/diff")
     t.key("Enter", wait=0.5)
-    ok("and what was undone last can still be seen", t.until("undone: the files are as they were before"), t.screen())
+    ok("/diff still shows the last undone change", t.until("undone: the files are in their previous state"), t.screen())
     t.key("Left", wait=0.4)
     Model.replies[:] = [{"command": "perl -pi -e 's/step/stage/' lib/a.rs; for i in 1 2 3 4 5 6 7 8 9 10 11; do echo hi > new$i; done"}, {"command": "ls lib"}, "All of them."]
     t.type("Rename all")
     t.key("Enter", wait=0)
-    ok("of a large change stands how large it is", t.until("All of them\\.") and re.search(r"edited +lib/a.rs +\+30 \u221230 · /\d+\n", t.screen()) and "stage_20" not in t.screen(), t.screen())
-    ok("many files of one command take one line in the end", re.search(r"edited +4 more files +/\d+\n", t.screen()) and t.until("12 files changed · "), t.screen())
+    ok("a large change is summarized by line counts", t.until("All of them\\.") and re.search(r"edited +lib/a.rs +\+30 \u221230 · /\d+\n", t.screen()) and "stage_20" not in t.screen(), t.screen())
+    ok("a command that changes many files is summarized in one row", re.search(r"edited +4 more files +/\d+\n", t.screen()) and t.until("12 files changed · "), t.screen())
     again = {"command": "for i in 1 2 3 4 5 6 7 8 9 10 11; do echo b >> new$i; done"}
     Model.replies[:] = [again, again, "Twice."]
     t.type("Add to them twice")
     t.key("Enter", wait=0)
-    ok("a file that two commands changed is one file", t.until("Twice\\.") and t.until("11 files changed, no command since · "), t.screen())
+    ok("a file changed by two commands is counted once", t.until("Twice\\.") and t.until("11 files changed, no command since · "), t.screen())
     t.type("/cost rename-nine")
     t.key("Enter", wait=0.5)
-    ok("what the context holds stands there exactly", re.search(r"Context +1,2\d\d (measured|of|tokens)", t.screen()), t.screen())
+    ok("/cost shows the exact context size", re.search(r"Context +1,2\d\d (measured|of|tokens)", t.screen()), t.screen())
     t.key("Left", wait=0.4)
     Model.replies[:] = [{"command": "echo 1 > one"}, "Done."]
     t.type("Make a file called one, and say why it is there and what for")
@@ -1533,8 +1533,8 @@ def editing(url):
     t.until("Done\\.\\s+● 1 file changed")
     t.type("/undo")
     t.key("Enter", wait=0.6)
-    ok("of a long request, only the first words are said again", t.until("undone +one is as it was before “Make a file called one, and …”\\."), t.screen())
-    # The window has not heard of what a shell did meanwhile in a thread that had changed nothing.
+    ok("the undo notice shortens a long message", t.until("undone +one is as it was before “Make a file called one, and …”\\."), t.screen())
+    # This window doesn't know about a change made from a shell in a thread that had not changed any files.
     h.ask("-r", "edit", "-n", "idle", "Hello", replies=["Hi."])
     t.type("/show idle")
     t.key("Enter")
@@ -1543,109 +1543,109 @@ def editing(url):
     made = os.path.exists(h.work + "/two")
     t.type("/undo")
     t.key("Enter", wait=0.6)
-    ok("/undo also takes back what was changed from a shell meanwhile", made and t.until("undone +two is as it was before") and not os.path.exists(h.work + "/two"), t.screen())
+    ok("/undo includes changes made through skein in a shell", made and t.until("undone +two is as it was before") and not os.path.exists(h.work + "/two"), t.screen())
     t.key("C-u")
     t.type("/show rename-nine")
     t.key("Enter")
     t.until("Say something to rename-nine")
-    # Two lines that differ only at their end.
+    # Two lines that differ only at the end.
     far = "x" * 60 + " and then " + "y" * 30
     open(h.work + "/long", "w").write(" " * 12 + far + " old\n")
     Model.replies[:] = [{"command": "perl -pi -e 's/old/new/' long"}, "Changed."]
     t.type("Change the long one")
     t.key("Enter", wait=0)
-    ok("a small change is shown whole, where its lines differ too", t.until("Changed\\.\\s+● 1 file changed") and re.search("-x{60}.*y{30} old.*\\+x{60}.*y{30} new", re.sub("\\s+│?\\s*", " ", t.screen()), re.S), t.screen())
+    ok("a small change with long lines is shown in full", t.until("Changed\\.\\s+● 1 file changed") and re.search("-x{60}.*y{30} old.*\\+x{60}.*y{30} new", re.sub("\\s+│?\\s*", " ", t.screen()), re.S), t.screen())
     Model.replies[:] = ["No gap below this.\n\n\n"]
     t.type("Short, please")
     t.key("Enter", wait=0)
-    ok("empty lines at the end of an answer are not shown", t.until(r"No gap below this\.\n\n● "), t.screen())
-    # What commands printed is most of what is sent, and he can leave it out.
+    ok("blank lines at the end of an answer are not shown", t.until(r"No gap below this\.\n\n● "), t.screen())
+    # Command output is most of the context, and the user can omit it.
     Model.replies[:] = [{"command": "seq 1 400"}, "Counted."]
     t.type("Count")
     t.key("Enter", wait=0)
     t.until("Counted\\.\\s+●")
-    ok("(it was sent)", any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]))
+    ok("the command output was sent", any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]))
     t.type("/shorten")
-    ok("/shorten says what it does", "without pictures and what its commands printed. You still see it" in t.flat(), t.screen())
+    ok("/shorten describes what it does before Enter", "stops sending images and command output" in t.flat(), t.screen())
     t.key("Enter", wait=0)
-    ok("and the thread that it was done", t.until("shorter +pictures and what the commands above printed are not sent"), t.screen())
+    ok("the thread records that it was shortened", t.until("shorter +images and the output of the commands above are no longer sent"), t.screen())
     Model.replies[:] = ["Yes."]
     t.type("Do you know it still?")
     t.key("Enter", wait=0)
-    ok("the model is told what is missing", t.until("Yes\\.") and not any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]) and any("from Skein: 400 lines" in str(m.get("content")) for m in Model.bodies[-1]["messages"]), Model.bodies[-1])
-    ok("and he still has all of it", "399" in h.run("show", "-j", "rename-nine")[1])
-    # A picture that is dragged into the window arrives as its path.
+    ok("after /shorten the output is not sent and the model is told", t.until("Yes\\.") and not any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]) and any("from Skein: 400 lines" in str(m.get("content")) for m in Model.bodies[-1]["messages"]), Model.bodies[-1])
+    ok("the journal still contains the omitted output", "399" in h.run("show", "-j", "rename-nine")[1])
+    # An image dragged into the window arrives as its path.
     shot = h.work + "/at 7.31\u202fPM.png"
     open(shot, "wb").write(b"\x89PNG1")
     Model.replies[:] = ["Two pixels too low."]
     t.paste(shot.replace(" ", "\\ ") + " ")
     t.type("What is off?")
-    ok("a picture that goes along is named before Enter", re.search(r"Enter sends this to .* · with at 7\.31.PM\.png", t.flat()), t.screen())
+    ok("an attached image is named before Enter", re.search(r"Enter sends this to .* · with at 7\.31.PM\.png", t.flat()), t.screen())
     t.key("Enter", wait=0)
     sent = lambda: Model.bodies[-1]["messages"][-1]["content"]
-    ok("and stands in the thread by its name", t.until(r"% \[at 7\.31.PM\.png\] What is off\?") and t.until("too low\\."), t.screen())
-    ok("and is sent", [p["type"] for p in sent()] == ["text", "image_url", "text"], sent())
-    # It begins with a slash, and is words all the same.
+    ok("the thread shows the name of the image", t.until(r"% \[at 7\.31.PM\.png\] What is off\?") and t.until("too low\\."), t.screen())
+    ok("the image is sent", [p["type"] for p in sent()] == ["text", "image_url", "text"], sent())
+    # It starts with a slash but is a message.
     drag = shot.replace(" ", "\\ ")
     t.type("Is it better?")
     t.key("C-a")
     t.paste(drag + " ")
     t.key("C-c")
-    ok("a line that begins with a picture is kept like any other", "Cleared. Up brings it back." in t.flat(), t.screen())
+    ok("a draft that begins with an image can be restored", "Cleared. ↑ restores it." in t.flat(), t.screen())
     t.key("Up")
     Model.replies[:] = ["Much."]
     t.key("Enter", wait=0)
-    ok("(it is sent)", t.until("Much\\.\\s+●"), t.screen())
-    ok("and does not come back once it is sent", "Is it better" not in t.screen().split("Much.")[1], t.screen())
-    # What did not go along is not shown as if it had.
+    ok("the message is sent", t.until("Much\\.\\s+●"), t.screen())
+    ok("a sent draft does not reappear", "Is it better" not in t.screen().split("Much.")[1], t.screen())
+    # An attachment that wasn't sent isn't displayed as sent.
     n = Model.asked
     t.paste(f"Why no {h.work}/out.png and {drag}")
     os.remove(shot)
     t.key("Enter")
-    ok("a picture that has gone since is not left out in silence", "Not sent yet." in t.flat() and Model.asked == n, t.screen())
+    ok("a message is not sent if its image no longer exists", "Not sent yet." in t.flat() and Model.asked == n, t.screen())
     Model.replies[:] = ["No idea."]
     t.key("Enter", wait=0)
-    ok("and a path that is only named stays a path", t.until("No idea\\.") and "/out.png and" in t.flat().split("Much.")[1] and "[at 7" not in t.flat().split("Much.")[1], t.screen())
-    # Broken off in the middle of it.
+    ok("a path within a sentence is not attached as an image", t.until("No idea\\.") and "/out.png and" in t.flat().split("Much.")[1] and "[at 7" not in t.flat().split("Much.")[1], t.screen())
+    # Interrupted while an image is being sent.
     Model.replies[:] = [{"command": "echo 1 > half"}, {"command": "sleep 60"}, "Never."]
     t.type("Make half of it")
     t.key("Enter", wait=0)
     t.until("running sleep 60")
     t.key("C-c", wait=0.3)
     t.type("wait")
-    ok("whoever types after Ctrl-C has thought of something else", t.until("% wait"), t.screen())
+    ok("typing after Ctrl-C cancels the offer to stop", t.until("% wait"), t.screen())
     t.key("C-c", wait=0.3)
     t.key("C-c", wait=0.3)
     t.key("C-c", wait=0)
-    ok("work that breaks off says that files were changed", t.until("You stopped it\\. 1 file changed\\. Everything up to here is kept"), t.screen())
+    ok("stopped work reports the changed files", t.until("You stopped it\\. 1 file changed\\. Everything up to this point is kept"), t.screen())
     Model.replies[:] = [{"command": "echo 2 > half"}, "FAIL"]
     t.type("Again")
     t.key("Enter", wait=0)
-    ok("also where a request failed", t.until("HTTP 500\\s+1 file changed, no command since\\."), t.screen())
-    # As in a shell: what there is of a path, and Tab.
+    ok("a failed request reports the changed files", t.until("HTTP 500\\s+1 file changed, no command since\\."), t.screen())
+    # As in a shell: a partial path, and Tab.
     t.type("What does (li")
     t.key("Tab", wait=0.4)
-    ok("Tab completes a path in a sentence", "% What does (lib/a.rs" in t.screen(), t.screen())
+    ok("Tab completes a path within a sentence", "% What does (lib/a.rs" in t.screen(), t.screen())
     t.key("C-u", wait=0.2)
     t.type("Is lib/a here")
     for _ in " here":
         t.key("Left", wait=0.02)
     t.key("Tab", wait=0.4)
-    ok("in the middle of one it adds no second space", "% Is lib/a.rs here" in t.screen(), t.screen())
+    ok("Tab adds no second space within a sentence", "% Is lib/a.rs here" in t.screen(), t.screen())
     t.key("End", wait=0.1)
     t.key("C-u", wait=0.2)
     t.type("Is it either/or")
     t.key("Tab", wait=0.4)
-    ok("and leaves other words alone", re.search("% Is it either/or *$", t.screen(), re.M), t.screen())
+    ok("Tab leaves words that are not paths unchanged", re.search("% Is it either/or *$", t.screen(), re.M), t.screen())
     t.key("C-u", wait=0.2)
-    # A model on this computer that is only busy, while it loads for one.
+    # A local model that is temporarily busy, for example while loading.
     n = Model.asked
     Model.replies[:] = ["BUSY", "Here I am."]
     t.type("Are you there?")
     t.key("Enter", wait=0)
-    ok("a busy provider is left alone for a while, and that is said", t.until("busy\\s+HTTP 429\\. The provider is asked again after 2 s\\.") and Model.asked == n + 1, t.screen())
-    ok("also beside the goose", t.until("waiting for the provider", 1.5), t.screen())
-    ok("then the work goes on by itself", t.until("Here I am\\.") and Model.asked == n + 2 and "failed" not in t.flat(), t.screen())
+    ok("a busy provider is retried after a delay, and the thread shows it", t.until("busy\\s+HTTP 429\\. Retrying in 2 s\\.") and Model.asked == n + 1, t.screen())
+    ok("the status row shows that Skein is waiting for the provider", t.until("waiting for the provider", 1.5), t.screen())
+    ok("work continues after a successful retry", t.until("Here I am\\.") and Model.asked == n + 2 and "failed" not in t.flat(), t.screen())
     Model.replies[:] = ["BUSY"]
     t.type("And now?")
     t.key("Enter", wait=0)
@@ -1653,9 +1653,9 @@ def editing(url):
     t.key("C-c", "C-c", wait=0.1)
     stopped = t.until("And now\\?(.|\n)*You stopped it")
     time.sleep(2.2)
-    ok("he can stop it meanwhile", stopped and Model.asked == n + 3, t.screen())
+    ok("the user can stop the thread during the delay", stopped and Model.asked == n + 3, t.screen())
     t.type("/undo")
-    ok("the one command he means is described whole", "as before" in t.flat(), t.screen())
+    ok("a single matching command is described in full", "revert the last change" in t.flat(), t.screen())
     t.key("C-u")
     t.close()
     os.makedirs(h.dir + "/tools")
@@ -1666,19 +1666,19 @@ def editing(url):
     Model.replies[:] = ["Done."]
     t.type("Something else")
     t.key("Enter", wait=0)
-    ok("a role that reads more than the folder says so, after what it can change", t.until("can change files here only · can read ~/tools too"), t.screen())
+    ok("the thread lists additional readable directories after the writable one", t.until("can change files here only · can read ~/tools too"), t.screen())
     t.close()
 
 
 def manual(url):
-    """Every example in skein.1, as it stands there and in that order, in a folder with a change in it."""
+    """Every example in skein.1, unchanged and in the same order, in a directory with uncommitted changes."""
     page = open(os.path.join(check.ROOT, "skein.1")).read()
-    # Whoever adds a setting says there what it does.
+    # Every setting must be documented there.
     code = open(os.path.join(check.ROOT, "src/config.rs")).read()
     fields = [f for n in ("Stop", "View", "RunLimits", "Route", "Price") for f in re.findall(r"(?m)^    pub (\w+):", re.search(rf"pub struct {n}Config \{{.*?\n\}}", code, re.S)[0])]
     told = page.split(".Sh SETTINGS")[1].split("\n.Sh ")[0]
     missing = [f for f in fields if not re.search(rf"\b{f}\b", told) and f not in ("resolved", "keys", "held")]
-    ok("the manual has every setting", len(fields) > 25 and not missing, missing)
+    ok("the manual documents every setting", len(fields) > 25 and not missing, missing)
     lines = [l.replace(r"\(dq", '"').replace(r"\-", "-") for l in re.findall(r"(?m)^\.Dl \$ (.*)$", page)]
     h = Home(url)
     os.rmdir(h.work + "/.git")
@@ -1689,7 +1689,7 @@ def manual(url):
     sends = lambda line: " ask " in f" {line}" or " reply " in line or " retry " in line
     for line in lines:
         cut = " ask -d " in line
-        # What is left running is still being written when it is stopped.
+        # Work that is still running is stopped while a response is being received.
         Model.replies[:] = [("Half ", "of it.")] if cut else ["A timeout is set at `a.conf:1`."]
         edits = " -r edit " in line and sends(line)
         if edits:
@@ -1706,43 +1706,43 @@ def manual(url):
         while (cut and Model.wrote == before) or (" -d " in line and Model.asked == asked):
             time.sleep(0.01)
         more = 2 if " audit " in line and sends(line) else edits
-        ok("  asks once, or not at all" if not more else "  asks no more than it has to", Model.asked == asked + sends(line) + more, (asked, Model.asked))
+        ok("  sends the expected number of requests", Model.asked == asked + sends(line) + more, (asked, Model.asked))
         if "git diff" in line:
-            ok("  the change went along", "+timeout = 3" in json.dumps(Model.bodies[-1]["messages"]), Model.bodies[-1])
+            ok("  the change is included in the request", "+timeout = 3" in json.dumps(Model.bodies[-1]["messages"]), Model.bodies[-1])
     for f in ("answer.md", "review.md"):
-        ok(f"{f} holds the answer and nothing else", open(f"{h.work}/{f}").read() == "A timeout is set at `a.conf:1`.\n", open(f"{h.work}/{f}").read())
-    ok("there were examples", len(lines) >= 10, lines)
+        ok(f"{f} contains only the answer", open(f"{h.work}/{f}").read() == "A timeout is set at `a.conf:1`.\n", open(f"{h.work}/{f}").read())
+    ok("the manual contains examples", len(lines) >= 10, lines)
     shutil.rmtree(h.dir)
 
 
 def choosing(url):
-    """Models, what they cost and how full they are; names, putting away, and words not sent yet."""
+    """Models, cost and context usage, renaming, archiving, and unsent messages."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     json.dump({"base_url": url, "model": "mock", "billing": "metered", "stream": True, "provider_only": ["acme"], "reasoning_effort": "high", "efforts": ["high"], "context_tokens": 1500,
                "price": {"input_usd": "3.00", "cached_input_usd": "0.30", "output_usd": "15.00", "checked_on": "2020-01-31"}}, open(conf + "routes/dear.json", "w"))
     json.dump({"routes": ["mock", "dear"], "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
     host = url.split("/")[2]
-    who, new = f"acme at {host}", "has not seen this thread and is sent all of it"
-    about = f"mock · {who} · effort high · paid per request · $3.00 in, $0.30 cached, $15.00 out per million tokens, checked 2020-01-31, may be out of date"
+    who, new = f"acme at {host}", "hasn't received this thread before and will be sent all of it"
+    about = f"mock · {who} · effort high · metered · $3.00 in, $0.30 cached, $15.00 out per million tokens, checked 2020-01-31, may be out of date"
     row = lambda name: next(a for a in json.loads(h.run("list", "-aj")[1])["threads"] if a["name"] == name)
     drafts = lambda: sorted(os.listdir(h.state + "/drafts")) if os.path.isdir(h.state + "/drafts") else []
 
     t = Window(h, desk=False)
     t.until("What shall we do")
-    ok("before the first word it says where, and who will answer", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
+    ok("a new thread shows its directory and model before the first message", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
     Model.replies[:] = ["Here."]
     n = Model.asked
     t.type("Where is five?")
     t.key("Enter", wait=0)
-    ok("the model, the cost and the context stand below", t.until("Here.") and t.until(r"on this computer +\$0") and re.search(r"─ context 1.2k tokens\n", t.screen()) and re.search(r"mock · on this computer +\$0$", t.screen()), t.screen())
+    ok("model, cost and context are shown below a thread", t.until("Here.") and t.until(r"on this computer +\$0") and re.search(r"─ context 1.2k tokens\n", t.screen()) and re.search(r"mock · on this computer +\$0$", t.screen()), t.screen())
     t.type("/model ", wait=0.4)
     s = t.flat()
-    ok("/model shows what there is, by where it stands with this thread", "Model for five" in s and re.search(r"Lately.* mock +mock .*Role look may use.* dear ", s) and "Another one…" in s, t.screen())
+    ok("/model groups models by their status in this thread", "Model for five" in s and re.search(r"Lately.* mock +mock .*Allowed by role look.* dear ", s) and "Other models…" in s, t.screen())
     t.key("Down")
-    ok("and all that belongs to the marked one, with who has not seen the thread", about in t.flat() and f"{who} {new}." in t.flat(), t.screen())
+    ok("the selected model shows its details and new recipients", about in t.flat() and f"{who} {new}." in t.flat(), t.screen())
     t.key("Enter", wait=0.4)
-    ok("chosen: it is on record, and nothing was sent", "from here on mock · effort high · acme at" in t.flat() and Model.asked == n + 1 and "* dear" in h.run("model", "five")[1], t.screen())
+    ok("selecting a model is recorded and sends no request", "now mock · effort high · acme at" in t.flat() and Model.asked == n + 1 and "* dear" in h.run("model", "five")[1], t.screen())
     t.key("C-d", wait=0.3)
     t.close()
 
@@ -1751,88 +1751,88 @@ def choosing(url):
         t.type("/show five")
         t.key("Enter", wait=0.3)
         t.type("/model dear", wait=0.3)
-        ok(f"at {w} columns nothing of it is cut off", about in t.flat(), t.screen())
+        ok(f"{w} columns: the model details are shown in full", about in t.flat(), t.screen())
         t.key("Escape")
         t.close()
     t = Window(h, desk=False)
     t.type("/show five")
     t.key("Enter", wait=0.3)
     t.type("Go on")
-    ok("quitting did not change it, and before Enter it says who is new", f"goes on from there. {who} {new}." in t.flat() and "acme" in t.flat(), t.screen())
+    ok("after a restart the selected model and its new recipient are shown", f"continues from there. {who} {new}." in t.flat() and "acme" in t.flat(), t.screen())
     Model.replies[:] = ["With pleasure.", "Again."]
     t.key("Enter", wait=0)
-    ok("sent as chosen, once", t.until("With pleasure.") and Model.asked == n + 2 and Model.bodies[-1]["provider"]["only"] == ["acme"] and Model.bodies[-1]["reasoning"]["effort"] == "high", Model.bodies[-1])
-    ok("a cost nobody reported is unknown, and a context that fills up is announced", t.until(r"1 request at\s+unknown cost") and t.until("context 82%") and "When the context is full, requests fail. /shorten makes room" in t.flat(), t.screen())
+    ok("the message is sent once with the selected settings", t.until("With pleasure.") and Model.asked == n + 2 and Model.bodies[-1]["provider"]["only"] == ["acme"] and Model.bodies[-1]["reasoning"]["effort"] == "high", Model.bodies[-1])
+    ok("an unreported cost is unknown, and a nearly full context shows a warning", t.until(r"1 request at\s+unknown cost") and t.until("context 82%") and "Requests fail once the context is full. /shorten frees up context" in t.flat(), t.screen())
     t.type("More")
-    ok("and who has seen it is not named again", new not in t.flat().split("% More")[1], t.screen())
+    ok("a provider that has received the thread is not announced again", new not in t.flat().split("% More")[1], t.screen())
     t.key("C-u")
 
     t.type("/cost")
     t.key("Enter", wait=0.4)
-    # Around midnight it is two days.
+    # Around midnight, there are two days.
     table = [" ".join(l.split()) for l in h.run("cost")[1].splitlines()]
     s = [" ".join(l.split()) for l in t.screen().splitlines()]
-    ok("/cost shows what skein cost prints", len(table) in (3, 4) and all(l in s for l in table) and table[-1] == "total $0.00 1 -", (table, t.screen()))
+    ok("/cost prints the same table as skein cost", len(table) in (3, 4) and all(l in s for l in table) and table[-1] == "total $0.00 1 -", (table, t.screen()))
     t.key("Escape", wait=0.3)
 
     for w, h_ in ((100, 11), (30, 34)):
         t.size(w, h_)
-        ok(f"at {w} by {h_} the context is in sight", t.until("82%"), t.screen())
+        ok(f"{w}x{h_}: context usage is visible", t.until("82%"), t.screen())
     t.size(100, 34)
-    # The application is killed, with words in two places.
+    # The application is killed with unsent text in two places.
     t.type("Half a thou")
     t.murder()
     t.close()
-    ok("what he typed is kept for nobody else to read", len(drafts()) == 1 and os.stat(f"{h.state}/drafts/{drafts()[0]}").st_mode & 0o77 == 0, drafts())
+    ok("a stored draft is readable only by the user", len(drafts()) == 1 and os.stat(f"{h.state}/drafts/{drafts()[0]}").st_mode & 0o77 == 0, drafts())
     t = Window(h, desk=False)
-    ok("the words of a thread are not those of a new one", "Half a thou" not in t.screen(), t.screen())
+    ok("a thread's draft does not appear in a new thread", "Half a thou" not in t.screen(), t.screen())
     t.type("A new idea")
     t.murder()
     t.close()
     t = Window(h, desk=False)
-    ok("a question that was not sent is there again", re.search("(?m)^% A new idea", t.screen()), t.screen())
+    ok("an unsent question is restored after a restart", re.search("(?m)^% A new idea", t.screen()), t.screen())
     t.key("C-u")
     t.type("/show five")
     t.key("Enter", wait=0.3)
-    ok("and so are the words in the thread", re.search("(?m)^% Half a thou", t.screen()) and Model.asked == n + 2, t.screen())
+    ok("a thread's draft is restored after a restart", re.search("(?m)^% Half a thou", t.screen()) and Model.asked == n + 2, t.screen())
     t.key("C-f")
     t.type("pleasure", wait=0.3)
     t.key("Escape", wait=0.3)
-    ok("a search over them leaves them where they were", re.search("(?m)^% Half a thou$", t.screen()) and len(drafts()) == 1, t.screen())
+    ok("a history search preserves the draft", re.search("(?m)^% Half a thou$", t.screen()) and len(drafts()) == 1, t.screen())
     t.key("C-u")
-    ok("cleared, nothing is left of them", drafts() == [], drafts())
+    ok("clearing a draft deletes its file", drafts() == [], drafts())
     t.type("Another")
     t.key("C-c")
 
     t.type("/name step five of many")
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("/name: the shell knows it by that name", [l.split()[0] for l in h.run("list")[1].splitlines()] == ["step-five-many"] and "Say something to step-five-many" in s, s)
-    ok("and nothing that was printed is printed again", t.history().count("With pleasure.") == 1, t.history())
+    ok("/name renames the thread for the shell", [l.split()[0] for l in h.run("list")[1].splitlines()] == ["step-five-many"] and "Say something to step-five-many" in s, s)
+    ok("renaming prints nothing twice", t.history().count("With pleasure.") == 1, t.history())
     t.type("still here")
-    ok("(it goes on under it)", "Enter sends this to step-five-many" in t.flat(), t.screen())
+    ok("the thread continues under its new name", "Enter sends this to step-five-many" in t.flat(), t.screen())
     t.key("C-d", "C-u")
     t.type("/put-away")
     t.key("Enter", wait=0.4)
-    ok("/put-away: off the list, here and in the shell", "1 thread put away" in t.screen() and "step-five-many" not in t.screen() and h.run("list")[1] == "" and "step-five-many" in h.run("list", "-a")[1], t.screen())
+    ok("/put-away removes the thread from both lists", "1 thread put away" in t.screen() and "step-five-many" not in t.screen() and h.run("list")[1] == "" and "step-five-many" in h.run("list", "-a")[1], t.screen())
     t.type("/search pleasure")
-    ok("/search still finds it", t.until("Enter opens step-five-many", 5), t.screen())
+    ok("/search finds an archived thread", t.until("Enter opens step-five-many", 5), t.screen())
     t.key("Enter", wait=0.3)
     Model.replies[:] = ["Welcome back."]
     t.key("i")
     t.type("Back")
     t.key("Enter", wait=0)
-    ok("and words bring it back", t.until("Welcome back.") and "step-five-many" in h.run("list")[1], t.screen())
+    ok("a message returns an archived thread to the list", t.until("Welcome back.") and "step-five-many" in h.run("list")[1], t.screen())
     cost = h.run("cost")[1]
     t.type("/rm")
     t.key("Enter", wait=0.4)
-    ok("/rm alone deletes nothing", "Write the whole name to delete it for good: /rm step-five-many" in t.flat() and "step-five-many" in h.run("list")[1], t.screen())
+    ok("/rm without a name deletes nothing", "To delete it permanently, type its full name: /rm step-five-many" in t.flat() and "step-five-many" in h.run("list")[1], t.screen())
     t.key("C-u")
     t.type("/rm step-five-many")
     t.until("Enter deletes step-five-many for good")
     t.key("Enter", wait=0.6)
-    ok("with its name the thread is gone, here and in the shell", "step-five-many" not in t.flat() and "n new" in t.screen() and h.run("list", "-a")[1] == "" and not os.listdir(h.state + "/threads/look"), t.screen())
-    ok("and what it cost is still counted", h.run("cost")[1] == cost, h.run("cost")[1])
+    ok("/rm with the full name deletes the thread", "step-five-many" not in t.flat() and "n new" in t.screen() and h.run("list", "-a")[1] == "" and not os.listdir(h.state + "/threads/look"), t.screen())
+    ok("the cost of a deleted thread is still counted", h.run("cost")[1] == cost, h.run("cost")[1])
     Model.replies[:] = ["Hello."]
     t.type("Only for this thread")
     t.key("Enter", wait=0)
@@ -1843,36 +1843,36 @@ def choosing(url):
     code = h.run("rm", name)[0]
     t.key("Enter", wait=1.5)
     t.key("Enter", wait=1.5)
-    ok("words for a thread that was deleted in the shell begin no other", code == 0 and len(Model.bodies) == asked and h.run("list", "-a")[1] == "", t.screen())
-    ok("which is said, and they are still there", f"{name} is not there any more" in t.flat() and "and only for it" in t.flat() and "a new thread in" not in t.flat(), t.screen())
+    ok("a message to a thread deleted elsewhere does not start a new one", code == 0 and len(Model.bodies) == asked and h.run("list", "-a")[1] == "", t.screen())
+    ok("the deleted thread is reported and the message is kept", f"{name} no longer exists" in t.flat() and "and only for it" in t.flat() and "a new thread in" not in t.flat(), t.screen())
     t.type("!")
     time.sleep(0.4)
     drafts = [open(os.path.join(h.state, "drafts", f)).read() for f in os.listdir(h.state + "/drafts") if not f.startswith("new")]
-    ok("but no longer on the disk", not any("only for it" in d for d in drafts), drafts)
+    ok("the draft of a deleted thread is removed from the disk", not any("only for it" in d for d in drafts), drafts)
     t.key("C-u")
     t.close()
 
     # For a new thread.
     t = Window(h, desk=False)
     t.type("/model dear", wait=0.3)
-    ok("a new thread can begin with another one", "Model for the next new thread" in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
+    ok("/model selects a model for the next new thread", "Model for the next new thread" in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
     t.key("Enter", wait=0.3)
-    ok("which stands there", "acme at" in t.flat().split("a new thread in")[0][-200:], t.screen())
+    ok("the new thread shows the selected model", "acme at" in t.flat().split("a new thread in")[0][-200:], t.screen())
     t.key("C-d", wait=0.3)
     t.close()
     t = Window(h, desk=False)
-    ok("also after quitting", "acme at" in t.flat().split("a new thread in")[0][-200:], t.screen())
+    ok("the selected model is kept after a restart", "acme at" in t.flat().split("a new thread in")[0][-200:], t.screen())
     Model.replies[:] = ["Dearly."]
     t.type("Is it dear?")
     t.key("Enter", wait=0)
-    ok("and answers", t.until("Dearly.") and Model.bodies[-1]["provider"]["only"] == ["acme"], t.screen())
+    ok("the new thread uses the selected model", t.until("Dearly.") and Model.bodies[-1]["provider"]["only"] == ["acme"], t.screen())
     t.close()
     t = Window(h, desk=False)
-    ok("it was chosen for that one only", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
+    ok("the selection applies to one new thread only", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
     t.type("/effort hi", wait=0.3)
-    ok("a route that does not say what its model takes has nothing to pin", "does not say which efforts" in t.flat(), t.screen())
+    ok("a route without listed efforts can't be pinned", "doesn't list the efforts" in t.flat(), t.screen())
     t.key("Escape")
-    # Work under way keeps its model, and says so.
+    # Running work keeps its model, and this is reported.
     Model.hold.clear()
     Model.replies[:] = [("Slow", "ly.")]
     t.type("Take long")
@@ -1880,26 +1880,26 @@ def choosing(url):
     t.until("Slow")
     t.type("/model dear", wait=0.3)
     allowed = open(conf + "roles/look.json").read()
-    ok("while it works he can look at the models", "Model for take-long" in t.flat() and "is at work. This can be changed once it is done." in t.flat() and "Enter takes it" not in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
+    ok("/model can be opened while the thread is working", "Model for take-long" in t.flat() and "is working. This can be changed when it is done." in t.flat() and "Enter selects" not in t.flat() and re.search("(?m)^› +dear ", t.screen()), t.screen())
     t.key("Enter", wait=0.3)
-    ok("and Enter changes nothing", "Model for take-long" in t.flat() and "* mock" in h.run("model", "take-long")[1] and open(conf + "roles/look.json").read() == allowed, t.screen())
+    ok("Enter does not change the model while the thread is working", "Model for take-long" in t.flat() and "* mock" in h.run("model", "take-long")[1] and open(conf + "roles/look.json").read() == allowed, t.screen())
     Model.hold.set()
-    ok("once it is done the same menu takes one", t.until("Enter takes it") and "is at work" not in t.flat(), t.screen())
+    ok("the open menu becomes usable when the work ends", t.until("Enter selects") and "is working" not in t.flat(), t.screen())
     t.key("Enter", wait=0.6)
-    ok("(it does)", "* dear" in h.run("model", "take-long")[1], t.screen())
+    ok("the model is changed", "* dear" in h.run("model", "take-long")[1], t.screen())
     t.close()
     pinning(h, conf, url)
-    # Nothing to choose from: it says why.
+    # No available models: the reason is displayed.
     open(conf + "roles/look.json", "w").write("{")
     t = Window(h, desk=False)
     t.type("/model ", wait=0.3)
-    ok("settings that cannot be read are named", 'role "look"' in t.flat(), t.screen())
+    ok("the menu names the settings that can't be read", 'role "look"' in t.flat(), t.screen())
     t.close()
     shutil.rmtree(h.dir)
 
 
 def pinning(h, conf, url):
-    """An effort, pinned to a thread: it stays, it shows, and no model turns it into another."""
+    """A pinned effort: it persists, is displayed, and isn't changed by selecting a model."""
     def route(name, **more):
         json.dump({"base_url": url, "model": "mock", "billing": "metered", "stream": True, "provider_only": ["acme"], **more}, open(f"{conf}routes/{name}.json", "w"))
     old = open(conf + "roles/look.json").read()
@@ -1914,51 +1914,51 @@ def pinning(h, conf, url):
         t.key("Enter", wait=0.5)
     t = Window(h, desk=False)
     t.type("/effort ", wait=0.3)
-    ok("/effort shows what the model takes and what counts", re.search(r"(?m)^› +default +as its route says: low .*now$\n +low *\n +high *\n +xhigh", t.screen()), t.screen())
+    ok("/effort lists the supported efforts and the current one", re.search(r"(?m)^› +default +as set in the route: low .*now$\n +low *\n +high *\n +xhigh", t.screen()), t.screen())
     t.key("Escape")
     choose(t, "/effort xh")
-    ok("a new thread can begin with a pin, and shows it", "effort xhigh, pinned" in t.flat(), t.screen())
+    ok("a new thread can start with a pinned effort", "effort xhigh, pinned" in t.flat(), t.screen())
     t.key("C-d", wait=0.3)
     t.close()
     t = Window(h, desk=False)
-    ok("also after quitting", "effort xhigh, pinned" in t.flat(), t.screen())
+    ok("the pinned effort is kept after a restart", "effort xhigh, pinned" in t.flat(), t.screen())
     Model.replies[:] = ["Thought hard."]
     t.type("Pinned question")
     t.key("Enter", wait=0)
-    ok("it is sent, and stands below the thread", t.until("Thought hard.[\\s\\S]*●") and effort() == "xhigh" and "effort xhigh, pinned" in t.flat() and marked("pinned-question") == "* xhigh  pinned", t.screen())
+    ok("the pinned effort is sent and shown", t.until("Thought hard.[\\s\\S]*●") and effort() == "xhigh" and "effort xhigh, pinned" in t.flat() and marked("pinned-question") == "* xhigh  pinned", t.screen())
     n = Model.asked
     t.type("/model slim", wait=0.3)
-    ok("a model that does not take it says so, before anything is chosen", "It does not take the effort that is pinned, so the pin goes." in t.flat(), t.screen())
+    ok("the menu says that a model does not support the pinned effort", "It doesn't support the pinned effort, so the pin will be removed." in t.flat(), t.screen())
     t.key("Escape")
-    ok("and looking changed nothing", marked("pinned-question") == "* xhigh  pinned" and Model.asked == n, t.screen())
+    ok("viewing the menu changes nothing", marked("pinned-question") == "* xhigh  pinned" and Model.asked == n, t.screen())
     choose(t, "/effort high")
-    ok("pinned to another, it says so in the thread", "from here on mock · effort high, pinned · acme at" in t.flat(), t.screen())
+    ok("a changed pin is recorded in the thread", "now mock · effort high, pinned · acme at" in t.flat(), t.screen())
     choose(t, "/model slim")
     Model.replies[:] = ["As before."]
     t.type("And now?")
     t.key("Enter", wait=0)
-    ok("which goes along to the other model", t.until("As before.[\\s\\S]*●") and effort() == "high" and marked("pinned-question") == "* high  pinned", (Model.bodies[-1], t.screen()))
-    # The route does not take it any more, and he can still take it off.
+    ok("the pin is kept when the model supports it", t.until("As before.[\\s\\S]*●") and effort() == "high" and marked("pinned-question") == "* high  pinned", (Model.bodies[-1], t.screen()))
+    # The route no longer supports it, but the pin can still be removed.
     route("slim", efforts=["low"])
     t.type("/effort ", wait=0.3)
-    ok("a pin the route does not take any more is named", "high pinned, and not among what this route takes" in t.flat(), t.screen())
+    ok("a pinned effort that the route no longer supports is reported", "high pinned, but not supported by this route" in t.flat(), t.screen())
     t.key("Escape")
     t2 = Window(h, 60, 14, desk=False)
     t2.type("/show pinned-question")
     t2.key("Enter", wait=0.3)
-    ok("in a low window the pin is still in sight", "mock · effort high, pinned" in t2.flat(), t2.screen())
+    ok("a low window still shows the pinned effort", "mock · effort high, pinned" in t2.flat(), t2.screen())
     t2.close()
     choose(t, "/effort default")
-    ok("until the pin comes off", marked("pinned-question") == "* default  not set" and "effort high" not in t.flat().split("% Say")[1], t.screen())
+    ok("the pin can be removed", marked("pinned-question") == "* default  not set" and "effort high" not in t.flat().split("% Say")[1], t.screen())
     t.close()
     t = Window(h, desk=False)
-    ok("a new thread is not pinned because the last one was", "pinned" not in t.flat().split("last checked")[-1], t.screen())
+    ok("a new thread does not inherit the pin of the last one", "pinned" not in t.flat().split("last checked")[-1], t.screen())
     t.close()
     open(conf + "roles/look.json", "w").write(old)
 
 
 def acting(h):
-    """Asking, going on, stopping and leaving, all from the application."""
+    """Asking, continuing, stopping and quitting in the application."""
     row = lambda name: next(a for a in json.loads(h.run("list", "-j")[1])["threads"] if a["name"] == name)
     said = lambda: [m["content"] for m in Model.bodies[-1]["messages"] if m["role"] == "user"]
     t = Window(h, desk=False)
@@ -1966,62 +1966,62 @@ def acting(h):
     Model.hold.clear()
     Model.replies[:] = [("See `lib/a.rs:5`.\n\nAnd ", "that is all."), "You are welcome."]
     t.type("Where is five?")
-    ok("before Enter it says what will begin, and where", "Enter starts this as a new thread in " in t.flat() and "/work: five" in t.flat(), t.screen())
+    ok("before Enter the hint says that a new thread starts, and where", "Enter starts this as a new thread in " in t.flat() and "/work: five" in t.flat(), t.screen())
     t.key("Enter", wait=0)
-    ok("the first words stand there while the rest is written", t.until("See `?lib/a.rs:5"), t.screen())
+    ok("the partial response is displayed while it is received", t.until("See `?lib/a.rs:5"), t.screen())
     late = time.time() - Model.wrote
-    ok(f"and soon: {late * 1000:.0f} ms after the model wrote them", late < 0.2, late)
-    ok("nothing pretends to be older than it is", t.until("writing .*since") and "last checked" not in t.screen(), t.screen())
+    ok(f"a partial response is displayed within 200 ms: {late * 1000:.0f} ms", late < 0.2, late)
+    ok("a live response shows no refresh time", t.until("writing .*since") and "last checked" not in t.screen(), t.screen())
     t.type("Thanks!")
-    ok("while it works, words can wait for its next step or for the end", "Enter: five gets this before its next step · Tab: when it is done" in t.flat(), t.screen())
+    ok("the hint explains Enter and Tab while the thread is working", "Enter: five gets this before its next step · Tab: when it is done" in t.flat(), t.screen())
     t.key("C-u", wait=0.2)
     t.type("And lib/")
-    ok("half a path is completed first, and the line says so", t.until("before its next step · Tab completes") , t.screen())
+    ok("Tab first completes a partial path, and the hint says so", t.until("before its next step · Tab completes") , t.screen())
     t.key("Tab", wait=0.4)
-    ok("whole, Tab waits for the end again", "% And lib/a.rs" in t.screen() and "Tab: when it is done" in t.flat(), t.screen())
+    ok("after a complete path Tab queues the message", "% And lib/a.rs" in t.screen() and "Tab: when it is done" in t.flat(), t.screen())
     t.key("C-u", wait=0.2)
     t.type("Thanks!")
     t.key("Enter", wait=0.4)
-    ok("they stand below the work, waiting", re.search(r"(?m)^% Thanks! +before its next step · /unsend", t.screen()) and Model.asked == n + 1 and len(row("five")["waiting"]) == 1, t.screen())
-    ok("and what is being written goes on standing there once", t.screen().count("lib/a.rs:5") == 1, t.screen())
+    ok("a queued message is shown below the work", re.search(r"(?m)^% Thanks! +before its next step · /unsend", t.screen()) and Model.asked == n + 1 and len(row("five")["waiting"]) == 1, t.screen())
+    ok("the partial response is still shown once", t.screen().count("lib/a.rs:5") == 1, t.screen())
     t.type("/unsend")
     t.key("Enter", wait=0.4)
-    ok("taken back, they are his to change", re.search(r"(?m)^% Thanks!", t.screen()) and "/unsend" not in t.screen() and row("five")["waiting"] == [], t.screen())
+    ok("/unsend returns a queued message to the input line", re.search(r"(?m)^% Thanks!", t.screen()) and "/unsend" not in t.screen() and row("five")["waiting"] == [], t.screen())
     t.key("Tab", wait=0.4)
-    ok("or they wait until it is done", re.search(r"(?m)^% Thanks! +when it is done", t.screen()) and row("five")["waiting"][0]["later"], t.screen())
+    ok("a message can be queued until the work is finished", re.search(r"(?m)^% Thanks! +when it is done", t.screen()) and row("five")["waiting"][0]["later"], t.screen())
     Model.hold.set()
-    ok("sent, once, and answered", t.until("You are welcome.") and Model.asked == n + 2 and said() == ["Where is five?", "Thanks!"], t.screen())
-    ok("and nothing waits any more", t.until("(?s)You are welcome.*Say something to five") and "/unsend" not in t.screen(), t.screen())
+    ok("the queued message is sent and answered once", t.until("You are welcome.") and Model.asked == n + 2 and said() == ["Where is five?", "Thanks!"], t.screen())
+    ok("no message remains queued", t.until("(?s)You are welcome.*Say something to five") and "/unsend" not in t.screen(), t.screen())
     Model.replies[:] = [{"command": "sleep 3; ls"}, "Only one, then."]
     t.type("What is here?")
     t.key("Enter", wait=0)
     t.until("sleep 3; ls")
     t.type("Just the first")
     t.key("Enter", wait=0)
-    ok("words said during a command go with its output", t.until("Only one, then.") and said()[-2:] == ["What is here?", "Just the first"], t.screen())
-    ok("and stand where they were read", re.search(r"(?s)sleep 3; ls.*Just the first.*Only one, then\.", t.history()) and t.history().count("Just the first") == 1, t.history())
+    ok("a message sent during a command is delivered with its output", t.until("Only one, then.") and said()[-2:] == ["What is here?", "Just the first"], t.screen())
+    ok("the message is shown where the model received it", re.search(r"(?s)sleep 3; ls.*Just the first.*Only one, then\.", t.history()) and t.history().count("Just the first") == 1, t.history())
     n = Model.asked - 2
     said_by = [e["by"] for e in map(json.loads, h.run("show", "-j", "five")[1].splitlines()) if e["event"] == "said"]
-    ok("on record as the owner's words", said_by == ["owner"] * 4, said_by)
+    ok("the journal attributes the messages to the owner", said_by == ["owner"] * 4, said_by)
 
     Model.hold.clear()
     Model.replies[:] = [("Going ", "nowhere."), "Here again."]
     t.type("Take your time")
     t.key("Enter", wait=0)
-    ok("(it works)", t.until("Going"), t.screen())
+    ok("the thread is working", t.until("Going"), t.screen())
     t.key("C-c")
-    ok("Ctrl-C offers to stop, and on this computer nothing is owed", "Enter, or Ctrl-C again, stops five" in t.flat() and "paid for" not in t.flat(), t.screen())
+    ok("Ctrl-C offers to stop, without a cost notice for a local model", "Enter, or Ctrl-C again, stops five" in t.flat() and "paid for" not in t.flat(), t.screen())
     t.key("C-c")
-    ok("stopped", t.until("You stopped it. Everything up to here is kept.") and t.history().lower().count("stopped it") == 1 and t.until("/retry goes on") and row("five")["state"] == "stopped", t.screen())
-    ok("what had come is kept, and marked", "Going" in t.history(), t.history())
+    ok("the thread is stopped", t.until("You stopped it. Everything up to this point is kept.") and t.history().lower().count("stopped it") == 1 and t.until("/retry continues") and row("five")["state"] == "stopped", t.screen())
+    ok("a partial response is kept and marked", "Going" in t.history(), t.history())
     t.type("/retry")
-    ok("again says that it sends something twice", "may already count" in t.flat(), t.screen())
+    ok("/retry warns that the request may already have been billed", "may already have been billed" in t.flat(), t.screen())
     Model.hold.set()
     t.key("Enter", wait=0)
-    ok("and goes on", t.until("Here again."), t.screen())
+    ok("/retry continues the thread", t.until("Here again."), t.screen())
 
     was = said()
-    # What he looks for is where he comes to, also far down in a long answer.
+    # A search result opens at the matching text, even far down in a long answer.
     long = "\n\n".join(f"Paragraph {i}." for i in range(60)) + "\n\nA grey heron stands there.\n\n" + "purple martin, " * 40 + "\n\n" + "\n\n".join(f"After {i}." for i in range(30))
     h.ask("-n", "birds", "Which birds?", replies=[{"command": "echo " + "wide " * 14 + "end; true"}, "| Bird | Where it stands all day | What it does there |\n|---|---|---|\n| Goose | " + "on the wide green lawn " * 3 + "| " + "it looks at whoever comes along " * 3 + "|\n\n" + long])
     t.type("/list")
@@ -2029,20 +2029,20 @@ def acting(h):
     t.type("/search grey HERON")
     t.until("Enter opens")
     t.key("Enter", wait=0.4)
-    ok("search leads to the words and marks them", "4mgrey heron" in t.tmux("capture-pane", "-p", "-e", "-t", "t"), t.screen())
+    ok("search opens the match and highlights it", "4mgrey heron" in t.tmux("capture-pane", "-p", "-e", "-t", "t"), t.screen())
     t.type("/list")
     t.key("Enter", wait=0.3)
     t.type("/search purple martin")
     t.until("Enter opens")
     t.key("Enter", wait=0.4)
     s = t.tmux("capture-pane", "-p", "-e", "-t", "t")
-    ok("also where they go on in the next row", re.search(r"purple\s*$", t.screen(), re.M) and not re.search(r"(?m)^ *martin", s) and re.search(r"(?m)^ *\x1b\[[0-9;]*4mmartin", s), repr(s))
+    ok("a match that wraps to the next row is highlighted", re.search(r"purple\s*$", t.screen(), re.M) and not re.search(r"(?m)^ *martin", s) and re.search(r"(?m)^ *\x1b\[[0-9;]*4mmartin", s), repr(s))
     h.ask("-n", "newcomer", "Who is new?", replies=["I am."])
     t.type("/show newcomer")
     t.key("Enter", wait=0.6)
-    ok("a thread that began elsewhere since is found by its name", "I am." in t.screen(), t.screen())
+    ok("a thread started elsewhere is found by name", "I am." in t.screen(), t.screen())
     h.run("rm", "newcomer")
-    # One step up in an output is one step, not a way back to its start.
+    # Moving up by one row in an output doesn't return to its start.
     h.ask("-n", "steps", "Which steps?", replies=[{"command": "grep -rn 'fn step' lib"}, "These."])
     t.type("/show steps")
     t.key("Enter", wait=0.4)
@@ -2052,27 +2052,27 @@ def acting(h):
         t.key("Up", wait=0.02)
         if "a.rs at 1 " in t.flat():
             break
-    ok("up to the first name in an output, and no further", "a.rs at 1 " in t.flat() and not re.search(r"(?m)^ran", t.screen()), t.screen())
+    ok("→ selects the first file name in command output", "a.rs at 1 " in t.flat() and not re.search(r"(?m)^ran", t.screen()), t.screen())
     h.run("rm", "steps")
     t.type("/show birds")
     t.key("Enter", wait=0.4)
     s = t.history()
-    ok("a table that is too wide wraps inside its columns", re.search(r"(?m)^  Bird +Where it stands all day +What it does there$", s) and re.search(r"(?m)^  Goose  on the wide.*  it looks at", s), s)
+    ok("a table that is too wide wraps within its columns", re.search(r"(?m)^  Bird +Where it stands all day +What it does there$", s) and re.search(r"(?m)^  Goose  on the wide.*  it looks at", s), s)
     before, t = t, Window(h, 150, desk=False)
     t.type("/")
     t.key("C-u")
     t.type("/list")
     t.key("Enter", "Escape", wait=0.3)
-    ok("what was drawn below leaves no copies above", t.history().count("What shall we do") == 1, t.history())
+    ok("redrawing leaves no copies above the input line", t.history().count("What shall we do") == 1, t.history())
     t.type("/show birds")
     t.key("Enter", wait=0.4)
-    ok("in a wide window a long command stands there whole", re.search(r"\$ echo (wide ){14}end; true +1 line", t.history()), t.history())
+    ok("a wide window shows a long command in full", re.search(r"\$ echo (wide ){14}end; true +1 line", t.history()), t.history())
     t.close()
     t = before
     t.type("/show five")
     t.key("Enter", wait=0.4)
 
-    # Where money is paid, stopping says so.
+    # On a metered route, stopping mentions the cost.
     conf = h.dir + "/.config/skein/"
     json.dump({**json.load(open(conf + "routes/mock.json")), "billing": "metered"}, open(conf + "routes/paid.json", "w"))
     json.dump({"routes": ["paid"], "system_prompt": "Talk."}, open(conf + "roles/paid.json", "w"))
@@ -2083,11 +2083,11 @@ def acting(h):
     t.type("/show paid")
     t.key("Enter", wait=0)
     t.until("Dear")
-    ok("while it works, how to stop it stands below", t.until("Ctrl-C stop"), t.screen())
+    ok("the hint says how to stop the thread while it is working", t.until("Ctrl-C stop"), t.screen())
     t.key("C-c")
-    ok("a request that was paid for is not forgotten", "1 request already sent may still be paid for" in t.flat(), t.screen())
+    ok("stopping a metered request warns that it may be billed", "1 request already sent may still be paid for" in t.flat(), t.screen())
     t.key("C-c")
-    ok("and its cost stays unknown", t.until("1 request at unknown cost"), t.screen())
+    ok("the cost of the stopped request is unknown", t.until("1 request at unknown cost"), t.screen())
     Model.hold.set()
     p.communicate()
     t.close()
@@ -2095,78 +2095,78 @@ def acting(h):
     os.remove(conf + "routes/paid.json")
     os.remove(conf + "roles/paid.json")
 
-    # A copy, to go on another way.
+    # A copy, for a different approach.
     t.type("/fork")
-    ok("/fork says what stays", "goes on in a copy of five. It stays as it is" in t.flat(), t.screen())
+    ok("/fork says that the original is unchanged", "continues in a copy of five. The original is unchanged" in t.flat(), t.screen())
     t.key("Enter", wait=0)
-    ok("the copy is open", t.until("Say something to five-2"), t.screen())
+    ok("/fork opens the copy", t.until("Say something to five-2"), t.screen())
     ends = [[l for l in h.run("show", n)[1].splitlines() if l[:1] in "●%"] for n in ("five", "five-2")]
-    ok("what was copied keeps its times", ends[0] == ends[1] and any("ms" in l for l in ends[0]), ends)
+    ok("copied turns keep their durations", ends[0] == ends[1] and any("ms" in l for l in ends[0]), ends)
     Model.replies[:] = ["The other way."]
     t.type("Another way?")
     t.key("Enter", wait=0)
-    ok("it knows all that was said, and goes on by itself", t.until("The other way.") and said() == was + ["Another way?"] and "Another way?" not in h.run("show", "five")[1], (was, said()))
+    ok("the copy has the history and continues independently", t.until("The other way.") and said() == was + ["Another way?"] and "Another way?" not in h.run("show", "five")[1], (was, said()))
     t.type("/show five")
     t.key("Enter", wait=0.4)
 
-    # The same conversation, where more may be done.
+    # The same conversation, with more permissions.
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
     t.type("/role ", wait=0.3)
-    ok("in a thread, /role shows the one it has", t.until(r"(?m)^› look .* now$"), t.screen())
+    ok("/role in a thread shows its current role", t.until(r"(?m)^› look .* now$"), t.screen())
     t.type("edit", wait=0.3)
-    ok("and that another one goes on in a copy", "Enter goes on in a copy of five in this role. five itself stays as it is" in t.flat(), t.screen())
+    ok("selecting another role offers a copy", "Enter continues in a copy of five with this role. five itself is unchanged" in t.flat(), t.screen())
     t.key("Enter", wait=0)
-    ok("the copy is open, and says what it may do", t.until("Say something to five-3") and "role edit · can change files here only" in t.history(), t.screen())
+    ok("the copy opens with its new permissions", t.until("Say something to five-3") and "role edit · can change files here only" in t.history(), t.screen())
     Model.replies[:] = [{"command": "echo 1 > made"}, "Made."]
     t.type("Then do it")
     t.key("Enter", wait=0)
-    ok("there it is done", t.until("Made\\.") and t.until("1 file changed, no command since"), t.screen())
-    ok("and where its reach changed, that is said", re.search("reach +can change files here only", h.run("show", "five-3")[1]), h.run("show", "five-3")[1])
+    ok("the copy can change files", t.until("Made\\.") and t.until("1 file changed, no command since"), t.screen())
+    ok("skein show reports the change in access", re.search("reach +can change files here only", h.run("show", "five-3")[1]), h.run("show", "five-3")[1])
     os.remove(h.dir + "/.config/skein/roles/edit.json")
     t.type("/show five")
     t.key("Enter", wait=0.4)
 
-    # A role without files, for one new thread.
+    # A role without file access, for a single new thread.
     roles = h.dir + "/.config/skein/roles/"
     json.dump({"routes": ["mock"], "system_prompt": "Talk."}, open(roles + "talk.json", "w"))
     before = t
     t = Window(h, desk=False)
     t.type("/role ", wait=0.4)
-    ok("/role shows what each may read", re.search(r"(?m)^› look +reads files .* now$\n +talk +no files +Talk", t.screen()), t.screen())
+    ok("/role shows the file access of each role", re.search(r"(?m)^› look +reads files .* now$\n +talk +no files +Talk", t.screen()), t.screen())
     t.key("Down", wait=0.3)
     t.key("Enter", wait=0.4)
-    ok("the one he chose stands where the next thread is described", "mock · on this computer · role talk · a new thread in" in t.flat(), t.screen())
-    # From inside a thread, `/ask` begins a new one, and that is what the bottom row is about then.
+    ok("the selected role is shown for the next new thread", "mock · on this computer · role talk · a new thread in" in t.flat(), t.screen())
+    # Within a thread, `/ask` starts a new one, and the status line then describes that one.
     t.type("/show five")
     t.key("Enter", wait=0.4)
     t.type("/ask How are you?")
-    ok("so it does wherever he begins one", "role talk · a new thread in" in t.flat(), t.screen())
-    # Meanwhile the file says something else.
+    ok("the selected role applies wherever a new thread is started", "role talk · a new thread in" in t.flat(), t.screen())
+    # Meanwhile, the file has changed.
     json.dump({"routes": ["mock"], "system_prompt": "Talk.", "view": {"read": ["."]}}, open(roles + "talk.json", "w"))
     n = Model.asked
     t.key("Enter", wait=0.4)
-    ok("what he was not shown does not begin", "settings have changed" in t.flat() and "How are you?" in t.screen() and Model.asked == n, t.screen())
+    ok("a message is not sent if the settings changed unseen", "settings have changed" in t.flat() and "How are you?" in t.screen() and Model.asked == n, t.screen())
     json.dump({"routes": ["mock"], "system_prompt": "Talk."}, open(roles + "talk.json", "w"))
     t.key("Enter", wait=0.4)
-    ok("nor does it the other way round", Model.asked == n, t.screen())
+    ok("a message is not sent after the settings changed back unseen", Model.asked == n, t.screen())
     t.key("C-u")
     Model.replies[:] = ["Just talk."]
     t.type("/ask How are you?")
     t.key("Enter", wait=0)
-    ok("the thread is in that role", t.until("Just talk.") and "role talk · sees no files" in t.flat(), t.screen())
-    ok("and its model gets no tool", "tools" not in Model.bodies[-1] and Model.bodies[-1]["messages"][0]["content"] == "Talk.", Model.bodies[-1])
+    ok("the thread uses the selected role", t.until("Just talk.") and "role talk · no file access" in t.flat(), t.screen())
+    ok("a role without file access gets no tools", "tools" not in Model.bodies[-1] and Model.bodies[-1]["messages"][0]["content"] == "Talk.", Model.bodies[-1])
     t.close()
     t = Window(h, desk=False)
-    ok("the one after it is as always", t.until("a new thread in") and "role talk" not in t.flat(), t.screen())
+    ok("the following thread uses the default role", t.until("a new thread in") and "role talk" not in t.flat(), t.screen())
     t.close()
     os.remove(roles + "talk.json")
     t = before
 
-    # A stop whose last record was never written still says how it ended.
+    # A stopped thread whose last record is missing still shows how it ended.
     show = h.run("show", "-j", "five")[1].splitlines()
     alone = tempfile.mkdtemp(prefix="skein-cut-")
     cut = [l for l in show if json.loads(l)["event"] != "stopped"]
-    ok("(it was stopped once)", len(cut) == len(show) - 1)
+    ok("the response was interrupted once", len(cut) == len(show) - 1)
     open(alone + "/five", "w").write("\n".join(cut) + "\n")
     open(alone + "/list", "w").write(h.run("list", "-aj")[1])
     open(alone + "/skein", "w").write(f"#!/bin/sh\n[ $1 = list ] && exec cat {alone}/list\n[ $1 = model -o $1 = role ] && exit 1\nexec cat {alone}/five\n")
@@ -2177,27 +2177,27 @@ def acting(h):
     t.key("Enter", wait=0.6)
     t.type("/show five")
     t.key("Enter", wait=0.4)
-    ok("so it is in the application", "You stopped it while" in t.history(), t.history())
+    ok("the application shows the interruption", "You stopped it while" in t.history(), t.history())
     t.close()
-    # Whoever types on while it starts has pressed Enter all the same.
+    # Text typed during startup, including Enter, is processed.
     t = Window(h, shell=True)
     t.type(f"sleep 1; {BIN}/skein-app")
     t.key("Enter", wait=0.2)
     t.type("/show five")
     t.key("Enter", wait=0)
-    ok("Enter counts too that was pressed before it was there", t.until("Say something to five"), t.screen())
+    ok("Enter pressed before the interface was ready is processed", t.until("Say something to five"), t.screen())
     t.key("C-d", wait=0.4)
     t.type(f"clear; sleep 1; {BIN}/skein-app")
     t.key("Enter", wait=0.2)
     t.type("two\nlines\n")
-    ok("but several lines are only text", t.until(r"(?m)^% two\n  lines"), t.screen())
+    ok("pasted lines are treated as text", t.until(r"(?m)^% two\n  lines"), t.screen())
     t.key("C-c", wait=0.3)
     t.key("C-d", wait=0.4)
     t.close()
     t = before
     shutil.rmtree(alone)
 
-    # What waits when he stops it.
+    # Messages that are queued when the work is stopped.
     Model.hold.clear()
     Model.replies[:] = [("Long ", "story."), "Short, then."]
     t.type("Tell me all")
@@ -2207,52 +2207,52 @@ def acting(h):
     t.key("Enter", wait=0.4)
     t.key("C-c", wait=0.8)
     t.key("Enter", wait=0)
-    ok("after a stop, unread words wait for him", t.until(r"(?m)^% Make it short +when you go on · /unsend"), t.screen())
-    ok("the shell names them too", "nobody has read it yet:\n  Make it short" in h.run("show", "five")[1], h.run("show", "five")[1])
+    ok("a queued message remains queued after a stop", t.until(r"(?m)^% Make it short +when you continue · /unsend"), t.screen())
+    ok("skein show lists the queued message", "have not been read yet:\n  Make it short" in h.run("show", "five")[1], h.run("show", "five")[1])
     t.type("/retry")
-    ok("/retry says that they go along", "and read what you said" in t.flat(), t.screen())
+    ok("/retry says that it includes the queued message", "and read your message" in t.flat(), t.screen())
     Model.hold.set()
     t.key("Enter", wait=0)
-    ok("and they are answered", t.until("Short, then.") and said()[-2:] == ["Tell me all", "Make it short"] and "/unsend" not in t.screen(), t.screen())
+    ok("the queued message is answered after /retry", t.until("Short, then.") and said()[-2:] == ["Tell me all", "Make it short"] and "/unsend" not in t.screen(), t.screen())
 
-    # He leaves in the middle, in every way there is.
+    # Quitting during work, in every possible way.
     for i, how in enumerate(("Ctrl-D", "the window closes", "the application is killed")):
         Model.hold.clear()
         Model.replies[:] = [("Part ", f"and whole {i}.")]
         n = Model.asked
         t.type(f"Question {i}")
         t.key("Enter", wait=0)
-        ok(f"({how}: it works)", t.until("Part"), t.screen())
+        ok(f"({how}: the thread is working)", t.until("Part"), t.screen())
         if how == "Ctrl-D":
             t.key("C-d", wait=0.4)
-            ok("leaving says that work goes on", "1 goes on without you" in t.screen() and "EXIT 0" in t.screen(), t.screen())
+            ok("quitting says that work continues", "1 continues without you" in t.screen() and "EXIT 0" in t.screen(), t.screen())
         elif how == "the application is killed":
             t.murder()
         t.close()
         time.sleep(0.3)
-        ok(f"{how}: nobody follows any more", not subprocess.run(["pgrep", "-f", "skein show -fj five"], capture_output=True).stdout)
-        ok(f"{how}: the work goes on", row("five")["state"] == "working", row("five"))
+        ok(f"{how}: no follower process remains", not subprocess.run(["pgrep", "-f", "skein show -fj five"], capture_output=True).stdout)
+        ok(f"{how}: work continues", row("five")["state"] == "working", row("five"))
         Model.hold.set()
         end = time.time() + 5
         while row("five")["state"] == "working" and time.time() < end:
             time.sleep(0.02)
-        ok(f"{how}: and ends, having asked once", row("five")["answer"] == f"Part and whole {i}." and Model.asked == n + 1, row("five"))
-        # From another folder: it is still about the first one, and so are its references.
+        ok(f"{how}: the work finishes with a single request", row("five")["answer"] == f"Part and whole {i}." and Model.asked == n + 1, row("five"))
+        # From a different directory: the thread and its references still use the original one.
         t = Window(h, folder="/usr", desk=False)
         t.type("/show five")
         t.key("Enter", wait=0.4)
-        ok(f"{how}: it is there afterwards", f"and whole {i}." in t.screen(), t.screen())
+        ok(f"{how}: the answer is shown after a restart", f"and whole {i}." in t.screen(), t.screen())
     Model.replies[:] = ["Of course `lib/a.rs:7`."]
     t.type("From elsewhere")
     t.key("Enter", wait=0)
-    ok("asked from another folder, it is about the first one", t.until("Of course") and h.work in json.dumps(Model.bodies[-1]["tools"]) and "/usr" not in json.dumps(Model.bodies[-1]["tools"]), t.screen())
-    # An answer has references once it is complete.
+    ok("a thread continued from another directory keeps its own directory", t.until("Of course") and h.work in json.dumps(Model.bodies[-1]["tools"]) and "/usr" not in json.dumps(Model.bodies[-1]["tools"]), t.screen())
+    # References in an answer are linked once it is complete.
     t.until(r"(?s)Of course.*●")
     t.key("Right", "Enter", wait=0.3)
-    ok("and its references lead there", re.search(r"(?m)^› +7 .*step_7", t.screen()), t.screen())
-    ok("on a page of the thread too, the context is in sight", "context 1.2k tokens" in t.flat(), t.screen())
+    ok("its references open files in its own directory", re.search(r"(?m)^› +7 .*step_7", t.screen()), t.screen())
+    ok("a page of the thread shows context usage", "context 1.2k tokens" in t.flat(), t.screen())
     t.close()
-    # The folder is another one by now, behind the same path.
+    # The path now leads to a different directory.
     os.makedirs(h.dir + "/swapped/lib")
     open(h.dir + "/swapped/lib/a.rs", "w").write("swapped\n" * 20)
     os.rename(h.work, h.work + ".was")
@@ -2262,12 +2262,12 @@ def acting(h):
     t.key("Enter", wait=0.4)
     there = "Of course" in t.screen()
     t.key("Right", "Enter", wait=0.3)
-    ok("nor elsewhere, if the folder was replaced", there and "swapped" not in t.screen() and "step_7" not in t.screen(), t.screen())
+    ok("no file is opened if the directory was replaced", there and "swapped" not in t.screen() and "step_7" not in t.screen(), t.screen())
     t.close()
     os.unlink(h.work)
     os.rename(h.work + ".was", h.work)
 
-    # What cannot be sent is not lost, and the reason is given.
+    # A message that can't be sent is kept, and the reason is displayed.
     role = h.dir + "/.config/skein/roles/look.json"
     old = open(role).read()
     t = Window(h, desk=False)
@@ -2275,9 +2275,9 @@ def acting(h):
     n = Model.asked
     t.type("Precious words")
     t.key("Enter", wait=0.5)
-    ok("a question that cannot begin stays, with the reason", re.search(r"(?m)^% Precious words", t.screen()) and 'role "look"' in t.flat() and "EXIT" not in t.screen() and Model.asked == n, t.screen())
+    ok("a question that can't be started is kept, with the reason", re.search(r"(?m)^% Precious words", t.screen()) and 'role "look"' in t.flat() and "EXIT" not in t.screen() and Model.asked == n, t.screen())
     open(role, "w").write(old)
-    # Somebody else goes on with it while it stands open and still.
+    # The thread is continued elsewhere while it is open but idle.
     t.key("C-u")
     t.type("/show five")
     t.key("Enter", wait=0.4)
@@ -2285,15 +2285,15 @@ def acting(h):
     n = Model.asked
     t.type("Not knowing that")
     t.key("Enter", wait=0.6)
-    ok("he does not answer what he has not seen", "since you looked" in t.flat() and re.search(r"(?m)^% Not knowing that", t.screen()) and "Elsewhere." in t.screen() and Model.asked == n, t.screen())
+    ok("a message is not sent if the thread changed since it was displayed", "since it was displayed" in t.flat() and re.search(r"(?m)^% Not knowing that", t.screen()) and "Elsewhere." in t.screen() and Model.asked == n, t.screen())
     Model.replies[:] = ["Now yes."]
     t.key("Enter", wait=0.2)
     t.key("Enter", wait=0)
-    ok("then he can", t.until("Now yes.") and Model.asked == n + 1, t.screen())
+    ok("the message can be sent after the change was displayed", t.until("Now yes.") and Model.asked == n + 1, t.screen())
     t.close()
 
     if sys.platform == "darwin":
-        # A provider that says nothing for a while.
+        # A provider that doesn't respond for a while.
         Model.hold.clear()
         Model.replies[:] = [("Quiet ", "now.")]
         t = Window(h, desk=False, env="SKEIN_GOOSE=0")
@@ -2301,16 +2301,16 @@ def acting(h):
         t.key("Enter", wait=0)
         t.until("Quiet")
         time.sleep(1)
-        # Its own only: he may be using the same build in another window.
+        # Only its own processes: the user may be running the same build in a different window.
         app = measure.pid_in(t)
         pids = [app] + [int(p) for p in subprocess.run(["pgrep", "-P", str(app), "-f", "skein show -fj"], capture_output=True, text=True).stdout.split()]
         a = [measure.usage(p) for p in pids]
         time.sleep(8)
         b = [measure.usage(p) for p in pids]
         woke = [y[1] - x[1] for x, y in zip(a, b)]
-        ok(f"following costs nothing while nothing happens: {woke} wakeups in 8 s", len(pids) == 2 and sum(woke) <= 1, (pids, a, b))
+        ok(f"following an idle thread uses no CPU time: {woke} wakeups in 8 s", len(pids) == 2 and sum(woke) <= 1, (pids, a, b))
         Model.hold.set()
-        ok("and it notices at once when something does", t.until("Quiet now."), t.screen())
+        ok("a follower notices new work immediately", t.until("Quiet now."), t.screen())
         t.close()
 
 
@@ -2323,7 +2323,7 @@ def main(parts):
     return bool(check.failed)
 
 
-# What takes about as long as another stands beside it. Each has a model, homes and terminals of its own.
+# Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
 PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":

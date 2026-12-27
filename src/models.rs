@@ -1,4 +1,4 @@
-//! What Skein knows of a model without asking anybody.
+//! Built-in information about models, available without a request.
 
 /// The models of the plans: a short name, the full one, what fits into it, and what it is for, which
 /// a model that sends helpers is told.

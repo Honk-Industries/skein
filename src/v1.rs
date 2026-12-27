@@ -1,6 +1,5 @@
-//! Read-only access to threads written before journal v2 (`thread.hlog`).
-//!
-//! They can be inspected and exported. They cannot be continued.
+//! Read-only access to threads created before journal format 2 (`thread.hlog`). They can be viewed and
+//! exported, but not continued.
 
 use crate::durability::{hex_encode, verify_blob_readonly};
 use crate::frame::{self, Layout, Tail};
@@ -32,14 +31,14 @@ fn number(t: &str, _partial: bool) -> bool {
     !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Metadata: operation id, kind, intent id, blob hash, blob length.
+/// Metadata fields: operation ID, type, intent ID, blob hash and blob length.
 const LAYOUT: Layout = Layout { magic: "HLOG1", meta: &[name, kind, name, blob, number] };
 
 pub fn exists(dir: &Path) -> bool {
     dir.join(FILE).exists()
 }
 
-/// Every intact event with its content, and how the log ends.
+/// All intact events with their content, and the state of the end of the log.
 pub fn read(dir: &Path) -> Result<(Vec<Value>, Tail), String> {
     let raw = fs::read(dir.join(FILE)).map_err(|e| format!("read {FILE}: {e}"))?;
     let (frames, tail) = frame::parse(&LAYOUT, &raw);
@@ -52,7 +51,7 @@ pub fn read(dir: &Path) -> Result<(Vec<Value>, Tail), String> {
             verify_blob_readonly(dir, f.meta[3], len)
                 .map_err(|e| format!("refused_dangling_blob (seq={}): {e}", f.seq))?
         };
-        // Messages are plain text; every other kind is a JSON object.
+        // Messages are plain text. All other types are JSON objects.
         let payload = match String::from_utf8(bytes) {
             Err(e) => json!({"not_utf8_hex": hex_encode(e.as_bytes())}),
             Ok(text) if f.meta[1].ends_with("_message") => Value::String(text),

@@ -1,5 +1,5 @@
-//! Helpers on the web: the real program, a model on this machine that does what its task says, and a web
-//! that is a program on this machine too. Nothing here reaches the network.
+//! Helpers with web access: the real program, a mock model that follows its task, and a mock web, all on
+//! this computer. No test accesses the network.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
-/// Whom a lead is to send, by the word it is told.
+/// The helpers that a lead starts, by the keyword it receives.
 static ORDERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// The owner's words, after which a lead sends these.
+/// The user's message, after which a lead starts these helpers.
 fn go(own: &str, helpers: Value) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let word = format!("GO{:06}", N.fetch_add(1, Ordering::SeqCst));
@@ -29,7 +29,7 @@ fn go(own: &str, helpers: Value) -> String {
     format!("{word} {own}")
 }
 
-/// The head of a request, and its body.
+/// The header and body of a request.
 fn request(s: &TcpStream) -> (Vec<String>, String) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let (mut head, mut line, mut len) = (Vec::new(), String::new(), 0);
@@ -44,9 +44,9 @@ fn request(s: &TcpStream) -> (Vec<String>, String) {
     (head, String::from_utf8(body).unwrap())
 }
 
-/// A lead that hears `GO` sends whom the test has set down for it: not in the owner's words, which would
-/// make them his. A helper does the steps of its task, one with each reply:
-/// `open N`, `run COMMAND`, and `say WORDS` in the end.
+/// A lead that receives `GO` starts the helpers defined by the test. They aren't part of the user's message,
+/// because that would make their addresses the user's. A helper follows the steps of its task, one per
+/// response: `open N`, `run COMMAND`, and finally `say WORDS`.
 fn models() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -91,7 +91,7 @@ fn models() -> (String, Seen) {
     (url, seen)
 }
 
-/// What a site answers: its status, a header of its own, and the page.
+/// The response of a site: its status, a header, and the page.
 type Answer = (u16, String, String);
 
 fn page(body: &str) -> Answer {
@@ -102,7 +102,7 @@ fn moved(to: &str) -> Answer {
     (302, format!("location: {to}"), String::new())
 }
 
-/// All sites there are. Also the head of each request that came.
+/// All existing sites, and the header of each request received.
 fn sites(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<Vec<String>>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap().to_string();
@@ -118,7 +118,7 @@ fn sites(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> (Stri
                 let host = head.iter().find_map(|h| h.strip_prefix("Host: ")).unwrap().to_string();
                 log.lock().unwrap().push(head);
                 let (status, header, body) = answer(&host, &path);
-                // In the old alphabets each letter is one byte.
+                // In legacy encodings, each character is one byte.
                 let old = header.contains("windows-1252");
                 let body = if old { body.chars().map(|c| c as u8).collect() } else { body.into_bytes() };
                 let len = body.len();
@@ -174,7 +174,7 @@ impl Home {
     fn skein(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
-    /// Has a lead called `t` send one helper called `w`, after the owner has written this.
+    /// Let a lead called `t` start a helper called `w`, after this message from the user.
     fn send(&self, own: &str, task: &str) -> Value {
         self.send_all(own, json!([{"name": "w", "task": task, "web": true}]))
     }
@@ -195,7 +195,7 @@ impl Home {
     fn records(&self, name: &str) -> Vec<Record> {
         journal::read(&self.dir(name)).unwrap().0.records
     }
-    /// What each call of a helper came to.
+    /// The result of each call of a helper.
     fn results(&self, name: &str) -> Vec<Value> {
         let all = self.records(name).into_iter().filter_map(|r| match r {
             Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
@@ -203,7 +203,7 @@ impl Home {
         });
         all.collect()
     }
-    /// The temporary folders that are left, and whether the shared one is.
+    /// The remaining temporary directories, and whether the shared one exists.
     fn left(&self) -> (usize, bool) {
         (fs::read_dir(self.0.join("tmp")).unwrap().count(), self.dir("t").join("web").exists())
     }
@@ -220,7 +220,7 @@ fn text(v: &Value) -> &str {
 }
 
 #[test]
-fn a_helper_reads_what_the_owner_wrote_and_goes_on_by_its_links() {
+fn web_helper_opens_user_addresses_and_follows_links() {
     let (url, seen) = models();
     let (at, web) = sites(|_, path| match path {
         "/start" => page(
@@ -252,7 +252,7 @@ fn a_helper_reads_what_the_owner_wrote_and_goes_on_by_its_links() {
     assert_eq!((&r[0]["title"], &r[0]["file"]), (&json!("Start & go"), &json!("1.txt")));
     let first = text(&r[0]["output"]);
     assert!(first.contains("See the guide⟦3⟧ or others⟦4⟧."), "{first}");
-    assert!(!first.contains("evil"), "what a page hides stays out: {first}");
+    assert!(!first.contains("evil"), "hidden text of a page must not be returned: {first}");
     assert!(text(&r[1]["output"]).contains("4: | columns | 2000"), "{}", r[1]);
     assert!(
         text(&r[2]["output"]).starts_with(
@@ -264,7 +264,7 @@ fn a_helper_reads_what_the_owner_wrote_and_goes_on_by_its_links() {
         r[2]
     );
 
-    // Nothing of the owner's goes along: not to the site, and not to the model that reads.
+    // None of the user's data is sent, neither to the site nor to the model that reads it.
     let heads = web.lock().unwrap().concat().join("\n").to_lowercase();
     assert!(!heads.contains("cookie") && !heads.contains("referer") && !heads.contains("authorization"), "{heads}");
     assert!(
@@ -282,15 +282,15 @@ fn a_helper_reads_what_the_owner_wrote_and_goes_on_by_its_links() {
             assert!(!told.contains(private), "{private}: {told}");
         }
     }
-    // He sees where it went.
+    // The user sees the address that was opened.
     let shown = home.skein(&["show", "-j", "t/w"]);
     let shown = String::from_utf8_lossy(&shown.stdout).to_string() + &String::from_utf8_lossy(&shown.stderr);
     assert!(shown.contains("https://docs.example/start"), "{shown}");
-    assert_eq!(home.left(), (0, false), "nothing is left lying about");
+    assert_eq!(home.left(), (0, false), "no temporary files may remain");
 }
 
 #[test]
-fn its_commands_see_its_pages_and_nothing_else() {
+fn web_helper_commands_see_only_fetched_pages() {
     let (url, _) = models();
     let (at, _) = sites(|_, _| page("<p>forty-two"));
     let home = Home::new(&url, &at, json!({}));
@@ -300,14 +300,14 @@ fn its_commands_see_its_pages_and_nothing_else() {
         "open 1; run cat 1.txt && pwd && ls; run cat {work}; run head -c 9 {state}; run echo x > 1.txt; \
         run curl -sm 3 http://{at}/; say done"
     );
-    // No program that could ask the system about others, or who the owner is.
+    // No program that could query the system for other processes or the user's name.
     let task = task.replace(
         "say done",
         "run python3 -c 'print(1)'; run /usr/bin/perl -e 'print 1'; run ps -axo args; run id -un; run cat /etc/hosts; \
          run cp /usr/bin/perl $TMPDIR/p && $TMPDIR/p -e 1; run sysctl -n kern.hostname; run cat ~root/x /opt/homebrew/bin/brew; \
          run sort 1.txt | uniq | awk '{print NR}' | jq . | sed s/1/one/; run print -P %n %m $USER $HOST; say done",
     );
-    // The lead may name the folder only if the owner has.
+    // The lead can name the directory only if the user has.
     let back = home.send(&format!("https://a.example {work} {state} {at}"), &task);
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     let r = home.results("t/w");
@@ -324,7 +324,7 @@ fn its_commands_see_its_pages_and_nothing_else() {
 }
 
 #[test]
-fn an_address_is_public_and_spelled_in_one_way_or_it_is_none() {
+fn only_canonical_public_addresses_are_accepted() {
     for bad in [
         "ftp://a.example/",
         "javascript:alert(1)",
@@ -420,7 +420,7 @@ fn an_address_is_public_and_spelled_in_one_way_or_it_is_none() {
 }
 
 #[test]
-fn a_site_can_not_lead_it_where_it_was_not_sent() {
+fn redirect_to_another_site_is_not_followed() {
     let (url, _) = models();
     let (at, web) = sites(|host, path| match (host, path) {
         (_, "/same") => moved("/there"),
@@ -461,12 +461,12 @@ fn a_site_can_not_lead_it_where_it_was_not_sent() {
     ] {
         assert!(text(&r[n]["error"]).contains(why), "{n}: {}", r[n]);
     }
-    // Only once it was chosen.
+    // Only once it was selected.
     assert!(text(&r[12]["output"]).contains("somewhere else"), "{}", r[12]);
     let all = asked(&web);
     assert!(!all.iter().any(|a| a.contains("inside") || a.contains("mixed")), "{all:?}");
 
-    // A name that leads elsewhere when it is asked a second time is not asked a second time.
+    // A host name isn't resolved a second time, because the result could differ.
     let back = home.send("https://turns.example/", "open 14; say done");
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     assert!(text(&home.results("t/w")[14]["output"]).contains("somewhere else"));
@@ -476,14 +476,14 @@ fn a_site_can_not_lead_it_where_it_was_not_sent() {
 }
 
 #[test]
-fn a_page_says_what_of_it_can_not_be_read() {
+fn unreadable_page_content_is_reported() {
     let (url, _) = models();
     let (at, _) = sites(|_, path| match path {
-        // The mock sends UTF-8, so what is written in another way is put in as it would look.
+        // The mock sends UTF-8, so text in other encodings is inserted as it would be decoded.
         "/unknown" => (200, "content-type: text/html; charset=shift_jis".into(), "<p>\u{fffd}\u{fffd}2".into()),
         "/old" => (200, "content-type: text/html; charset=windows-1252".into(), "<p>\u{80}50, 10\u{96}20 seats".into()),
         "/script" => page(&format!("<div id=root></div><script>{}</script>You need scripts.", "a();".repeat(900))),
-        // As a large folder on GitHub: some of the list is there, the rest is for a script.
+        // Like a large directory on GitHub: part of the list is present, the rest requires a script.
         "/list" => {
             let rest = json!({"items": vec!["another name in the list"; 1000]});
             page(&format!("<p>{}<script type=\"application/json\">{rest}</script>", "a name in the list ".repeat(50)))
@@ -506,7 +506,7 @@ fn a_page_says_what_of_it_can_not_be_read() {
 }
 
 #[test]
-fn a_page_can_not_write_a_number_and_a_model_no_address() {
+fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
     let (url, _) = models();
     let (at, web) = sites(|_, path| {
         match path {
@@ -523,14 +523,14 @@ fn a_page_can_not_write_a_number_and_a_model_no_address() {
         "{shown}"
     );
     assert!(text(&r[1]["error"]).contains("no number 2") && text(&r[2]["error"]).contains("no number 0"));
-    // An answer that names an address does not make it one that can be opened.
+    // An address in an answer doesn't become one that can be opened.
     home.send("Go on.", "open 2; say done");
     assert!(text(&home.results("t/w")[3]["error"]).contains("no number 2"));
     assert_eq!(asked(&web), ["a.example/"]);
 }
 
 #[test]
-fn helpers_share_what_one_of_them_fetched_and_a_busy_site_is_left_alone() {
+fn helpers_share_fetched_pages_and_respect_busy_sites() {
     let (url, _) = models();
     let now = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
     let count = Arc::clone(&now);
@@ -555,15 +555,15 @@ fn helpers_share_what_one_of_them_fetched_and_a_busy_site_is_left_alone() {
     let back = home.send_all(own, json!(all));
     assert!(back["helpers"].as_array().unwrap().iter().all(|h| h["state"] == "finished"), "{back}");
     let all = ["a.example/1", "a.example/2", "a.example/3", "a.example/4", "busy.example/", "gone.example/"];
-    assert_eq!(asked(&web), all, "each once, for eight helpers");
-    assert!(now.1.load(Ordering::SeqCst) <= 2, "no more than two at a time");
+    assert_eq!(asked(&web), all, "eight helpers must request each page once");
+    assert!(now.1.load(Ordering::SeqCst) <= 2, "at most two requests may run at the same time");
     let mut shared = 0;
     for n in 0..8 {
         let r = home.results(&format!("t/w{n}"));
-        assert_eq!(r[0]["error"], "HTTP 404", "also that there is nothing");
+        assert_eq!(r[0]["error"], "HTTP 404", "a missing page must be shared as well");
         assert!(r[1..5].iter().all(|r| text(&r["output"]).contains("the same for all")), "{r:?}");
         assert!(text(&r[5]["error"]).contains("busy.example asks to be left alone"), "{}", r[5]);
-        // On record, and not said to the model: each is to judge for itself.
+        // Recorded but not reported to the model, because each helper has to judge independently.
         let pages = home.records(&format!("t/w{n}"));
         shared += pages.iter().filter(|r| matches!(r, Record::Page { shared: true, .. })).count();
         assert!(!json!(r).to_string().contains("shared"));
@@ -571,18 +571,18 @@ fn helpers_share_what_one_of_them_fetched_and_a_busy_site_is_left_alone() {
     assert!(shared > 0);
     assert_eq!(home.left(), (0, false));
 
-    // The next turn asks anew: what is shared lasts for one.
+    // The next turn fetches it again: pages are shared within a turn only.
     home.send("Again.", "open 1; say done");
     assert_eq!(asked(&web).iter().filter(|a| *a == "a.example/1").count(), 2);
 }
 
 #[test]
-fn a_killed_helper_holds_up_nobody_and_what_it_left_is_cleared_away() {
+fn killed_helper_blocks_no_other_and_its_files_are_removed() {
     let (url, _) = models();
     let slow = Arc::new(AtomicUsize::new(0));
     let n = Arc::clone(&slow);
     let (at, web) = sites(move |_, _| {
-        // Only the first one waits.
+        // Only the first request is delayed.
         if n.fetch_add(1, Ordering::SeqCst) == 0 {
             thread::sleep(Duration::from_secs(60));
         }
@@ -609,7 +609,7 @@ fn a_killed_helper_holds_up_nobody_and_what_it_left_is_cleared_away() {
         self::journal::read(&home.dir(n)).is_ok_and(|(t, _)| t.records.iter().any(is))
     };
     until("both want it", &|| opening("t/w0") && opening("t/w1"));
-    // Whoever asks holds the page's lock. The other one gets it when that is killed.
+    // The helper that fetches a page holds its lock. If it is killed, the other one gets the lock.
     let pid = |n: &str| skein::durability::holder(&home.dir(n).join("live")).unwrap().unwrap();
     let mut ends = Vec::new();
     for name in ["t/w0", "t/w1"] {
@@ -629,9 +629,9 @@ fn a_killed_helper_holds_up_nobody_and_what_it_left_is_cleared_away() {
     assert!(began.elapsed().as_secs() < 8);
     let other = if asks == ends[0] { "t/w1" } else { "t/w0" };
     assert!(text(&home.results(other)[0]["output"]).contains("here it is"));
-    assert_eq!(home.left(), (0, false), "also the folder of the one that was killed");
+    assert_eq!(home.left(), (0, false), "the directory of a killed helper must be deleted as well");
 
-    // All of them at once, as when the computer is shut down: the next turn clears it away.
+    // All of them simultaneously, as in a system shutdown: the next turn deletes the files.
     slow.store(0, Ordering::SeqCst);
     let mut lead = begin("https://a.example/", "u", json!([{"name": "w", "task": task, "web": true}]));
     until("it asks", &|| web.lock().unwrap().len() == 3);
@@ -651,13 +651,13 @@ fn a_killed_helper_holds_up_nobody_and_what_it_left_is_cleared_away() {
 }
 
 #[test]
-fn a_shared_page_that_was_cut_short_is_fetched_again() {
+fn truncated_shared_page_is_fetched_again() {
     let (url, _) = models();
     let shelf = Arc::new(Mutex::new(PathBuf::new()));
     let its = Arc::clone(&shelf);
     let whole = format!("<p>{} the last word", "many words ".repeat(250));
     let (at, web) = sites(move |_, path| {
-        // Before the other helper hears of its first page, what the first one shared loses its end.
+        // Before the other helper receives its first page, the one shared by the first helper is truncated.
         let began = Instant::now();
         while path == "/other" && began.elapsed().as_secs() < 10 {
             let files = std::fs::read_dir(&*its.lock().unwrap()).into_iter().flatten().flatten();
@@ -684,7 +684,7 @@ fn a_shared_page_that_was_cut_short_is_fetched_again() {
 }
 
 #[test]
-fn what_stands_only_in_files_does_not_go_out_with_a_task() {
+fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     let (url, _) = models();
     let (at, web) = sites(|_, _| page("<p>The Quuxolator 9000 does it."));
     let home = Home::new(&url, &at, json!({}));
@@ -712,13 +712,16 @@ fn what_stands_only_in_files_does_not_go_out_with_a_task() {
         assert!(e.contains("stands only in files"), "{hidden}: {e}");
     }
     let named = home.send_all(own, json!([{"name": "zanzibarium", "task": "open 1", "web": true}]));
-    assert!(of(&named).contains("stands only in files"), "also in its name: {named}");
+    assert!(of(&named).contains("stands only in files"), "the helper's name must not reveal the private text: {named}");
     let folder = home.0.file_name().unwrap().to_str().unwrap().split('-').nth(2).unwrap().to_string();
     if folder.len() > 4 {
-        assert!(of(&home.send(own, &format!("Look at {folder}"))).contains(&folder), "nor where it works");
+        assert!(
+            of(&home.send(own, &format!("Look at {folder}"))).contains(&folder),
+            "the working directory must not be revealed"
+        );
     }
-    assert_eq!(asked(&web), [""; 0], "nothing was asked meanwhile");
-    // What anybody could write may go, and so may what he wrote himself or what stood on a page.
+    assert_eq!(asked(&web), [""; 0], "no request may have been sent");
+    // Public knowledge can be sent, and so can the user's own words and the content of web pages.
     let back = home.send(own, "open 1; say The Quuxolator 9000 (1.txt:1)");
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     let plain = "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
@@ -727,7 +730,7 @@ fn what_stands_only_in_files_does_not_go_out_with_a_task() {
     let back = home.send("Ask about Zanzibarium.", "say Zanzibarium and Quuxolator");
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
 
-    // What else could carry it out.
+    // Other ways of passing on private data.
     let one = |more: Value| {
         let mut a = json!({"name": "v", "task": "say x", "web": true});
         more.as_object().unwrap().iter().for_each(|(k, v)| a[k] = v.clone());
@@ -737,7 +740,7 @@ fn what_stands_only_in_files_does_not_go_out_with_a_task() {
     let e = of(&home.send_all("", one(json!({"give": ["reader"]}))));
     assert!(e.contains("read files, so its answer does not go"), "{e}");
     assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("change no files"));
-    // Whoever goes on with one that reads the web need not say so again, and nothing private goes along then either.
+    // Continuing a web helper doesn't require the option again, and private data still can't be sent.
     let back = home.send_all("", json!([{"name": "w", "task": "say x"}]));
     assert_eq!(back["helpers"][0]["answer"], "x", "{back}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "say x", "web": false}])));
@@ -754,17 +757,18 @@ fn what_stands_only_in_files_does_not_go_out_with_a_task() {
     assert!(child.wait().unwrap().success());
     let last = home.results("t").pop().unwrap();
     assert!(of(&last).contains("piped in does not go"), "{last}");
-    // Nor by himself.
+    // Not even by the user.
     let mut c = home.command(&["reply", "t/w", "say x"]);
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"piped").unwrap();
     let o = child.wait_with_output().unwrap();
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("nothing from a pipe"), "{o:?}");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not images or piped input"), "{o:?}");
 }
 
-/// A lead forgot to say it twice in a real run. Eight helpers then looked for a network that they did not have.
+/// In a real run, a lead omitted the second mention, and eight helpers tried to use a network that they
+/// couldn't access.
 #[test]
-fn nobody_is_sent_to_an_address_without_the_web() {
+fn address_requires_the_web_permission() {
     let (url, seen) = models();
     let (at, web) = sites(|_, _| page("<p>here it is"));
     let home = Home::new(&url, &at, json!({}));
@@ -772,7 +776,7 @@ fn nobody_is_sent_to_an_address_without_the_web() {
     let back = home.send_all(own, json!([{"name": "w", "task": "say what https://a.example/ is about"}]));
     assert!(text(&back["error"]).contains("\"web\": true"), "{back}");
     assert!(!home.dir("t/w").exists() && asked(&web).is_empty());
-    // It can also be what is looked for in the files.
+    // The address can also be what the helper should search for in the files.
     let back = home.send_all("", json!([{"name": "w", "task": "say https://a.example/", "web": false}]));
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     let tool = seen.lock().unwrap()[0]["tools"][1]["function"].clone();
@@ -781,7 +785,7 @@ fn nobody_is_sent_to_an_address_without_the_web() {
 }
 
 #[test]
-fn only_his_own_role_sends_anybody_to_the_web() {
+fn only_user_roles_can_allow_web_access() {
     let (url, seen) = models();
     let (at, web) = sites(|_, _| page("<p>x"));
     let home = Home::new(&url, &at, json!({}));
@@ -790,13 +794,13 @@ fn only_his_own_role_sends_anybody_to_the_web() {
     let offer = |b: &Value| b["tools"][1]["function"]["parameters"].to_string().contains("\"web\"");
     assert!(offer(&seen.lock().unwrap()[0]));
     home.send("https://a.example/", "open 1; say done");
-    // A copy goes on without his files, whoever speaks to it.
+    // A fork continues without file access, regardless of who sends the message.
     let o = home.skein(&["fork", "t/w"]);
     let copy = String::from_utf8_lossy(&o.stdout).trim().to_string();
     assert!(o.status.success() && home.skein(&["reply", &copy, "open 1; run cat 1.txt; say done"]).status.success());
     let r = home.results(&copy);
     assert!(text(&r[r.len() - 1]["output"]).contains('x') && !home.dir(&copy).join("web").exists(), "{r:?}");
-    // His own words to it can hold a new address.
+    // A direct message from the user can contain a new address.
     assert!(home.skein(&["reply", "t/w", "open 2; say see https://b.example/"]).status.success());
     assert!(asked(&web).contains(&"b.example/".to_string()));
 
@@ -806,19 +810,19 @@ fn only_his_own_role_sends_anybody_to_the_web() {
     assert!(text(&back["error"]).contains("sends no helpers to the web"), "{back}");
     assert!(!offer(&seen.lock().unwrap()[0]));
     let o = home.skein(&["reply", "t/w", "open 1; say done"]);
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("sends no helpers to the web"), "{o:?}");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("allow web access"), "{o:?}");
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(home.0.join("work/.skein/roles/own.json"), "{\"web\": true}").unwrap();
     let o = home.skein(&["ask", "-r", "own", "Hello"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("a project cannot say \"web\""), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("a project role can't set \"web\""), "{o:?}");
 }
 
 #[test]
-fn a_conversation_sends_helpers_to_the_web_and_reaches_no_files_and_no_commands() {
+fn talk_can_use_web_helpers_without_files_or_commands() {
     let (url, seen) = models();
     let (at, web) = sites(|_, _| page("<p>here it is <a href=/more>more</a>"));
     let home = Home::new(&url, &at, json!({}));
-    // `look` has files and not the web, and `talk` the web and not the files.
+    // `look` has file access but no web access, and `talk` the opposite.
     home.role(json!({}));
     let said = home.skein(&["role", "-s", "web=on", "talk"]);
     assert!(said.status.success(), "{said:?}");
@@ -830,7 +834,7 @@ fn a_conversation_sends_helpers_to_the_web_and_reaches_no_files_and_no_commands(
         });
         all.collect()
     };
-    // In his whole home, where nobody may look at a file.
+    // In the home directory, where files can't be read.
     let ask = |words: &str| {
         let begun = dir("t").exists();
         let args = if begun { ["reply", "t", words].to_vec() } else { ["ask", "-n", "t", words].to_vec() };
@@ -847,25 +851,25 @@ fn a_conversation_sends_helpers_to_the_web_and_reaches_no_files_and_no_commands(
     assert!(text(&its[1]["output"]).contains("here it is"), "{its:?}");
     assert!(!json!(its[2..]).to_string().contains("Zanzibarium") && its[3]["exit_code"] != 0, "{its:?}");
     assert_eq!(asked(&web), ["a.example/"]);
-    // One that reads files would have none to read, and is not sent.
+    // A helper that reads files would have none to read, so it isn't started.
     ask(&go("", json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}])));
     assert!(text(&results("t")[1]["error"]).contains("there are no files here"), "{:?}", results("t"));
     assert!(!dir("t/f").exists());
-    // The lead has one tool, and is told nothing of files or commands that it does not have.
+    // The lead has one tool, and its prompt doesn't mention files or commands that it can't use.
     for b in seen.lock().unwrap().iter().filter(|b| b.to_string().contains("GO0")) {
         let tools = b["tools"].as_array().unwrap();
         assert!(tools.len() == 1 && tools[0]["function"]["name"] == "delegate", "{tools:?}");
         let told = tools[0].to_string();
         assert!(told.contains("personal") && !told.contains("files here") && !told.contains("commands"), "{told}");
     }
-    // A copy that works in a project, in a role found only there, has the helper and what it cost.
+    // A fork in a project, with a role defined only there, contains the helper and its cost.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     home.role(json!({"web": true}));
     fs::write(home.0.join("work/.skein/roles/proj.json"), "{\"like\": \"look\"}").unwrap();
     let o = home.skein(&["fork", "-r", "proj", "t"]);
-    assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("stays behind"), "{o:?}");
+    assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("were not copied"), "{o:?}");
     assert!(home.0.join(".local/state/skein/threads/proj/t-2/helpers/w").exists());
-    // Without his yes it has no tool at all, and one answer.
+    // Without the user's permission, it has no tools and answers directly.
     assert!(home.skein(&["role", "-s", "web=off", "talk"]).status.success());
     seen.lock().unwrap().clear();
     ask("say hello");

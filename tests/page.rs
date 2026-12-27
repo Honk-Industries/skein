@@ -1,5 +1,5 @@
-//! What of a page a model is given. The cases of broken nesting are those by which the parser was
-//! chosen; what is right in each was held against the full tree of html5ever.
+//! The part of a web page that a model receives. The cases with invalid nesting were used to select the
+//! parser, and the expected results were compared with the tree produced by html5ever.
 
 use skein::page::{html, other, outline, passages, Text};
 use skein::web::{Address, Links};
@@ -15,7 +15,7 @@ fn text(page: &str) -> String {
 }
 
 #[test]
-fn what_a_page_hides_stays_out_and_what_it_shows_stays_in() {
+fn only_visible_page_content_is_extracted() {
     for (what, page) in [
         ("plain", "<div hidden>HID</div>SHOWN"),
         ("a paragraph without an end", "<div><p hidden>HID<p>SHOWN</div>"),
@@ -54,7 +54,7 @@ fn what_a_page_hides_stays_out_and_what_it_shows_stays_in() {
 }
 
 #[test]
-fn headings_lists_tables_and_code_keep_their_form() {
+fn headings_lists_tables_and_code_keep_their_structure() {
     let page = "<title>\n A &lt;b&gt; </title><h2>Limits &mdash; all</h2><p>One\n two<br>three</p>\
         <ul><li>a<ul><li>b</ul><li></li><li><p>c</p></ul>\
         <table><tr><th>What</th><th>Most</th></tr><tr><td><p>columns</p></td><td></td><td>2000<sup>1</sup></td></tr></table>\
@@ -64,11 +64,11 @@ fn headings_lists_tables_and_code_keep_their_form() {
     let want = "## Limits — all\n\nOne two\nthree\n\n- a\n  - b\n- c\n\n| What | Most\n| columns | | 2000^1\n\n\
                 ```\nfn main() {\n    x();\n\n}\n```\nafter a b";
     assert_eq!(t.text, want);
-    assert_eq!(t.labels, [(1, "x".to_string())], "in code a number would change it, so it only stands at the end");
+    assert_eq!(t.labels, [(1, "x".to_string())], "a link number must not be inserted into code");
 }
 
 #[test]
-fn a_note_at_a_number_is_no_digit_of_it() {
+fn footnote_marker_is_separated_from_a_number() {
     for (page, want) in [
         ("$3.00<sup>1</sup> per million", "$3.00^1 per million"),
         ("10<sup>9</sup> tokens", "10^9 tokens"),
@@ -77,7 +77,7 @@ fn a_note_at_a_number_is_no_digit_of_it() {
         ("$15<sup>†</sup>", "$15†"),
         ("<del>$5</del> $4", "~~$5~~ $4"),
         ("10<sup>-6</sup> s, 10<sup>6</sup>5", "10^-6 s, 10^6 5"),
-        // A formula in its own short form, or so that its parts can't be taken for one number.
+        // A formula in its own notation, or separated so that its parts can't be read as one number.
         ("<math alttext='d_{k}=64'><msub><mi>d</mi><mi>k</mi></msub></math> long", "d_{k}=64 long"),
         ("<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math> of 10", "frac( 1 2) of 10"),
         ("<a href=#x><img alt='Yes, it can'></a> <img alt=''>", "[picture: Yes, it can]"),
@@ -87,7 +87,7 @@ fn a_note_at_a_number_is_no_digit_of_it() {
 }
 
 #[test]
-fn a_cell_of_several_rows_or_columns_stands_in_each() {
+fn spanning_table_cell_is_repeated() {
     let page = "<table><tr><th colspan=2>MODEL<th>flash<th>pro<tr><td colspan=2>CONTEXT<td colspan=2>1M\
         <tr><td rowspan=2>MISS<td>OFF-PEAK<td>$0.15<td>$0.66<tr><td>PEAK<td>$0.3<td>$1.32\
         <tr><td>HIT<td rowspan=2>ANY<td>$1<td rowspan=2><tr><td>OUT<td>$2</table>after";
@@ -96,28 +96,28 @@ fn a_cell_of_several_rows_or_columns_stands_in_each() {
                 | HIT | ANY | $1\n| OUT | ANY | $2\n\nafter";
     assert_eq!(text(page), want);
     assert_eq!(text("<table><tr><td><ul><li>a<li>b</ul><td><h3>c</h3></table>"), "| - a - b | c");
-    // It can't be made to fill the memory.
+    // The page can't exhaust the memory.
     let many =
         format!("<table><tr>{}{}", "<td rowspan=200>some words in a cell".repeat(40), "<tr><td>x".repeat(300_000));
     assert!(text(&many).len() < 2 * many.len());
 }
 
 #[test]
-fn what_is_around_the_main_part_is_kept_and_not_shown_first() {
+fn content_outside_the_main_part_follows_it() {
     let main = "It can hold five. ".repeat(20);
     let (t, _) = read(&format!("<p>WITHDRAWN<main>{main}</main><footer>July 20, 2026</footer>"));
     assert_eq!((t.text.as_str(), t.rest.as_str()), (main.trim(), "WITHDRAWN\n\nJuly 20, 2026"));
 }
 
 #[test]
-fn links_have_numbers_that_no_page_can_write() {
+fn page_text_cannot_forge_link_numbers() {
     let page = "⟦1⟧ <a href='../b?x=1&amp;y=2#z'>one</a>, <a href=#top>here</a> <a href=page>itself</a> <a href=/b?x=1&y=2>again</a> \
         <a href='http://c.example'>two</a> <a href='mailto:x@y.z'>mail</a> <a href=javascript:x()>run</a> <a href=//10.0.0.1/>in</a> \
         <a href=/empty></a><a href=/open>three";
     let (t, _) = read(page);
     let want = "[1] one⟦1⟧, here itself again⟦1⟧ two⟦2⟧ mail run in three⟦3⟧";
     assert_eq!(t.text, want);
-    // The page may say what its links go on from.
+    // The page can specify the base address of its links.
     let mut links = Links::new(Address::parse("https://a.example/").unwrap(), vec!["https://b.example/x".into()]);
     let t = html("<base href=https://b.example/><a href=x>x</a><a href=y>y</a>", &mut links);
     assert_eq!(t.text, "x⟦1⟧y⟦2⟧");
@@ -126,12 +126,12 @@ fn links_have_numbers_that_no_page_can_write() {
     assert_eq!(
         (t.text.as_str(), t.labels.len()),
         ("# T\n[x](y.md) and https://c.example/z.", 2),
-        "text stays as it is"
+        "plain text must not be modified"
     );
 }
 
 #[test]
-fn a_hostile_page_costs_little() {
+fn hostile_html_is_processed_quickly() {
     const N: usize = 1_000_000;
     for (what, page) in [
         ("deep", "<div>".repeat(N / 5)),
@@ -158,14 +158,14 @@ fn a_hostile_page_costs_little() {
         let (t, _) = read(&page);
         let shown = passages(&t.text, "word and links", 4000);
         outline(&t.text);
-        // Without optimizing. A release is some ten times as fast.
+        // Without optimization. A release build is about ten times as fast.
         assert!(began.elapsed().as_secs() < 10, "{what}: {:?}", began.elapsed());
         assert!(shown.len() < 6000 && t.text.len() < 4 * N, "{what}: {} {}", shown.len(), t.text.len());
     }
 }
 
 #[test]
-fn hostile_text_costs_little_too() {
+fn hostile_text_is_processed_quickly() {
     const N: usize = 1_000_000;
     let near = "https://a.example/".to_string();
     for (what, page) in [
@@ -186,7 +186,7 @@ fn hostile_text_costs_little_too() {
 }
 
 #[test]
-fn the_parts_that_fit_are_shown_with_their_lines() {
+fn relevant_excerpts_have_line_numbers() {
     let filler =
         |n: usize| format!("Some words about nothing in particular, number {n}, which goes on for quite a while.\n");
     let mut page: String = (0..400).map(filler).collect();
@@ -198,16 +198,19 @@ fn the_parts_that_fit_are_shown_with_their_lines() {
         "{shown}"
     );
     assert!(shown.len() <= 2000 && shown.contains("\n…\n"), "{shown}");
-    assert_eq!(passages("a\n\nb", "x", 100), "1: a\n3: b", "a short one as a whole");
+    assert_eq!(passages("a\n\nb", "x", 100), "1: a\n3: b", "a short page must be returned in full");
     let dense = "これは別のことについての文です。\n".repeat(300)
         + "M1のトランジスタ数は160億である。\n"
         + &"ほかの文です。\n".repeat(300);
     assert!(
         passages(&dense, "トランジスタ数はいくつですか", 1500).contains("160億"),
-        "also where no space is between words"
+        "a page without spaces must be split"
     );
     let long = "x ".repeat(5000) + "needle here " + &"y ".repeat(5000);
-    assert!(passages(&long, "needle", 1500).contains("needle here"), "also from the middle of a long line");
+    assert!(
+        passages(&long, "needle", 1500).contains("needle here"),
+        "a page must be readable from the middle of a long line"
+    );
     let many: String = (0..90).map(|n| format!("## Part {n}\n### Point\n")).collect();
     let o = outline(&format!("# All\n```\n# no heading\n```\n{many}"));
     assert_eq!(o, "1: # All\n(180 more: grep -n '^#')");

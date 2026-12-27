@@ -1,4 +1,4 @@
-//! Strict JSON configuration loader: what it does not understand is refused, never skipped.
+//! Strict JSON configuration loader. Unknown settings are rejected, never ignored.
 //!
 //! Single canonical config format (JSON):
 //! - Rejects duplicate keys at ANY nesting depth BEFORE lossy map conversion.
@@ -23,7 +23,7 @@ pub struct SkeinConfig {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub authority: AuthorityConfig,
-    /// What shell commands may touch. Without it there is no `exec` tool.
+    /// What shell commands can access. Without a view, there is no `exec` tool.
     #[serde(default)]
     pub view: Option<ViewConfig>,
     #[serde(default)]
@@ -31,34 +31,36 @@ pub struct SkeinConfig {
     /// When to stop spending on a remote metered route (default: warn at $1, stop at $5).
     #[serde(default)]
     pub stop: Option<StopConfig>,
-    /// The routes on which the model may send helpers. None: it is not offered to.
+    /// The routes the model can use for helpers. If empty, the `delegate` tool isn't offered.
     #[serde(skip)]
     pub helpers: Vec<Offer>,
-    /// This is a helper itself.
+    /// Whether this thread is a helper.
     #[serde(skip)]
     pub helper: bool,
-    /// Its helpers may be sent to read public pages.
+    /// Whether helpers can read public web pages.
     #[serde(skip)]
     pub web: bool,
-    /// They may be sent to search with this. For a helper itself: it was.
+    /// The search service that helpers can use or, for a helper, that this thread uses.
     #[serde(skip)]
     pub search: Option<crate::search::Service>,
-    /// This is a helper that has none of his files: the limits of its commands, which see its pages and nothing else.
+    /// Set for web helpers, which have no access to the user's files: the limits for commands that examine
+    /// downloaded pages.
     #[serde(skip)]
     pub pages: Option<ViewConfig>,
-    /// Who wrote the role, if not the operator.
+    /// The origin of the role, unless it is one of the user's own.
     #[serde(skip)]
     pub origin: Option<crate::role::Origin>,
 }
 
-/// A route for helpers, as the model that sends them is told of it.
+/// A route for helpers, with the description given to the lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub route: String,
     pub words: String,
 }
 
-/// A brake per thread that goes by an estimate, not a cap. Only the provider's own key limit is one.
+/// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the provider's
+/// API key is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopConfig {
@@ -83,12 +85,12 @@ impl Default for StopConfig {
 }
 
 impl StopConfig {
-    /// The warning and the stop line.
+    /// The warning threshold and the stop threshold.
     pub fn amounts(&self) -> Result<(PicoUsd, PicoUsd), String> {
         let warn = PicoUsd::parse_decimal_str(&self.warn_usd, false)?;
         let stop = PicoUsd::parse_decimal_str(&self.stop_usd, false)?;
         if stop.is_zero() || warn > stop {
-            return Err("stop.stop_usd must be positive and not below stop.warn_usd".to_string());
+            return Err("stop.stop_usd must be positive and at least as high as stop.warn_usd".to_string());
         }
         Ok((warn, stop))
     }
@@ -101,27 +103,27 @@ fn default_max_output_bytes() -> usize {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewConfig {
-    /// Absolute paths of the folders commands may read. Commands start in the first.
+    /// Absolute paths of the directories commands can read. Commands start in the first one.
     pub read: Vec<String>,
-    /// Those of them, or folders in them, whose files commands may change.
+    /// The subset of these directories, or directories inside them, in which commands can change files.
     #[serde(default)]
     pub write: Vec<String>,
-    /// Limit for one command, in seconds (default 60; 1..=600).
+    /// Timeout for one command, in seconds (default 60; 1..=600).
     #[serde(default = "default_command_timeout_s")]
     pub timeout_seconds: u64,
-    /// Output kept from one command, in bytes (default 16_384; 256..=262_144).
+    /// Maximum output kept from one command, in bytes (default 16_384; 256..=262_144).
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
-    /// `read` holds paths as they really are. If one leads elsewhere by now, nothing is run.
+    /// `read` contains canonical paths. If one of them has been redirected since, nothing is run.
     #[serde(skip)]
     pub resolved: bool,
-    /// The key files of other routes, which no command may read either.
+    /// The credential files of all routes, which commands must not read.
     #[serde(skip)]
     pub keys: Vec<String>,
-    /// Whoever sent this helper keeps others from changing files here meanwhile.
+    /// The lead already prevents other threads from changing files here.
     #[serde(skip)]
     pub held: bool,
-    /// It holds public pages, and nothing of the owner's.
+    /// The view contains only downloaded web pages.
     #[serde(skip)]
     pub pages: bool,
 }
@@ -148,10 +150,10 @@ impl Default for ViewConfig {
 impl ViewConfig {
     fn validate(&self) -> Result<(), String> {
         if self.read.is_empty() || self.read.iter().any(|f| !Path::new(f).is_absolute()) {
-            return Err("view.read must name at least one folder, by absolute path".to_string());
+            return Err("view.read must contain at least one absolute path".to_string());
         }
         if let Some(f) = self.write.iter().find(|f| !self.read.iter().any(|r| Path::new(f).starts_with(r))) {
-            return Err(format!("view.write names {f:?}, which is in no folder that view.read names"));
+            return Err(format!("view.write contains {f:?}, which is not inside a directory listed in view.read"));
         }
         if !(1..=600).contains(&self.timeout_seconds) {
             return Err(format!("view.timeout_seconds out of bounds (1..=600): {}", self.timeout_seconds));
@@ -215,18 +217,18 @@ fn default_max_searches() -> u32 {
     40
 }
 
-/// The only address a ChatGPT plan token may be sent to.
+/// The only address to which a ChatGPT subscription token may be sent.
 const PLAN_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// How a route is paid for. It is always stated, never guessed.
+/// How a route is billed. Always configured explicitly, never inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Billing {
-    /// A request can cost money.
+    /// Billed by usage.
     Metered,
-    /// Each request uses the allowance of a ChatGPT or Claude plan.
+    /// Covered by a ChatGPT or Claude subscription.
     Subscription,
-    /// No provider is paid. Loopback only.
+    /// Free of charge. Allowed only for loopback addresses.
     Local,
 }
 
@@ -238,7 +240,7 @@ pub struct RouteConfig {
     /// Exact pinned model identifier (never inferred).
     pub model: String,
     pub billing: Billing,
-    /// Where Claude Code is, for a Claude plan: it makes the requests, with its own sign-in.
+    /// The path of Claude Code, for a Claude subscription. It sends the requests using its own sign-in.
     #[serde(default)]
     pub claude_code: Option<String>,
     /// The model name a reply must carry, if the provider reports it differently from `model`.
@@ -250,22 +252,22 @@ pub struct RouteConfig {
     /// Expected upstream `response.provider` value for post-response escape verification.
     #[serde(default)]
     pub expected_response_provider: Option<String>,
-    /// Absolute path of a file that holds only the key and that only its owner can read.
+    /// Absolute path of a file that contains only the key and is readable only by its owner.
     #[serde(default)]
     pub credential_file: Option<String>,
-    /// The day the owner confirmed that ChatGPT credits, or Claude's extra usage, cannot pay
-    /// (`YYYY-MM-DD`). Required on a subscription route, because Skein cannot check it.
+    /// The date (`YYYY-MM-DD`) on which the user confirmed that ChatGPT credits or Claude extra usage can't
+    /// be charged. Required for subscription routes, because Skein can't verify it.
     #[serde(default)]
     pub credits_blocked_on: Option<String>,
-    /// How much the model should reason. For a ChatGPT plan and for OpenRouter, which say how.
+    /// The reasoning effort, for subscriptions and OpenRouter.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    /// The efforts the model takes. OpenRouter turns any other into the nearest one without saying
-    /// so, so a thread can be pinned only to one of these.
+    /// The efforts supported by the model. OpenRouter silently replaces an unsupported effort by the nearest
+    /// one, so threads can be pinned only to efforts listed here.
     #[serde(default)]
     pub efforts: Vec<String>,
-    /// The tier OpenRouter is asked for: `default`, `flex` or `priority`. It has a price of its own.
-    /// It can fall back; only a provider named with its tier, as `openai/flex`, cannot.
+    /// The OpenRouter service tier: `default`, `flex` or `priority`. Tiers have different prices. OpenRouter
+    /// can fall back to another tier unless the provider is named with its tier, as in `openai/flex`.
     #[serde(default)]
     pub service_tier: Option<String>,
     /// Optional explicit max_tokens ceiling sent on the wire.
@@ -277,53 +279,53 @@ pub struct RouteConfig {
     /// Send `X-OpenRouter-Cache: false` when true.
     #[serde(default)]
     pub disable_provider_cache: bool,
-    /// Ask the provider to cache the conversation. Claude over OpenRouter does not do it unasked.
-    /// Writing to the cache costs more than plain input, so a single request gets dearer.
+    /// Request prompt caching. For Claude models, OpenRouter doesn't enable it by default. Writing to the
+    /// cache costs more than regular input, so a single request becomes more expensive.
     #[serde(default)]
     pub prompt_cache: bool,
-    /// Whatever else a provider takes, sent as it stands here. Skein does not know what it means,
-    /// and refuses only what it vouches for itself.
+    /// Additional request fields, sent unchanged. Skein doesn't interpret them, and rejects only those that
+    /// affect its own guarantees.
     #[serde(default)]
     pub request: Map<String, Value>,
     /// Per-request HTTP timeout in seconds (default 90).
     #[serde(default = "default_timeout_s")]
     pub timeout_seconds: u64,
-    /// How much the model takes in, in tokens. To show how full a thread is, and to warn.
+    /// The context size of the model in tokens. Used to display context usage and to warn.
     #[serde(default)]
     pub context_tokens: Option<u64>,
-    /// From here on, in tokens, older output of commands is left out by itself, between two steps.
+    /// The context usage in tokens above which older command output is omitted automatically between steps.
     #[serde(default)]
     pub shorten_at: Option<u64>,
-    /// What this model is good for, in his words, for a model that chooses among helpers.
+    /// The user's description of what the model is suited for, given to models that choose helpers.
     #[serde(default)]
     pub good_for: Option<String>,
-    /// What the provider asked for when somebody looked. Shown, and never used to work out a cost.
+    /// The provider's price at the time it was checked. Displayed only; never used to calculate a cost.
     #[serde(default)]
     pub price: Option<PriceConfig>,
 }
 
-/// Dollars for a million tokens.
+/// US dollars per million tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PriceConfig {
     pub input_usd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_usd: Option<String>,
-    /// For input that is put into the prompt cache, where that costs more.
+    /// For input written to the prompt cache, if it costs more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_usd: Option<String>,
     pub output_usd: String,
-    /// When it asks for something else, in words: for a long conversation, at some hours, by request.
+    /// A description of other charges, for example for long conversations or at certain times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub also: Option<String>,
-    /// The day it was looked up (`YYYY-MM-DD`).
+    /// The date the price was checked (`YYYY-MM-DD`).
     pub checked_on: String,
 }
 
-/// A price that was checked longer ago than this is not passed off as today's.
+/// Prices older than this number of days are marked as possibly outdated.
 const PRICE_DAYS: i64 = 30;
 
-/// The number of a day, counted from 1970-01-01. `None`: not a date.
+/// The number of days since 1970-01-01. `None` if the text is not a valid date.
 pub fn day(date: &str) -> Option<i64> {
     let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| (b == b'-') == (i == 4 || i == 7));
     let mut parts = date.split('-').map(|p| p.bytes().all(|b| b.is_ascii_digit()).then(|| p.parse::<i64>().ok())?);
@@ -337,18 +339,19 @@ pub fn day(date: &str) -> Option<i64> {
     if !shape || !(1..=12).contains(&m) || !(1..=days).contains(&d) {
         return None;
     }
-    // The year begins in March, so that a leap day is its last.
+    // Count years from March, so that a leap day is the last day of the year.
     let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
     Some(y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d - 1 - 719_468)
 }
 
-/// Whose address it is.
+/// The host part of a URL.
 pub(crate) fn host(url: &str) -> String {
     let host = url.split('/').nth(2).unwrap_or("").split(':').next().unwrap_or("");
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// By its name or by how it looks. Not every key can be told, so the manual says it as well.
+/// Whether a field appears to contain a key, judging by its name or format. Detection is incomplete, so the
+/// manual also warns about it.
 fn holds_key(name: &str, value: &Value) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
     let named = ["api_key", "apikey", "authorization", "secret", "password", "credential", "access_token"];
@@ -363,7 +366,7 @@ fn holds_key(name: &str, value: &Value) -> bool {
 }
 
 impl PriceConfig {
-    /// Whether it asks for the same, whenever it was looked up.
+    /// Whether two prices are the same, regardless of when they were checked.
     pub fn costs_the_same(&self, other: &Self) -> bool {
         let amounts = |p: &Self| {
             let of = |a: &Option<String>| a.as_deref().map(|a| PicoUsd::parse_decimal_str(a, false).ok());
@@ -382,10 +385,10 @@ impl PriceConfig {
         day(&self.checked_on).map(|_| ()).ok_or("route.price.checked_on must be a date (YYYY-MM-DD)".to_string())
     }
 
-    /// The amounts alone.
+    /// The prices only.
     pub fn amounts(&self) -> String {
         let some = |usd: &Option<String>, what| usd.as_ref().map_or(String::new(), |c| format!("${c} {what}, "));
-        let cached = some(&self.cache_write_usd, "in for the cache") + &some(&self.cached_input_usd, "cached");
+        let cached = some(&self.cache_write_usd, "cache write") + &some(&self.cached_input_usd, "cached");
         let also = self.also.as_ref().map_or(String::new(), |a| format!("; {a}"));
         format!("${} in, {cached}${} out per million tokens{also}", self.input_usd, self.output_usd)
     }
@@ -404,7 +407,7 @@ fn default_timeout_s() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityConfig {
-    /// Setting this to false forbids sending anything. Reading still works.
+    /// If false, nothing can be sent. Reading still works.
     #[serde(default = "default_true")]
     pub allow_dispatch: bool,
 }
@@ -419,10 +422,10 @@ fn default_true() -> bool {
     true
 }
 
-/// The words OpenAI has for an effort. It refuses those a model does not take.
+/// The efforts defined by OpenAI. The API rejects those that a model doesn't support.
 pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Whether requests stay on this computer.
+/// Whether the address is on this computer.
 pub fn is_loopback_base_url(base_url: &str) -> bool {
     let Some(rest) = base_url.strip_prefix("http://").or_else(|| base_url.strip_prefix("https://")) else {
         return false;
@@ -461,13 +464,13 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
 }
 
 impl RouteConfig {
-    /// Whether requests can cost money at a provider.
+    /// Whether requests can cost money.
     pub fn spends_money(&self) -> bool {
         self.billing == Billing::Metered && !is_loopback_base_url(&self.base_url)
     }
 
-    /// Whether an answer is from the model that was asked for. OpenRouter may name it with its date:
-    /// `maker/model` and `maker/model-20261221` are one model there.
+    /// Whether a response came from the requested model. OpenRouter may add a date to the name: `maker/model`
+    /// and `maker/model-20261221` are the same model.
     pub fn is_model(&self, answered: &str) -> bool {
         let want = self.expected_response_model.as_ref().unwrap_or(&self.model);
         let dated = |d: &str| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit());
@@ -481,7 +484,7 @@ impl RouteConfig {
         host == "openrouter.ai" || host.ends_with(".openrouter.ai")
     }
 
-    /// Where requests, and any key, may go.
+    /// Validate the address, which receives the requests and any key.
     fn validate_destination(&self) -> Result<(), String> {
         if self.credential_file.as_deref().is_some_and(|p| !Path::new(p).is_absolute()) {
             return Err("route.credential_file must be an absolute path".to_string());
@@ -491,10 +494,11 @@ impl RouteConfig {
         if pins.into_iter().any(|p| p.trim().is_empty()) {
             return Err("a pinned provider or model name must not be blank".to_string());
         }
-        // The HTTP client parses this URL again. Plain characters leave nothing to read two ways.
+        // The HTTP client parses this URL again. Allowing only simple characters ensures that both parsers
+        // agree.
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~/:[]".contains(&b);
         if !self.base_url.bytes().all(plain) || self.base_url.split('/').any(|p| p == "..") {
-            return Err("route.base_url may hold only a host, a port and a plain path".to_string());
+            return Err("route.base_url can contain only a host, a port and a simple path".to_string());
         }
         self.validate_request()?;
         if self.claude_code.is_some() {
@@ -504,19 +508,19 @@ impl RouteConfig {
             return self.validate_subscription();
         }
         if self.credits_blocked_on.is_some() {
-            return Err("credits_blocked_on is for subscription routes".into());
+            return Err("credits_blocked_on applies only to subscription routes".into());
         }
         self.validate_effort()?;
         if let Some(tier) = &self.service_tier {
             if self.provider_only.is_empty() || self.billing != Billing::Metered {
-                return Err("service_tier is for a metered OpenRouter route with route.provider_only".into());
+                return Err("service_tier requires a metered OpenRouter route with route.provider_only".into());
             }
             if !["default", "flex", "priority"].contains(&tier.as_str()) {
                 return Err(format!("route.service_tier must be default, flex or priority, not {tier:?}"));
             }
         }
         if self.prompt_cache && self.provider_only.is_empty() {
-            return Err("prompt_cache is for an OpenRouter route with route.provider_only".into());
+            return Err("prompt_cache requires an OpenRouter route with route.provider_only".into());
         }
         if is_loopback_base_url(&self.base_url) {
             return Ok(());
@@ -529,13 +533,13 @@ impl RouteConfig {
             .next()
             .unwrap_or("");
         if authority.is_empty() {
-            return Err("route.base_url must name a host".to_string());
+            return Err("route.base_url must contain a host".to_string());
         }
         if self.billing == Billing::Local {
-            return Err("route.billing \"local\" is only for loopback addresses".to_string());
+            return Err("route.billing \"local\" requires a loopback address".to_string());
         }
         if self.credential_file.is_none() {
-            return Err("a metered route needs route.credential_file".to_string());
+            return Err("a metered route requires route.credential_file".to_string());
         }
         if self.is_openrouter() && (self.provider_only.is_empty() || self.expected_response_provider.is_none()) {
             return Err("an OpenRouter route needs route.provider_only and \
@@ -545,9 +549,9 @@ impl RouteConfig {
         Ok(())
     }
 
-    /// What a provider is sent beside Skein's own settings is his to choose. Names known to replace
-    /// them, to drop what was said, to have another model answer or the provider run something are
-    /// refused, and so is what looks like a key. A provider can know other names for the same.
+    /// Validate additional request fields. Users can send any field, except those known to override Skein's
+    /// settings, discard content, allow another model to answer or run something at the provider. Values that
+    /// look like a key are also rejected. Providers may support other names for the same purpose.
     fn validate_request(&self) -> Result<(), String> {
         const OWN: [&str; 17] = [
             "model",
@@ -566,7 +570,7 @@ impl RouteConfig {
             "cache_control",
             "usage",
             "n",
-            // Not a name that providers know, but one that Skein needs.
+            // Not a provider field, but reserved by Skein.
             "last",
         ];
         const ELSEWHERE: [&str; 7] =
@@ -583,9 +587,9 @@ impl RouteConfig {
         ];
         for name in self.request.keys() {
             let why = match name.as_str() {
-                n if OWN.contains(&n) => "is set by Skein or by a field of its own",
-                n if ELSEWHERE.contains(&n) => "could send something else, or have another model answer",
-                n if RUNS.contains(&n) => "could have the provider do more than answer",
+                n if OWN.contains(&n) => "is set by Skein or has its own setting",
+                n if ELSEWHERE.contains(&n) => "could change what is sent or which model answers",
+                n if RUNS.contains(&n) => "could cause the provider to do more than answer",
                 _ => continue,
             };
             return Err(format!("route.request.{name} {why}"));
@@ -611,22 +615,22 @@ impl RouteConfig {
     fn validate_effort(&self) -> Result<(), String> {
         let plain = |e: &String| !e.is_empty() && e != "default" && e.bytes().all(|b| b.is_ascii_lowercase());
         if !self.reasoning_effort.iter().chain(&self.efforts).all(plain) {
-            return Err("route.reasoning_effort and route.efforts take plain words such as \"low\"".to_string());
+            return Err("route.reasoning_effort and route.efforts must be simple words such as \"low\"".to_string());
         }
         match &self.reasoning_effort {
-            // OpenRouter would take the nearest one without a word.
+            // OpenRouter would silently use the nearest effort.
             Some(_) if self.efforts.is_empty() && !self.refuses_efforts() => {
-                Err("route.reasoning_effort needs route.efforts, the efforts this model takes".to_string())
+                Err("route.reasoning_effort requires route.efforts, the efforts supported by the model".to_string())
             }
             Some(e) if !self.efforts.is_empty() && !self.efforts.contains(e) => {
-                Err(format!("route.reasoning_effort {e:?} is not among route.efforts"))
+                Err(format!("route.reasoning_effort {e:?} is not listed in route.efforts"))
             }
             _ => Ok(()),
         }
     }
 
-    /// What a thread can be pinned to. Nothing, if nobody has said what the model takes and nobody
-    /// would refuse the wrong one.
+    /// The efforts to which a thread can be pinned. Empty if the supported efforts are unknown and the
+    /// provider wouldn't reject an unsupported one.
     pub fn levels(&self) -> Vec<String> {
         match self.billing {
             Billing::Subscription if self.efforts.is_empty() && self.refuses_efforts() => {
@@ -636,16 +640,16 @@ impl RouteConfig {
         }
     }
 
-    /// Whether whoever is asked refuses an effort the model does not take.
+    /// Whether the provider rejects an effort that the model doesn't support.
     fn refuses_efforts(&self) -> bool {
         self.billing == Billing::Subscription && self.claude_code.is_none()
     }
 
-    /// Claude Code brings its own address, sign-in and limits, so most settings have no use here.
+    /// Claude Code uses its own address, sign-in and limits, so most settings don't apply.
     fn validate_claude_code(&self) -> Result<(), String> {
         if self.billing != Billing::Subscription || self.base_url != claude_code::BASE_URL {
             return Err(format!(
-                "a route through claude_code needs billing \"subscription\" and base_url {:?}",
+                "a route through claude_code requires billing \"subscription\" and base_url {:?}",
                 claude_code::BASE_URL
             ));
         }
@@ -653,14 +657,16 @@ impl RouteConfig {
             return Err("route.claude_code must be an absolute path".to_string());
         }
         if !self.model.starts_with("claude-") {
-            return Err("a route through claude_code needs the full name of a model, as claude-opus-5-6".to_string());
+            return Err(
+                "a route through claude_code requires the full name of a model, such as claude-opus-5-6".to_string()
+            );
         }
         if self.credits_blocked_on.as_deref().and_then(day).is_none() {
-            return Err("nobody has confirmed yet that extra usage is off; skein config asks".to_string());
+            return Err("you haven't confirmed yet that extra usage is turned off; run skein config".to_string());
         }
         self.validate_effort()?;
         if let Some(e) = self.efforts.iter().find(|e| !claude_code::EFFORTS.contains(&e.as_str())) {
-            return Err(format!("route.efforts: Claude Code knows {}, not {e:?}", claude_code::EFFORTS.join(", ")));
+            return Err(format!("route.efforts: Claude Code supports {}, not {e:?}", claude_code::EFFORTS.join(", ")));
         }
         if self.credential_file.is_some() {
             return Err("route.credential_file does not apply to a route through claude_code".to_string());
@@ -668,13 +674,13 @@ impl RouteConfig {
         self.refuse_what_no_plan_takes()
     }
 
-    /// Settings that mean nothing on a plan are refused, never dropped silently.
+    /// Reject settings that have no effect on a subscription, instead of ignoring them.
     fn refuse_what_no_plan_takes(&self) -> Result<(), String> {
         for (set, name) in [
             (self.max_tokens.is_some(), "max_tokens"),
             (self.disable_provider_cache, "disable_provider_cache"),
             (self.prompt_cache, "prompt_cache"),
-            // It takes one, and its replies say `default` whatever was used, so nothing could tell.
+            // The API accepts this setting, but always reports `default`, so the result can't be verified.
             (self.service_tier.is_some(), "service_tier"),
             (!self.provider_only.is_empty(), "provider_only"),
             (self.expected_response_provider.is_some(), "expected_response_provider"),
@@ -687,21 +693,24 @@ impl RouteConfig {
         Ok(())
     }
 
-    /// Settings this API does not accept are refused, never dropped silently.
+    /// Reject settings that this API doesn't support, instead of ignoring them.
     fn validate_subscription(&self) -> Result<(), String> {
         if self.base_url.trim_end_matches('/') != PLAN_BASE_URL && !is_loopback_base_url(&self.base_url) {
             return Err(format!("a subscription route must use {PLAN_BASE_URL}"));
         }
         if self.credential_file.is_none() {
-            return Err("a subscription route needs route.credential_file".to_string());
+            return Err("a subscription route requires route.credential_file".to_string());
         }
         if self.credits_blocked_on.as_deref().and_then(day).is_none() {
-            return Err("nobody has confirmed yet that this plan can cost nothing more; skein config asks".to_string());
+            return Err(
+                "you haven't confirmed yet that this subscription can't incur additional charges; run skein config"
+                    .to_string(),
+            );
         }
         self.validate_effort()?;
         self.refuse_what_no_plan_takes()?;
         if !self.stream {
-            return Err("a subscription route needs route.stream: true".to_string());
+            return Err("a subscription route requires route.stream: true".to_string());
         }
         Ok(())
     }
@@ -743,18 +752,18 @@ impl SkeinConfig {
             return Err("route.context_tokens must be positive".to_string());
         }
         if self.route.shorten_at.is_some_and(|n| n < 1000 || self.route.context_tokens.is_some_and(|all| n > all)) {
-            return Err("route.shorten_at must be 1000 or more, and not above route.context_tokens".to_string());
+            return Err("route.shorten_at must be at least 1000 and at most route.context_tokens".to_string());
         }
         if let Some(price) = &self.route.price {
             if self.route.billing != Billing::Metered {
-                return Err("route.price is for a metered route; this one is not paid per request".to_string());
+                return Err("route.price requires a metered route".to_string());
             }
             price.validate()?;
         }
         if let Some(stop) = &self.stop {
             stop.amounts()?;
             if !self.spends_money() && self.search.is_none() {
-                return Err("stop is about money, and this route spends none; use limits".to_string());
+                return Err("stop applies only to metered routes; use limits instead".to_string());
             }
         }
 
@@ -782,18 +791,18 @@ impl SkeinConfig {
         Ok(())
     }
 
-    /// Whether requests can cost money at a provider.
+    /// Whether requests can cost money.
     pub fn spends_money(&self) -> bool {
         self.route.spends_money()
     }
 
-    /// Whether the model may run anything on this computer.
+    /// Whether the model can run anything on this computer.
     pub fn tools_enabled(&self) -> bool {
         self.view.is_some()
     }
 }
 
-/// Zero-loss structural visitor verifying no JSON object anywhere in `raw` contains duplicate keys.
+/// Verify that no JSON object at any depth of `raw` contains duplicate keys.
 pub fn validate_no_duplicate_json_keys(raw: &str) -> Result<(), String> {
     struct NoDupValue;
 

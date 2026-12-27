@@ -1,13 +1,13 @@
-//! Roles and routes: small files the operator writes.
+//! Roles and routes, which are small configuration files written by the user.
 //!
-//! `roles/look.json` says what the model is told, what commands may read, how far a run may go and
-//! which routes may see any of it. `routes/luna.json` is one pinned way to reach one model.
-//! Whatever a command can read, the route may see, so a role only works with the routes it names.
+//! `roles/look.json` defines a prompt, a view, limits, and the routes that may receive the data.
+//! `routes/luna.json` is a pinned configuration for reaching one model. Anything a command can read may be
+//! sent to the route, so a role can use only the routes it names.
 //!
-//! What a role is told can stand beside it, in `roles/look.md`. A role can also be *like* another of
-//! his, and then it reaches what that one reaches. The roles that come with a project or with Skein
-//! are always like one of his: they say what to do and how hard to think, never who may see it, what
-//! may be changed or what may be spent.
+//! A prompt can be stored next to the settings, in `roles/look.md`. A role can inherit from another of the
+//! user's roles, including its permissions. Project roles and built-in roles always inherit from one of the
+//! user's roles: they can define a prompt and suggest an effort, but can't determine who receives the data,
+//! what can be changed or how much can be spent.
 
 use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig, SkeinConfig,
@@ -29,33 +29,33 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleFile {
-    /// Another role of his. What is not said here is as it is there, and its words come first.
+    /// The role to inherit from. Unspecified settings are inherited, and the inherited prompt comes first.
     #[serde(default)]
     like: Option<String>,
-    /// What it is for. The model is not told.
+    /// A description for the user. It is not sent to the model.
     #[serde(default)]
     about: Option<String>,
-    /// Names of the routes this role may use. The first is the default.
+    /// The names of the routes this role can use. The first is the default.
     #[serde(default)]
     routes: Option<Vec<String>>,
-    /// Those of them on which the model may send helpers. Without this: the one a thread goes by, and
-    /// all that are not paid by use. An empty list: no helpers.
+    /// The routes the model can use for helpers. The default is the thread's own route and all routes that
+    /// are not metered. An empty list disables helpers.
     #[serde(default)]
     helpers: Option<Vec<String>>,
-    /// Whether helpers may be sent to read public pages. Such a one sees none of his files.
+    /// Whether helpers can read public web pages. Such helpers have no access to the user's files.
     #[serde(default)]
     web: Option<bool>,
-    /// The service by which helpers may be sent to search. What they ask goes to it. Such a one sees none of
-    /// his files either.
+    /// The search service that helpers can use, which receives their queries. Such helpers have no access to
+    /// the user's files.
     #[serde(default)]
     search: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
-    /// How hard to think, on a route whose model takes this.
+    /// The preferred reasoning effort, if the model supports it.
     #[serde(default)]
     effort: Option<String>,
-    /// As in the settings. `"."` is the folder Skein is started in. `null` takes it away.
-    #[serde(default, deserialize_with = "said")]
+    /// See `ViewConfig`. `"."` is the directory in which Skein is started. `null` removes an inherited view.
+    #[serde(default, deserialize_with = "explicit_null")]
     view: Option<Option<ViewConfig>>,
     #[serde(default)]
     limits: Option<RunLimitsConfig>,
@@ -63,22 +63,22 @@ struct RoleFile {
     stop: Option<StopConfig>,
 }
 
-/// `null` is something that was said.
-fn said<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<ViewConfig>>, D::Error> {
+/// Distinguish an explicit `null` from a missing setting.
+fn explicit_null<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<ViewConfig>>, D::Error> {
     Option::deserialize(d).map(Some)
 }
 
-/// Who wrote a role.
+/// Where a role is defined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum From {
-    Him,
+    User,
     Project,
     Skein,
 }
 
-/// Where a role that is not his has its reach from. A thread keeps this on record: by the same name
-/// there can be another role tomorrow, with another reach.
+/// The origin of a role that is not the user's own. It is recorded in the thread, because a different role
+/// with the same name but different permissions could appear later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
@@ -90,18 +90,18 @@ impl Origin {
     pub fn words(of: Option<&Self>) -> String {
         match of {
             None => "your own".into(),
-            Some(Self { from: From::Project, like }) => format!("like {like}, from this project"),
-            Some(Self { like, .. }) => format!("like {like}, comes with Skein"),
+            Some(Self { from: From::Project, like }) => format!("inherits from {like}, defined in this project"),
+            Some(Self { like, .. }) => format!("inherits from {like}, built in"),
         }
     }
 }
 
-/// A role with everything it takes from the one it is like.
+/// A role, including everything it inherits.
 #[derive(Debug)]
 pub struct Role {
     pub from: From,
     pub like: Option<String>,
-    /// Where it stands, its own files before those of the role it is like.
+    /// The files that define the role, followed by those of the role it inherits from.
     pub files: Vec<PathBuf>,
     pub about: Option<String>,
     pub routes: Vec<String>,
@@ -115,33 +115,32 @@ pub struct Role {
     stop: Option<StopConfig>,
 }
 
-/// Those that come with Skein, each with its settings, if it has any, and its words. A role of his by the same
-/// name goes before.
-const SKEINS: [(&str, Option<&str>, &str); 5] = [
+/// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes precedence.
+const BUILT_IN: [(&str, Option<&str>, &str); 5] = [
     ("audit", None, include_str!("roles/audit.md")),
     ("plan", None, include_str!("roles/plan.md")),
     ("research", None, include_str!("roles/research.md")),
     ("review", None, include_str!("roles/review.md")),
     (TALK, Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"), include_str!("roles/talk.md")),
 ];
-/// For conversation. It sees no files, so it works in any folder.
+/// The role for conversation. It has no file access, so it works in any directory.
 pub const TALK: &str = "talk";
-/// Those that a thread can begin in where he names none. They are his or Skein's, and never a project's.
-const UNNAMED: [&str; 2] = [PLAIN, TALK];
-/// What a role is like that is only words.
+/// The roles used when the user names none. A project can't override them.
+const DEFAULT_ROLES: [&str; 2] = [PLAIN, TALK];
+/// The role from which roles without settings inherit.
 pub const PLAIN: &str = "look";
-const MOST_WORDS: u64 = 64 * 1024;
+const MAX_PROMPT_BYTES: u64 = 64 * 1024;
 
-/// Names become file names, so they are plain words.
+/// Names are used as file names, so only a restricted character set is allowed.
 pub fn check_name(what: &str, name: &str) -> Result<(), String> {
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     if name.is_empty() || name.len() > 40 || name.starts_with('-') || !name.bytes().all(plain) {
-        return Err(format!("{what} {name:?}: use lower-case letters, digits and hyphens"));
+        return Err(format!("{what} {name:?}: use only lowercase letters, digits and hyphens"));
     }
     Ok(())
 }
 
-/// A path as he would write it.
+/// A path for display, with the home directory abbreviated.
 pub fn short(path: &Path) -> String {
     match std::env::var("HOME").ok().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
@@ -151,7 +150,7 @@ pub fn short(path: &Path) -> String {
 
 fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T, String> {
     check_name(kind, name)?;
-    // There is one way to say the plural of a route, and none of a search.
+    // The directory for routes is plural, but the one for search services is not.
     let all = if kind == "route" { "routes" } else { kind };
     let file = folder.join(all).join(format!("{name}.json"));
     let raw = fs::read_to_string(&file).map_err(|e| match e.kind() {
@@ -162,43 +161,43 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
 }
 
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
-    // What is no JSON at all is said by this one, with the line. The other looks for doubled names.
+    // This pass reports syntax errors with their line. The next one detects duplicate names.
     serde_json::from_str::<Value>(raw).map_err(|e| plain(&e))?;
     validate_no_duplicate_json_keys(raw)?;
     serde_json::from_str(raw).map_err(|e| plain(&e))
 }
 
-/// What is wrong with a settings file, for the one who wrote it. The parser names every setting
-/// there is, which buries the one that he meant.
+/// Describe an error in a settings file. The parser's own message lists every valid setting, which obscures
+/// the relevant one.
 pub fn plain(e: &serde_json::Error) -> String {
     let said = e.to_string();
     let said = said.rsplit_once(" at line ").map_or(said.as_str(), |s| s.0);
     let names: Vec<&str> = said.split('`').skip(1).step_by(2).collect();
     let what = match names.split_first() {
         Some((wrong, known)) if said.starts_with("unknown ") => {
-            // How many letters would have to change.
+            // The number of letters that differ.
             let off = |k: &str| wrong.len().max(k.len()) - alike(wrong, k);
             let near = known.iter().min_by_key(|k| off(k)).filter(|k| off(k) <= 2 && off(k) * 2 <= k.len());
             let way = match near {
-                Some(k) => format!("perhaps it is {k:?}"),
-                None if known.len() > 6 => "man skein lists them".into(),
-                None => format!("there is {}", known.join(", ")),
+                Some(k) => format!("did you mean {k:?}?"),
+                None if known.len() > 6 => "see skein(1) for the valid names".into(),
+                None => format!("valid names: {}", known.join(", ")),
             };
             let kind = if said.starts_with("unknown field") { "setting" } else { "value" };
-            format!("there is no {kind} {wrong:?}; {way}")
+            format!("unknown {kind} {wrong:?}; {way}")
         }
         Some((one, _)) if said.starts_with("missing field") => format!("the setting {one:?} is missing"),
-        _ if said.starts_with("EOF") => "it ends too early".into(),
+        _ if said.starts_with("EOF") => "unexpected end of file".into(),
         _ => said
             .replace("invalid type: ", "")
-            .replace("expected u64", "where a whole number belongs")
-            .replace("expected a sequence", "where a list in [ ] belongs")
-            .replace("expected a string", "where a text in quotes belongs"),
+            .replace("expected u64", "expected a whole number")
+            .replace("expected a sequence", "expected a list in [ ]")
+            .replace("expected a string", "expected a string in quotes"),
     };
     format!("line {}: {what}", e.line().max(1))
 }
 
-/// How many letters two names have in common at their beginning and their end.
+/// The combined length of the common prefix and suffix of two names.
 fn alike(a: &str, b: &str) -> usize {
     let same = |n: usize, (x, y): (u8, u8)| if x == y { Ok(n + 1) } else { Err(n) };
     let start = a.bytes().zip(b.bytes()).try_fold(0, same).unwrap_or_else(|n| n);
@@ -206,8 +205,8 @@ fn alike(a: &str, b: &str) -> usize {
     start + a.bytes().rev().zip(b.bytes().rev()).take(most).try_fold(0, same).unwrap_or_else(|n| n)
 }
 
-/// The key files of all routes and search services, wherever they are. One that cannot be read could name
-/// one, so that is an error and not left out.
+/// The credential files of all routes and search services. An unreadable configuration file is an error,
+/// because it could name a credential file that must be protected.
 pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
     let mut all = keys_in(&config.join("routes"))?;
     let search = config.join("search");
@@ -218,11 +217,11 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
 }
 
 fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
-    let bad = |at: &Path, e: String| format!("which files hold keys cannot be told: {}: {e}", short(at));
+    let bad = |at: &Path, e: String| format!("can't determine which files contain keys: {}: {e}", short(at));
     let mut keys = Vec::new();
     for entry in fs::read_dir(folder).map_err(|e| bad(folder, e.to_string()))? {
         let file = entry.map_err(|e| bad(folder, e.to_string()))?.path();
-        // As the file system compares names.
+        // Match the extension as a case-insensitive file system does.
         if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
             let raw = fs::read_to_string(&file).map_err(|e| bad(&file, e.to_string()))?;
             let route: Value = serde_json::from_str(&raw).map_err(|e| bad(&file, plain(&e)))?;
@@ -232,42 +231,43 @@ fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
     Ok(keys)
 }
 
-/// The folder a project keeps its roles in: here, or above as far as its repository goes.
+/// Find the project's `.skein/roles` directory, in `here` or in a parent directory within the same
+/// repository.
 fn project(here: &Path) -> Option<PathBuf> {
     let here = here.canonicalize().ok()?;
     let top = here.ancestors().position(|d| d.join(".git").exists()).unwrap_or(0);
     here.ancestors().take(top + 1).map(|d| d.join(".skein/roles")).find(|d| d.is_dir())
 }
 
-/// A file of a role. One that a project brings has to be there itself: a link could lead to what
-/// belongs to nobody else, and its words are sent to the model.
+/// Read a file of a role. A project's role must not be a symlink: it could point to a private file, whose
+/// contents would be sent to the model.
 fn text(file: &Path, from: From) -> Result<Option<String>, String> {
     let bad = |e: String| format!("{}: {e}", short(file));
     let opened = match from {
         From::Project => step_by_step(file),
-        // Nothing in the way of it can make this wait.
+        // Avoid blocking if the path is a FIFO.
         _ => OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file),
     };
     let file_there = match opened {
         Err(e) if e.kind() == ErrorKind::NotFound && file.symlink_metadata().is_err() => return Ok(None),
         Err(e) if [libc::ELOOP, libc::ENOTDIR, libc::EMLINK].map(Some).contains(&e.raw_os_error()) => {
-            return Err(bad("it leads elsewhere, and a project's role may not".into()))
+            return Err(bad("it is a symbolic link, which is not allowed for project roles".into()))
         }
         opened => opened.map_err(|e| bad(e.to_string()))?,
     };
     let mut words = String::new();
     let is_file = file_there.metadata().map_err(|e| bad(e.to_string()))?.is_file();
     if is_file {
-        file_there.take(MOST_WORDS + 1).read_to_string(&mut words).map_err(|e| bad(e.to_string()))?;
+        file_there.take(MAX_PROMPT_BYTES + 1).read_to_string(&mut words).map_err(|e| bad(e.to_string()))?;
     }
-    if !is_file || words.len() as u64 > MOST_WORDS {
-        return Err(bad(format!("it is no file of at most {} kB", MOST_WORDS / 1024)));
+    if !is_file || words.len() as u64 > MAX_PROMPT_BYTES {
+        return Err(bad(format!("it is not a regular file of at most {} kB", MAX_PROMPT_BYTES / 1024)));
     }
     Ok(Some(words))
 }
 
-/// Open `.skein/roles/NAME` below a folder, and no step of these three may be a link. To look first and
-/// then open by the path would leave a moment in which one can be put there.
+/// Open `.skein/roles/NAME` below a directory, rejecting symlinks at each of the three steps. Checking the
+/// path before opening it would allow a symlink to be inserted in between.
 fn step_by_step(file: &Path) -> io::Result<File> {
     let steps: Vec<_> = file.iter().collect();
     let (above, steps) = steps.split_at(steps.len() - 3);
@@ -284,7 +284,7 @@ fn step_by_step(file: &Path) -> io::Result<File> {
     Ok(at)
 }
 
-/// What its files say, or nothing if there is none: the settings, the words, and which files.
+/// The contents of a role's files: settings, prompt and paths.
 type Files = (Option<String>, Option<String>, Vec<PathBuf>);
 
 fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String> {
@@ -296,25 +296,25 @@ fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String>
 
 fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String> {
     check_name("role", name)?;
-    let his = config.join("roles");
+    let own = config.join("roles");
     let failed = |e: String| format!("role {name:?}: {e}");
-    if let Some(files) = files(&his, name, From::Him).map_err(failed)? {
-        return Ok((From::Him, files));
+    if let Some(files) = files(&own, name, From::User).map_err(failed)? {
+        return Ok((From::User, files));
     }
-    if let Some(folder) = project(here).filter(|_| !UNNAMED.contains(&name)) {
+    if let Some(folder) = project(here).filter(|_| !DEFAULT_ROLES.contains(&name)) {
         if let Some(files) = files(&folder, name, From::Project).map_err(failed)? {
             return Ok((From::Project, files));
         }
     }
-    let ours = SKEINS.iter().find(|s| s.0 == name).filter(|_| his.join(format!("{PLAIN}.json")).exists());
+    let ours = BUILT_IN.iter().find(|s| s.0 == name).filter(|_| own.join(format!("{PLAIN}.json")).exists());
     let ours = ours.ok_or_else(|| {
-        let file = short(&his.join(format!("{name}.json")));
+        let file = short(&own.join(format!("{name}.json")));
         format!("there is no role {name:?}: no file {file}")
     })?;
     Ok((From::Skein, (ours.1.map(str::to_string), Some(ours.2.to_string()), Vec::new())))
 }
 
-/// The first line of the words is what the role is for, if it is a heading. The model is told the rest.
+/// Split a prompt into its heading, which describes the role, and the text sent to the model.
 fn heading(words: &str) -> (Option<String>, String) {
     let words = words.trim();
     match words.strip_prefix("# ").map(|w| w.split_once('\n').unwrap_or((w, ""))) {
@@ -323,7 +323,7 @@ fn heading(words: &str) -> (Option<String>, String) {
     }
 }
 
-/// What a file says goes before what the role says that it is like. Of the limits, each by itself.
+/// Merge a role's own settings with the inherited ones. Limits are merged individually.
 fn over(like: &str, own: &str) -> Result<RoleFile, String> {
     let object = |raw: &str| serde_json::from_str::<Value>(raw).map_err(|e| plain(&e));
     let (mut all, own) = (object(like)?, object(own)?);
@@ -338,7 +338,7 @@ fn over(like: &str, own: &str) -> Result<RoleFile, String> {
     serde_json::from_value(all).map_err(|e| e.to_string())
 }
 
-/// The role of his whose file names the routes that this one uses. Only there one can be allowed.
+/// The user role that determines which routes this role can use, and in which another route can be allowed.
 pub fn granted_by(config: &Path, name: &str, here: &Path) -> String {
     let own = fs::read_to_string(config.join(format!("roles/{name}.json"))).unwrap_or_default();
     let own: Value = serde_json::from_str(&own).unwrap_or_default();
@@ -350,45 +350,46 @@ pub fn granted_by(config: &Path, name: &str, here: &Path) -> String {
     }
 }
 
-/// The roles that say they are like this one: what changes in it changes in them, where they do not say otherwise.
+/// The roles that inherit from this one and are affected by changes to it.
 pub fn followers(config: &Path, name: &str, here: &Path) -> Vec<String> {
     let mut all = self::all(config, here);
     all.retain(|n| n != name && open(config, n, here).is_ok_and(|r| r.like.as_deref() == Some(name)));
     all
 }
 
-/// A role as it is now, for work in the folder `here`.
+/// Load a role with its current settings, for use in the directory `here`.
 pub fn open(config: &Path, name: &str, here: &Path) -> Result<Role, String> {
-    made(config, name, find(config, name, here)?, None)
+    build(config, name, find(config, name, here)?, None)
 }
 
-/// A role of his as it would be with these settings and words in its files.
+/// A user role as it would be with the given settings and prompt.
 pub fn would_be(config: &Path, name: &str, settings: &str, words: Option<String>) -> Result<Role, String> {
     check_name("role", name)?;
     let files = (Some(settings.to_string()), words, vec![config.join(format!("roles/{name}.json"))]);
-    made(config, name, (From::Him, files), None)
+    build(config, name, (From::User, files), None)
 }
 
-/// The first role of his that is like this one, works now, and with these settings in this one would not any more.
-/// With it, why. What a project keeps has no say in what he changes.
+/// The first user role that inherits from this one, works now and would stop working with the given settings,
+/// together with the reason. Project roles are not considered, so that a project can't prevent the user from
+/// changing a role.
 pub fn breaks(config: &Path, name: &str, settings: &str, here: &Path) -> Option<(String, String)> {
     let works = |f: &str, with| {
-        let role = find(config, f, here).and_then(|found| made(config, f, found, with))?;
-        Ok(role.from == From::Him && settings_of(config, f, role, None, here).map(|_| true)?)
+        let role = find(config, f, here).and_then(|found| build(config, f, found, with))?;
+        Ok(role.from == From::User && settings_of(config, f, role, None, here).map(|_| true)?)
     };
     let mut all = followers(config, name, here).into_iter().filter(|f| works(f, None) == Ok(true));
     all.find_map(|f| works(&f, Some(settings)).err().map(|e| (f, e)))
 }
 
-/// The same, and why it could not be used.
+/// Check whether a role would be usable with the given settings and prompt.
 pub fn try_out(config: &Path, name: &str, settings: &str, words: Option<String>, here: &Path) -> Result<(), String> {
     settings_of(config, name, would_be(config, name, settings, words)?, None, here).map(|_| ())
 }
 
-/// `instead`: what the one that it is like says, if that is not what stands in its file.
-fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) -> Result<Role, String> {
+/// `instead` replaces the settings of the role that this one inherits from.
+fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) -> Result<Role, String> {
     let (from, (settings, words, mut files)) = found;
-    // Other words alone do not let it see files.
+    // Overriding only the prompt of a built-in role keeps its settings, so it doesn't grant file access.
     let settings = settings.or_else(|| base(name).filter(|_| from != From::Project).map(str::to_string));
     let bad = |e: String| match files.first() {
         Some(file) => format!("role {name:?}: {}: {e}", short(file)),
@@ -400,19 +401,19 @@ fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) 
         (title, Some(told).filter(|t| !t.is_empty()))
     });
     if told.is_some() && own.system_prompt.is_some() {
-        return Err(bad(format!("what the model is told stands in {name}.md too; keep one of them")));
+        return Err(bad(format!("the prompt is defined both here and in {name}.md; remove one of them")));
     }
     let told = told.or(own.system_prompt.clone());
     let about = own.about.clone().or(title);
-    if from != From::Him {
-        // As it stands there: to say `null` would take away what his own role says.
+    if from != From::User {
+        // Check the original JSON, because an explicit `null` would remove an inherited setting.
         let said: Value =
             settings.as_deref().map_or(Ok(Value::Null), serde_json::from_str).map_err(|e| bad(plain(&e)))?;
         let granted = |what: &str| said.get(what).is_some_and(|v| what != "view" || !v.is_null());
         if let Some(what) = ["routes", "helpers", "web", "search", "view", "stop"].into_iter().find(|w| granted(w)) {
             return Err(bad(format!(
-                "a project cannot say {what:?}: who sees the files, what may be changed and what may be spent stands \
-                 only in your own roles. Name the one it is \"like\""
+                "a project role can't set {what:?}: only your own roles determine who receives the files, what can be \
+                 changed and how much can be spent. Use \"like\" to inherit from one of them"
             )));
         }
     }
@@ -420,25 +421,25 @@ fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) 
         (Some(like), _) => Some(like.clone()),
         (None, None) => Some(PLAIN.to_string()),
         (None, Some(_)) if own.routes.is_some() => None,
-        (None, Some(_)) => {
-            return Err(bad("the setting \"routes\" is missing, or \"like\" with the name of another role".into()))
-        }
+        (None, Some(_)) => return Err(bad("specify \"routes\", or \"like\" with the name of another role".into())),
     };
     let Some(like) = like else {
         return Ok(whole(own, told, about, from, None, files));
     };
-    // One step and no further, so that what it reaches is found in one other file.
+    // Only one level of inheritance is allowed, so that permissions can be found in a single other file.
     check_name("role", &like).map_err(bad)?;
-    let none = || bad(format!("it is like {like:?}, and you have no such role"));
+    let none = || bad(format!("it inherits from {like:?}, which is not one of your roles"));
     let (settings_there, words_there, files_there) =
-        self::files(&config.join("roles"), &like, From::Him)?.ok_or_else(none)?;
+        self::files(&config.join("roles"), &like, From::User)?.ok_or_else(none)?;
     let base = instead.map(str::to_string).or(settings_there).ok_or_else(none)?;
     let there: RoleFile = parse(&base).map_err(|e| format!("role {like:?}: {e}"))?;
     if there.like.is_some() || there.routes.is_none() {
-        return Err(bad(format!("it is like {like:?}, which does not stand by itself; name one that has \"routes\"")));
+        return Err(bad(format!(
+            "it inherits from {like:?}, which itself inherits; name a role that defines \"routes\""
+        )));
     }
     let mut file = over(&base, settings.as_deref().unwrap_or("{}")).map_err(bad)?;
-    if from != From::Him {
+    if from != From::User {
         let (own, most) = (file.limits.take().unwrap_or_default(), there.limits.unwrap_or_default());
         file.limits = Some(RunLimitsConfig {
             max_requests: own.max_requests.min(most.max_requests),
@@ -448,7 +449,7 @@ fn made(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) 
             max_searches: own.max_searches.min(most.max_searches),
         });
     }
-    // What one is told that looks at files is no use in a conversation.
+    // A prompt written for a role with file access doesn't suit a conversation without it.
     let blind = name == TALK
         && from != From::Project
         && file.view.as_ref().is_none_or(Option::is_none)
@@ -485,18 +486,17 @@ fn whole(
     }
 }
 
-/// The words of a role as they stand in its file, to write another from them.
+/// The prompt of a role as stored in its file, for use as a template.
 pub fn words(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
-/// The settings that Skein has for a role of this name, which hold as long as no file of his says others.
+/// The default settings of a built-in role, which apply unless the user has overridden them.
 pub fn base(name: &str) -> Option<&'static str> {
-    SKEINS.iter().find(|s| s.0 == name)?.1
+    BUILT_IN.iter().find(|s| s.0 == name)?.1
 }
 
-/// The role a thread begins in where he names none: the one that looks at the folder, and where nobody may look,
-/// as in his whole home, the one for conversation.
+/// The role used when the user names none: `look`, or `talk` if the directory can't be exposed to commands.
 pub fn usual(config: &Path, here: &Path) -> &'static str {
     let view = |name| open(config, name, here).and_then(|r| r.view(here));
     let shut = view(PLAIN).ok().flatten().is_some_and(|v| v.read.iter().any(|f| is_shut(Path::new(f))));
@@ -507,8 +507,8 @@ pub fn usual(config: &Path, here: &Path) -> &'static str {
     }
 }
 
-/// The names of his roles.
-pub fn his(config: &Path) -> Vec<String> {
+/// The names of the user's own roles.
+pub fn user_roles(config: &Path) -> Vec<String> {
     named(&config.join("roles"))
 }
 
@@ -521,13 +521,13 @@ fn named(folder: &Path) -> Vec<String> {
     names
 }
 
-/// The names of all roles for work in this folder: his, those of the project, and Skein's.
+/// The names of all roles available in this directory: the user's, the project's and the built-in ones.
 pub fn all(config: &Path, here: &Path) -> Vec<String> {
-    let mut all = his(config);
-    let ours = SKEINS.iter().filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
+    let mut all = user_roles(config);
+    let ours = BUILT_IN.iter().filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
     let mut theirs = project(here).map_or(Vec::new(), |p| named(&p));
-    // One that nobody could use by its name is not worth a line, and the name is not his.
-    theirs.retain(|n| !UNNAMED.contains(&n.as_str()) && check_name("role", n).is_ok());
+    // Skip project roles that can't be selected because of their name. The name is untrusted text.
+    theirs.retain(|n| !DEFAULT_ROLES.contains(&n.as_str()) && check_name("role", n).is_ok());
     for name in theirs.into_iter().chain(ours.map(|s| s.0.to_string())) {
         if !all.contains(&name) {
             all.push(name);
@@ -536,79 +536,78 @@ pub fn all(config: &Path, here: &Path) -> Vec<String> {
     all
 }
 
-/// The names of the routes a role may use, in its order.
+/// The names of the routes a role can use, in order of preference.
 pub fn routes(config: &Path, role: &str, here: &Path) -> Result<Vec<String>, String> {
     open(config, role, here).map(|r| r.routes)
 }
 
 impl Role {
-    /// Who wrote it, and what it has its reach from.
+    /// Where the role is defined and which role it inherits from.
     pub fn origin(&self) -> String {
         match (self.origin_of(), &self.like) {
             (Some(o), _) => Origin::words(Some(&o)),
-            (None, like) => like.as_ref().map_or(String::new(), |l| format!("like {l}")),
+            (None, like) => like.as_ref().map_or(String::new(), |l| format!("inherits from {l}")),
         }
     }
 
     fn origin_of(&self) -> Option<Origin> {
-        let like = self.like.clone().filter(|_| self.from != From::Him)?;
+        let like = self.like.clone().filter(|_| self.from != From::User)?;
         Some(Origin { from: self.from, like })
     }
 
-    /// The view as it is for work in this folder.
+    /// The view, with `"."` resolved to the current directory.
     fn view(&self, here: &Path) -> Result<Option<ViewConfig>, String> {
         let mut view = self.view.clone();
         for f in view.iter_mut().flat_map(|v| v.read.iter_mut().chain(&mut v.write)).filter(|f| *f == ".") {
-            *f = here.to_str().ok_or("this folder's path is not plain text")?.to_string();
+            *f = here.to_str().ok_or("the path of this directory is not valid UTF-8")?.to_string();
         }
         Ok(view)
     }
 
-    /// Whether its model may send helpers for anything: to read what it reads itself, or out to the web.
+    /// Whether the model can start helpers of any kind.
     pub fn sends(&self) -> bool {
         self.view.is_some() || self.goes_out()
     }
 
-    /// Whether helpers may go to the web or search it. What they bring is looked through by commands, so nobody goes
-    /// where none can run.
+    /// Whether helpers can use the web or search. Downloaded pages are examined with sandboxed commands, so
+    /// this requires a system where sandboxing is available.
     pub fn goes_out(&self) -> bool {
         POSSIBLE && (self.web || self.search.is_some())
     }
 
-    /// Why its commands cannot run in this folder.
+    /// Why commands in this role can't run in the current directory, if so.
     pub fn stuck(&self, config: &Path, here: &Path) -> Option<String> {
         let open = |mut v: ViewConfig| {
             v.keys = keys(config)?;
             View::open(&v, None)
         };
         let why = self.view(here).and_then(|v| v.map(open).transpose()).err()?;
-        Some(why.replace(&format!("view folder {:?}", here.display().to_string()), "this folder"))
+        Some(why.replace(&format!("view directory {:?}", here.display().to_string()), "this directory"))
     }
 
-    /// What it says itself, for whoever changes it: its view, its limits, its stop line and who its helpers are.
+    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and helpers.
     pub fn parts(&self) -> (Option<&ViewConfig>, RunLimitsConfig, StopConfig, Option<&[String]>) {
         let (limits, stop) = (self.limits.clone().unwrap_or_default(), self.stop.clone().unwrap_or_default());
         (self.view.as_ref(), limits, stop, self.helpers.as_deref())
     }
 
-    /// The routes that helpers may be sent on where `own` answers, and that are paid by use.
+    /// The metered routes that helpers could use if the thread itself uses `own`.
     pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
         let all = if self.sends() { offers(config, self, own) } else { Vec::new() };
         let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
         all.into_iter().map(|o| o.route).filter(paid).collect()
     }
 
-    /// What its commands may do with files, in words.
+    /// A description of the role's file access.
     pub fn reach(&self) -> String {
         let here = |all: &[String]| -> Vec<String> {
-            all.iter().map(|f| if f == "." { "this folder".into() } else { short(Path::new(f)) }).collect()
+            all.iter().map(|f| if f == "." { "this directory".into() } else { short(Path::new(f)) }).collect()
         };
         self.view.as_ref().map_or_else(|| reach(&[], &[]), |v| reach(&here(&v.read), &here(&v.write)))
     }
 
-    /// What it is, in a line: what it is for, what its commands may read, where that may be sent. For
-    /// want of a purpose, what the model is told stands at the end. So does whatever a project says of
-    /// its own role, in quotes, or it could pass for what is known here.
+    /// A one-line summary: purpose, file access and routes. If the role has no description, its prompt is
+    /// included. Text from a project role is quoted, so that it can't be mistaken for information from Skein.
     pub fn line(&self, config: &Path, here: &Path) -> String {
         let told = self.system_prompt.clone().filter(|_| self.about.is_none());
         let (mut about, mut told) = (self.about.clone(), told);
@@ -622,37 +621,37 @@ impl Role {
         let out = match (self.web, &self.search) {
             _ if !self.goes_out() => None,
             (false, None) => None,
-            (true, None) => Some("helpers may read public pages".to_string()),
-            (false, Some(who)) => Some(format!("helpers may search with {who}")),
-            (true, Some(who)) => Some(format!("helpers may search with {who} and read public pages")),
+            (true, None) => Some("helpers can read public pages".to_string()),
+            (false, Some(who)) => Some(format!("helpers can search with {who}")),
+            (true, Some(who)) => Some(format!("helpers can search with {who} and read public pages")),
         };
         let parts = [about, Some(reach), out, Some(self.routes.join(", ")), Some(self.origin()), told];
         parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 }
 
-/// The same of a helper that was sent to the web.
-pub const ON_THE_WEB: &str = "reads public pages and none of your files";
+/// Describes the access of a web helper.
+pub const ON_THE_WEB: &str = "reads public pages, no access to your files";
 
-/// The same of one that searches. `who`: the service.
+/// Describes the access of a search helper. `who` is the name of the service.
 pub fn outside(opens: bool, who: &str) -> String {
     let pages = if opens { ", reads public pages" } else { "" };
-    format!("searches with {who}{pages}, and sees none of your files")
+    format!("searches with {who}{pages}, no access to your files")
 }
 
-/// What commands may do with files, in words.
+/// A description of file access.
 pub fn reach(reads: &[String], writes: &[String]) -> String {
     let read = reads.iter().filter(|r| !writes.contains(r)).cloned().collect::<Vec<_>>().join(", ");
     let write = writes.join(", ");
     match (read.is_empty(), write.is_empty()) {
-        (true, true) => "sees no files".to_string(),
+        (true, true) => "no file access".to_string(),
         (false, true) => format!("can read {read}"),
         (true, false) => format!("can change {write}"),
         (false, false) => format!("can read {read} · can change {write}"),
     }
 }
 
-/// A route as its file has it. How much a model of a plan takes in is known without it.
+/// Load a route from its file. The context size of subscription models is known without it.
 fn load_route(folder: &Path, name: &str) -> Result<RouteConfig, String> {
     let mut route: RouteConfig = load(folder, "route", name)?;
     if route.billing == Billing::Subscription {
@@ -661,52 +660,53 @@ fn load_route(folder: &Path, name: &str) -> Result<RouteConfig, String> {
     Ok(route)
 }
 
-/// A search service as its file has it.
+/// Load a search service from its file.
 pub fn search_file(folder: &Path, name: &str) -> Result<Service, String> {
     let mut found: Service = load(folder, "search", name)?;
     let bad = |e: String| format!("search {name:?}: {e}");
     if !found.name.is_empty() {
-        return Err(bad("its name is that of its file, so leave out \"name\"".into()));
+        return Err(bad("remove \"name\"; the name is taken from the file name".into()));
     }
     found.check().map_err(bad)?;
     found.name = name.to_string();
     Ok(found)
 }
 
-/// A route as its file has it now, if that can be read.
+/// Load a route from its file, or return `None` if it can't be read.
 pub fn route_file(folder: &Path, route: &str) -> Option<RouteConfig> {
     load_route(folder, route).ok()
 }
 
-/// The same as this role goes by it.
+/// Load a route and apply the preferences of a role.
 pub fn route_in(folder: &Path, route: &str, role: &str, here: &Path) -> Option<RouteConfig> {
     let mut file = route_file(folder, route)?;
-    // Without the role nothing can be told about it, least of all that something has changed.
+    // If the role can't be loaded, the result would be misleading, for example by reporting a change that
+    // didn't happen.
     think(&mut file, open(folder, role, here).ok()?.effort.as_deref());
     Some(file)
 }
 
-/// What a role wishes, if the model takes it. A wish is no reason not to answer.
+/// Apply the preferred effort of a role if the model supports it. Otherwise it is ignored.
 fn think(route: &mut RouteConfig, effort: Option<&str>) {
     if let Some(effort) = effort.filter(|e| route.levels().iter().any(|l| l == e)) {
         route.reasoning_effort = Some(effort.to_string());
     }
 }
 
-/// The routes for helpers of a thread that goes by `own`, each with what the model is told of it. One
-/// that cannot be read is left out.
+/// The routes available for helpers of a thread that uses `own`, with the descriptions given to the model.
+/// Unreadable routes are omitted.
 fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
     let all = file.helpers.as_ref().unwrap_or(&file.routes).iter();
     let one = |name: &String| {
         let r = route_file(folder, name)?;
-        // To send one on a route that is paid by use is something he says first.
+        // Metered routes other than the thread's own require explicit permission in the role.
         if file.helpers.is_none() && name != own && r.spends_money() {
             return None;
         }
         let known = on_plan(&r.model).filter(|_| r.billing == Billing::Subscription).map(|m| m.3);
         let paid = match (r.billing, &r.price) {
             (Billing::Metered, Some(p)) => Some(p.amounts()),
-            (Billing::Metered, None) => Some("paid per request".into()),
+            (Billing::Metered, None) => Some("metered".into()),
             (Billing::Local, _) => Some("on this computer".into()),
             (Billing::Subscription, _) => None,
         };
@@ -718,12 +718,12 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
     all.filter_map(one).collect()
 }
 
-/// How much the model of a route takes in, if its file says so.
+/// The context size of a route's model, if known.
 pub fn context_limit(folder: &Path, route: &str) -> Option<u64> {
     route_file(folder, route)?.context_tokens
 }
 
-/// The settings for one run: a role, on one of its routes, for the folder `here`. Also the name of
+/// The settings for one run in the directory `here`: a role and one of its routes. Also returns the name of
 /// that route.
 pub fn settings(folder: &Path, role: &str, route: Option<&str>, here: &Path) -> Result<(SkeinConfig, String), String> {
     settings_of(folder, role, open(folder, role, here)?, route, here)
@@ -736,21 +736,24 @@ fn settings_of(
     route: Option<&str>,
     here: &Path,
 ) -> Result<(SkeinConfig, String), String> {
-    let first = file.routes.first().ok_or_else(|| format!("role {role:?} names no route"))?;
+    let first = file.routes.first().ok_or_else(|| format!("role {role:?} doesn't name any routes"))?;
     let route_name = match route {
         Some(name) if file.routes.iter().any(|r| r == name) => name,
         Some(name) => {
-            return Err(format!("role {role:?} may not use route {name:?}, only: {}", file.routes.join(", ")))
+            return Err(format!(
+                "role {role:?} doesn't allow route {name:?}; allowed routes: {}",
+                file.routes.join(", ")
+            ))
         }
         None => first,
     };
     if let Some(other) = file.helpers.iter().flatten().find(|h| !file.routes.contains(h)) {
-        return Err(format!("role {role:?}: helpers names {other:?}, which is not among its routes"));
+        return Err(format!("role {role:?}: \"helpers\" contains {other:?}, which is not one of its routes"));
     }
     let route_name = route_name.to_string();
     let mut route = load_route(folder, &route_name)?;
     think(&mut route, file.effort.as_deref());
-    // With no view and nobody to send there is one answer and no tool.
+    // Without a view and without helpers, the model has no tools and can only answer.
     let helpers = if file.sends() { offers(folder, &file, &route_name) } else { Vec::new() };
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
@@ -775,11 +778,11 @@ fn settings_of(
         pages: None,
         origin,
     };
-    // One role may have paid and unpaid routes. The line matters only where money is spent.
+    // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.
     if !cfg.spends_money() && cfg.search.is_none() {
         cfg.stop = None;
     }
-    // Most of what can be wrong now is in the route.
+    // The role was validated above, so remaining errors are usually in the route.
     cfg.validate().map_err(|e| format!("route {route_name:?}: {e}"))?;
     Ok((cfg, route_name))
 }

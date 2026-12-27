@@ -1,7 +1,7 @@
-//! What a thread is called if nobody says: the first words of its question that say something about
-//! the matter. The application shows the name before it asks, so it is built with this same file.
+//! Default thread names, derived from the first significant words of the question. This file is also compiled
+//! into the application, which displays the name before the question is sent.
 
-/// Words that say nothing about the matter.
+/// Common words that are skipped.
 pub const SKIP: &[&str] = &[
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "me", "my", "please", "can", "you", "is", "are",
     "it", "this", "that", "with", "what", "how", "why", "find", "out", "where", "when", "who", "which", "do", "does",
@@ -10,7 +10,7 @@ pub const SKIP: &[&str] = &[
     "write", "some", "these", "those", "what", "will", "been", "here",
 ];
 
-/// Lower-case letters, digits and hyphens, because it becomes the name of a folder.
+/// Convert to lowercase letters, digits and hyphens, because the result is used as a directory name.
 pub fn slug(text: &str, max: usize) -> String {
     let text = text.to_lowercase();
     let words: Vec<&str> =

@@ -190,7 +190,7 @@ I have not run anything on either system.
 
 === 119
 good. back to deepseek. does anything else in there use one number for two things?
---- route deepseek-v4.1-flash, paid per request
+--- route deepseek-v4.1-flash, metered
 --- ran rg -n 'limit|max_' src | exit 0 | 60
 (172 lines)
 --- read src/config.rs | 823 lines

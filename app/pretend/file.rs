@@ -1,4 +1,4 @@
-//! What `skein open NAME --json` printed, from a file.
+//! Reads the output of `skein open NAME --json` from a file.
 
 use serde_json::{json, Value};
 use skein_app::event::{Ev, Event, Ms, World};
@@ -18,9 +18,8 @@ impl World for Still {
     }
 }
 
-/// `play`: begin then instead of when it happened, this many times faster, and write replies out
-/// at the pace their length and duration give. Also gives what is wrong with the record, if
-/// anything is.
+/// `play`: use this start time instead of the recorded one, run faster by this factor, and stream responses
+/// at a speed derived from their length and duration. Also returns errors in the journal, if any.
 pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Event>, Option<String>), String> {
     let mut story = Story::new(name, play.map_or(1, |p| p.0));
     let (mut damaged, mut at, mut written) = (None, play.map_or(0, |p| p.0), Vec::new());
@@ -34,7 +33,7 @@ pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Ev
         if let Some((_, speed)) = play {
             let took = v["ms"].as_u64().unwrap_or(0) / speed.max(1);
             if let Some(t) = v["text"].as_str().filter(|t| v["event"] == "reply" && t.len() > 1) {
-                // The first third is spent waiting for the first word.
+                // The first third of the time is spent waiting for the first token.
                 let parts = (t.len() / 24).clamp(1, 400);
                 for i in 1..parts {
                     let mut end = t.len() * i / parts;
@@ -59,7 +58,7 @@ pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Ev
     Ok((all, damaged))
 }
 
-/// A moment after the last record, so that nothing counts as silent.
+/// Shortly after the last record, so that nothing is considered inactive.
 fn model(text: &str) -> Result<(Model, Option<String>), String> {
     let (events, damaged) = events(text, "thread", None)?;
     let world = Still(events);
@@ -67,7 +66,7 @@ fn model(text: &str) -> Result<(Model, Option<String>), String> {
     Ok((Model::build(&world, &world.0, at), damaged))
 }
 
-/// Its references, and whether each was found again.
+/// All references and whether each was found.
 pub fn refs(text: &str, w: usize) -> Result<(Vec<Row>, bool), String> {
     let (m, _) = model(text)?;
     let (page, sound) = view::refs_page(m.get("thread").ok_or("nothing to show")?, m.now, w, true);

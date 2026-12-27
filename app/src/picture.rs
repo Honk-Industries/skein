@@ -1,5 +1,5 @@
-//! A picture that is dragged into a terminal arrives as its path. Whoever writes the whole path of
-//! one in what he says sends it along, and is told so before he does.
+//! Dragging an image into a terminal inserts its path. If a message contains the absolute path of an image,
+//! the image is attached. The interface announces this before the message is sent.
 
 use serde_json::Value;
 use std::fs::File;
@@ -7,12 +7,13 @@ use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-/// The whole paths in a text that name a picture, written as a shell would take them.
+/// The absolute paths of images in a text, with shell quoting.
 fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < text.len() {
-        // Only these part words: macOS puts a narrow space of its own into the names of screenshots.
+        // Split only at these characters, because macOS uses a narrow no-break space in the names of
+        // screenshots.
         let Some(start) = text[at..].find(|c| !matches!(c, ' ' | '\n' | '\t')).map(|i| at + i) else { break };
         let quote = text[start..].chars().next().filter(|c| matches!(c, '\'' | '"'));
         let from = start + quote.map_or(0, char::len_utf8);
@@ -30,7 +31,7 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
         }
         at = end.max(start + 1);
         if quote.is_none() {
-            // The end of a sentence is not the end of a name.
+            // Punctuation at the end of a sentence isn't part of the name.
             let kept = path.trim_end_matches([',', '.', ';', ':', '!', '?', ')']).len();
             end -= path.len() - kept;
             path.truncate(kept);
@@ -45,16 +46,17 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     out
 }
 
-/// By its first bytes, as `skein` tells it. What only ends like a picture is a word like any other.
+/// Determined by the first bytes, as in `skein`. A file that only has the extension of an image is treated as
+/// text.
 fn is_picture(path: &Path) -> bool {
     let mut raw = Vec::new();
-    // Opening a pipe would wait for whoever writes to it.
+    // Opening a named pipe would block until another process writes to it.
     let read = path.is_file() && File::open(path).is_ok_and(|f| f.take(12).read_to_end(&mut raw).is_ok());
     let starts = |with: &[&[u8]]| with.iter().any(|w| raw.starts_with(w));
     read && (starts(&[b"\x89PNG", b"\xff\xd8\xff", b"GIF8"]) || (starts(&[b"RIFF"]) && raw.ends_with(b"WEBP")))
 }
 
-/// Those that go along.
+/// The images that will be attached.
 pub fn named(text: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for (_, path) in paths(text) {
@@ -65,8 +67,8 @@ pub fn named(text: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a line is a command, and not words that begin with the path of a picture. Whether that
-/// one is there makes no difference: it may vanish while he types.
+/// Whether a line is a command and not a message that begins with the path of an image. This doesn't depend
+/// on whether the image exists, because it may be deleted while the user is typing.
 pub fn is_command(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with('/') && paths(line).first().is_none_or(|(at, _)| at.start > 0)
@@ -76,7 +78,7 @@ pub fn name(path: &Path) -> String {
     path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Puts something else in the place of each path whose picture has one of these names.
+/// Replace each path that refers to one of these images.
 fn each(text: &str, sent: impl Fn(&str) -> bool, put: impl Fn(&str) -> String) -> String {
     let mut out = text.to_string();
     for (at, path) in paths(text).into_iter().rev() {
@@ -88,13 +90,14 @@ fn each(text: &str, sent: impl Fn(&str) -> bool, put: impl Fn(&str) -> String) -
     out
 }
 
-/// The words as a thread shows them: what was sent along by its name alone, wherever it was named.
+/// The text as displayed in a thread, with the paths of attached images replaced by their names.
 pub fn brief(text: &str, sent: &[&str]) -> String {
     let out = each(text, |n| sent.contains(&n), |name| format!("[{name}]"));
     aside(&out, sent, "\n\n")
 }
 
-/// With the names of those that the words do not name. In the shell they stand beside them.
+/// Like `brief`, followed by the names of images that the text doesn't mention. In the shell, they are
+/// specified as options.
 pub fn aside(text: &str, sent: &[&str], gap: &str) -> String {
     let named: Vec<String> = paths(text).iter().map(|(_, p)| name(p)).collect();
     let is_there = |n: &str| named.iter().any(|m| m == n) || text.contains(&format!("[{n}]"));
@@ -105,12 +108,12 @@ pub fn aside(text: &str, sent: &[&str], gap: &str) -> String {
     format!("{text}{gap}[with {}]", more.join(", "))
 }
 
-/// The names in what `skein` tells of the pictures.
+/// The image names from an event.
 pub fn names(v: &Value) -> Vec<&str> {
     v.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect()
 }
 
-/// What he says apart from them.
+/// The text without the paths of images.
 pub fn without(text: &str) -> String {
     each(text, |_| true, |_| String::new())
 }
@@ -120,7 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dragged_picture_is_found_and_other_words_are_not() {
+    fn dragged_image_path_is_recognized_among_other_text() {
         for (text, short) in [
             ("/a/Screen\\ Shot.png what is wrong?", "[Screen Shot.png] what is wrong?"),
             ("see '/a/b c.JPG', please", "see [b c.JPG], please"),
@@ -139,7 +142,7 @@ mod tests {
         }
         assert_eq!(without("/a/1.png Why?").trim(), "Why?");
         assert!(named("/nowhere/1.png").is_empty());
-        assert_eq!(brief("write to /a/out.png", &[]), "write to /a/out.png", "it was not sent");
+        assert_eq!(brief("write to /a/out.png", &[]), "write to /a/out.png", "the image was not sent");
         assert_eq!(brief("Why?", &["1.png"]), "Why?\n\n[with 1.png]");
         assert!(is_command("/show /a/1.png") && is_command("/stop") && !is_command("/a/1.png why?"));
     }

@@ -1,4 +1,4 @@
-//! The `skein` command. What it does is in `skein.1`; here is only how it is read.
+//! The `skein` command: argument parsing and dispatch. The commands are documented in `skein.1`.
 
 mod add;
 mod ask;
@@ -13,14 +13,14 @@ use std::collections::{BTreeMap, HashSet};
 
 struct Command {
     name: &'static str,
-    /// As in the manual.
+    /// The synopsis, as in the manual.
     usage: &'static str,
-    /// With a colon, an option takes a value, and with a plus it can be given again. `--after`, `--told` and `--typed` are the
-    /// application's: they keep the same request from counting twice, and say which new provider he
-    /// was shown and whose words come through the pipe.
+    /// The accepted options. A trailing colon means that the option takes a value; a plus means that it can
+    /// be repeated. `--after`, `--told` and `--typed` are used by the application: they prevent duplicate
+    /// requests, identify notices already shown to the user, and mark piped input as typed by the user.
     options: &'static [&'static str],
     takes: &'static [&'static str],
-    /// How many of them can be left out.
+    /// The number of optional operands.
     spare: usize,
     run: fn(&Given) -> Result<i32, Fail>,
 }
@@ -160,7 +160,7 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
-/// The options and operands of a command.
+/// The parsed options and operands of a command.
 #[derive(Default)]
 pub struct Given {
     on: HashSet<String>,
@@ -181,8 +181,9 @@ impl Given {
         self.values.get(option).map_or(&[], Vec::as_slice)
     }
 
-    /// As getopt(3) reads them, wherever they stand. What begins with a dash is an option, except a
-    /// lone `-` and what follows `--`: a typo must never be sent to a model and paid for.
+    /// Parse arguments like getopt(3), except that options can follow operands. Arguments that begin with a
+    /// dash are options, except for a single `-` and anything after `--`. This prevents a mistyped option
+    /// from being sent to a model as part of a question.
     fn read(args: &[String], known: &[&str]) -> Result<Self, String> {
         let mut out = Self::default();
         let mut args = args.iter();
@@ -192,7 +193,8 @@ impl Given {
             } else if arg.len() < 2 || !arg.starts_with('-') {
                 out.operands.push(arg.clone());
             } else {
-                // One long option, or some short ones of which the last may have its value attached.
+                // Either one long option, or a group of short ones, the last of which can have its value
+                // attached.
                 let mut rest = if arg.starts_with("--") { "" } else { &arg[1..] };
                 loop {
                     let letter = rest.chars().next();
@@ -208,7 +210,7 @@ impl Given {
                         let all = out.values.entry(name.clone()).or_default();
                         all.push(value);
                         if all.len() > 1 && !again {
-                            return Err(format!("option {name} was given twice"));
+                            return Err(format!("option {name} can only be given once"));
                         }
                         break;
                     }
@@ -248,7 +250,7 @@ fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
     (c.run)(&given)
 }
 
-/// What somebody means who slips once, or knows it by another program's name for it, or the shell's.
+/// Suggest a command for a typing error or for a name used by other programs or the shell.
 fn meant(word: &str) -> Option<&'static str> {
     let name = match word {
         "agents" | "helpers" | "ls" | "ps" | "resume" | "sessions" | "status" | "threads" => "list",
@@ -267,7 +269,7 @@ fn meant(word: &str) -> Option<&'static str> {
         "refs" | "sources" => "show",
         "context" | "tokens" | "usage" => "cost",
         _ => {
-            // One letter too many, too few or wrong, or two the wrong way round.
+            // One letter added, missing or replaced, or two adjacent letters swapped.
             let near = |name: &str| {
                 let (a, b) = (word.as_bytes(), name.as_bytes());
                 let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -291,7 +293,7 @@ fn main() {
         None => Err(Fail::from("the application needs a terminal").hint("skein -h")),
         Some("-h" | "--help") => voice::say(&usage()).map(|()| 0).map_err(Into::into),
         Some("-V") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n")).map(|()| 0).map_err(Into::into),
-        // How Skein starts a helper. What it is to do comes through a pipe.
+        // Used by Skein to start a helper. The errand is read from standard input.
         Some("--helper") => ask::help(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),

@@ -1,47 +1,47 @@
-//! The one way to choose something: a list that has the keyboard while it is open. What he types narrows it, ↑↓ mark,
-//! Enter takes the marked one, Tab marks one to keep, and Esc goes a step back. It says all of the marked one below the
-//! list, so the rows above can stay short.
+//! The menu used for all selections: a list that has focus while it is open. Typing filters it, ↑ and ↓ move
+//! the selection, Enter confirms, Tab marks a favorite and Escape goes back. The complete description of the
+//! selected entry is shown below the list, so that the rows can be short.
 
 use crate::text::{clean, cut, row_width, width, wrap_row, Row, S};
 
-/// What is being chosen.
+/// What is being selected.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Model,
     Effort,
     Role,
-    /// One setting of the role on the page.
+    /// A setting of the displayed role.
     Setting(String),
-    /// Any model at OpenRouter, and then who serves that one.
+    /// Any model at OpenRouter, followed by its providers.
     Catalogue,
     Providers(String),
-    /// What he typed before.
+    /// The input history.
     Past,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
-    /// What it is called where it is used.
+    /// The value used when it is selected.
     pub id: String,
     pub name: String,
-    /// Beside the name, each under the one above it. The last one is cut where there is no room.
+    /// Additional columns. The last one is truncated if there isn't enough space.
     pub cols: Vec<String>,
-    /// The heading it stands under while nothing is typed.
+    /// The heading of its group, displayed while the list isn't filtered.
     pub group: String,
-    /// `★` one he keeps, `✓` one of several that hold.
+    /// Displayed as `★` for a favorite, or `✓` for one of several active values.
     pub mark: bool,
-    /// What holds now.
+    /// The current value.
     pub now: bool,
-    /// Everything about it, whole, for when it is marked.
+    /// The complete description, displayed when it is selected.
     pub about: Vec<(S, String)>,
-    /// What ← and → choose from, and which one of it.
+    /// The levels that ← and → select, and the current one.
     pub levels: Vec<String>,
     pub level: usize,
-    /// Why it cannot be taken.
+    /// Why it can't be selected.
     pub trouble: Option<String>,
-    /// He has to say yes to this first.
+    /// What the user has to confirm first.
     pub grows: Option<String>,
-    /// It is there whatever he types, and leads on to something else.
+    /// Always displayed regardless of the filter, because it leads to a different menu.
     pub leads: bool,
 }
 
@@ -51,29 +51,29 @@ pub struct Menu {
     pub title: String,
     pub text: String,
     pub items: Vec<Item>,
-    /// Which of those that fit is marked.
+    /// The index of the selected entry among those that match.
     pub at: usize,
-    /// What Enter would do next, if he has to say so twice.
+    /// The effect of pressing Enter again, if confirmation is required.
     pub sure: Option<String>,
-    /// The keys worth knowing here, the most needed first.
+    /// The relevant keys, most important first.
     pub keys: Vec<&'static str>,
     pub sign: &'static str,
-    /// Tab marks one.
+    /// Whether Tab marks favorites.
     pub marks: bool,
-    /// What ← and → change.
+    /// The name of the setting that ← and → change.
     pub turns: &'static str,
-    /// What was marked when it was last painted: only that can be taken.
+    /// The entry displayed as selected when the menu was last drawn. Only this one can be confirmed.
     pub seen: Option<(String, usize)>,
-    /// Why nothing can be taken just now. It can be looked at all the same.
+    /// Why nothing can be selected at the moment. The menu can still be viewed.
     pub closed: Option<String>,
-    /// Since when the question stands there, and whether all of it was on the screen.
+    /// When the confirmation was displayed, and whether it was completely visible.
     pub asked: (u64, bool),
 }
 
 impl Menu {
     pub fn new(what: What, title: impl Into<String>, items: Vec<Item>) -> Self {
         let at = items.iter().position(|i| i.now).unwrap_or(0);
-        let (title, keys) = (title.into(), vec!["Enter takes it", "Esc closes"]);
+        let (title, keys) = (title.into(), vec!["Enter selects", "Esc closes"]);
         Self {
             what,
             title,
@@ -91,7 +91,8 @@ impl Menu {
         }
     }
 
-    /// Those that hold every word he typed. The one with just that name comes first, then those that begin so.
+    /// The entries that contain all words of the filter. An exact match comes first, followed by those that
+    /// start with it.
     pub fn fits(&self) -> Vec<&Item> {
         let text = self.text.trim().to_lowercase();
         if text.is_empty() {
@@ -122,7 +123,7 @@ impl Menu {
         self.items.iter_mut().find(|i| i.id == id)
     }
 
-    /// To the one with this id, wherever it stands by now.
+    /// Select the entry with this ID, regardless of its position.
     pub fn go_to(&mut self, id: &str) {
         self.at = self.fits().iter().position(|i| i.id == id).unwrap_or(0);
     }
@@ -132,7 +133,7 @@ impl Menu {
         self.at = self.at.saturating_add_signed(by).min(self.fits().len().saturating_sub(1));
     }
 
-    /// Other words. While there are none, what holds now is marked.
+    /// Change the filter. If it is empty, the current value is selected.
     pub fn type_in(&mut self, text: String) {
         self.sure = None;
         self.text = text;
@@ -140,7 +141,7 @@ impl Menu {
         self.at = now.unwrap_or(0);
     }
 
-    /// The next level of the marked one, or the one before it.
+    /// Select the next or previous level of the selected entry.
     pub fn turn(&mut self, by: isize) {
         self.sure = None;
         if let Some(i) = self.marked_mut() {
@@ -148,7 +149,7 @@ impl Menu {
         }
     }
 
-    /// All of it in at most `h` rows, and where the cursor stands: behind what he types.
+    /// The menu in at most `h` rows, and the cursor position after the filter text.
     pub fn rows(&self, w: usize, h: usize, note: Option<&str>) -> (Vec<Row>, (usize, usize)) {
         let fits = self.fits();
         let title = cut(&self.title, w.saturating_sub(14));
@@ -159,15 +160,17 @@ impl Menu {
         head.push(if typed.is_empty() { (S::Dim, invite.into()) } else { (S::Plain, typed) });
         let mut foot = self.foot(w, note);
         if self.sure.is_some() {
-            // Before the list, the question: nobody says yes to half of it.
+            // The confirmation takes precedence over the list. It can't be accepted unless it is completely
+            // visible.
             if foot.len() + 2 > h {
                 foot.remove(0);
             }
             if !self.asks_whole(w, h) {
-                foot = vec![vec![(S::Need, cut("  This window is too low for what that means.", w))]];
+                foot = vec![vec![(S::Need, cut("  This window is too small to show the full question.", w))]];
             }
         }
-        // Where there is next to no room, what is marked and what Enter does are worth more than the list.
+        // If there is very little space, the selected entry and the action of Enter take precedence over the
+        // list.
         if self.sure.is_none() {
             foot.truncate(h.saturating_sub(3).max(1));
         }
@@ -191,24 +194,24 @@ impl Menu {
         self.items.iter().map(|i| width(&i.name)).max().unwrap_or(0).min((w / 3).max(12))
     }
 
-    /// The rows of the list, and which one is marked.
+    /// The rows of the list, and the index of the selected one.
     fn list(&self, fits: &[&Item], w: usize) -> (Vec<Row>, usize) {
         if fits.is_empty() {
-            return (vec![vec![(S::Dim, "  Nothing here has that in it.".into())]], 0);
+            return (vec![vec![(S::Dim, "  No matches.".into())]], 0);
         }
-        // The columns are as wide as all of them need, so that nothing moves while he types.
+        // The column widths are based on all entries, so that they don't change while the user is typing.
         let name = self.name_width(w);
         let columns = self.items.iter().map(|i| i.cols.len()).max().unwrap_or(0);
         let mut wide: Vec<usize> = (0..columns)
             .map(|c| self.items.iter().filter_map(|i| i.cols.get(c)).map(|t| width(t)).max().unwrap_or(0))
             .collect();
-        // At the right edge: what holds now, and the level of the marked one.
+        // At the right edge: the current value, and the level of the selected entry.
         let levels = self.items.iter().any(|i| i.levels.len() > 1);
         let turns = if w >= 80 { format!("{} ", self.turns) } else { String::new() };
         let side = if levels { 17 + turns.len() } else { 6 };
         let marks = usize::from(self.marks || self.items.iter().any(|i| i.mark)) * 2;
         let room = w.saturating_sub(name + 4 + marks + side);
-        // What comes first says least that the name does not.
+        // The first column adds the least information to the name, so omit it first.
         while wide.len() > 1 && wide.iter().map(|n| n + 2).sum::<usize>() > room + wide[wide.len() - 1].min(room / 2) {
             let Some(c) = wide.iter().position(|n| *n > 0).filter(|c| c + 1 < wide.len()) else { break };
             wide[c] = 0;
@@ -235,7 +238,7 @@ impl Menu {
             row.push((name_style, cut(&clean(&i.name), name)));
             let mut to = 2 + marks + name + 2;
             for (c, text) in i.cols.iter().enumerate().filter(|(c, _)| wide.get(*c).is_some_and(|n| *n > 0)) {
-                // Only a row that says something at the right edge leaves room for it.
+                // Reserve space at the right edge only for rows that use it.
                 let edge = if at {
                     side
                 } else if i.now {
@@ -268,13 +271,14 @@ impl Menu {
         (out, here)
     }
 
-    /// Whether he can read the whole question in this room.
+    /// Whether the entire confirmation fits in this space.
     pub fn asks_whole(&self, w: usize, h: usize) -> bool {
-        // The row where he types and the marked one stay, and the blank one above the question does not have to.
+        // The filter row and the selected entry are always displayed. The empty row above the confirmation
+        // can be omitted.
         self.sure.is_some() && self.foot(w, None).len() < h
     }
 
-    /// All about the marked one, then what Enter does and the other keys.
+    /// The description of the selected entry, followed by the action of Enter and the other keys.
     fn foot(&self, w: usize, note: Option<&str>) -> Vec<Row> {
         let mut out: Vec<Row> = vec![Row::new()];
         let room = w.saturating_sub(3).max(10);
@@ -283,14 +287,14 @@ impl Menu {
                 out.push([vec![(S::Plain, "  ".into())], r].concat());
             }
         };
-        // The question alone, so that nothing else is read instead of it.
+        // Display only the confirmation, so that it isn't overlooked.
         if let Some(sure) = &self.sure {
             say(S::Need, sure);
-            say(S::Bold, "Enter says yes · Esc goes back");
+            say(S::Bold, "Enter confirms · Esc goes back");
             return out;
         }
         if let Some(i) = self.marked() {
-            // What stands whole beside its name is not said again.
+            // Don't repeat information that is completely visible in the row.
             let beside =
                 |t: &str| matches!(&i.cols[..], [only] if only == t) && width(t) + self.name_width(w) + 14 <= w;
             for (s, t) in i.about.iter().filter(|t| !t.1.is_empty() && !beside(&t.1)) {
@@ -303,7 +307,7 @@ impl Menu {
         if let Some(note) = note.or(self.closed.as_deref()) {
             say(S::Bold, note);
         }
-        // Whole keys, as many as one row holds.
+        // As many complete key descriptions as fit in one row.
         let mut keys = String::new();
         for k in self.keys.iter().filter(|k| self.closed.is_none() || !k.starts_with("Enter")) {
             let more = if keys.is_empty() { k.to_string() } else { format!("{keys} · {k}") };
@@ -327,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_is_part_of_another_is_not_taken_for_it() {
+    fn name_filter_prefers_an_exact_match() {
         let mut m = menu(&["claude-old", "old-luna", "luna"]);
         m.type_in("luna".into());
         assert_eq!(m.marked().map(|i| i.id.as_str()), Some("luna"));
@@ -338,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_he_types_is_not_taken_for_a_longer_one() {
+    fn typed_number_is_not_matched_as_a_prefix() {
         let mut m = menu(&["10", "60", "120"]);
         m.items.push(Item { id: "20".into(), name: "20".into(), leads: true, ..Item::default() });
         m.type_in("20".into());
@@ -346,21 +350,21 @@ mod tests {
     }
 
     #[test]
-    fn a_question_is_shown_whole_or_cannot_be_answered() {
+    fn question_must_be_fully_visible_to_be_answered() {
         let mut m = menu(&["one", "two", "three"]);
         m.sure = Some("This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.");
         for (w, h) in [(60, 4), (60, 5), (60, 6), (60, 7), (60, 20), (30, 9), (30, 12)] {
             let (rows, _) = m.rows(w, h, None);
             let text: String = rows.iter().flatten().map(|x| x.1.as_str()).collect();
             assert!(rows.len() <= h, "{w}x{h}: {text}");
-            assert_eq!(m.asks_whole(w, h), text.contains("end.") && text.contains("Enter says"), "{w}x{h}: {text}");
-            assert!(m.asks_whole(w, h) || text.contains("too low"), "{w}x{h}: {text}");
+            assert_eq!(m.asks_whole(w, h), text.contains("end.") && text.contains("Enter confirms"), "{w}x{h}: {text}");
+            assert!(m.asks_whole(w, h) || text.contains("too small"), "{w}x{h}: {text}");
         }
         assert!(m.asks_whole(60, 7) && !m.asks_whole(60, 4));
     }
 
     #[test]
-    fn the_marked_one_and_what_enter_does_stay_in_sight() {
+    fn selection_and_enter_hint_stay_visible() {
         let names: Vec<String> = (0..60).map(|n| format!("model-{n:02}")).collect();
         let mut m = menu(&names.iter().map(String::as_str).collect::<Vec<_>>());
         for h in [5, 8, 14, 40] {

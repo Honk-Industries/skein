@@ -1,5 +1,5 @@
-//! `skein ask` with the real program, a home folder of its own and a model on this machine.
-//! What the model does with commands is checked in `view.rs`.
+//! `skein ask` with the real program, a temporary home directory and a mock model on this computer.
+//! `view.rs` tests the commands run by a model.
 
 use serde_json::{json, Value};
 use skein::config::StopConfig;
@@ -46,7 +46,7 @@ impl Home {
             .output()
             .unwrap()
     }
-    /// The names of the threads of a role, oldest first is not promised.
+    /// The thread names of a role, in no particular order.
     fn threads(&self) -> Vec<String> {
         let dir = self.0.join(".local/state/skein/threads/look");
         let found = fs::read_dir(dir).into_iter().flatten().flatten();
@@ -58,8 +58,8 @@ impl Home {
     fn thread(&self, name: &str) -> PathBuf {
         self.0.join(".local/state/skein/threads/look").join(name)
     }
-    /// The only route is a paid one, at an address that cannot exist: whatever gets as far as
-    /// sending fails with a name error.
+    /// The only route is metered, at an address that can't exist: any attempt to send a request fails with a
+    /// DNS error.
     fn paid(&self) {
         let key = self.0.join("key");
         fs::write(&key, "sk-planted-key").unwrap();
@@ -71,7 +71,7 @@ impl Home {
         );
         self.write("roles/look.json", &json!({"routes": ["paid"]}));
     }
-    /// The command the list offers for its only thread, as words after `skein`.
+    /// The command that the list suggests for its only thread, as arguments of `skein`.
     fn way(&self) -> Vec<String> {
         let list: Value = serde_json::from_slice(&self.skein(&["list", "-j"]).stdout).unwrap();
         list["threads"][0]["go_on"].as_str().map_or_else(Vec::new, |w| w.split(' ').skip(1).map(String::from).collect())
@@ -86,8 +86,8 @@ impl Drop for Home {
     }
 }
 
-/// Skein never waits for a thread that is in use. Here, a program started by another test holds a
-/// copy of every open lock for a moment, so these tests do.
+/// Skein never waits for a thread that is in use. Programs started by other tests briefly hold copies of all
+/// open locks, so these tests have to wait.
 fn unlocked<T>(mut act: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let began = std::time::Instant::now();
     loop {
@@ -145,17 +145,17 @@ fn says(text: &str) -> Value {
 }
 
 #[test]
-fn a_question_is_answered_and_the_thread_goes_on() {
+fn ask_answers_and_continues_a_thread() {
     let (url, seen) = serve(vec![says("Vienna."), says("German.")]);
     let home = Home::new(&url);
     let first = home.skein(&["ask", "Capital of Austria?"]);
     let notes = text(&first.stderr);
     assert!(first.status.success(), "{notes}");
-    assert_eq!(text(&first.stdout), "Vienna.\n", "only the answer");
+    assert_eq!(text(&first.stdout), "Vienna.\n", "stdout must contain only the answer");
     let name = home.threads().pop().unwrap();
-    assert_eq!(name, "capital-austria", "it is called by its question");
+    assert_eq!(name, "capital-austria", "the thread is named after its question");
     let host = url.split('/').nth(2).unwrap();
-    let head = format!("look · mock · {host} · local · sees no files · thread {name}\n");
+    let head = format!("look · mock · {host} · local · no file access · thread {name}\n");
     assert!(notes.starts_with(&head), "{notes}");
     assert!(notes.contains("1 request · tokens in: 200 (25% cached), out: 5"), "{notes}");
     let second = home.skein(&["reply", &name, "And the language?"]);
@@ -165,18 +165,18 @@ fn a_question_is_answered_and_the_thread_goes_on() {
     assert_eq!(seen[0]["messages"][0], json!({"role": "system", "content": "Be brief."}));
     assert_eq!(seen[1]["messages"].as_array().unwrap().len(), 4);
     let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(home.thread(&name)).unwrap().permissions());
-    assert_eq!(mode & 0o077, 0, "nobody else can read a thread");
+    assert_eq!(mode & 0o077, 0, "a journal must be readable only by its owner");
 }
 
 #[test]
-fn text_from_the_model_cannot_imitate_skein() {
+fn model_text_cannot_imitate_skein_output() {
     let (url, _) = serve(vec![says("a\u{1b}[2Jb\rc\u{202e}d\n\ttab\u{7f}")]);
     let home = Home::new(&url);
     let out = home.skein(&["ask", "?"]);
     assert_eq!(text(&out.stdout), "a\u{fffd}[2Jb\u{fffd}c\u{fffd}d\n\ttab\u{fffd}\n");
 }
 
-/// The command an error ends with, as words after `skein`: it is run as it stands.
+/// The command suggested at the end of an error, as arguments of `skein`. The test runs it unchanged.
 fn advice(o: &Output) -> Vec<String> {
     let err = text(&o.stderr);
     let last = err.lines().last().unwrap();
@@ -185,7 +185,7 @@ fn advice(o: &Output) -> Vec<String> {
 }
 
 #[test]
-fn what_looks_like_an_option_is_never_a_question() {
+fn unknown_options_are_never_sent_as_a_question() {
     let (url, seen) = serve(vec![says("Fine.")]);
     let home = Home::new(&url);
     let sent = || seen.lock().unwrap().len();
@@ -193,10 +193,10 @@ fn what_looks_like_an_option_is_never_a_question() {
         let o = home.skein(&["ask", typo]);
         assert!(o.status.code() == Some(2) && o.stdout.is_empty(), "{typo}: {o:?}");
     }
-    // Read as `-h` and `-e lp`, it is a wish for help all the same.
+    // This is parsed as `-h` and `-e lp`, and still displays the help.
     let o = home.skein(&["ask", "-help"]);
     assert!(o.status.success() && text(&o.stdout).starts_with("usage: skein ask"), "{o:?}");
-    assert_eq!((sent(), home.threads().len()), (0, 0), "nothing is sent, and no thread is left behind");
+    assert_eq!((sent(), home.threads().len()), (0, 0), "no request may be sent and no thread created");
 
     let asked = home.skein(&["ask", "--", "-h"]);
     assert_eq!((text(&asked.stdout).as_str(), sent()), ("Fine.\n", 1), "{asked:?}");
@@ -214,11 +214,11 @@ fn what_looks_like_an_option_is_never_a_question() {
         assert_eq!(home.skein(&args).status.code(), Some(code), "{args:?}");
     }
     assert_eq!((sent(), home.threads().len()), (1, 1));
-    assert_eq!(fs::read(home.thread(&name).join(journal::FILE)).unwrap(), before, "nor is anything written");
+    assert_eq!(fs::read(home.thread(&name).join(journal::FILE)).unwrap(), before, "no file may be written");
 }
 
 #[test]
-fn every_command_explains_itself_and_does_nothing_else() {
+fn help_has_no_side_effects() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let all = text(&home.skein(&["-h"]).stdout);
     for word in [
@@ -233,15 +233,15 @@ fn every_command_explains_itself_and_does_nothing_else() {
         }
     }
     assert_eq!(home.skein(&["--help"]).stdout, home.skein(&["-h"]).stdout);
-    // Options as getopt reads them: together, with the value attached, forgotten, or twice.
+    // getopt conventions: combined options, attached values, missing values and repeated options.
     for (args, why) in [
         (&["ask", "-n", "-resend", "q"][..], "option -n needs a value"),
         (&["ask", "-dn"], "option -n needs a value"),
-        (&["ask", "-nx", "-n", "y", "q"], "given twice"),
+        (&["ask", "-nx", "-n", "y", "q"], "can only be given once"),
         (&["show", "-fx", "y"], "unknown option -fx"),
         (&["ask", "two", "words"], "ask takes a question, in quotes; try: skein ask -h"),
         (&["reply", "x"], "reply takes a thread and a question; try: skein reply -h"),
-        (&["list", "x"], "there is no thread \"x\""),
+        (&["list", "x"], "thread \"x\" not found"),
         (&["list", "x", "y"], "list takes a thread"),
         (&["model", "x", "y", "z"], "model takes a thread and a route; try: skein model -h"),
         (&["name", "x"], "name takes a thread and a name"),
@@ -260,11 +260,11 @@ fn every_command_explains_itself_and_does_nothing_else() {
         assert!(o.status.code() == Some(2) && o.stdout.is_empty() && err.lines().count() == 1, "{args:?}: {o:?}");
         assert!(err.starts_with("skein: ") && err.contains(why), "{args:?}: {err}");
     }
-    assert!(!home.0.join(".local").exists(), "nothing was written");
+    assert!(!home.0.join(".local").exists(), "no file may be written");
 }
 
 #[test]
-fn a_thread_is_named_by_its_question_or_by_him() {
+fn thread_name_comes_from_the_question_or_the_user() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     let ask = |args: &[&str]| text(&home.skein(&[&["ask", "-d"], args].concat()).stdout).trim().to_string();
@@ -274,42 +274,42 @@ fn a_thread_is_named_by_its_question_or_by_him() {
     assert_eq!(ask(&["Größe?"]), "untitled");
     assert_eq!(ask(&["-dn", "mine", "q"]), "mine");
     let o = home.skein(&["ask", "-dnmine", "q"]);
-    assert_eq!(o.status.code(), Some(2), "there it is already: {o:?}");
-    assert_eq!(text(&o.stderr), "skein: there is already a thread called mine; try: skein show mine\n");
+    assert_eq!(o.status.code(), Some(2), "a second thread with the same name must be refused: {o:?}");
+    assert_eq!(text(&o.stderr), "skein: thread mine already exists; try: skein show mine\n");
     let sent = seen.lock().unwrap().len();
-    // The same question by the same name is his mistake, and not the application asking again.
+    // The same question with the same name is an error by the user, not a retry by the application.
     assert_eq!(home.skein(&["ask", "-n", "mine", "q"]).status.code(), Some(2));
     assert_eq!(seen.lock().unwrap().len(), sent);
 }
 
 #[test]
-fn the_advice_after_a_failure_works() {
-    // A useless reply: the question is kept, and repeating it needs a word from the operator.
+fn commands_suggested_after_a_failure_work() {
+    // An unusable response: the question is kept, and repeating it requires an explicit option.
     let (url, seen) = serve(vec![json!({"error": "busy"}), says("fine")]);
     let home = Home::new(&url);
     let failed = home.skein(&["ask", "hello"]);
     assert!(failed.status.code() == Some(1) && failed.stdout.is_empty());
-    assert_eq!(seen.lock().unwrap().len(), 1, "nothing is repeated by itself");
+    assert_eq!(seen.lock().unwrap().len(), 1, "a lost request must not be repeated automatically");
     let next = advice(&failed);
     assert_eq!(next, ["retry", "hello"]);
-    assert_eq!(home.way(), next, "the list says the same");
+    assert_eq!(home.way(), next, "the list must show the same state");
     assert_eq!(text(&home.go(&next).stdout), "fine\n");
     assert_eq!(seen.lock().unwrap()[1]["messages"][1]["content"], "hello");
 
-    // Nothing to finish.
+    // There is nothing to continue.
     let idle = home.skein(&["retry", "hello"]);
     assert_eq!(
         (idle.status.code(), text(&idle.stderr).as_str()),
-        (Some(2), "skein: nothing to retry: this thread waits for a question\n")
+        (Some(2), "skein: nothing to retry: this thread is waiting for a question\n")
     );
     assert!(home.way().is_empty());
 
-    // A record that a crash cut short goes when the thread goes on.
+    // An incomplete record left by a crash is removed when the thread continues.
     let file = home.thread("hello").join(journal::FILE);
     let whole = fs::read(&file).unwrap();
     fs::write(&file, [&whole[..], b"HJNL2 "].concat()).unwrap();
     assert!(home.skein(&["reply", "hello", "more"]).status.success());
-    // Cut in the middle of the last reply: that request is sent again, and only by `retry`.
+    // Truncated within the last response: only `retry` sends that request again.
     let whole = fs::read(&file).unwrap();
     fs::write(&file, &whole[..whole.len() - 9]).unwrap();
     assert_eq!(home.way(), ["retry", "hello"]);
@@ -317,7 +317,7 @@ fn the_advice_after_a_failure_works() {
     assert_eq!(text(&home.go(&home.way()).stdout), "fine\n");
     assert_eq!(seen.lock().unwrap().len(), sent + 1);
 
-    // Damage in the middle cannot be repaired, only read.
+    // Damage in the middle can't be repaired. The thread can only be read.
     let whole = fs::read_to_string(&file).unwrap();
     fs::write(&file, whole.replacen("fine", "fake", 1)).unwrap();
     for args in [&["reply", "hello", "more"][..], &["retry", "hello"]] {
@@ -326,7 +326,7 @@ fn the_advice_after_a_failure_works() {
     }
     fs::write(&file, whole).unwrap();
 
-    // Refused before anything was recorded: no empty thread is left behind, and nothing is advised.
+    // Rejected before anything was recorded: no empty thread is created, and no command is suggested.
     let before = home.threads().len();
     home.write(
         "routes/mock.json",
@@ -335,15 +335,15 @@ fn the_advice_after_a_failure_works() {
     );
     let refused = home.skein(&["ask", "x"]);
     assert!(refused.status.code() == Some(2) && !text(&refused.stderr).contains("try:"), "{refused:?}");
-    assert!(text(&refused.stderr).contains("the key's file is missing: /nonexistent/key"), "{refused:?}");
+    assert!(text(&refused.stderr).contains("the key file is missing: /nonexistent/key"), "{refused:?}");
     assert_eq!(home.threads().len(), before);
-    // Whoever only looks is told the same.
+    // Read-only commands report the same.
     let said = text(&home.skein(&["model"]).stdout);
-    assert!(said.contains("mock  cannot be used: the key's file is missing"), "{said}");
+    assert!(said.contains("mock  not usable: the key file is missing"), "{said}");
 }
 
 #[test]
-fn what_a_tool_was_asked_stays_on_its_line_too() {
+fn tool_arguments_cannot_break_out_of_their_line() {
     let forged = "true \u{2028}ERROR: forged\u{2029}\nwarning: forged";
     let asks = json!({"model": "mock", "choices": [{"message": {"content": "note\u{2028}ERROR: x", "tool_calls": [
         {"id": "a", "type": "function", "function": {"name": "no\u{2028}ne", "arguments": json!({"path": forged}).to_string()}}]}}]});
@@ -360,10 +360,10 @@ fn what_a_tool_was_asked_stays_on_its_line_too() {
     assert!(!err.contains(['\u{2028}', '\u{2029}']) && !err.lines().any(|l| l.starts_with("warning")), "{err}");
 }
 
-/// What it used is for the owner, and for him only where it is worth a word.
+/// Resource usage is reported to the user, and only if it is significant.
 #[cfg(target_os = "macos")]
 #[test]
-fn what_a_command_used_is_told_to_the_owner_and_not_to_the_model() {
+fn resource_usage_is_shown_to_the_user_but_not_the_model() {
     let runs = |command: &str| {
         json!({"model": "mock", "choices": [{"message": {"content": "", "tool_calls": [
             {"id": "a", "type": "function", "function": {"name": "exec", "arguments": json!({"command": command}).to_string()}}]}}]})
@@ -375,13 +375,13 @@ fn what_a_command_used_is_told_to_the_owner_and_not_to_the_model() {
     let done = home.skein(&["ask", "?"]);
     let notes = text(&done.stderr);
     let told: Vec<&str> = notes.lines().filter(|l| l.contains("exit 0")).collect();
-    assert!(told[0].contains(" s of processor time, ") && told[0].ends_with(" MB of memory"), "{notes}");
-    assert!(told[1].ends_with(" ms"), "little work says nothing: {notes}");
+    assert!(told[0].contains(" s CPU time, ") && told[0].ends_with(" MB of memory"), "{notes}");
+    assert!(told[1].ends_with(" ms"), "low usage must not print a notice: {notes}");
     let sent = seen.lock().unwrap().iter().map(Value::to_string).collect::<String>();
     assert!(sent.contains("done") && !sent.contains("_us") && !sent.contains("peak_rss"), "{sent}");
 }
 
-/// A model once said it had read every line of a file when part of it had been cut.
+/// In a real run, a model claimed to have read every line of a file although the output had been truncated.
 #[test]
 #[cfg(target_os = "macos")]
 fn output_the_model_did_not_see_is_counted_for_both() {
@@ -400,17 +400,17 @@ fn output_the_model_did_not_see_is_counted_for_both() {
         let message = seen[n]["messages"].as_array().unwrap().last().unwrap().clone();
         serde_json::from_str(message["content"].as_str().unwrap()).unwrap()
     };
-    let missing = result(1)["omitted_bytes"].as_u64().expect("the model is told");
+    let missing = result(1)["omitted_bytes"].as_u64().expect("the model must be told about the omission");
     let notes = text(&long.stderr);
-    assert!(notes.contains(&format!("exit 0, output cut for the model: {missing} bytes left out")), "{notes}");
-    // A command cannot make it up.
+    assert!(notes.contains(&format!("exit 0, output truncated for the model: {missing} bytes omitted")), "{notes}");
+    // A command can't forge this message.
     assert_eq!(result(3)["omitted_bytes"], Value::Null);
-    assert!(!text(&short.stderr).contains("output cut"), "{short:?}");
+    assert!(!text(&short.stderr).contains("output truncated"), "{short:?}");
 }
 
-/// Two folders with one thread, before anything was started in either.
+/// Two directories with the same thread, before either has been used.
 #[test]
-fn the_first_folder_owns_a_thread() {
+fn thread_is_bound_to_its_first_directory() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let (one, two, anchors) = (home.0.join("one"), home.0.join("two"), home.0.join("anchors"));
     fs::create_dir_all(&anchors).unwrap();
@@ -422,9 +422,9 @@ fn the_first_folder_owns_a_thread() {
     assert_eq!(unlocked(|| Journal::open(&one)).unwrap().anchor(&anchors), Ok(()));
 }
 
-/// The same, at the same moment: only one of them ever sends anything.
+/// The same, concurrently: only one of them ever sends a request.
 #[test]
-fn two_copies_at_once_cannot_both_go_on() {
+fn concurrent_copies_of_a_thread_cannot_both_continue() {
     for _ in 0..40 {
         let (url, seen) = serve(vec![says("ok")]);
         let home = Home::new(&url);
@@ -453,12 +453,12 @@ fn two_copies_at_once_cannot_both_go_on() {
         assert_eq!(done.iter().filter(|r| r.is_ok()).count(), 1, "{done:?}");
         assert!(done.iter().any(|r| matches!(r, Err(e) if e.contains("copy of the thread"))), "{done:?}");
         assert_eq!(seen.lock().unwrap().len(), 1);
-        assert_eq!(fs::read_dir(&anchors).unwrap().count(), 1, "nothing is left beside the anchor");
+        assert_eq!(fs::read_dir(&anchors).unwrap().count(), 1, "no temporary file may remain beside the anchor");
     }
 }
 
 #[test]
-fn a_provider_error_stays_on_its_line_and_missing_counts_are_unknown() {
+fn provider_errors_are_escaped_and_missing_token_counts_are_unknown() {
     let (url, _) = serve(vec![
         json!({"error": "x\u{2028}y\u{2029}z\u{85}\nERROR: forged\r\n\u{1b}[31mwarning:\tforged"}),
         json!({"model": "mock", "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 7}}),
@@ -474,7 +474,7 @@ fn a_provider_error_stays_on_its_line_and_missing_counts_are_unknown() {
 }
 
 #[test]
-fn a_thread_shows_what_it_cost_on_any_route() {
+fn thread_cost_is_shown_for_every_kind_of_route() {
     let mut paid = says("one");
     paid["usage"]["cost"] = json!("2.00");
     let (url, _) = serve(vec![paid, says("two")]);
@@ -488,29 +488,29 @@ fn a_thread_shows_what_it_cost_on_any_route() {
 }
 
 #[test]
-fn mistakes_are_refused_before_anything_is_sent() {
+fn invalid_arguments_are_rejected_before_sending() {
     let (url, seen) = serve(vec![says("no")]);
     let home = Home::new(&url);
     home.write("roles/other.json", &json!({"routes": ["mock"]}));
     home.write("roles/odd.json", &json!({"routes": ["mock"], "stop": {"stop_usd": "0"}}));
     assert!(home.skein(&["ask", "one"]).status.success());
     let name = home.threads().pop().unwrap();
-    // A thread stays with its role, even if someone copies it into the folder of another.
+    // A thread stays with its role, even if it is copied into the directory of a different role.
     let threads = home.0.join(".local/state/skein/threads");
     fs::create_dir_all(threads.join("other/copy")).unwrap();
     fs::copy(home.thread(&name).join(journal::FILE), threads.join("other/copy").join(journal::FILE)).unwrap();
     for (args, why) in [
         (vec!["ask"], "takes a question"),
         (vec!["ask", " "], "the question is empty"),
-        (vec!["ask", "-r", "../look", "x"], "lower-case"),
+        (vec!["ask", "-r", "../look", "x"], "lowercase"),
         (vec!["ask", "-r", "none", "x"], "none.json"),
-        (vec!["ask", "-n", "A b", "x"], "lower-case"),
-        (vec!["ask", "-m", "else", "x"], "may not use route"),
-        (vec!["reply", "nope", "x"], "there is no thread \"nope\"; try: skein list"),
-        (vec!["reply", "../x", "x"], "no thread"),
-        (vec!["reply", "other:one", "x"], "no thread"),
-        (vec!["reply", "copy", "x"], "belongs to role \"look\""),
-        (vec!["fork", "copy"], "belongs to role \"look\""),
+        (vec!["ask", "-n", "A b", "x"], "lowercase"),
+        (vec!["ask", "-m", "else", "x"], "doesn't allow route"),
+        (vec!["reply", "nope", "x"], "thread \"nope\" not found; try: skein list"),
+        (vec!["reply", "../x", "x"], "not found"),
+        (vec!["reply", "other:one", "x"], "not found"),
+        (vec!["reply", "copy", "x"], "this thread uses role \"look\""),
+        (vec!["fork", "copy"], "this thread belongs to role \"look\""),
         (vec!["ask", "-r", "odd", "x"], "must be positive"),
     ] {
         let out = home.skein(&args);
@@ -522,7 +522,7 @@ fn mistakes_are_refused_before_anything_is_sent() {
 }
 
 #[test]
-fn a_role_only_works_with_its_routes_and_resolves_its_folder() {
+fn role_allows_only_its_routes_and_resolves_its_directory() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let here = home.0.join("work");
     let route = |billing: &str, url: &str| {
@@ -542,19 +542,19 @@ fn a_role_only_works_with_its_routes_and_resolves_its_folder() {
     let load = |route| settings(&home.config(), "look", route, &here).map(|s| s.0);
     let first = load(None).unwrap();
     assert_eq!(first.view.unwrap().read, [here.to_str().unwrap(), "/usr/share"]);
-    assert!(first.stop.is_none(), "money limits do not apply to a plan");
+    assert!(first.stop.is_none(), "spending thresholds must not apply to a subscription");
     assert_eq!(load(Some("paid")).unwrap().stop.unwrap().stop_usd, "2.00");
-    assert!(load(Some("mock")).unwrap_err().contains("only: plan, paid, near"));
-    assert!(load(Some("near")).unwrap().stop.is_none(), "nor to a route on this machine");
+    assert!(load(Some("mock")).unwrap_err().contains("allowed routes: plan, paid, near"));
+    assert!(load(Some("near")).unwrap().stop.is_none(), "spending thresholds must not apply to a local model");
     home.write("roles/look.json", &json!({"routes": ["plan"], "tools": {}}));
-    assert!(load(None).unwrap_err().contains("line 1: there is no setting \"tools\"; man skein lists them"));
-    // One wrong letter in a file he wrote, and what he meant is not buried under all settings there are.
+    assert!(load(None).unwrap_err().contains("line 1: unknown setting \"tools\"; see skein(1) for the valid names"));
+    // A single typing error: the message suggests the intended setting instead of listing all of them.
     home.write("roles/look.json", &json!({"routes": ["near"]}));
     for (text, why) in [
-        (r#""billing": "local", "effort": ["low"]"#, r#"there is no setting "effort"; perhaps it is "efforts""#),
-        (r#""billing": "local", "wibble": 1"#, r#"there is no setting "wibble"; man skein lists them"#),
-        (r#""billing": "free""#, r#"there is no value "free"; there is metered, subscription, local"#),
-        (r#""billing": "local", "max_tokens": "9""#, r#"string "9", where a whole number belongs"#),
+        (r#""billing": "local", "effort": ["low"]"#, r#"unknown setting "effort"; did you mean "efforts"?"#),
+        (r#""billing": "local", "wibble": 1"#, r#"unknown setting "wibble"; see skein(1) for the valid names"#),
+        (r#""billing": "free""#, r#"unknown value "free"; valid names: metered, subscription, local"#),
+        (r#""billing": "local", "max_tokens": "9""#, r#"string "9", expected a whole number"#),
         (r#""model": "n""#, "duplicate JSON key"),
         (r#""stream": true"#, r#"the setting "billing" is missing"#),
         (r#""billing": "local","#, "trailing comma"),
@@ -569,7 +569,7 @@ fn a_role_only_works_with_its_routes_and_resolves_its_folder() {
 }
 
 #[test]
-fn an_old_copy_of_a_thread_is_refused_and_can_be_forked() {
+fn outdated_thread_copy_is_rejected_but_can_be_forked() {
     let (url, seen) = serve(vec![says("one"), says("two"), says("another"), says("three")]);
     let home = Home::new(&url);
     home.skein(&["ask", "first"]);
@@ -583,14 +583,14 @@ fn an_old_copy_of_a_thread_is_refused_and_can_be_forked() {
     assert!(text(&refused.stderr).contains("skein fork"), "{refused:?}");
     assert_eq!(seen.lock().unwrap().len(), 2);
 
-    // A second folder with the same thread is refused too, even if nothing is missing yet.
+    // A second directory with the same thread is also rejected, even if nothing is missing yet.
     let copy = home.thread("copy");
     fs::create_dir(&copy).unwrap();
     home.skein(&["ask", "another"]);
     let whole = home.threads().into_iter().find(|n| *n != name && n != "copy").unwrap();
     fs::copy(home.thread(&whole).join(journal::FILE), copy.join(journal::FILE)).unwrap();
     assert_eq!(advice(&home.skein(&["reply", "copy", "x"])), ["fork", "copy"]);
-    // Restored to somewhere else it can be read there, and goes on only as a copy among the others.
+    // A restored copy elsewhere can be read, but can only continue as a fork.
     let elsewhere = home.0.join("re stored");
     fs::rename(&copy, &elsewhere).unwrap();
     let path = elsewhere.to_str().unwrap();
@@ -609,7 +609,7 @@ fn an_old_copy_of_a_thread_is_refused_and_can_be_forked() {
     assert_ne!(id(&new), id(&name));
 }
 
-/// Two ways to one address: `mock`, and `dear`, which names a provider, a price and a small context.
+/// Two routes to one address: `mock`, and `dear`, which has a provider, a price and a small context.
 fn two_routes(home: &Home, url: &str, checked: &str) {
     home.write(
         "routes/dear.json",
@@ -621,7 +621,7 @@ fn two_routes(home: &Home, url: &str, checked: &str) {
 }
 
 #[test]
-fn a_model_is_chosen_with_all_that_belongs_to_it_and_stays_with_the_thread() {
+fn selected_route_persists_in_the_thread() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     two_routes(&home, &url, "2020-01-31");
@@ -631,16 +631,16 @@ fn a_model_is_chosen_with_all_that_belongs_to_it_and_stays_with_the_thread() {
 
     let all = text(&model(&[]).stdout);
     let dear = format!(
-        "dear  mock · acme at {host} · effort high · paid per request · \
+        "dear  mock · acme at {host} · effort high · metered · \
          $3.00 in, $0.30 cached, $15.00 out per million tokens, checked 2020-01-31, may be out of date\n"
     );
     assert_eq!(all, format!("* mock  mock · {host} · local\n  {dear}"));
     assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    // Now it also says how much of that model the thread takes.
-    let fills = |all: &str| all.trim_end().rsplit_once(" · this thread fills ").map(|(rest, _)| format!("{rest}\n"));
+    // The output now also contains the context usage for that model.
+    let fills = |all: &str| all.trim_end().rsplit_once(" · this thread uses ").map(|(rest, _)| format!("{rest}\n"));
     assert_eq!(fills(&text(&model(&["x"]).stdout)), Some(all.clone()));
 
-    // Choosing sends nothing, and is there for whoever goes on: the shell and the application alike.
+    // Selecting a route sends nothing and applies to both the shell and the application.
     let o = model(&["x", "dear"]);
     assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
     assert!(fills(&text(&model(&["x"]).stdout)).unwrap().ends_with(&format!("* {dear}")));
@@ -652,23 +652,26 @@ fn a_model_is_chosen_with_all_that_belongs_to_it_and_stays_with_the_thread() {
     let who = format!("acme at {host}");
     assert_eq!((&state("x")["state"], &state("x")["new_provider"]), (&json!("finished"), &json!(who)));
 
-    // The application must have shown him who that is. Nothing is sent or written until then.
+    // The application must have displayed the recipient. Until then, nothing is sent or written.
     let after = state("x")["records"].to_string();
     for told in [&[][..], &["--told", "somebody else"]] {
         let o = home.skein(&[&["reply", "-d", "--after", &after], told, &["x", "two"]].concat());
-        assert!(o.status.code() == Some(2) && text(&o.stderr).contains(&format!("{who} has not seen this")), "{o:?}");
+        assert!(
+            o.status.code() == Some(2) && text(&o.stderr).contains(&format!("{who} hasn't received this thread")),
+            "{o:?}"
+        );
     }
     assert_eq!((sent(), state("x")["records"].to_string()), (1, after.clone()));
     let told = home.skein(&["reply", "--after", &after, "--told", &who, "x", "two"]);
     assert!(told.status.success(), "{told:?}");
-    // From here on he has seen it, and it stays with that route, effort and all.
+    // The recipient is now known, and the thread keeps that route and effort.
     let o = home.skein(&["reply", "--accept-unknown-cost", "x", "three"]);
-    assert!(o.status.success() && !text(&o.stderr).contains("has not seen"), "{o:?}");
+    assert!(o.status.success() && !text(&o.stderr).contains("hasn't received"), "{o:?}");
     for body in &seen.lock().unwrap()[1..] {
         assert_eq!((&body["reasoning"]["effort"], &body["provider"]["only"]), (&json!("high"), &json!(["acme"])));
     }
 
-    // Other defaults, other files: a thread keeps what it had, or says that it cannot.
+    // Changed defaults and files: a thread keeps its settings or reports why it can't.
     home.write("roles/look.json", &json!({"routes": ["dear", "mock"]}));
     assert!(home.skein(&["ask", "-n", "y", "-m", "mock", "one"]).status.success());
     home.write("roles/look.json", &json!({"routes": ["mock", "dear"]}));
@@ -676,14 +679,14 @@ fn a_model_is_chosen_with_all_that_belongs_to_it_and_stays_with_the_thread() {
     assert!(model(&["y", "nope"]).status.code() == Some(2) && sent() == 4);
     home.write("routes/dear.json", &json!({"base_url": url, "model": "mock", "billing": "metered"}));
     assert!(text(&home.skein(&["reply", "x", "?"]).stderr).contains("has changed since"));
-    assert_eq!(sent(), 4, "no other route is taken instead");
-    // One that cannot be used is shown with the reason, beside the others.
+    assert_eq!(sent(), 4, "no other route may be substituted");
+    // An unusable route is listed with the reason.
     home.write("routes/dear.json", &json!({"base_url": url, "model": "mock", "billing": "free"}));
     let all = text(&model(&["y"]).stdout);
-    assert!(all.starts_with("* mock  mock") && all.contains("  dear  cannot be used: ~/.config"), "{all}");
+    assert!(all.starts_with("* mock  mock") && all.contains("  dear  not usable: ~/.config"), "{all}");
 }
 
-/// Three routes to one address, with other levels each; `bare` does not say which it takes.
+/// Three routes to one address with different effort levels. `bare` doesn't list any.
 fn levels(home: &Home, url: &str) {
     let route = |efforts: Value, own: Value| {
         json!({"base_url": url, "model": "mock", "billing": "metered", "provider_only": ["acme"],
@@ -696,7 +699,7 @@ fn levels(home: &Home, url: &str) {
 }
 
 #[test]
-fn an_effort_is_pinned_to_the_thread_and_never_turned_into_another() {
+fn pinned_effort_is_never_substituted() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     levels(&home, &url);
@@ -709,70 +712,74 @@ fn an_effort_is_pinned_to_the_thread_and_never_turned_into_another() {
     let reply = |more: &[&str]| run(&[&["reply", "--accept-unknown-cost"], more, &["x", "hi"]].concat());
     assert_eq!(run(&["effort"]).1, "* default  low\n  low\n  high\n  xhigh\n");
 
-    // Without a pin the route's own counts, and it is not called pinned.
+    // Without a pinned effort, the one of the route applies and isn't described as pinned.
     let (_, _, err) = run(&["ask", "-n", "x", "one"]);
     assert!(err.contains(" · effort low · ") && last() == "low", "{err}");
     let before = home.records("x");
     assert_eq!(run(&["effort", "x", "xhigh"]), (0, String::new(), String::new()));
-    assert_eq!((sent(), home.records("x")), (1, before + 1), "on record, and nothing sent");
+    assert_eq!((sent(), home.records("x")), (1, before + 1), "the pin must be recorded without sending a request");
     assert_eq!(run(&["effort", "x"]).1, "  default  low\n  low\n  high\n* xhigh  pinned\n");
     let (_, _, err) = reply(&[]);
     assert!(err.contains(" · effort xhigh, pinned · ") && last() == "xhigh", "{err}");
 
-    // `slim` does not take it. OpenRouter would make it `high` without a word; Skein sends nothing.
+    // `slim` doesn't support it. OpenRouter would silently use `high`; Skein sends nothing.
     let (count, before) = (sent(), home.records("x"));
-    let why = "route \"slim\" takes effort low, high, and not \"xhigh\"";
+    let why = "route \"slim\" supports effort low, high, not \"xhigh\"";
     for args in [&["model", "x", "slim"][..], &["reply", "-m", "slim", "x", "hi"], &["retry", "-m", "slim", "x"]] {
         let (code, _, err) = run(args);
-        assert!(code == 2 && err.contains(why) && err.contains("pinned to"), "{args:?}: {err}");
+        assert!(code == 2 && err.contains(why) && err.contains("to which this thread is pinned"), "{args:?}: {err}");
     }
     let all = run(&["model", "x"]).1;
-    assert!(all.contains("* wide") && all.contains(&format!("  slim  cannot be used: {why}")), "{all}");
+    assert!(all.contains("* wide") && all.contains(&format!("  slim  not usable: {why}")), "{all}");
     for (args, why) in [
-        (["effort", "x", "medium"], "takes effort low, high, xhigh, and not \"medium\""),
-        (["effort", "x", "LOW"], "and not \"LOW\""),
+        (["effort", "x", "medium"], "supports effort low, high, xhigh, not \"medium\""),
+        (["effort", "x", "LOW"], "not \"LOW\""),
     ] {
         let (code, _, err) = run(&args);
         assert!(code == 2 && err.contains(why), "{err}");
     }
-    assert!(run(&["ask", "-m", "bare", "-e", "high", "?"]).2.contains("does not say which efforts its model takes"));
-    assert_eq!((sent(), home.records("x"), home.threads().len()), (count, before, 1), "nothing sent, nothing written");
+    assert!(run(&["ask", "-m", "bare", "-e", "high", "?"]).2.contains("doesn't list the efforts its model supports"));
+    assert_eq!(
+        (sent(), home.records("x"), home.threads().len()),
+        (count, before, 1),
+        "no request may be sent and nothing written"
+    );
 
-    // One that both take goes along to the other model, and so does its being pinned.
+    // An effort supported by both is kept when the model changes, and so is the pin.
     assert_eq!(run(&["model", "-e", "high", "x", "slim"]).0, 0);
     assert!(reply(&[]).2.contains(" · effort high, pinned · ") && last() == "high");
     assert_eq!(run(&["model", "x", "wide"]).0, 0);
     assert!(reply(&[]).2.contains(" · effort high, pinned · ") && last() == "high");
-    // Other defaults do not reach a pinned thread.
+    // Changed defaults don't affect a thread with a pinned effort.
     let mut wide: Value = serde_json::from_slice(&fs::read(home.config().join("routes/wide.json")).unwrap()).unwrap();
     wide["reasoning_effort"] = json!("xhigh");
     home.write("routes/wide.json", &wide);
     assert_eq!((reply(&[]).0, last()), (0, json!("high")));
-    // The pin comes off, and the route counts again.
+    // The pin is removed, and the effort of the route applies again.
     assert_eq!(reply(&["-e", "default"]).0, 0);
     assert_eq!((last(), run(&["effort", "x"]).1.lines().next().unwrap()), (json!("xhigh"), "* default  xhigh"));
-    // From here on other defaults are news, as before, and not passed off for what the thread has.
+    // Changed defaults are now reported again, and not presented as the settings of the thread.
     wide["reasoning_effort"] = json!("low");
     home.write("routes/wide.json", &wide);
-    assert!(run(&["effort", "x"]).1.starts_with("* default  xhigh, but low in the route file now\n"));
+    assert!(run(&["effort", "x"]).1.starts_with("* default  xhigh, but now low in the route file\n"));
     assert!(reply(&[]).2.contains("has changed since this thread last used it"));
-    // A fork is as pinned as the thread was.
+    // A fork keeps the pinned effort.
     assert_eq!(reply(&["-m", "wide", "-e", "low"]).0, 0);
     assert_eq!(run(&["fork", "x"]).0, 0);
     assert!(run(&["effort", "x-2"]).1.contains("* low  pinned"));
-    // The route does not take it any more: that is said, nothing is sent, and the pin comes off.
+    // The route no longer supports it: this is reported, nothing is sent, and the pin can be removed.
     wide["efforts"] = json!([]);
     wide.as_object_mut().unwrap().remove("reasoning_effort");
     home.write("routes/wide.json", &wide);
     let count = sent();
-    assert!(run(&["effort", "x"]).1.contains("* low  pinned, and not among what this route takes"));
+    assert!(run(&["effort", "x"]).1.contains("* low  pinned, but not supported by this route"));
     assert!(reply(&[]).0 == 2 && sent() == count);
     assert_eq!(run(&["effort", "x", "default"]).0, 0);
     assert_eq!(run(&["effort", "x"]).1, "* default  not set\n");
 }
 
 #[test]
-fn what_a_provider_did_otherwise_is_said_and_what_it_cannot_do_is_refused() {
+fn provider_deviations_are_reported_and_unsupported_settings_rejected() {
     let tier = |t: &str| {
         let mut r = says("ok");
         r["service_tier"] = json!(t);
@@ -790,24 +797,24 @@ fn what_a_provider_did_otherwise_is_said_and_what_it_cannot_do_is_refused() {
         |more: &[&str]| text(&home.skein(&[&["reply", "--accept-unknown-cost"], more, &["x", "hi"]].concat()).stderr);
     let err = text(&home.skein(&["ask", "-n", "x", "hi"]).stderr);
     assert!(err.contains(" · flex tier · "), "{err}");
-    assert!(err.contains("the flex tier was asked for, and the provider reports default"), "{err}");
+    assert!(err.contains("the flex tier was requested, but the provider reports default"), "{err}");
     let err = reply(&[]);
     assert!(!err.contains("reports") && seen.lock().unwrap()[1]["service_tier"] == "flex", "{err}");
-    // Another tier has another price: the thread goes on with it only once he says so.
+    // A different tier has a different price, so the thread continues only after confirmation.
     route(json!({}));
     assert!(reply(&[]).contains("has changed since") && seen.lock().unwrap().len() == 2);
     let err = reply(&["-m", "mock"]);
-    assert!(err.contains("no tier was asked for, and the provider reports priority"), "{err}");
+    assert!(err.contains("no tier was requested, but the provider reports priority"), "{err}");
     assert!(seen.lock().unwrap()[2].get("service_tier").is_none());
-    // A provider that says nothing is not made to have said something.
+    // If the provider reports nothing, no value is claimed.
     assert!(!reply(&[]).contains("reports"));
 
     for (more, why) in [
         (json!({"service_tier": "ultrafast"}), "must be default, flex or priority"),
         (json!({"service_tier": "flex", "provider_only": []}), "OpenRouter route"),
-        (json!({"efforts": ["low"], "reasoning_effort": "high"}), "not among route.efforts"),
-        (json!({"reasoning_effort": "high"}), "needs route.efforts"),
-        (json!({"efforts": ["default"]}), "plain words"),
+        (json!({"efforts": ["low"], "reasoning_effort": "high"}), "is not listed in route.efforts"),
+        (json!({"reasoning_effort": "high"}), "requires route.efforts"),
+        (json!({"efforts": ["default"]}), "simple words"),
     ] {
         route(more);
         let o = home.skein(&["ask", "?"]);
@@ -815,9 +822,9 @@ fn what_a_provider_did_otherwise_is_said_and_what_it_cannot_do_is_refused() {
     }
 }
 
-/// A paid route that is changed one setting at a time, and what a reply says then.
+/// A metered route that is changed one setting at a time, and the resulting messages.
 #[test]
-fn what_was_chosen_what_is_known_and_what_happened_are_kept_apart() {
+fn settings_facts_and_results_are_reported_separately() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     let first = json!({"base_url": url, "model": "mock", "billing": "metered", "provider_only": ["acme/flex"],
@@ -835,7 +842,7 @@ fn what_was_chosen_what_is_known_and_what_happened_are_kept_apart() {
     };
     write(&|_| {});
     assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    // Sent as it stands in the file, beside what Skein vouches for.
+    // Sent as specified in the file, together with the fields set by Skein.
     let body = seen.lock().unwrap()[0].clone();
     assert_eq!(
         body["provider"],
@@ -844,26 +851,29 @@ fn what_was_chosen_what_is_known_and_what_happened_are_kept_apart() {
     );
     assert_eq!((&body["verbosity"], &body["cache_control"]["type"]), (&json!("low"), &json!("ephemeral")));
 
-    // Known about it: goes on, and says so once if it costs something else.
+    // Facts about the model: the thread continues and reports once if the price has changed.
     write(&|r| r["price"]["checked_on"] = json!("2026-12-25"));
     let (code, err) = reply(&[]);
-    assert!(code == 0 && !err.contains("price has changed"), "looked up again, and the same: {err}");
+    assert!(
+        code == 0 && !err.contains("price has changed"),
+        "an unchanged price must be accepted after checking: {err}"
+    );
     write(&|r| r["price"] = json!({"input_usd": "2", "output_usd": "4.00", "checked_on": "2026-12-25"}));
     let (code, err) = reply(&[]);
     let (before, _) = err.split_once("1 request").unwrap();
     assert!(
         code == 0 && before.contains("the price has changed since the last request here, from $1.00 in, $4 out"),
-        "before it is paid for: {err}"
+        "a price change must be reported before the request: {err}"
     );
     assert!(!reply(&[]).1.contains("price has changed"));
-    // What happened stays as it was.
+    // Recorded results don't change.
     let paid: Vec<String> = journal::read(&home.thread("x")).unwrap().0.records.iter().filter_map(asked_at).collect();
     assert_eq!(paid, ["1.00", "1.00", "2", "2"]);
     write(&|r| r["context_tokens"] = json!(100));
     let (code, err) = reply(&[]);
-    assert!(code == 0 && err.contains("more than this model takes in"), "{err}");
+    assert!(code == 0 && err.contains("exceeds the model's context size"), "{err}");
 
-    // Chosen: whatever changes the request is agreed to first.
+    // Settings: anything that changes the request requires confirmation.
     let count = seen.lock().unwrap().len();
     let changes: [&dyn Fn(&mut Value); 7] = [
         &|r| r["prompt_cache"] = json!(false),
@@ -879,7 +889,7 @@ fn what_was_chosen_what_is_known_and_what_happened_are_kept_apart() {
         let (code, err) = reply(&[]);
         assert!(code == 2 && err.contains("has changed since this thread last used it"), "{err}");
     }
-    assert_eq!(seen.lock().unwrap().len(), count, "nothing was sent");
+    assert_eq!(seen.lock().unwrap().len(), count, "no request may be sent");
     write(&|r| r["request"]["verbosity"] = json!("high"));
     assert_eq!((reply(&["-m", "mock"]).0, reply(&[]).0), (0, 0));
     assert_eq!(seen.lock().unwrap().last().unwrap()["verbosity"], "high");
@@ -893,7 +903,7 @@ fn asked_at(r: &Record) -> Option<String> {
 }
 
 #[test]
-fn another_key_in_the_same_file_changes_nothing_and_no_key_is_kept() {
+fn rotated_key_is_accepted_and_no_key_is_stored() {
     use std::os::unix::fs::PermissionsExt;
     let (url, _) = serve(vec![says("ok")]);
     let home = Home::new(&url);
@@ -917,13 +927,13 @@ fn another_key_in_the_same_file_changes_nothing_and_no_key_is_kept() {
 }
 
 #[test]
-fn a_thread_from_before_settings_were_recorded_goes_on() {
+fn thread_without_recorded_settings_can_continue() {
     let (url, _) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     let route = json!({"base_url": url, "model": "mock", "billing": "local", "max_tokens": 50});
     home.write("routes/mock.json", &route);
     assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    // As an older version wrote it.
+    // As written by an older version.
     let mut records = journal::read(&home.thread("x")).unwrap().0.records;
     for r in &mut records {
         if let Record::Terms(t) = r {
@@ -939,11 +949,11 @@ fn a_thread_from_before_settings_were_recorded_goes_on() {
         skein::terms::Terms::next(Some(t), &home.config(), "look", wish, Path::new("/"))
     };
     let now = settle().unwrap().terms;
-    assert_eq!(now.route.settings.unwrap()["max_tokens"], 50, "and from here on it is known");
+    assert_eq!(now.route.settings.unwrap()["max_tokens"], 50, "the provider must be known after the first request");
 }
 
 #[test]
-fn a_route_adds_to_a_request_and_replaces_nothing() {
+fn extra_request_fields_cannot_override_skein_fields() {
     let load = |request: Value| {
         let route = json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "metered",
             "provider_only": ["acme"], "request": request});
@@ -954,13 +964,13 @@ fn a_route_adds_to_a_request_and_replaces_nothing() {
     for (request, why) in [
         (json!({"model": "other"}), "is set by Skein"),
         (json!({"messages": []}), "is set by Skein"),
-        (json!({"service_tier": "flex"}), "a field of its own"),
-        (json!({"models": ["a", "b"]}), "another model answer"),
-        (json!({"transforms": ["middle-out"]}), "could send something else"),
+        (json!({"service_tier": "flex"}), "has its own setting"),
+        (json!({"models": ["a", "b"]}), "which model answers"),
+        (json!({"transforms": ["middle-out"]}), "could change what is sent"),
         (json!({"plugins": [{"id": "web"}]}), "do more than answer"),
         (json!({"tools": []}), "do more than answer"),
         (json!({"max_completion_tokens": 9}), "is set by Skein"),
-        (json!({"fallbacks": ["b"]}), "another model answer"),
+        (json!({"fallbacks": ["b"]}), "which model answers"),
         (json!({"search_parameters": {}}), "do more than answer"),
         (json!({"token": "hf_secret"}), "held a key"),
         (json!({"provider": {"allow_fallbacks": true}}), "provider.allow_fallbacks is set by Skein"),
@@ -975,7 +985,7 @@ fn a_route_adds_to_a_request_and_replaces_nothing() {
 }
 
 #[test]
-fn a_price_names_a_day_and_belongs_to_a_paid_route() {
+fn price_requires_a_date_and_a_metered_route() {
     let load = |billing: &str, price: Value| {
         let route = json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": billing, "price": price});
         skein::config::SkeinConfig::parse_strict_json(&json!({"route": route}).to_string())
@@ -999,30 +1009,31 @@ fn a_price_names_a_day_and_belongs_to_a_paid_route() {
 }
 
 #[test]
-fn a_full_context_is_announced_and_not_shortened_unasked() {
+fn full_context_is_reported_but_not_shortened_automatically() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     two_routes(&home, &url, "2026-12-24");
     let ask = |args: &[&str]| text(&home.skein(args).stderr);
-    // 205 of 250, as the provider counted it.
+    // 205 of 250, as counted by the provider.
     let err = ask(&["ask", "-n", "x", "-m", "dear", "hi"]);
-    let warning = "When the context is full, requests fail. skein shorten makes room";
+    let warning = "Requests fail once the context is full. To free up context: skein shorten";
     assert!(err.contains("context 82% full: 205 of 250 tokens") && err.matches(warning).count() == 1, "{err}");
-    // The words of the role are sent too, and belong to the first guess.
+    // The prompt of the role is also sent, and is included in the first estimate.
     home.write("roles/look.json", &json!({"routes": ["mock", "dear"], "system_prompt": "b".repeat(960)}));
     let err = ask(&["ask", "-n", "long", "-m", "dear", "hi"]);
     assert!(err.starts_with("  context 96% full: about 241 of 250 tokens"), "{err}");
     fs::remove_dir_all(home.thread("long")).unwrap();
-    // Before the next one: what was counted, and what it will grow by at a guess.
+    // Before the next request: the measured size plus the estimated growth.
     let err = ask(&["reply", "--accept-unknown-cost", "x", &"a".repeat(80)]);
     let (before, _) = err.split_once("effort high").unwrap();
     assert!(before.contains("context 90% full: 205 measured + about 20 of 250 tokens"), "{err}");
     assert_eq!(err.matches(warning).count(), 1, "{err}");
-    assert_eq!(seen.lock().unwrap()[2]["messages"].as_array().unwrap().len(), 4, "all of it is sent");
-    // For another model that count is only a guess, and without a limit nothing is claimed.
+    assert_eq!(seen.lock().unwrap()[2]["messages"].as_array().unwrap().len(), 4, "the whole history must be sent");
+    // For a different model, the measured size is only an estimate. Without a known context size, no
+    // percentage is given.
     home.skein(&["model", "x", "mock"]);
     let err = ask(&["reply", "x", "hi"]);
-    assert!(err.contains("context 205 tokens, limit not in the route file") && !err.contains(warning), "{err}");
+    assert!(err.contains("context 205 tokens, context size not set in the route") && !err.contains(warning), "{err}");
     let list: Value = serde_json::from_slice(&home.skein(&["list", "-j"]).stdout).unwrap();
     let t = &list["threads"][0];
     assert_eq!((&t["context_measured"], &t["context_estimated"]), (&json!(205), &json!(0)));
@@ -1032,7 +1043,7 @@ fn a_full_context_is_announced_and_not_shortened_unasked() {
     assert_eq!((&t["context_measured"], &t["context_estimated"]), (&Value::Null, &json!(205)));
 }
 
-/// A journal as it is stored, from records with the times they are given.
+/// A stored journal that contains records with the specified times.
 fn store(home: &Home, name: &str, records: &[Value]) {
     let (mut out, mut prev) = (String::new(), "0".repeat(64));
     for (i, r) in records.iter().enumerate() {
@@ -1046,7 +1057,7 @@ fn store(home: &Home, name: &str, records: &[Value]) {
 }
 
 #[test]
-fn what_was_used_is_added_up_by_day_and_model_and_kinds_are_kept_apart() {
+fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let open =
         |n: u32| json!({"kind": "open", "thread": format!("{n:032x}"), "renderer": 1, "unix_ms": 1, "role": "look"});
@@ -1062,7 +1073,7 @@ fn what_was_used_is_added_up_by_day_and_model_and_kinds_are_kept_apart() {
     };
     let paid = |picos: u64| json!({"status": "settled", "cost_picos": picos});
     let unknown = || json!({"status": "unknown", "reason": "x"});
-    // 2026-12-24 at 03:00 in Greenwich, when it is still the 23rd in New York.
+    // 2026-12-24 at 03:00 UTC is still the 23rd in New York.
     let night = Some(1_798_081_200_000);
     let day = Some(1_798_081_200_000 + 12 * 3_600_000);
     store(
@@ -1080,7 +1091,7 @@ fn what_was_used_is_added_up_by_day_and_model_and_kinds_are_kept_apart() {
             got("d", "not_sent", json!({"status": "verified_zero", "reason": "not_sent"})),
         ],
     );
-    // A copy that was made while `b` and `d` were on their way, and went on.
+    // A copy that was made while `b` and `d` were in progress, and then continued.
     store(
         &home,
         "one-2",
@@ -1104,7 +1115,7 @@ fn what_was_used_is_added_up_by_day_and_model_and_kinds_are_kept_apart() {
             sent(day, "h", "chat", "here"),
             got("h", "completed", json!({"status": "verified_zero", "reason": "local"})),
             {
-                // It broke off. Something on this computer may have passed it on to somebody who is paid.
+                // Interrupted. A local proxy may have forwarded it to a paid provider.
                 let mut r = sent(day, "i", "chat", "here");
                 r["effect"]["billing"] = json!("local");
                 r
@@ -1134,17 +1145,17 @@ total                                 $0.0215        3      2
         "{o}"
     );
 
-    // What cannot be read is missing from the total, and that is said.
+    // Unreadable data is missing from the total, and this is reported.
     let file = home.thread("old").join(journal::FILE);
     let whole = fs::read_to_string(&file).unwrap();
     fs::write(&file, whole.replacen("\"here\"", "\"hera\"", 1)).unwrap();
     let o = cost("UTC");
-    assert!(o.status.code() == Some(1) && text(&o.stderr).contains("not all of old could be counted"), "{o:?}");
+    assert!(o.status.code() == Some(1) && text(&o.stderr).contains("old is not completely included"), "{o:?}");
     assert!(text(&o.stdout).contains("$0.0215        2      2"), "{o:?}");
 }
 
 #[test]
-fn a_thread_with_another_name_goes_on_and_one_that_is_put_away_comes_back() {
+fn renamed_and_archived_threads_can_continue() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     let list = |args: &[&str]| -> Vec<String> {
@@ -1156,19 +1167,19 @@ fn a_thread_with_another_name_goes_on_and_one_that_is_put_away_comes_back() {
     }
     let o = home.skein(&["name", "one", "first"]);
     assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
-    assert_eq!(list(&[]), ["first", "two"], "in the same place");
+    assert_eq!(list(&[]), ["first", "two"], "the thread must keep its directory");
     let o = home.skein(&["reply", "first", "more"]);
-    assert!(o.status.success(), "it is still the same thread, and no copy: {o:?}");
+    assert!(o.status.success(), "renaming must not create a copy: {o:?}");
     assert_eq!(seen.lock().unwrap().last().unwrap()["messages"].as_array().unwrap().len(), 4);
     for (args, why) in [
-        (["name", "first", "two"], "there is already a thread called two"),
-        (["name", "first", "No Way"], "lower-case"),
-        (["name", "one", "x"], "there is no thread"),
+        (["name", "first", "two"], "thread two already exists"),
+        (["name", "first", "No Way"], "lowercase"),
+        (["name", "one", "x"], "not found"),
     ] {
         let o = home.skein(&args);
         assert!(o.status.code() == Some(2) && text(&o.stderr).contains(why), "{args:?}: {o:?}");
     }
-    // Somebody works on it.
+    // The thread is in use.
     let held = unlocked(|| Journal::open_for(&home.thread("first"), Some("look"))).unwrap();
     for args in [&["name", "first", "x"][..], &["model", "first", "mock"], &["put-away", "first"]] {
         let o = home.skein(args);
@@ -1181,9 +1192,9 @@ fn a_thread_with_another_name_goes_on_and_one_that_is_put_away_comes_back() {
     assert_eq!((list(&[]), list(&["-a"])), (vec!["two".to_string()], vec!["first".to_string(), "two".to_string()]));
     assert!(text(&home.skein(&["search", "more"]).stdout).starts_with("first: "));
     assert!(home.skein(&["name", "first", "third"]).status.success());
-    assert_eq!(list(&[]), ["two"], "another name does not bring it back");
+    assert_eq!(list(&[]), ["two"], "renaming must not return an archived thread to the list");
     assert!(home.skein(&["reply", "third", "again"]).status.success());
-    assert_eq!(list(&[]), ["third", "two"], "but words do");
+    assert_eq!(list(&[]), ["third", "two"], "a message must return an archived thread to the list");
 }
 
 fn call(id: &str, api: Api, billing: Option<BillingOutcome>) -> Vec<Record> {
@@ -1206,7 +1217,7 @@ fn call(id: &str, api: Api, billing: Option<BillingOutcome>) -> Vec<Record> {
 }
 
 #[test]
-fn the_stop_line_uses_an_estimate_and_never_hides_what_is_unknown() {
+fn spending_threshold_uses_an_estimate_and_reports_unknown_costs() {
     let usd = |s: &str| PicoUsd::parse_decimal_str(s, false).unwrap();
     let paid = |s: &str| Some(BillingOutcome::Settled { cost_picos: usd(s) });
     let lost = || Some(BillingOutcome::Unknown { reason: "x".into(), reported_cost_picos: None });
@@ -1223,40 +1234,40 @@ fn the_stop_line_uses_an_estimate_and_never_hides_what_is_unknown() {
     let s = spend(vec![(Chat, paid("1.50")), (Chat, paid("0.50"))]);
     assert_eq!((s.settled, s.unknown, s.estimate()), (usd("2.00"), 0, Ok(Some(usd("2.00")))));
     assert!(s.may_go_on(&stop, false).is_ok());
-    // An unknown cost counts as the largest known one. An unanswered call is unknown too.
+    // An unknown cost is estimated as the largest known one. An unanswered call is also unknown.
     let s = spend(vec![(Chat, paid("1.50")), (Chat, lost()), (Chat, None)]);
     assert_eq!((s.settled, s.unknown, s.estimate()), (usd("1.50"), 2, Ok(Some(usd("4.50")))));
     assert!(s.may_go_on(&stop, false).is_ok());
     let s = spend(vec![(Chat, paid("2.00")), (Chat, lost()), (Chat, lost())]);
     let err = s.may_go_on(&stop, true).unwrap_err();
     assert!(err.contains("Settled: $2") && err.contains("Unknown costs: 2"), "{err}");
-    // Nothing to estimate by: the operator decides.
+    // There is no basis for an estimate, so the user has to decide.
     let s = spend(vec![(Chat, lost())]);
     assert_eq!(s.estimate(), Ok(None));
     assert!(s.may_go_on(&stop, false).unwrap_err().contains("--accept-unknown-cost"));
     assert!(s.may_go_on(&stop, true).is_ok());
-    // Too much to compute is too much, whatever the operator accepts.
+    // An amount too large to calculate exceeds the threshold, whatever the user accepts.
     let vast = Some(PicoUsd::from_picos(i128::MAX).unwrap());
     let odd = || Some(BillingOutcome::Unknown { reason: "x".into(), reported_cost_picos: vast });
     let s = spend(vec![(Chat, odd()), (Chat, odd())]);
     assert!(s.may_go_on(&stop, true).unwrap_err().contains("too large"));
-    // Exactly at the line is over it.
+    // Exactly at the threshold counts as exceeding it.
     assert!(spend(vec![(Chat, paid("5.00"))]).may_go_on(&stop, true).is_err());
-    // Plan requests are not money, answered or not.
+    // Requests on a subscription don't cost money, whether answered or not.
     let s = spend(vec![(Responses, Some(BillingOutcome::NotMetered)), (Responses, None)]);
     assert_eq!(s, Spend::default());
 }
 
-/// Without a connection there was no request, so its cost is known and nothing is in doubt.
+/// Without a connection there was no request, so its cost is known to be zero.
 #[test]
-fn a_request_that_never_left_costs_nothing_and_the_thread_goes_on() {
+fn unsent_request_costs_nothing_and_can_be_retried() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.paid();
     let failed = home.skein(&["ask", "hello"]);
     let err = text(&failed.stderr);
     assert!(
         failed.status.code() == Some(1)
-            && err.contains("nothing was sent: https://skein-test.invalid cannot be reached: ")
+            && err.contains("nothing was sent: can't reach https://skein-test.invalid")
             && !err.contains("billed"),
         "{failed:?}"
     );
@@ -1266,16 +1277,16 @@ fn a_request_that_never_left_costs_nothing_and_the_thread_goes_on() {
     );
     for args in [&["retry", "hello"][..], &["reply", "hello", "again"]] {
         let err = text(&home.skein(args).stderr);
-        assert!(err.contains("nothing was sent") && !err.contains("cannot be estimated"), "{args:?}: {err}");
+        assert!(err.contains("nothing was sent") && !err.contains("can't be estimated"), "{args:?}: {err}");
     }
 
-    // Nobody listens, or whoever does cannot be spoken to in private.
+    // No server is listening, or it doesn't support TLS.
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
     let plain = deaf.local_addr().unwrap();
     thread::spawn(move || deaf.incoming().for_each(|s| drop(s.unwrap().write_all(b"HTTP/1.1 400 Bad\r\n\r\n"))));
-    let refused = format!("nothing was sent: no model answers at http://{closed}: Connection refused; try");
-    let private = format!("nothing was sent: https://{plain} cannot be reached: ");
+    let refused = format!("nothing was sent: no model server is reachable at http://{closed}: Connection refused; try");
+    let private = format!("nothing was sent: can't reach https://{plain}");
     for (url, why) in [(format!("http://{closed}/v1"), refused), (format!("https://{plain}/v1"), private)] {
         let home = Home::new(&url);
         home.write("routes/mock.json", &json!({"base_url": url, "model": "mock", "billing": "metered"}));
@@ -1287,9 +1298,9 @@ fn a_request_that_never_left_costs_nothing_and_the_thread_goes_on() {
     }
 }
 
-/// A rejected key, or a Ctrl-C during the first reply: nobody can say what it cost.
+/// After a rejected key, or Ctrl-C during the first response, the cost is unknown.
 #[test]
-fn an_unknown_cost_names_the_word_that_goes_on() {
+fn unknown_cost_error_names_the_option_to_continue() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.paid();
     home.skein(&["ask", "hello"]);
@@ -1301,10 +1312,10 @@ fn an_unknown_cost_names_the_word_that_goes_on() {
     let flag = "--accept-unknown-cost";
     add("lost", BillingOutcome::Unknown { reason: "http_error_401".into(), reported_cost_picos: None });
 
-    // Without the word it is refused, and the refusal names it. His words are kept.
+    // Without the option, the request is rejected, and the error names the option. The message is kept.
     let refused = home.skein(&["reply", &name, "more"]);
     assert!(
-        refused.status.code() == Some(1) && text(&refused.stderr).contains("is unknown and cannot be estimated"),
+        refused.status.code() == Some(1) && text(&refused.stderr).contains("is unknown and can't be estimated"),
         "{refused:?}"
     );
     assert_eq!(advice(&refused), ["retry", flag, "hello"]);
@@ -1313,25 +1324,25 @@ fn an_unknown_cost_names_the_word_that_goes_on() {
     for args in [&["retry", flag, "hello"][..], &["reply", flag, "hello", "again"]] {
         let err = text(&home.skein(args).stderr);
         assert!(
-            err.contains("nothing was sent") && !err.contains("is unknown and cannot"),
-            "it was let through: {args:?}: {err}"
+            err.contains("nothing was sent") && !err.contains("is unknown and can't"),
+            "the arguments must be rejected: {args:?}: {err}"
         );
     }
 
-    // Once there is a cost to estimate by, nobody has to accept anything.
+    // Once there is a cost on which to base an estimate, no confirmation is needed.
     add("paid", BillingOutcome::Settled { cost_picos: PicoUsd::parse_decimal_str("0.01", false).unwrap() });
     assert!(!home.way().contains(&flag.to_string()));
 
-    // At the stop line there is nothing to try: the line is the role's.
+    // At the threshold, no command is suggested, because the role defines it.
     add("dear", BillingOutcome::Settled { cost_picos: PicoUsd::parse_decimal_str("5.00", false).unwrap() });
     let refused = home.skein(&["reply", &name, "more"]);
     let err = text(&refused.stderr);
     assert!(refused.status.code() == Some(1) && err.contains("stop line $5") && !err.contains("try:"), "{err}");
 }
 
-/// The engine itself asks before every paid request, whoever calls it.
+/// The engine itself checks before every metered request, regardless of the caller.
 #[test]
-fn a_paid_run_stops_at_the_line_before_sending() {
+fn metered_run_stops_at_the_threshold_before_sending() {
     let home = Home::new("http://127.0.0.1:9/v1");
     home.paid();
     let cfg = settings(&home.config(), "look", None, Path::new("/")).unwrap().0;
@@ -1351,12 +1362,12 @@ fn a_paid_run_stops_at_the_line_before_sending() {
     let err = run("a").unwrap_err();
     assert!(err.contains("stop line $5"), "{err}");
     let (t, _) = journal::read(&dir).unwrap();
-    assert!(!t.has_effect("a"), "nothing was started");
+    assert!(!t.has_effect("a"), "no engine may be started");
 }
 
-/// The id names a file outside the thread, so a crafted one must never be used.
+/// The ID is used in the path of a file outside the thread, so a crafted one must never be used.
 #[test]
-fn a_crafted_thread_id_is_refused() {
+fn crafted_thread_id_is_rejected() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let dir = home.0.join("t");
     drop(Journal::open(&dir).unwrap());
@@ -1378,7 +1389,7 @@ fn a_crafted_thread_id_is_refused() {
     }
 }
 
-/// The engine keeps the same anchors, whoever calls it (`examples/run.rs`).
+/// The engine uses the same anchors, regardless of the caller (`examples/run.rs`).
 fn engine() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run")
 }
@@ -1429,29 +1440,29 @@ impl Runs {
 }
 
 #[test]
-fn the_engine_refuses_an_older_copy_instead_of_sending_again() {
+fn engine_rejects_an_outdated_copy_instead_of_resending() {
     let r = Runs::new(3);
     let thread = r.home.0.join("thread");
     r.run(&thread, &["--prompt", "do it once"]).unwrap();
-    // As a backup would hold it: the message is there, the request it led to is not.
+    // As in a backup: it contains the message, but not the resulting request.
     let old = r.copy(&thread, "old");
     let whole = fs::read(old.join(journal::FILE)).unwrap();
     let cut = whole.windows(8).position(|w| w == b"HJNL2 3 ").unwrap();
     fs::write(old.join(journal::FILE), &whole[..cut]).unwrap();
-    assert_eq!(journal::read(&old).unwrap().0.next(), Next::CallModel, "it wants to send");
+    assert_eq!(journal::read(&old).unwrap().0.next(), Next::CallModel, "the original must reach the point of sending");
 
     for more in [&[][..], &["--prompt", "again"]] {
         let err = r.run(&old, more).unwrap_err();
         assert!(err.contains("copy of the thread"), "{more:?}: {err}");
     }
-    assert_eq!(fs::read(old.join(journal::FILE)).unwrap(), &whole[..cut], "a refused copy is untouched");
-    // Put back in the place of the original, it is still older than what was started.
+    assert_eq!(fs::read(old.join(journal::FILE)).unwrap(), &whole[..cut], "a rejected copy must not be modified");
+    // Restored in place of the original, it is still older than the recorded request.
     fs::write(thread.join(journal::FILE), &whole[..cut]).unwrap();
     assert!(r.run(&thread, &[]).unwrap_err().contains("copy of the thread"));
     assert_eq!(r.requests(), 1);
     fs::write(thread.join(journal::FILE), &whole).unwrap();
 
-    // A fork goes on, and only the operator's own command sends the message again.
+    // A fork can continue, and only an explicit command sends the message again.
     let new = r.home.0.join("new");
     Journal::fork(&old, &new, None).unwrap();
     assert_eq!(r.requests(), 1);
@@ -1461,7 +1472,7 @@ fn the_engine_refuses_an_older_copy_instead_of_sending_again() {
 }
 
 #[test]
-fn the_engine_refuses_a_second_copy_while_the_original_goes_on() {
+fn engine_rejects_a_duplicate_while_the_original_continues() {
     let r = Runs::new(2);
     let thread = r.home.0.join("thread");
     r.run(&thread, &["--prompt", "one"]).unwrap();
@@ -1473,12 +1484,12 @@ fn the_engine_refuses_a_second_copy_while_the_original_goes_on() {
 }
 
 #[test]
-fn two_copies_run_at_once_send_one_request() {
+fn concurrent_copies_send_only_one_request() {
     for _ in 0..10 {
         let r = Runs::new(2);
         let made = r.home.0.join("made");
         drop(Journal::open(&made).unwrap());
-        // Both are copies, so that this process never held the lock of either.
+        // Both are copies, so that this process never held either lock.
         let both =
             [r.copy(&made, "one"), r.copy(&made, "two")].map(|t| r.command(&t, &["--prompt", "hi"]).spawn().unwrap());
         let ended = both.map(|c| c.wait_with_output().unwrap());
@@ -1489,18 +1500,18 @@ fn two_copies_run_at_once_send_one_request() {
 }
 
 #[test]
-fn a_stored_thread_never_runs_without_an_anchor() {
+fn stored_thread_requires_an_anchor() {
     let r = Runs::new(1);
     let thread = r.home.0.join("thread");
     let cfg = skein::config::SkeinConfig::load_from_path(&r.settings).unwrap();
     let bare =
         execute(&cfg, "a", Go::Say("hi"), Some(&thread), CrashStep::None, CancelBoundary::None, Extras::default());
-    assert!(bare.unwrap_err().contains("needs a folder for its anchor"));
+    assert!(bare.unwrap_err().contains("requires an anchor directory"));
     let homeless = r.command(&thread, &["--prompt", "hi"]).env_remove("HOME").output().unwrap();
     assert!(text(&homeless.stderr).contains("HOME is not set"));
-    assert!(!thread.exists() && r.requests() == 0, "refused before anything is created");
+    assert!(!thread.exists() && r.requests() == 0, "the request must be rejected before a thread is created");
 
-    // Nothing is stored, so there is nothing to copy, and no folder is made.
+    // Nothing is stored, so nothing can be copied, and no directory is created.
     let mut c = Command::new(engine());
     c.arg("--config").arg(&r.settings).args(["--prompt", "hi", "--no-store"]);
     assert!(c.env_remove("HOME").output().unwrap().status.success());
@@ -1508,17 +1519,17 @@ fn a_stored_thread_never_runs_without_an_anchor() {
 }
 
 #[test]
-fn a_first_run_is_told_what_to_do_and_config_does_it() {
+fn first_run_suggests_config_which_creates_the_settings() {
     let home = Home::new("http://127.0.0.1:9/v1");
     fs::remove_dir_all(home.config()).unwrap();
-    // As it is installed: only the file's place counts here.
+    // Installed in the usual way: only the location of the file matters here.
     fs::create_dir_all(home.0.join(".local/bin")).unwrap();
     fs::write(home.0.join(".local/bin/claude"), "").unwrap();
     for words in [&["ask", "?"][..], &["model"], &["effort"]] {
         let o = home.skein(words);
         assert_eq!((o.status.code(), advice(&o)), (Some(2), vec!["config".to_string()]), "{o:?}");
     }
-    // Started twice at once, neither trips over what the other has just written.
+    // Two concurrent starts don't interfere with each other's new files.
     let twice = || {
         let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
         config.arg("config").env("HOME", &home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1530,15 +1541,15 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     }
     let o = home.skein(&["config"]);
     let said = text(&o.stdout);
-    assert_eq!(o.status.code(), Some(1), "nothing can be used yet: {said}");
+    assert_eq!(o.status.code(), Some(1), "no role may be usable yet: {said}");
     assert!(
-        said.contains("edit, look with sonnet, opus, haiku, fable: cannot be used")
-            && said.contains("extra usage is off"),
+        said.contains("edit, look with sonnet, opus, haiku, fable: not usable")
+            && said.contains("extra usage is turned off"),
         "{said}"
     );
-    let plan = "edit, look with sol, astra, terra, luna: cannot be used: sign in with: skein login chatgpt";
+    let plan = "edit, look with sol, astra, terra, luna: not usable: sign in with: skein login chatgpt";
     assert!(said.contains(plan), "{said}");
-    // Without a terminal nobody is asked, and a yes from a pipe is not his.
+    // Without a terminal, no confirmation is requested, and piped input isn't accepted as one.
     let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
     config.arg("config").env("HOME", &home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = config.spawn().unwrap();
@@ -1546,12 +1557,14 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     let o = child.wait_with_output().unwrap();
     assert!(!o.status.success() && !text(&o.stdout).contains("[y/N]"), "{o:?}");
 
-    // The day is his to fill in. After that it is ready, and nothing he wrote is replaced.
+    // The user has to enter the date. The route is then ready, and existing settings aren't replaced.
     let file = home.config().join("routes/sonnet.json");
     let mut route: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     route["credits_blocked_on"] = json!("2026-12-24");
     let installed = route["claude_code"].take();
-    for (program, said) in [(json!("/nowhere/claude"), "Claude Code is not at /nowhere/claude"), (installed, "ready")] {
+    for (program, said) in
+        [(json!("/nowhere/claude"), "Claude Code was not found at /nowhere/claude"), (installed, "ready")]
+    {
         route["claude_code"] = program;
         fs::write(&file, route.to_string()).unwrap();
         let o = home.skein(&["config"]);
@@ -1562,15 +1575,15 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     assert!(o.status.success() && said.contains("edit, look with sonnet: ready") && !said.contains("new:"), "{said}");
     assert_eq!(fs::read_to_string(&file).unwrap(), route.to_string());
 
-    // Whoever has settings gets the new route, and is told which line is his to write.
+    // Existing settings: the new route is added, and the output names the line to add to the role.
     fs::remove_file(&file).unwrap();
     fs::remove_file(home.config().join("roles/edit.json")).unwrap();
     home.write("routes/mine.json", &json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}));
     home.write("roles/look.json", &json!({"routes": ["mine"]}));
     let said = text(&home.skein(&["config"]).stdout);
-    assert!(said.contains("edit, look with mine: ready") && said.contains("no role may use astra"), "{said}");
-    assert!(said.contains("also on your Claude plan: sonnet; try: skein add sonnet"), "{said}");
-    // A Claude route by another name is the one the first role gets.
+    assert!(said.contains("edit, look with mine: ready") && said.contains("no role allows astra"), "{said}");
+    assert!(said.contains("also included in your Claude subscription: sonnet; to add one: skein add sonnet"), "{said}");
+    // A Claude route with a different name is used for the first role.
     fs::remove_dir_all(home.config()).unwrap();
     route["claude_code"] = json!(home.0.join(".local/bin/claude"));
     fs::create_dir_all(home.config().join("routes")).unwrap();
@@ -1580,7 +1593,7 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     let o = home.skein(&["login", "gemini"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
 
-    // A key is saved for him alone, and is not repeated on the screen. It can be the first thing he does.
+    // A key is saved with private permissions and not displayed. This can be the first command.
     fs::remove_dir_all(home.config()).unwrap();
     let mut login = Command::new(env!("CARGO_BIN_EXE_skein"));
     login.args(["login", "openrouter"]).env("HOME", &home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -1590,16 +1603,16 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
     let file = home.config().join("openrouter.key");
     assert!(said.contains("saved in ~/.config/skein/openrouter.key") && !said.contains("planted"), "{said}");
     assert_eq!(skein::credential::read_key(file.to_str().unwrap()).unwrap(), "sk-or-planted");
-    // The route for it names one provider, and is paid by use. A plan would come first, and there is none.
-    assert!(said.contains("look with openrouter: ready, and paid per request"), "{said}");
+    // Its route specifies one provider and is metered. A subscription would come first, but there is none.
+    assert!(said.contains("look with openrouter: ready, metered"), "{said}");
     let route: Value =
         serde_json::from_slice(&fs::read(home.config().join("routes/openrouter.json")).unwrap()).unwrap();
     assert_eq!((&route["billing"], &route["provider_only"]), (&json!("metered"), &json!(["anthropic"])));
     let said = text(&home.skein(&["model"]).stdout);
-    assert!(said.contains("anthropic at openrouter.ai · paid per request"), "{said}");
-    assert!(said.contains("$2.00 in, $2.50 in for the cache, $0.10 cached") && said.contains("2026-12-25"), "{said}");
-    assert!(!text(&home.skein(&["config"]).stdout).contains("new:"), "nothing is written twice");
-    // One of his own is used under its own name, and none is written beside it.
+    assert!(said.contains("anthropic at openrouter.ai · metered"), "{said}");
+    assert!(said.contains("$2.00 in, $2.50 cache write, $0.10 cached") && said.contains("2026-12-25"), "{said}");
+    assert!(!text(&home.skein(&["config"]).stdout).contains("new:"), "a second run must write nothing");
+    // An existing route of the user is used with its own name, and no second one is written.
     fs::remove_dir_all(home.config().join("roles")).unwrap();
     fs::rename(home.config().join("routes/openrouter.json"), home.config().join("routes/opus.json")).unwrap();
     let said = text(&home.skein(&["config"]).stdout);
@@ -1607,7 +1620,7 @@ fn a_first_run_is_told_what_to_do_and_config_does_it() {
 }
 
 #[test]
-fn a_role_without_files_gets_no_tool_and_is_chosen_by_name() {
+fn role_without_file_access_gets_no_exec_tool() {
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     let run = |args: &[&str]| {
@@ -1618,12 +1631,12 @@ fn a_role_without_files_gets_no_tool_and_is_chosen_by_name() {
     home.write("roles/talk.json", &json!({"routes": ["other", "mock"], "system_prompt": "Talk."}));
     home.write("roles/torn.json", &json!({"routes": ["mock"], "tools": {}}));
     let all = run(&["role"]).1;
-    assert!(all.starts_with("look      can read this folder · mock · Look.\ntalk      sees no files · other, mock · Talk.\ntorn      cannot be used: "), "{all}");
+    assert!(all.starts_with("look      can read this directory · mock · Look.\ntalk      no file access · other, mock · Talk.\ntorn      not usable: "), "{all}");
     // The routes are those of the role.
     assert!(run(&["model"]).1.starts_with("* mock"));
-    assert!(run(&["model", "-r", "talk"]).1.starts_with("  other  cannot be used: "));
+    assert!(run(&["model", "-r", "talk"]).1.starts_with("  other  not usable: "));
     let (code, _, err) = run(&["ask", "-r", "talk", "-m", "mock", "-n", "x", "hi"]);
-    assert!(code == 0 && err.contains("talk · ") && err.contains("sees no files"), "{err}");
+    assert!(code == 0 && err.contains("talk · ") && err.contains("no file access"), "{err}");
     let sent = seen.lock().unwrap().last().unwrap().clone();
     assert!(sent.get("tools").is_none() && sent["messages"][0]["content"] == "Talk.", "{sent}");
     assert!(run(&["model", "-r", "look", "x"]).2.contains("a thread keeps its role"));

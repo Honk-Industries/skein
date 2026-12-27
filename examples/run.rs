@@ -1,5 +1,5 @@
-//! The engine without its command, for the tests: one run from one settings file, killed or stopped
-//! between any two steps on request. Not a part of Skein; it is never installed.
+//! Runs the engine directly, for tests: one turn with one settings file, optionally killed or cancelled at a
+//! given step. This program is not part of Skein and is never installed.
 //!
 //!   run --config FILE [--prompt TEXT] [--thread DIR | --no-store] [--op-id ID]
 //!       [--crash-step STEP] [--cancel-at STEP]

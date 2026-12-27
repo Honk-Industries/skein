@@ -1,4 +1,4 @@
-//! His own editor, for a file at a line or for what he is writing.
+//! Opens a file at a line, or the text being written, in the user's editor.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -6,13 +6,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
 
-/// As git finds it: `$VISUAL`, `$EDITOR`, or vi. Its words may hold options, so a shell reads them.
+/// The editor, determined as in Git: `$VISUAL`, `$EDITOR` or vi. The value can contain options, so it is
+/// interpreted by a shell.
 fn name() -> String {
     let set = |v| std::env::var(v).ok().filter(|e| !e.trim().is_empty());
     set("VISUAL").or_else(|| set("EDITOR")).unwrap_or_else(|| "vi".into())
 }
 
-/// How that editor is told a line.
+/// The arguments that open a file at a line in this editor.
 fn at(editor: &str, file: &str, line: usize) -> Vec<String> {
     let program = editor.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
     match program {
@@ -27,8 +28,8 @@ fn run(editor: &str, args: &[String]) -> Result<(), String> {
         .args(["-c", &format!("{editor} \"$@\""), "sh"])
         .args(args)
         .spawn()
-        .map_err(|e| format!("The editor {editor:?} did not start: {e}"))?;
-    // Ctrl-C there is meant for it alone. It has its own way with it already.
+        .map_err(|e| format!("Failed to start the editor {editor:?}: {e}"))?;
+    // Ignore Ctrl-C while the editor is running, because it is intended for the editor.
     let (int, quit) =
         unsafe { (libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)) };
     let done = child.wait();
@@ -38,18 +39,19 @@ fn run(editor: &str, args: &[String]) -> Result<(), String> {
     }
     match done.map(|s| s.code()) {
         Ok(Some(0)) => Ok(()),
-        Ok(Some(127)) => Err(format!("There is no editor {editor:?}. Set EDITOR to yours.")),
-        _ => Err(format!("{editor} ended with an error, so nothing was changed here.")),
+        Ok(Some(127)) => Err(format!("Editor {editor:?} not found. Set EDITOR to the one you use.")),
+        _ => Err(format!("{editor} exited with an error, so nothing was changed.")),
     }
 }
 
 pub fn open(file: &Path, line: usize) -> Result<(), String> {
     let editor = name();
-    let file = file.to_str().ok_or("The name of this file is not plain text.")?;
+    let file = file.to_str().ok_or("The file name is not valid UTF-8.")?;
     run(&editor, &at(&editor, file, line))
 }
 
-/// What he made of a text there. It is in a file that only he can read, and only meanwhile.
+/// Edit a text and return the result. The temporary file is accessible only to the user and is deleted
+/// afterwards.
 pub fn write(text: &str) -> Result<String, String> {
     let file = std::env::temp_dir().join(format!("skein-{}.md", std::process::id()));
     let _ = fs::remove_file(&file);
@@ -66,7 +68,7 @@ pub fn write(text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn each_editor_is_told_the_line_in_its_own_way() {
+    fn line_number_is_passed_in_each_editors_syntax() {
         for (editor, args) in [
             ("vi", vec!["+7", "/a b.rs"]),
             ("/opt/bin/nvim -p", vec!["+7", "/a b.rs"]),

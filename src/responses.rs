@@ -1,5 +1,5 @@
-//! The OpenAI Responses API, as a ChatGPT plan allows it: streaming, nothing stored
-//! by the provider, the whole history in every request.
+//! The OpenAI Responses API as available with a ChatGPT subscription: streaming only, without storage by the
+//! provider, and with the complete history in every request.
 
 use crate::config::RouteConfig;
 use crate::http_client::{
@@ -9,10 +9,10 @@ use crate::journal::Turn;
 use crate::money::BillingOutcome;
 use serde_json::{json, Value};
 
-/// This API takes function tools only inside a namespace.
+/// With a subscription, this API accepts function tools only within a namespace.
 const NAMESPACE: &str = "skein";
 
-/// The request body without its input. `tools` are in the chat completions form.
+/// The request body without its input. `tools` uses the chat completions format.
 pub fn params(route: &RouteConfig, tools: &[Value]) -> Value {
     let mut p = json!({"model": route.model, "store": false, "stream": true});
     if let Some(effort) = &route.reasoning_effort {
@@ -37,8 +37,8 @@ fn message(role: &str, text: &str) -> Value {
     json!({"type": "message", "role": role, "content": text})
 }
 
-/// The history as input items. A reply goes back exactly as it came, reasoning included, but only
-/// to the model that wrote it. Another model gets its text and tool calls.
+/// Convert the history to input items. A response, including its reasoning, is returned unchanged, but only
+/// to the model that generated it. Other models receive its text and tool calls.
 pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> {
     // Newer models cache developer messages but not `instructions`.
     let mut out: Vec<Value> = system.filter(|s| !s.is_empty()).map(|s| message("developer", s)).into_iter().collect();
@@ -77,14 +77,14 @@ pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> 
     out
 }
 
-/// Read a whole stream. Only `response.completed` is success, and a later event may not contradict
-/// it. A stream without an ending leaves the outcome unknown. A connection that breaks
-/// after a complete ending changes nothing.
+/// Parse a complete stream. Only `response.completed` indicates success, and later events must not contradict
+/// it. If the stream has no final event, the result is unknown. A connection error after the final event is
+/// ignored.
 pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
     let mut reply = ModelReply::without_reply(
         ReplyStatus::Incomplete,
         BillingOutcome::NotMetered,
-        cut.unwrap_or_else(|| "the stream stopped without an ending".to_string()),
+        cut.unwrap_or_else(|| "the stream ended without a final event".to_string()),
     );
     let (mut partial, mut items) = (String::new(), Vec::new());
     for data in raw.lines().filter_map(|l| l.trim().strip_prefix("data:")).map(str::trim) {
@@ -103,7 +103,7 @@ pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
         }
     }
     if reply.status != ReplyStatus::Completed {
-        // Kept for the record. The model never sees it again.
+        // Kept for the journal only. It is not included in later requests.
         reply.text = partial;
         reply.items.clear();
         reply.tool_calls.clear();
@@ -115,7 +115,7 @@ fn event(ev: &Value, reply: &mut ModelReply, partial: &mut String, items: &mut V
     let response = &ev["response"];
     keep_first(&mut reply.response_model, &response["model"], "model")?;
     keep_first(&mut reply.response_id, &response["id"], "response id")?;
-    // The last one counts. Its tier is not kept: on a plan it says `default` whatever was used.
+    // The last value is used. The tier isn't recorded, because subscriptions always report `default`.
     if let Some(effort) = response["reasoning"]["effort"].as_str() {
         reply.response_effort = Some(effort.to_string());
     }
@@ -130,32 +130,32 @@ fn event(ev: &Value, reply: &mut ModelReply, partial: &mut String, items: &mut V
     match ev["type"].as_str() {
         Some("response.output_text.delta") => partial.push_str(optional_str(&ev["delta"], "text delta")?),
         Some("response.output_item.done") if reply.status == ReplyStatus::Completed => {
-            return Err("invalid reply: an item came after the ending".to_string())
+            return Err("invalid response: an item followed the final event".to_string())
         }
         Some("response.output_item.done") => items.push(ev["item"].clone()),
         Some("response.failed") => return Err(explain(&response["error"])),
         Some("response.incomplete") => {
             let why = response["incomplete_details"]["reason"].as_str().unwrap_or("no reason given");
-            return Err(format!("reply was cut short: {why}"));
+            return Err(format!("the response was truncated: {why}"));
         }
         Some("error") => return Err(explain(if ev["error"].is_object() { &ev["error"] } else { ev })),
         Some("response.completed") => {
             if reply.status == ReplyStatus::Completed {
-                return Err("invalid reply: it ended twice".to_string());
+                return Err("invalid response: it contains two final events".to_string());
             }
-            // The items come twice, as events and in the ending. Both must be sound.
+            // The items are sent twice, as separate events and in the final event. Both must be valid.
             take_output(reply, std::mem::take(items))?;
             if let Some(all) = response["output"].as_array().filter(|a| !a.is_empty()) {
                 take_output(reply, all.clone())?;
             }
             if reply.text.is_empty() && reply.tool_calls.is_empty() {
-                return Err("the answer came back empty".to_string());
+                return Err("the response was empty".to_string());
             }
             reply.status = ReplyStatus::Completed;
             reply.error = None;
         }
         Some(_) => {}
-        None => return Err("invalid reply: an event has no type".to_string()),
+        None => return Err("invalid response: an event has no type".to_string()),
     }
     Ok(())
 }
@@ -167,7 +167,7 @@ fn take_output(reply: &mut ModelReply, output: Vec<Value>) -> Result<(), String>
             Some("reasoning") => {}
             Some("message") => {
                 let mut text = String::new();
-                for part in item["content"].as_array().ok_or("invalid reply: message has no content")? {
+                for part in item["content"].as_array().ok_or("invalid response: a message has no content")? {
                     text += match part["type"].as_str() {
                         Some("output_text") => optional_str(&part["text"], "text")?,
                         Some("refusal") => optional_str(&part["refusal"], "refusal")?,
@@ -192,7 +192,7 @@ fn take_output(reply: &mut ModelReply, output: Vec<Value>) -> Result<(), String>
     Ok(())
 }
 
-/// What a refused request means and what the operator can do, from its body.
+/// Explain a rejected request and what the user can do, based on the response body.
 pub fn explain_http(status: u16, raw: &str) -> String {
     let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     if body["error"].is_object() {
@@ -207,26 +207,27 @@ pub fn explain_http(status: u16, raw: &str) -> String {
     }
 }
 
-const SIGN_IN: &str = "OpenAI refused the sign-in or its permission; sign in again with: skein login chatgpt, and \
-                       allow plan use";
-const TEMPORARY: &str = "OpenAI could not check the plan; a temporary fault, not an empty allowance. \
-                         You may send again";
+const SIGN_IN: &str = "OpenAI rejected the sign-in or its permissions; sign in again with: skein login chatgpt, and \
+                       allow use of the subscription";
+const TEMPORARY: &str =
+    "OpenAI was unable to check the subscription. This is a temporary error and doesn't mean that a limit was \
+                         reached. You can try again";
 
 fn explain(error: &Value) -> String {
     let code = error["code"].as_str().unwrap_or("no code");
     let text: String = error["message"].as_str().unwrap_or("").chars().take(400).collect();
     let hint = match code {
         "subscription_sharing_usage_limit_exceeded" => {
-            "a plan, workspace or app limit was reached; OpenAI does not say which. \
+            "a subscription, workspace or app limit was reached; OpenAI doesn't specify which. \
              See https://chatgpt.com/settings/usage"
         }
         "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => TEMPORARY,
-        "subscription_sharing_user_not_eligible" => "this account may not use its plan here",
+        "subscription_sharing_user_not_eligible" => "this account can't use its subscription here",
         "subscription_sharing_invalid_user"
         | "chatpass_v2_scope_not_authorized"
         | "chatpass_v2_invalid_authorization_context" => SIGN_IN,
         "subscription_sharing_unsupported_capability" | "subscription_sharing_route_not_supported" => {
-            "Skein sent something this route does not support; sending it again will not help"
+            "Skein sent a request that this route doesn't support; retrying won't help"
         }
         _ => return format!("provider error {code}: {text}"),
     };

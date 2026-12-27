@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What the interface costs this Mac: processor time, wakeups and memory, by the system's own counters."""
+"""The resource usage of the interface on this Mac: CPU time, wakeups and memory, from system counters."""
 import ctypes, subprocess, sys, time
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import check
@@ -45,7 +45,7 @@ if __name__ == "__main__":
     check.files()
     quiet = check.T(100, 34, "open exec-limit")
     time.sleep(1)
-    # The pretend swarm would wake every screen: stop it first.
+    # Stop the demo helpers first, because they would cause wakeups on every screen.
     quiet.cli("stop", "heat-pumps")
     time.sleep(1)
     span("a conversation, nothing happening, 20 s", quiet, 20)

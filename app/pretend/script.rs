@@ -1,4 +1,4 @@
-//! The pretend morning: seven assignments, one of them with helpers. All of it is invented.
+//! The demo data: seven tasks, one of them with helpers. All of it is fictional.
 
 use crate::engine::Pretend;
 use crate::talk::{self, Step};
@@ -9,27 +9,27 @@ const S: Ms = 1000;
 const M: Ms = 60 * S;
 pub const HEAD_START: Ms = 180 * M;
 
-/// One agent's tape. Straight-line code writes on it; the owner's acts bend it from the moment
-/// they happen, never before.
+/// The events of one agent, written sequentially. Actions of the user change them only from the time at which
+/// they occur.
 struct Tape<'a> {
     w: &'a Pretend,
     who: String,
     t: Ms,
-    /// The current piece of work began here. Only a later stop can end it.
+    /// The start of the current work. Only a later stop can end it.
     turn: Ms,
-    /// What the owner has said up to here was delivered.
+    /// User messages up to this point have been delivered.
     heard: Ms,
     over: bool,
-    /// The step under way was cut short to read what the owner said.
+    /// The current step was interrupted to read a message from the user.
     cut: bool,
-    /// Answers are paid for one by one.
+    /// Each response is billed separately.
     paid: bool,
     rng: u64,
     n: usize,
     out: Vec<Event>,
 }
 
-/// An act aimed at an agent also reaches the agents below it.
+/// An action on an agent also applies to its helpers.
 fn reaches(target: &str, who: &str) -> bool {
     who == target || who.strip_prefix(target).is_some_and(|r| r.starts_with('/'))
 }
@@ -101,7 +101,7 @@ impl<'a> Tape<'a> {
         }
     }
 
-    /// Words from the owner that are due now. `idle` also delivers what waited for the end.
+    /// User messages that are due now. `idle` also delivers those that were queued until the end.
     fn listen(&mut self, idle: bool) -> Vec<String> {
         if self.over && !idle {
             return Vec::new();
@@ -147,7 +147,7 @@ impl<'a> Tape<'a> {
         }
     }
 
-    /// One request that leads to a step.
+    /// A request that results in a step.
     fn step_cost(&mut self) {
         let cost = self.cost();
         let id = self.request(self.paid);
@@ -156,7 +156,7 @@ impl<'a> Tape<'a> {
         self.put(Ev::Reply { id, cost, tin: Some(21_000), cached: Some(19_500), written: None, tout: Some(120) });
     }
 
-    /// The folder is still being read for the first time. What follows is known after that.
+    /// The directory is still being read for the first time. The next events are known afterwards.
     fn reading(&mut self) {
         self.put(Ev::Tool { id: format!("{}#folder", self.who), verb: "reading".into(), arg: "this folder".into() });
     }
@@ -171,7 +171,7 @@ impl<'a> Tape<'a> {
         self.put(Ev::Text(text.to_string()));
     }
 
-    /// The reply appears as it is written, then counts once it is complete.
+    /// The response is displayed as it is received and recorded once it is complete.
     fn stream(&mut self, cost: Cost, text: &str) {
         let id = self.request(cost != Cost::NotMetered);
         self.cut = false;
@@ -181,7 +181,7 @@ impl<'a> Tape<'a> {
         for chunk in words.chunks(4) {
             sofar += &chunk.concat();
             if self.cut {
-                // Cut off: what it cost is not known, unless nothing is charged for it.
+                // Interrupted: the cost is unknown unless the route is free.
                 let cost = if cost == Cost::NotMetered { cost } else { Cost::Unknown };
                 self.put(Ev::Reply { id, cost, tin: Some(0), cached: Some(0), written: None, tout: Some(0) });
                 return;
@@ -214,7 +214,7 @@ impl<'a> Tape<'a> {
         }
     }
 
-    /// `end`: how it ended, and whether that is good.
+    /// `end`: how it ended, and whether it succeeded.
     fn tool(&mut self, verb: &str, arg: &str, ms: Ms, (end, ok): (&str, bool), out: &str, cut: u64) {
         self.n += 1;
         let id = format!("{}#{}", self.who, self.n);
@@ -238,8 +238,8 @@ impl<'a> Tape<'a> {
         self.put(Ev::ToolEnd { id, end: end.into(), ok, out, cut, ms, used: None });
     }
 
-    /// `None` while the owner has not chosen. Words are delivered and leave the question open,
-    /// except where words are all that is needed.
+    /// `None` until the user has decided. Messages are delivered but don't close the question, unless a
+    /// message is sufficient.
     fn ask(&mut self, ask: Ask) -> Option<usize> {
         self.put(Ev::Ask(ask.clone()));
         if self.over {
@@ -274,7 +274,7 @@ impl<'a> Tape<'a> {
                 }
             }
         }
-        // Still open. A stop is the only thing that can come next.
+        // Still open. Only a stop can follow.
         self.end_if_stopped(Ms::MAX);
         if self.over {
             let why = "its assignment was stopped".to_string();
@@ -296,7 +296,7 @@ impl<'a> Tape<'a> {
         told.map(|d| d.at.max(self.t)).min()
     }
 
-    /// Anything said to an agent that has finished starts another turn.
+    /// A message to an agent that has finished starts a new turn.
     fn converse(mut self) -> Vec<Event> {
         while let Some(at) = self.next_word() {
             self.t = at.max(self.t) + 150;
@@ -331,8 +331,8 @@ impl<'a> Tape<'a> {
     }
 }
 
-/// What the long conversation says it has read: the repository as it was when this was written, which
-/// `tests/check.py` takes out of Git. So its references do not go stale with every change.
+/// The files that the long conversation claims to have read: the repository at the commit when this was
+/// written, which `tests/check.py` extracts from Git. This keeps the references valid when the code changes.
 fn as_written(place: &str) -> String {
     let (path, lines) = place.split_once(':').unwrap_or((place, ""));
     let folder = std::env::var_os("SKEIN_PRETEND_FILES").map(std::path::PathBuf::from).unwrap_or_default();
@@ -383,11 +383,11 @@ pub fn play(w: &Pretend) -> Vec<Event> {
 }
 
 const PLAN: &str = "gpt-6-luna, your ChatGPT plan";
-const PAID: &str = "deepseek-v4.1-flash, paid per request";
-/// The routes a role allows. Nothing outside this list can be chosen.
+const PAID: &str = "deepseek-v4.1-flash, metered";
+/// The routes allowed by a role. No others can be selected.
 pub const ROUTES: [&str; 3] = [PAID, PLAN, "gpt-6.3-astra, your ChatGPT plan"];
 
-/// Three hours about one defect. `play` closes the pauses and shows the owner typing.
+/// A three-hour conversation about one defect. `play` shortens the pauses and shows the user typing.
 pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
     let mut t = Tape::new(w, "exec-limit", begin);
     t.paid = true;
@@ -691,7 +691,7 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
     t.converse()
 }
 
-/// What makes one helper's day different.
+/// The differences between helpers.
 #[derive(Clone, Copy, PartialEq)]
 enum Fate {
     Fine,
@@ -700,7 +700,7 @@ enum Fate {
     LosesReply,
 }
 
-/// Name, task, where it looks, what it answers.
+/// Name, task, search location and answer.
 const HOUSE: [(&str, &str, &str, &str, Fate); 7] = [
     (
         "quotes",
@@ -753,11 +753,11 @@ const HOUSE: [(&str, &str, &str, &str, Fate); 7] = [
     ),
 ];
 
-/// Plays one helper. Returns its events, how it ended and when, if it did.
+/// Simulate one helper. Returns its events and, if it ended, how and when.
 fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) {
     let (name, task, source, says, fate) = HOUSE[i];
     let mut t = Tape::new(w, &format!("{}/{name}", lead.who), lead.t + 300 * i as Ms);
-    // Two of them on the plan, for judgment.
+    // Two of them use the subscription, for more difficult tasks.
     let paid = i % 3 != 2;
     let route = if paid { PAID } else { PLAN };
     t.put(Ev::Open {
@@ -854,7 +854,7 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
     (t.converse(), sent, end)
 }
 
-/// One call that sends seven helpers, and what is made of their answers. The lead waits for all.
+/// One call that starts seven helpers, and the summary of their answers. The lead waits for all of them.
 fn heat_pumps(w: &Pretend) -> Vec<Event> {
     let mut lead = Tape::new(w, "heat-pumps", w.t0 + HEAD_START - 4 * M);
     lead.put(open("What would a heat pump really cost us in this house, and would it cope with January? Check the claims against each other.", "research", PAID, "public web pages · your folder ~/house, read only"));
@@ -874,7 +874,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
         last = last.zip(end).map(|(a, b)| a.max(b));
     }
     let Some(last) = last else {
-        // One of them waits for him, and so does everything after it.
+        // One of them waits for the user, which also delays everything after it.
         lead.end_if_stopped(Ms::MAX);
         out.extend(lead.converse());
         return out;
@@ -902,7 +902,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     out
 }
 
-/// Something the owner started himself.
+/// A process started by the user.
 fn fresh(w: &Pretend, name: &str, text: &str, at: Ms) -> Vec<Event> {
     let mut t = Tape::new(w, name, at);
     t.put(open(text, "look", PLAN, "this folder, read only · no network"));

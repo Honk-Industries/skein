@@ -1,19 +1,19 @@
-//! How full a model's context is. What a provider counted and what Skein estimates stay apart. The
-//! application shows it in the same words, so it is built with this same file.
+//! Context usage of a model. Tokens counted by the provider and Skein's own estimates are kept separate. The
+//! application compiles this same file, so that both use the same wording.
 
-/// From here on, in percent, it is said before the next question.
+/// From this percentage on, a warning is shown before the next message.
 pub const WARN: u64 = 80;
 
-/// What the next request holds, in tokens.
+/// The context used by the next request, in tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Context {
-    /// As the provider counted it with the last reply.
+    /// As counted by the provider for the last response.
     pub measured: Option<u64>,
-    /// What came after that, or was never counted, by its length.
+    /// An estimate, based on length, for everything added since or never counted.
     pub estimated: u64,
-    /// How much of that is what commands printed, by its length, and pictures. `skein shorten` leaves it out.
+    /// The part that consists of command output, estimated by length, and images. `skein shorten` omits it.
     pub outputs: u64,
-    /// How much would be left then, by its length.
+    /// What would remain after that, estimated by length.
     pub rest: u64,
 }
 
@@ -29,7 +29,7 @@ fn count(n: u64) -> String {
     out
 }
 
-/// In thousands, with one figure behind the point only where it says something.
+/// Format in thousands, with one decimal place only where it is significant.
 fn round(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -40,7 +40,7 @@ fn round(n: u64) -> String {
 }
 
 impl Context {
-    /// Text nobody has counted. Four bytes to a token is usual for English and for code.
+    /// Add text that hasn't been counted. Four bytes per token is typical for English and code.
     pub fn add(&mut self, bytes: usize) {
         self.estimated = self.estimated.saturating_add((bytes as u64).div_ceil(4));
         self.rest = self.rest.saturating_add((bytes as u64).div_ceil(4));
@@ -55,19 +55,19 @@ impl Context {
         self.percent(limit).is_some_and(|p| p >= WARN)
     }
 
-    /// What has to be said about it before the next request.
+    /// The warning to show before the next request, if any.
     pub fn warning(&self, limit: Option<u64>) -> Option<&'static str> {
         self.percent(limit).filter(|p| *p >= WARN).map(|p| if p > 100 { OVER } else { NEARLY })
     }
 
-    /// The part of the model that is used, if its route says how much it takes in.
+    /// The used fraction of the context, if the context size is known.
     pub fn part(&self, limit: Option<u64>) -> Option<f64> {
         let all = self.measured.unwrap_or(0).saturating_add(self.estimated);
         limit.filter(|l| *l > 0).map(|l| all as f64 / l as f64)
     }
 
-    /// The same at a glance. `~`: an estimate has a part in this figure. `words` keeps them apart.
-    /// Less than one in a hundred is vague enough by itself.
+    /// A short form of the usage. `~` indicates that the figure includes an estimate; `words` lists both
+    /// parts separately. Below one percent, no `~` is needed.
     pub fn brief(&self, limit: Option<u64>) -> String {
         let all = self.measured.unwrap_or(0).saturating_add(self.estimated);
         let show = |c: &Self, n: u64| match (limit, c.percent(limit)) {
@@ -83,7 +83,7 @@ impl Context {
         }
     }
 
-    /// `limit`: how much the model takes in, if its route says so.
+    /// `limit`: the context size of the model, if known.
     pub fn words(&self, limit: Option<u64>) -> String {
         let what = match (self.measured, self.estimated) {
             (Some(m), 0) => count(m),
@@ -93,12 +93,12 @@ impl Context {
         };
         match (limit, self.percent(limit)) {
             (Some(l), Some(p)) => format!("context {p}% full: {what} of {} tokens", count(l)),
-            _ => format!("context {what} tokens, limit not in the route file"),
+            _ => format!("context {what} tokens, context size not set in the route"),
         }
     }
 }
 
-/// What to say when it is nearly full.
-pub const NEARLY: &str = "When the context is full, requests fail";
-/// And when it is more than that, perhaps because another model takes in less.
-pub const OVER: &str = "That is more than this model takes in, so a request will most likely fail";
+/// Shown when the context is nearly full.
+pub const NEARLY: &str = "Requests fail once the context is full";
+/// Shown when it is exceeded, for example after switching to a model with a smaller context.
+pub const OVER: &str = "This exceeds the model's context size, so the request will probably fail";

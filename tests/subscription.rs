@@ -1,4 +1,4 @@
-//! The ChatGPT plan route against a mock on this machine. Nothing here is live.
+//! The ChatGPT subscription route with a mock on this computer. No live requests.
 
 use serde_json::{json, Value};
 use skein::config::SkeinConfig;
@@ -19,8 +19,8 @@ use std::time::Duration;
 
 const TOKEN: &str = "eyJ.plan-token.sig";
 
-/// As the program does it, with the anchors beside the thread. A test that restores a thread and
-/// deletes that folder plays a different computer.
+/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
+/// directory simulates a different computer.
 fn execute_run(
     cfg: &SkeinConfig,
     op_id: &str,
@@ -60,7 +60,7 @@ impl Drop for Dir {
     }
 }
 
-/// Answers each request with the next (status, body), repeating the last. Records requests whole.
+/// Answers each request with the next (status, body), repeating the last. Records complete requests.
 fn serve(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -165,7 +165,7 @@ fn last_reply(thread: &Path) -> ModelReply {
     }
 }
 
-/// Every request the server saw is rebuilt from the journal, byte for byte.
+/// Every request received by the server can be rebuilt from the journal, byte for byte.
 fn assert_rebuilt(thread: &Path, seen: &[String]) {
     let (t, _) = journal::read(thread).unwrap();
     let rebuilt: Vec<Vec<u8>> = (0..t.records.len())
@@ -177,7 +177,7 @@ fn assert_rebuilt(thread: &Path, seen: &[String]) {
 }
 
 #[test]
-fn a_plan_route_refuses_what_it_cannot_honour() {
+fn subscription_route_rejects_unsupported_settings() {
     let good = config("https://api.openai.com/v1", Path::new("/keys/chatgpt.json"));
     assert!(parse(good.clone()).is_ok());
     for (key, value, why) in [
@@ -185,8 +185,16 @@ fn a_plan_route_refuses_what_it_cannot_honour() {
         ("base_url", json!("https://chatgpt.com/backend-api"), "must use https://api.openai.com/v1"),
         ("base_url", json!("http://api.openai.com/v1"), "must use https://api.openai.com/v1"),
         ("credential_file", Value::Null, "credential_file"),
-        ("credits_blocked_on", Value::Null, "nobody has confirmed yet that this plan can cost nothing more"),
-        ("credits_blocked_on", json!("yes"), "nobody has confirmed yet that this plan can cost nothing more"),
+        (
+            "credits_blocked_on",
+            Value::Null,
+            "you haven't confirmed yet that this subscription can't incur additional charges",
+        ),
+        (
+            "credits_blocked_on",
+            json!("yes"),
+            "you haven't confirmed yet that this subscription can't incur additional charges",
+        ),
         ("stream", json!(false), "stream"),
         ("max_tokens", json!(100), "max_tokens"),
         ("provider_only", json!(["openai"]), "provider_only"),
@@ -195,8 +203,8 @@ fn a_plan_route_refuses_what_it_cannot_honour() {
         ("prompt_cache", json!(true), "prompt_cache"),
         ("service_tier", json!("priority"), "service_tier"),
         ("reasoning_effort", json!("low\", \"x"), "reasoning_effort"),
-        ("billing", json!("metered"), "for subscription routes"),
-        ("billing", json!("local"), "for subscription routes"),
+        ("billing", json!("metered"), "applies only to subscription routes"),
+        ("billing", json!("local"), "applies only to subscription routes"),
     ] {
         let mut cfg = good.clone();
         cfg["route"][key] = value;
@@ -206,7 +214,7 @@ fn a_plan_route_refuses_what_it_cannot_honour() {
 }
 
 #[test]
-fn a_sign_in_file_and_a_key_file_are_not_interchangeable() {
+fn credential_file_and_key_file_are_not_interchangeable() {
     let dir = Dir::new();
     let minute = Duration::from_secs(60);
     let read = |p: &Path, d| plan::read_token(p.to_str().unwrap(), d);
@@ -218,7 +226,7 @@ fn a_sign_in_file_and_a_key_file_are_not_interchangeable() {
     let soon = json!({"access_token": TOKEN, "expires_at": now + 30}).to_string();
     let soon = dir.private("soon.json", &soon);
     assert!(read(&soon, Duration::from_secs(1)).unwrap().is_some());
-    assert_eq!(read(&soon, minute).unwrap(), None, "must outlast the run");
+    assert_eq!(read(&soon, minute).unwrap(), None, "the server must outlast the run");
     for bad in ["sk-secret-key", "{}", r#"{"access_token": "short", "expires_at": 99999999999}"#] {
         let err = read(&dir.private("bad.json", bad), minute).unwrap_err();
         assert!(!err.contains("sk-secret") && !err.contains("short"), "{err}");
@@ -228,7 +236,7 @@ fn a_sign_in_file_and_a_key_file_are_not_interchangeable() {
 }
 
 #[test]
-fn turns_are_sent_whole_and_billed_as_not_metered() {
+fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
     let dir = Dir::new();
     let reasoning = json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAA"});
     let first = sse(&[created("luna"), delta("one"), completed(json!([reasoning, said("one")]))]);
@@ -256,10 +264,10 @@ fn turns_are_sent_whole_and_billed_as_not_metered() {
                 {"type": "message", "role": "user", "content": "first"}]})
     );
     let (second_head, second) = split(&seen[1]);
-    assert_eq!(second["input"][2], reasoning, "reasoning goes back exactly as it came");
+    assert_eq!(second["input"][2], reasoning, "reasoning items must be returned unmodified");
     assert_eq!(second["input"][3], said("one"));
     assert_eq!(second["input"][4]["content"], "second");
-    // Caching needs the same session on every turn. It is the random thread id, nothing else.
+    // Caching requires the same session on every turn. It is the random thread ID and nothing else.
     let session = header(head, "session-id").unwrap();
     assert_eq!(Some(session), header(second_head, "session-id"));
     assert_eq!(session, journal::read(&thread).unwrap().0.id());
@@ -269,7 +277,7 @@ fn turns_are_sent_whole_and_billed_as_not_metered() {
 }
 
 #[test]
-fn tool_calls_and_their_answers_go_back_and_another_model_gets_plain_text() {
+fn tool_calls_are_returned_and_converted_to_text_for_another_model() {
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -301,14 +309,14 @@ fn tool_calls_and_their_answers_go_back_and_another_model_gets_plain_text() {
     assert!(second[3]["output"].as_str().unwrap().contains("denied"), "{second}");
 
     let third = split(&seen[2]).1["input"].clone();
-    assert_eq!(third[2]["id"], Value::Null, "another model's own items are not sent");
+    assert_eq!(third[2]["id"], Value::Null, "reasoning items of another model must not be sent");
     assert_eq!((&third[2]["call_id"], &third[2]["name"]), (&json!("call_1"), &json!("exec")));
     assert_eq!(third[4], json!({"type": "message", "role": "assistant", "content": "two"}));
     assert_rebuilt(&thread, &seen);
 }
 
 #[test]
-fn only_a_completed_reply_is_an_answer() {
+fn only_a_completed_response_is_accepted() {
     let dir = Dir::new();
     let sign_in = dir.sign_in();
     let limit = json!({"code": "subscription_sharing_usage_limit_exceeded", "message": "limit"});
@@ -323,8 +331,8 @@ fn only_a_completed_reply_is_an_answer() {
     };
     let late = |e: Value| sse(&[created("luna"), completed(json!([said("x")])), e]);
     for (n, (body, status, why)) in [
-        (sse(&start()), ReplyStatus::Incomplete, "without an ending"),
-        ((200, String::new()), ReplyStatus::Incomplete, "without an ending"),
+        (sse(&start()), ReplyStatus::Incomplete, "without a final event"),
+        ((200, String::new()), ReplyStatus::Incomplete, "without a final event"),
         (
             (200, then(completed(json!([said("x")]))).1.replace("\"luna\",\"output\"", "\"sol\",\"output\"")),
             ReplyStatus::Failed,
@@ -334,27 +342,27 @@ fn only_a_completed_reply_is_an_answer() {
         (
             then(ended("response.incomplete", json!({"incomplete_details": {"reason": "max_output_tokens"}}))),
             ReplyStatus::Failed,
-            "cut short: max_output_tokens",
+            "truncated: max_output_tokens",
         ),
         (
             then(json!({"type": "error", "code": "server_error", "message": "oops"})),
             ReplyStatus::Failed,
             "server_error: oops",
         ),
-        (then(completed(json!([]))), ReplyStatus::Failed, "came back empty"),
+        (then(completed(json!([]))), ReplyStatus::Failed, "response was empty"),
         (then(completed(json!([said("x"), custom]))), ReplyStatus::Failed, "unsupported output item"),
         (then(completed(json!([foreign.clone()]))), ReplyStatus::Failed, "unknown namespace"),
         (then(json!({"no": "type"})), ReplyStatus::Failed, "no type"),
-        // Nothing may contradict a completed ending.
+        // Nothing may contradict the final event.
         (late(ended("response.failed", json!({"error": limit}))), ReplyStatus::Failed, "settings/usage"),
-        (late(completed(json!([said("x")]))), ReplyStatus::Failed, "ended twice"),
+        (late(completed(json!([said("x")]))), ReplyStatus::Failed, "two final events"),
         (late(created("sol")), ReplyStatus::Failed, "model changed part way"),
         (
             late(json!({"type": "response.output_item.done", "item": said("y")})),
             ReplyStatus::Failed,
-            "after the ending",
+            "followed the final event",
         ),
-        // An unsound item counts even if the ending leaves it out.
+        // An invalid item is an error even if the final event omits it.
         (
             sse(&[
                 created("luna"),
@@ -377,13 +385,13 @@ fn only_a_completed_reply_is_an_answer() {
         let kept = last_reply(&thread);
         assert_eq!((kept.status, &kept.billing), (status, &BillingOutcome::NotMetered), "{why}");
         assert!(kept.items.is_empty() && kept.tool_calls.is_empty(), "{why}");
-        // The partial text is not shown to the model.
+        // The partial text isn't sent to the model.
         assert_eq!(ask(&cfg, "second", &thread).unwrap().assistant_text, "whole");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         assert!(!seen[1].contains("half"), "{why}");
     }
-    // A whole ending counts even if the connection breaks after it.
+    // A complete final event is valid even if the connection fails afterwards.
     let mut torn = answer("done");
     torn.1 += "data: {\"type\": \"resp";
     let (url, _) = serve(vec![torn]);
@@ -391,7 +399,7 @@ fn only_a_completed_reply_is_an_answer() {
 }
 
 #[test]
-fn a_failure_after_a_tool_call_runs_nothing() {
+fn failed_response_with_a_tool_call_runs_nothing() {
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -412,7 +420,7 @@ fn a_failure_after_a_tool_call_runs_nothing() {
 }
 
 #[test]
-fn a_token_hidden_in_a_stream_is_not_recorded() {
+fn token_split_across_stream_events_is_not_recorded() {
     let dir = Dir::new();
     let mut hidden = sse(&[created("luna"), delta(TOKEN), completed(json!([said("safe")]))]);
     hidden.1 = hidden.1.replace(TOKEN, &TOKEN.replace("eyJ", "\\u0065yJ"));
@@ -424,22 +432,22 @@ fn a_token_hidden_in_a_stream_is_not_recorded() {
 }
 
 #[test]
-fn refusals_say_what_to_do() {
+fn rejection_messages_suggest_a_fix() {
     let dir = Dir::new();
     let sign_in = dir.sign_in();
     let coded = |code: &str| json!({"error": {"code": code, "message": "m", "param": "tools"}});
     for (n, (status, body, why)) in [
-        (429, coded("subscription_sharing_usage_limit_exceeded"), "does not say which"),
-        (503, coded("subscription_sharing_usage_unavailable"), "not an empty allowance"),
+        (429, coded("subscription_sharing_usage_limit_exceeded"), "doesn't specify which"),
+        (503, coded("subscription_sharing_usage_unavailable"), "doesn't mean that a limit was reached"),
         (401, coded("subscription_sharing_invalid_user"), "sign in again"),
         (400, coded("subscription_sharing_unsupported_capability"), "tools]"),
         (400, coded("model_not_found"), "model_not_found"),
         (
             401,
             json!({"detail": "no permission"}),
-            "sign in again with: skein login chatgpt, and allow plan use: no permission",
+            "sign in again with: skein login chatgpt, and allow use of the subscription: no permission",
         ),
-        (503, json!({"detail": "off"}), "temporary fault"),
+        (503, json!({"detail": "off"}), "temporary error"),
         (307, json!({"detail": "moved"}), "moved"),
     ]
     .into_iter()
@@ -449,14 +457,14 @@ fn refusals_say_what_to_do() {
         let thread = dir.0.join(format!("t{n}"));
         let err = ask(&config(&url, &sign_in), "a", &thread).unwrap_err();
         assert!(err.contains(why), "{status}: {err}");
-        assert_eq!(seen.lock().unwrap().len(), 1, "one attempt, no redirect");
+        assert_eq!(seen.lock().unwrap().len(), 1, "one attempt without redirects is allowed");
         let kept = last_reply(&thread);
         assert_eq!((kept.http_status, kept.request_id.as_deref()), (Some(status), Some("req_7")));
         assert_eq!(kept.billing, BillingOutcome::NotMetered);
     }
 }
 
-/// An expired sign-in with its refresh token.
+/// Expired credentials with a refresh token.
 fn expired(dir: &Dir, name: &str) -> PathBuf {
     let v = json!({"access_token": "old-access", "expires_at": 1, "refresh_token": "old-refresh",
         "client_id": "app_1", "email": "a@example.com"});
@@ -472,7 +480,7 @@ fn saved(file: &Path) -> Value {
 }
 
 #[test]
-fn an_expired_sign_in_is_renewed_once_and_recorded() {
+fn expired_token_is_renewed_once_and_recorded() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![renewed(), answer("one"), answer("two")]);
     let file = expired(&dir, "a.json");
@@ -482,7 +490,7 @@ fn an_expired_sign_in_is_renewed_once_and_recorded() {
     assert_eq!(ask(&cfg, "second", &thread).unwrap().assistant_text, "two");
 
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 3, "one renewal, two model calls");
+    assert_eq!(seen.len(), 3, "expected one renewal and two model calls");
     let (head, form) = seen[0].split_once("\r\n\r\n").unwrap();
     assert!(head.starts_with("POST /v1/oauth/token "), "{head}");
     assert_eq!(header(head, "Authorization"), None);
@@ -513,9 +521,9 @@ fn an_expired_sign_in_is_renewed_once_and_recorded() {
     }
 }
 
-/// A turn can last longer than a sign-in.
+/// A turn can outlast the token.
 #[test]
-fn a_sign_in_that_runs_out_in_the_middle_of_a_turn_is_renewed_there() {
+fn token_expiring_during_a_turn_is_renewed() {
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -525,7 +533,7 @@ fn a_sign_in_that_runs_out_in_the_middle_of_a_turn_is_renewed_there() {
             "name": "exec", "arguments": json!({"command": command}).to_string()});
         sse(&[created("luna"), json!({"type": "response.output_item.done", "item": call}), completed(json!([]))])
     };
-    // Each new one is good for one request and not for the one after the next command.
+    // Each new token is valid for one request but not for the one after the next command.
     let short = |n: u8| {
         let new =
             json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 7});
@@ -552,12 +560,12 @@ fn a_sign_in_that_runs_out_in_the_middle_of_a_turn_is_renewed_there() {
 }
 
 #[test]
-fn nothing_is_renewed_without_a_request_that_needs_it() {
+fn token_is_renewed_only_for_a_request() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![answer("one")]);
     let thread = dir.0.join("thread");
     ask(&config(&url, &dir.sign_in()), "first", &thread).unwrap();
-    // This thread waits for a message, so continuing it sends nothing at all.
+    // This thread is waiting for a message, so continuing it sends nothing.
     let run = parse(config(&url, &expired(&dir, "old.json"))).unwrap();
     let idle = execute_run(&run, "c", Go::Resend, Some(&thread), CrashStep::None, CancelBoundary::None);
     assert!(idle.unwrap_err().contains("nothing to retry"));
@@ -565,19 +573,19 @@ fn nothing_is_renewed_without_a_request_that_needs_it() {
 }
 
 #[test]
-fn a_failed_renewal_never_reuses_a_token_that_may_be_spent() {
+fn failed_renewal_never_reuses_an_uncertain_token() {
     let dir = Dir::new();
     let thrown = json!({"error": {"code": "invalid_grant", "message": "old-refresh"}}).to_string();
     let short = json!({"access_token": TOKEN, "expires_in": 3600}).to_string();
     for (n, (reply, why, may_retry)) in [
         ((400, thrown), "sign in again", false),
-        ((200, "<html>".to_string()), "outcome is unknown", false),
-        ((200, short), "outcome is unknown", false),
+        ((200, "<html>".to_string()), "result of the renewal is unknown", false),
+        ((200, short), "result of the renewal is unknown", false),
         ((503, "{}".to_string()), "try again later", true),
         ((429, "{}".to_string()), "try again later", true),
-        ((302, "{}".to_string()), "outcome is unknown", false),
-        ((500, "{}".to_string()), "outcome is unknown", false),
-        ((504, "<html>".to_string()), "outcome is unknown", false),
+        ((302, "{}".to_string()), "result of the renewal is unknown", false),
+        ((500, "{}".to_string()), "result of the renewal is unknown", false),
+        ((504, "<html>".to_string()), "result of the renewal is unknown", false),
     ]
     .into_iter()
     .enumerate()
@@ -591,16 +599,16 @@ fn a_failed_renewal_never_reuses_a_token_that_may_be_spent() {
         assert!(ask(&cfg, "first", &thread).unwrap_err().contains("duplicate op_id"));
         let (t, _) = journal::read(&thread).unwrap();
         let said = t.records.iter().filter(|r| matches!(r, Record::Say { .. })).count();
-        assert_eq!(said, 1, "the message is not recorded twice");
+        assert_eq!(said, 1, "the message must not be recorded twice");
         let second = ask(&cfg, "second", &thread);
         if may_retry {
             assert_eq!(second.unwrap().assistant_text, "fine");
         } else {
             assert!(second.unwrap_err().contains("sign in again"));
-            assert_eq!(seen.lock().unwrap().len(), 1, "{why}: the old token was sent once");
+            assert_eq!(seen.lock().unwrap().len(), 1, "{why}: the old token must be sent only once");
         }
     }
-    // Nobody listens here, so nothing was sent and the token is still good.
+    // No server is listening, so nothing was sent and the token is still valid.
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let file = expired(&dir, "unreachable.json");
     let cfg = config(&format!("http://127.0.0.1:{port}/v1"), &file);
@@ -610,9 +618,9 @@ fn a_failed_renewal_never_reuses_a_token_that_may_be_spent() {
 }
 
 #[test]
-fn a_renewal_cut_off_by_a_crash_is_not_repeated() {
+fn renewal_interrupted_by_a_crash_is_not_repeated() {
     let dir = Dir::new();
-    // The server takes the request and never answers. The process dies while it waits.
+    // The server receives the request and never responds. The process is killed while it waits.
     let stuck = TcpListener::bind("127.0.0.1:0").unwrap();
     let file = expired(&dir, "a.json");
     let cfg = config(&format!("http://{}/v1", stuck.local_addr().unwrap()), &file);
@@ -634,16 +642,16 @@ fn a_renewal_cut_off_by_a_crash_is_not_repeated() {
 
     let (url, seen) = serve(vec![renewed(), answer("fine")]);
     let cfg = config(&url, &file);
-    assert!(ask(&cfg, "second", &thread).unwrap_err().contains("never finished"));
+    assert!(ask(&cfg, "second", &thread).unwrap_err().contains("was not completed"));
     assert!(seen.lock().unwrap().is_empty());
-    // A new sign-in replaces the file, and the thread goes on.
+    // A new sign-in replaces the file, and the thread continues.
     fs::rename(dir.sign_in(), &file).unwrap();
     let (url, _) = serve(vec![answer("fine")]);
     assert_eq!(ask(&config(&url, &file), "third", &thread).unwrap().assistant_text, "fine");
 }
 
 #[test]
-fn two_processes_renew_once() {
+fn concurrent_processes_renew_the_token_once() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![renewed()]);
     let file = expired(&dir, "a.json");
@@ -660,7 +668,7 @@ fn two_processes_renew_once() {
 }
 
 #[test]
-fn files_beside_the_sign_in_are_protected_too() {
+fn files_next_to_the_credential_file_are_protected() {
     let dir = Dir::new();
     let file = dir.sign_in();
     let file = file.to_str().unwrap();
@@ -674,10 +682,10 @@ fn files_beside_the_sign_in_are_protected_too() {
     assert_eq!(plan::token_url("https://api.openai.com/v1"), "https://auth.openai.com/api/accounts/oauth/token");
 }
 
-/// OpenAI's own backend has turned an effort into another one before, and answered as if nothing
-/// had happened. The reply says which it was, and so does Skein.
+/// OpenAI's own backend has silently changed the effort before. The response contains the actual one, and
+/// Skein reports it.
 #[test]
-fn an_effort_that_was_changed_on_the_way_is_noticed() {
+fn changed_effort_is_reported() {
     let dir = Dir::new();
     let with = |effort: Value| {
         let made = json!({"type": "response.created", "response": {"model": "luna", "reasoning": {"effort": "low"}}});
@@ -698,11 +706,12 @@ fn an_effort_that_was_changed_on_the_way_is_noticed() {
         events.into_iter().rfind(|e| e["event"] == "reply").unwrap()
     };
     ask(&cfg, "a", &thread).unwrap();
-    assert_eq!(last_reply(&thread).response_effort.as_deref(), Some("medium"), "the last word counts");
-    assert_eq!(told()["differs"], "effort low was asked for, and the provider reports medium");
+    assert_eq!(last_reply(&thread).response_effort.as_deref(), Some("medium"), "the last reported status must be used");
+    assert_eq!(told()["differs"], "effort low was requested, but the provider reports medium");
     ask(&cfg, "b", &thread).unwrap();
     assert_eq!((&told()["differs"], &told()["effort_used"]), (&Value::Null, &Value::Null));
-    // Nothing was asked for: what it used is news and no complaint. Its tier proves nothing here.
+    // No effort was requested, so the one used is information, not a warning. Its tier isn't conclusive
+    // here.
     cfg["route"].as_object_mut().unwrap().remove("reasoning_effort");
     ask(&cfg, "c", &thread).unwrap();
     assert_eq!((&told()["differs"], &told()["effort_used"]), (&Value::Null, &json!("medium")));
@@ -710,7 +719,7 @@ fn an_effort_that_was_changed_on_the_way_is_noticed() {
 }
 
 #[test]
-fn a_picture_goes_to_a_plan_in_the_form_it_reads() {
+fn subscription_route_receives_images_in_its_format() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![answer("A window.")]);
     let (cfg, thread) = (parse(config(&url, &dir.sign_in())).unwrap(), dir.0.join("thread"));

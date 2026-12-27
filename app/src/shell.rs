@@ -1,10 +1,10 @@
-//! The same pages as plain text, for pipes, scripts and screen readers.
+//! Prints pages as plain text, for pipes, scripts and screen readers.
 
 use crate::text::{self, Look, Row};
 use crate::view;
 use std::io::IsTerminal;
 
-/// Never narrower than anything here can be drawn.
+/// The output width, but not less than the minimum required by the layout.
 pub fn columns() -> usize {
     width_given().max(24)
 }

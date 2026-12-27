@@ -1,5 +1,5 @@
-//! Journal v2 acceptance: no interruption strands a thread, no record is ever invented, every
-//! request can be rebuilt, and threads written before v2 stay readable. Offline.
+//! Acceptance tests for journal version 2: a thread can continue after any interruption, no record is
+//! invented, every request can be rebuilt, and older threads stay readable. Offline.
 
 use serde_json::{json, Value};
 use skein::config::SkeinConfig;
@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// As the program does it, with the anchors beside the thread. A test that restores a thread and
-/// deletes that folder plays a different computer.
+/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
+/// directory simulates a different computer.
 fn execute_run(
     cfg: &SkeinConfig,
     op_id: &str,
@@ -51,7 +51,7 @@ impl Drop for Dir {
     }
 }
 
-/// Answers each request with the next raw body, repeating the last. Records what it was sent.
+/// Answers each request with the next body, repeating the last one. Records the requests.
 fn serve(replies: Vec<String>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -106,7 +106,7 @@ fn calls(calls: &[(&str, &str, &str)]) -> String {
     .to_string()
 }
 
-/// The policy checks and the refusals work on every platform. Only a permitted read needs macOS.
+/// The policy checks and rejections work on every platform. Only a permitted read requires macOS.
 fn config_json(url: &str, ws: &Path) -> String {
     let mut v =
         json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}, "system_prompt": "Be brief."});
@@ -122,7 +122,7 @@ fn config(url: &str, ws: &Path) -> SkeinConfig {
 }
 
 fn go(cfg: &SkeinConfig, op: &str, go: Go, thread: &Path) -> Result<String, String> {
-    // A process started by another test holds a copy of every open lock until it has started.
+    // A process started by a different test holds copies of all open locks until it has started.
     let began = std::time::Instant::now();
     loop {
         let done = execute_run(cfg, op, go, Some(thread), CrashStep::None, CancelBoundary::None);
@@ -194,7 +194,7 @@ fn recorded(dir: &Dir) -> (PathBuf, SkeinConfig, Arc<Mutex<Vec<Value>>>) {
 }
 
 #[test]
-fn cut_after_any_record_the_thread_goes_on() {
+fn thread_continues_after_truncation_at_any_record() {
     let dir = Dir::new();
     let (thread, cfg, seen) = recorded(&dir);
     let log = fs::read(thread.join("journal.hlog")).unwrap();
@@ -203,7 +203,7 @@ fn cut_after_any_record_the_thread_goes_on() {
     for (n, end) in offsets.iter().enumerate().skip(1) {
         let cut = thread_from(&dir.0.join("cut"), &log[..*end], &thread.join("blobs"));
         let before = seen.lock().unwrap().len();
-        // Without a message it goes on, or says that there is nothing to do, having sent nothing.
+        // Without a message, it continues or reports that there is nothing to do, without sending anything.
         let (t, _) = journal::read(&cut).unwrap();
         let unanswered = matches!(t.records.last(), Some(Record::Intent { effect: Effect::Model(_), .. }));
         assert_eq!(t.last_call_unanswered(), unanswered, "cut after record {n}");
@@ -216,7 +216,7 @@ fn cut_after_any_record_the_thread_goes_on() {
         run(&cfg, "next", "go on", &cut).unwrap_or_else(|e| panic!("cut after {n}: {e}"));
         assert!(fs::read(cut.join("journal.hlog")).unwrap().starts_with(&log[..*end]));
         assert_rebuilds(&cut);
-        // Every tool call the model is shown has exactly one answer, right after it.
+        // Every tool call shown to the model is immediately followed by exactly one result.
         let sent = seen.lock().unwrap().last().unwrap().clone();
         let messages = sent["messages"].as_array().unwrap().clone();
         for (i, m) in messages.iter().enumerate() {
@@ -228,7 +228,7 @@ fn cut_after_any_record_the_thread_goes_on() {
 }
 
 #[test]
-fn cut_at_any_byte_no_record_is_invented() {
+fn truncation_at_any_byte_never_invents_a_record() {
     let dir = Dir::new();
     let (thread, ..) = recorded(&dir);
     let log = fs::read(thread.join("journal.hlog")).unwrap();
@@ -247,7 +247,7 @@ fn cut_at_any_byte_no_record_is_invented() {
 }
 
 #[test]
-fn a_changed_byte_is_never_accepted() {
+fn changed_byte_is_always_detected() {
     let dir = Dir::new();
     let (thread, ..) = recorded(&dir);
     let log = fs::read(thread.join("journal.hlog")).unwrap();
@@ -261,21 +261,21 @@ fn a_changed_byte_is_never_accepted() {
         match journal::read(&thread) {
             Ok((t, Tail::Corrupt { .. })) => assert_eq!(t.records, whole[..1], "byte {at}"),
             Err(_) => {}
-            other => panic!("byte {at} changed unnoticed: {other:?}"),
+            other => panic!("corruption of byte {at} was not detected: {other:?}"),
         }
-        assert!(journal::recover(&thread).is_err(), "byte {at}: corruption is never truncated");
+        assert!(journal::recover(&thread).is_err(), "byte {at}: a corrupt journal must not be truncated");
         assert_eq!(fs::read(thread.join("journal.hlog")).unwrap(), bad);
     }
 }
 
 #[test]
-fn every_request_is_rebuilt_exactly_and_tool_problems_reach_the_model() {
+fn requests_are_rebuilt_exactly_and_tool_errors_reach_the_model() {
     let dir = Dir::new();
     let (thread, _, seen) = recorded(&dir);
     let sent = seen.lock().unwrap().clone();
     assert_eq!(assert_rebuilds(&thread), sent.len());
     if cfg!(target_os = "macos") {
-        assert!(fs::read_dir(thread.join("blobs")).unwrap().count() > 0, "large record is a blob");
+        assert!(fs::read_dir(thread.join("blobs")).unwrap().count() > 0, "a large record must be stored as a blob");
         let messages = sent.last().unwrap()["messages"].as_array().unwrap();
         let answers: Vec<&str> =
             messages.iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap()).collect();
@@ -285,7 +285,7 @@ fn every_request_is_rebuilt_exactly_and_tool_problems_reach_the_model() {
 }
 
 #[test]
-fn a_useless_reply_keeps_its_cost_and_the_thread_goes_on() {
+fn unusable_response_keeps_its_cost_and_the_thread_continues() {
     let empty = json!({"model": "mock", "choices": [{"message": {"content": null}}],
                        "usage": {"prompt_tokens": 9, "completion_tokens": 0, "cost": "0.0001"}});
     let error = json!({"error": {"message": "overloaded"}, "usage": {"cost": "0.0001"}});
@@ -303,14 +303,14 @@ fn a_useless_reply_keeps_its_cost_and_the_thread_goes_on() {
             panic!("no receipt for {reply}")
         };
         assert_eq!(m.status, ReplyStatus::Failed);
-        assert_eq!(m.raw, reply, "the reply is kept as received");
+        assert_eq!(m.raw, reply, "the reply must be stored as received");
         assert_eq!(matches!(m.billing, BillingOutcome::Settled { .. }), known, "{:?}", m.billing);
         assert_eq!(run(&cfg, "b", "again", &thread).unwrap(), "fine now");
     }
 }
 
 #[test]
-fn ctrl_c_twice_ends_a_stuck_call_and_the_thread_goes_on() {
+fn second_ctrl_c_ends_a_stuck_request() {
     if !cfg!(target_os = "macos") {
         return; // the handler is installed only with tools, which need Seatbelt
     }
@@ -346,7 +346,7 @@ fn ctrl_c_twice_ends_a_stuck_call_and_the_thread_goes_on() {
 }
 
 #[test]
-fn one_writer_and_reading_changes_nothing() {
+fn only_one_writer_and_reading_is_side_effect_free() {
     let dir = Dir::new();
     let (thread, cfg, _) = recorded(&dir);
     let before = tree(&thread);
@@ -358,7 +358,7 @@ fn one_writer_and_reading_changes_nothing() {
 }
 
 #[test]
-fn a_record_that_does_not_fit_is_refused_unwritten() {
+fn oversized_record_is_rejected_before_writing() {
     let dir = Dir::new();
     let path = dir.0.join("t");
     let mut j = Journal::open(&path).unwrap();
@@ -373,9 +373,9 @@ fn a_record_that_does_not_fit_is_refused_unwritten() {
     j.append(Record::say("still fine")).unwrap();
 }
 
-/// Written by the last release before v2, with a tool turn and a message stored as a blob.
+/// Written by the last release before version 2, with a tool turn and a message stored as a blob.
 #[test]
-fn old_threads_are_read_only() {
+fn version_1_threads_are_read_only() {
     let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1");
     let dir = Dir::new();
     let thread = dir.0.join("thread");
@@ -396,14 +396,14 @@ fn old_threads_are_read_only() {
     assert_eq!(records[1]["payload"]["billing"]["kind"], records[5]["payload"]["billing"]["kind"]);
 
     let refused = Journal::open(&thread).err().unwrap();
-    assert!(refused.contains("can only be read"), "{refused}");
+    assert!(refused.contains("is read-only"), "{refused}");
     let skein = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_skein")).args(args).arg(&thread).env("HOME", &dir.0).output().unwrap()
     };
     assert_eq!(
         serde_json::from_slice::<Value>(&skein(&["show", "-j"]).stdout).unwrap(),
         out,
-        "and the shell shows the same"
+        "skein show must print the same"
     );
     let text = skein(&["show"]);
     assert!(
@@ -412,14 +412,14 @@ fn old_threads_are_read_only() {
     );
     assert_eq!(before, tree(&thread));
 
-    // A torn old thread still gives up everything before the damage.
+    // A truncated old thread still contains everything before the damage.
     let raw = fs::read(thread.join("thread.hlog")).unwrap();
     fs::write(thread.join("thread.hlog"), &raw[..raw.len() - 10]).unwrap();
     let (events, tail) = v1::read(&thread).unwrap();
     assert_eq!(events.len(), 11);
     assert!(matches!(tail, Tail::Torn { .. }));
 
-    // So does one torn inside the next header, whatever kind of record was being written.
+    // The same if the truncation is within the next header, regardless of the record type.
     for torn in [
         "HLOG1 13 x:error dispatch_er",
         "HLOG1 13 x:error dispatch_error x - 0",
@@ -435,10 +435,10 @@ fn old_threads_are_read_only() {
     }
 }
 
-/// A valid hash proves the bytes, not the meaning. Repair must not touch such a log, and
-/// inspecting it must not suggest a repair that cannot work.
+/// A valid hash verifies the bytes, not their meaning. Repair must not modify such a journal, and inspecting
+/// it must not suggest a repair that can't work.
 #[test]
-fn repair_refuses_when_an_earlier_record_is_unusable() {
+fn repair_fails_if_an_earlier_record_is_unusable() {
     let log = |magic: &str, payloads: &[String]| {
         let (mut out, mut prev) = (String::new(), "0".repeat(64));
         for (i, p) in payloads.iter().enumerate() {
@@ -456,7 +456,7 @@ fn repair_refuses_when_an_earlier_record_is_unusable() {
     assert_eq!(fs::read_to_string(dir.0.join("journal.hlog")).unwrap(), bytes);
 }
 
-/// Every file below a folder, and what is in it.
+/// Every file below a directory, with its content.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let all = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
     all.flat_map(|p| if p.is_dir() { tree(&p) } else { BTreeMap::from([(p.clone(), fs::read(p).unwrap())]) }).collect()

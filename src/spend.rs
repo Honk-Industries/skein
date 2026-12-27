@@ -1,8 +1,9 @@
-//! What a thread has cost, and when to stop.
+//! The cost of a thread, and when to stop.
 //!
-//! Three amounts, never merged: what providers reported, how many costs are unknown, and an
-//! estimate that exists only to decide whether to go on. The stop line is not a cap. A request
-//! already sent, or a cost nobody reported, can take the real total past it by any amount.
+//! There are three figures, which are never combined: the cost reported by providers, the number of requests
+//! with unknown cost, and an estimate that is used only to decide whether to continue. The spending threshold
+//! is not a cap. The actual cost can exceed it by any amount, because of a request already sent or a cost
+//! that was not reported.
 
 use crate::config::{Billing, StopConfig};
 use crate::context::Context;
@@ -17,18 +18,19 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Spend {
     pub settled: PicoUsd,
-    /// Calls that may have cost something nobody reported.
+    /// Requests that may have cost money, but whose cost was not reported.
     pub unknown: u32,
-    /// Calls of helpers that are still going on.
+    /// Helper requests that are still in progress.
     pub under_way: u32,
-    /// Searches that were sent. No service says what one costs, so this stands beside the costs and is in none.
+    /// Searches sent. Search services don't report a price, so searches are not included in any cost.
     pub searches: u32,
-    /// What they come to by the price in the settings of the day. For the stop line alone.
+    /// The cost of the searches according to the price in the settings at the time. Used only for the
+    /// threshold.
     searched: PicoUsd,
     largest: PicoUsd,
 }
 
-/// `1 search`, `3 searches`.
+/// Format a number of searches: `1 search`, `3 searches`.
 pub fn searches(n: u32) -> String {
     format!("{n} {}", if n == 1 { "search" } else { "searches" })
 }
@@ -38,7 +40,7 @@ impl Spend {
         Self::of_records(&thread.records, thread)
     }
 
-    /// Of some records of a thread.
+    /// The cost of some of a thread's records.
     pub fn of_records(records: &[Record], thread: &Thread) -> Result<Self, String> {
         let mut s = Self::default();
         for r in records {
@@ -71,14 +73,14 @@ impl Spend {
         Ok(s)
     }
 
-    /// Of a thread together with everybody who shares its stop line: its helpers or, for a helper, its
-    /// lead and the others. What one of them has under way is not unknown yet.
+    /// The combined cost of all threads that share a spending threshold: a lead and its helpers. A helper's
+    /// request in progress is not counted as unknown.
     pub fn of_all(thread: &Thread, dir: &Path) -> Result<Self, String> {
         let mut all = Self::of(thread)?;
         for other in helpers::family(dir).iter().filter(|d| *d != dir) {
-            let bad = |e: String| format!("what {} cost cannot be read: {e}", helpers::called(other));
+            let bad = |e: String| format!("can't read the cost of {}: {e}", helpers::called(other));
             let busy = follow::at_work(other).map_err(bad)?;
-            // One that was only just begun has nothing on record.
+            // A helper that has just been started has no journal yet.
             if !other.join(journal::FILE).is_file() {
                 continue;
             }
@@ -100,8 +102,8 @@ impl Spend {
         Ok(all)
     }
 
-    /// Whether a model on this computer has answered here, and always for nothing. Something there
-    /// may pass requests on to somebody who is paid, and only its answers tell.
+    /// Whether a local model has answered in this thread, and always free of charge. A local server may
+    /// forward requests to a paid service, which only its responses reveal.
     pub fn local_is_free(thread: &Thread) -> bool {
         let (mut local, mut free) = (false, false);
         for r in &thread.records {
@@ -121,8 +123,8 @@ impl Spend {
         free
     }
 
-    /// Settled cost, plus the largest known cost for each unknown one and what searches come to. `None` if nothing is known
-    /// to estimate by. Too large to compute is an error, not `None`.
+    /// The settled cost, plus the largest known cost for each unknown one, plus the cost of searches. `None`
+    /// if there is no known cost to base an estimate on. An overflow is an error, not `None`.
     pub fn estimate(&self) -> Result<Option<PicoUsd>, String> {
         if self.unknown > 0 && self.largest.is_zero() {
             return Ok(None);
@@ -131,31 +133,31 @@ impl Spend {
             .largest
             .as_picos()
             .checked_mul(i128::from(self.unknown) + i128::from(self.under_way))
-            .ok_or("the estimated spending is too large to compute")?;
+            .ok_or("the estimated cost is too large to calculate")?;
         self.settled.checked_add(PicoUsd::from_picos(placeholders)?)?.checked_add(self.searched).map(Some)
     }
 
-    /// As it stands beside a cost.
+    /// The searches, formatted for display next to a cost.
     pub fn searched_for(&self) -> String {
-        format!("{} at a price nobody reported", searches(self.searches))
+        format!("{} at an unreported price", searches(self.searches))
     }
 
     pub fn is_nothing(&self) -> bool {
         self.settled.is_zero() && self.unknown == 0 && self.under_way == 0 && self.searches == 0
     }
 
-    /// Whether another request may start. `consent` is the operator's word for this run only.
+    /// Whether another request can be sent. `consent`: the user accepts unknown costs for this run.
     pub fn may_go_on(&self, stop: &StopConfig, consent: bool) -> Result<(), String> {
         let (_, line) = stop.amounts()?;
         match self.estimate()? {
             None if consent => Ok(()),
             None => Err(format!(
-                "the cost of {} is unknown and cannot be estimated: check the \
-                 provider's record, then accept it with --accept-unknown-cost",
+                "the cost of {} is unknown and can't be estimated; check the \
+                 provider's records, then accept it with --accept-unknown-cost",
                 crate::engine::counted(self.unknown.into(), "earlier request")
             )),
             Some(e) if e >= line => Err(format!(
-                "this thread's estimated spending {e} has reached the stop line {line} of its role. \
+                "the estimated cost of this thread, {e}, has reached the stop line {line} of its role. \
                  Settled: {}. Unknown costs: {}{}",
                 self.settled,
                 self.unknown,
@@ -170,22 +172,21 @@ impl Spend {
 }
 
 impl Context {
-    /// A thread as the next request would hold it.
+    /// The context used by a thread in its next request.
     pub fn of(thread: &Thread) -> Self {
         let mut c = Self::default();
         thread.records.iter().for_each(|r| c.take(r));
         c
     }
 
-    /// Whether leaving out what commands printed makes room. Less than this is not worth what the
-    /// model forgets by it.
+    /// Whether omitting command output would free up enough context to justify the loss of information.
     pub fn can_be_shortened(&self) -> bool {
         self.outputs > 0 && self.outputs * 20 >= self.measured.unwrap_or(0) + self.estimated
     }
 
     pub fn take(&mut self, r: &Record) {
         match r {
-            // Another model may count the same text differently.
+            // Models can count the same text differently.
             Record::Terms(t) => {
                 if *self == Self::default() {
                     self.add(t.system.as_ref().map_or(0, String::len));
@@ -205,14 +206,15 @@ impl Context {
                 self.outputs = self.outputs.saturating_add(saved);
                 self.rest = self.rest.saturating_sub(saved);
             }
-            // What was counted holds more than can be told by length, but never less than is left.
+            // The measured count can be higher than an estimate based on length, but the result is never
+            // lower than the estimate of what remains.
             Record::Shortened { kept } => {
                 let all = self.estimated.saturating_add(self.measured.take().unwrap_or(0));
                 let kept = kept.map_or(0, |k| k.tokens);
                 let gone = std::mem::replace(&mut self.outputs, kept).saturating_sub(kept);
                 self.estimated = all.saturating_sub(gone).max(self.rest.saturating_add(kept));
             }
-            // With the sentence around them.
+            // Includes the surrounding text.
             Record::Undone { files, asked, .. } => {
                 self.add(130 + asked.len() + files.iter().map(|f| f.len() + 2).sum::<usize>())
             }

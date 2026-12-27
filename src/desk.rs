@@ -1,11 +1,11 @@
-//! `skein list`, `show`, `search` and `stop`: the stored threads and the work on them. Looking
-//! never touches anything.
+//! `skein list`, `show`, `search`, `stop` and related commands, which operate on stored threads. Viewing a
+//! thread never modifies it.
 //!
-//! With `-j` they print what every front end is given: how things stand, and the events of a thread
-//! (`skein::events`). A thread as text is printed by the application, `skein-app`, a program of its
-//! own beside this one, which keeps the size of an interface away from the provider's key.
+//! With `-j`, they print the data on which user interfaces are based: the state of threads and the events of
+//! a thread (`skein::events`). Formatted output is produced by the application, `skein-app`, a separate
+//! program. This keeps the interface code out of the process that has access to the API keys.
 
-use crate::ask::{ended, home, kept, new_price, state_folder, stranger, take, way_on, Fail};
+use crate::ask::{ended, home, new_price, new_provider, resume_command, state_folder, take, with_hint, Fail};
 use crate::voice::{below, clean, note, one_line, say, Ending};
 use crate::Given;
 use serde_json::{json, Value};
@@ -32,9 +32,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 const APP: &str = "skein-app";
 
-/// Replace this process by the application.
+/// Replace this process with the application.
 pub fn app(args: &[&str]) -> Result<i32, Fail> {
-    let me = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where am I: {e}"))?;
+    let me = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|e| format!("failed to determine the path of this program: {e}"))?;
     let app = me.with_file_name(APP);
     let e = std::process::Command::new(&app).args(args).exec();
     Err(format!("{}: {e}", app.display()).into())
@@ -48,18 +50,18 @@ pub fn is_for_a_person() -> bool {
 
 #[derive(Clone)]
 pub struct Place {
-    /// Empty for a thread without one.
+    /// Empty for a thread without a role.
     pub role: String,
     pub name: String,
     pub dir: PathBuf,
-    /// Where it lies, if it is not among the others.
+    /// The path, if the thread is stored outside the usual directory.
     pub path: Option<String>,
 }
 
 impl Place {
-    /// What to call it. Names can be alike in two roles.
+    /// The name to display. Threads in different roles can have the same name.
     fn called_among(&self, all: &[Place]) -> String {
-        // Where two leads have one name, their helpers are told apart the same way.
+        // Helpers whose leads have the same name are distinguished in the same way.
         let top = self.name.split('/').next().unwrap_or("");
         match all.iter().filter(|o| o.name == top).count() {
             0 | 1 => self.name.clone(),
@@ -71,7 +73,7 @@ impl Place {
         Ok(self.called_among(&places()?))
     }
 
-    /// The same as a word of a command, as he would type it.
+    /// The name as an argument for a command line.
     pub fn typed(&self) -> String {
         let word = self.path.clone().unwrap_or_else(|| self.called().unwrap_or_else(|_| self.name.clone()));
         let plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
@@ -83,8 +85,8 @@ impl Place {
     }
 }
 
-/// Every thread Skein has stored, each with its helpers after it, which are called `lead/helper`. A
-/// folder without a journal holds none.
+/// All stored threads, each followed by its helpers, which are named `lead/helper`. Directories without a
+/// journal are skipped.
 pub fn places() -> Result<Vec<Place>, String> {
     let root = state_folder()?.join("threads");
     let inside = |dir: &Path| -> Result<Vec<String>, String> {
@@ -112,14 +114,13 @@ pub fn places() -> Result<Vec<Place>, String> {
     Ok(out)
 }
 
-/// The thread of that name, or with that beginning if no other has it, or in that folder. It never
-/// chooses.
+/// Find a thread by name, by unambiguous prefix or by path. An ambiguous prefix is an error.
 pub fn find(name: &str) -> Result<Place, Fail> {
-    let none = || Fail::from(format!("there is no thread {name:?}")).hint("skein list");
+    let none = || Fail::from(format!("thread {name:?} not found")).hint("skein list");
     let all = places()?;
     let mut fits = all.clone();
     let (role, bare) = name.split_once(':').map_or((None, name), |(r, n)| (Some(r), n));
-    // The name of a helper has a slash in it, as a path has.
+    // The name of a helper contains a slash, like a path.
     let is_helper = |p: &Place| role.is_none_or(|r| p.role == r) && p.name.contains('/') && p.name.starts_with(bare);
     if name.contains('/') && !fits.iter().any(is_helper) {
         let dir = fs::canonicalize(name).map_err(|_| none())?;
@@ -130,7 +131,7 @@ pub fn find(name: &str) -> Result<Place, Fail> {
             return Err(none());
         }
         let role = journal::read(&dir).ok().and_then(|(t, _)| t.role().map(str::to_string));
-        let path = dir.to_str().ok_or("the path of that thread is not plain text")?.to_string();
+        let path = dir.to_str().ok_or("the path of the thread is not valid UTF-8")?.to_string();
         let name = dir.file_name().map_or_else(|| "thread".to_string(), |n| n.to_string_lossy().into_owned());
         return Ok(Place { role: role.unwrap_or_default(), name, dir, path: Some(path) });
     }
@@ -149,12 +150,12 @@ pub fn find(name: &str) -> Result<Place, Fail> {
             let mut some: Vec<String> = fits.iter().map(|p| p.called_among(&all)).collect();
             some.sort();
             some.truncate(6);
-            Err(Fail::from(format!("{name:?} could be {}", some.join(", "))).hint("skein list"))
+            Err(Fail::from(format!("{name:?} is ambiguous: {}", some.join(", "))).hint("skein list"))
         }
     }
 }
 
-/// Why only the beginning of a thread could be read.
+/// Why only the first part of a thread could be read.
 pub fn part(tail: &Tail) -> Option<String> {
     match tail {
         Tail::Clean => None,
@@ -167,8 +168,8 @@ fn changed(dir: &Path) -> u64 {
     at.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A thread, and whether something works on it. Read again if it changed meanwhile, so that work
-/// that ended while it was being read is not taken for work that broke off.
+/// Read a thread and determine whether it is working. If it changed in the meantime, it is read again, so
+/// that work that has just ended isn't reported as interrupted.
 fn look(p: &Place, name: &str) -> Value {
     let mut tries = 0;
     loop {
@@ -177,7 +178,7 @@ fn look(p: &Place, name: &str) -> Value {
         let after = (follow::at_work(&p.dir), changed(&p.dir));
         tries += 1;
         if before == after || tries == 5 {
-            // Something that changes all the time is being worked on.
+            // A thread that keeps changing is considered to be working.
             let working = after.0.map(|busy| busy || before.1 != after.1);
             let (t, tail) = match read {
                 Ok((t, tail)) => (t, Ok(tail)),
@@ -188,7 +189,7 @@ fn look(p: &Place, name: &str) -> Value {
     }
 }
 
-/// One thread as front ends get it. Every word here is from the record; nothing is guessed.
+/// The state of a thread, as provided to user interfaces. All values come from the journal.
 fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: &Result<bool, String>) -> Value {
     let (state, detail) = match tail {
         _ if *working == Ok(true) => ("working", None),
@@ -201,7 +202,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         Record::Open { unix_ms, .. } => Some(*unix_ms),
         _ => None,
     });
-    // Nothing that sends again is proposed while something may still be waiting for the reply.
+    // Don't suggest a command that sends a request while a response may still be pending.
     let idle = *working == Ok(false);
     let brief = |all: &[Picture]| all.iter().map(Picture::brief).collect::<Value>();
     let asked = t.records.iter().find_map(|r| match r {
@@ -214,7 +215,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         v["pictures"] = with;
         v
     });
-    // The last words of the model that were an answer, and not said on the way to a command.
+    // The model's last answer, not including text that accompanied a tool call.
     let answer = t.records.iter().rev().find_map(|r| match r {
         Record::Receipt { outcome: Outcome::Model(m), .. }
             if m.status == ReplyStatus::Completed && m.tool_calls.is_empty() =>
@@ -239,11 +240,11 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         .terms()
         .and_then(|t| route_in(&home().ok()?.join(".config/skein"), &t.route.name, &p.role, Path::new(&t.folder)));
     json!({
-        // It stays the same when the name changes.
+        // Unaffected by renaming.
         "id": t.id(),
         "name": name,
         "role": p.role,
-        // The name of its route, if that is on record.
+        // The name of the route, if recorded.
         "route": was.map(|r| &r.name),
         "away": is_away(&p.dir, t),
         "folder": t.terms().map(|t| &t.folder),
@@ -254,24 +255,24 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         "answer": answer,
         "began_unix_ms": began,
         "changed_unix_ms": changed(&p.dir),
-        // What has been seen with this. Not every record is an event.
+        // The number of records that this state is based on. Not every record produces an event.
         "records": t.records.len(),
-        // Going on without new words would send a request again that may already count.
+        // Continuing without a new message would repeat a request that may already have been billed.
         "resend": t.last_call_unanswered(),
-        // Whoever gets the next question, if he was not sent this thread before.
-        "new_provider": t.terms().and_then(|terms| stranger(t, &terms.route)),
+        // The provider that will receive the next message, if it hasn't received this thread before.
+        "new_provider": t.terms().and_then(|terms| new_provider(t, &terms.route)),
         "new_price": file.as_ref().and_then(|r| new_price(t, r)),
-        // Its route, if the file says something else since that he has to accept first.
+        // Changes to the route file that the user has to accept.
         "new_route": was.zip(file.as_ref()).and_then(|(r, now)| Some(json!({"name": r.name, "changes": r.changed(now)?}))),
         "effort_used": events::effort_used(t),
         "context_measured": context.measured,
         "context_estimated": context.estimated,
         "context_limit": file.as_ref().and_then(|r| r.context_tokens),
-        // What he has to say before it goes on at all: `-C` or `--accept-unknown-cost`.
+        // The option required to continue: `-C` or `--accept-unknown-cost`.
         "needs": needs,
-        // What was said and nobody has read.
+        // Messages that have not been read yet.
         "waiting": waiting.collect::<Vec<_>>(),
-        "go_on": if idle { way_on(p, t, tail) } else { None },
+        "go_on": if idle { resume_command(p, t, tail) } else { None },
     })
 }
 
@@ -279,7 +280,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
 
 const AWAY: &str = "away";
 
-/// It holds how many records there were. Once something happens in the thread, it is back.
+/// The file contains the number of records at the time. The thread reappears when a record is added.
 fn is_away(dir: &Path, t: &Thread) -> bool {
     fs::read_to_string(dir.join(AWAY)).is_ok_and(|n| n == t.records.len().to_string())
 }
@@ -287,11 +288,11 @@ fn is_away(dir: &Path, t: &Thread) -> bool {
 pub fn put_away(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     if place.path.is_some() {
-        return Err("this thread is not where Skein keeps threads, so it is on no list".into());
+        return Err("this thread is outside Skein's thread directory, so it isn't listed".into());
     }
     let (t, _) = journal::read(&place.dir)?;
     if journal::in_use(&place.dir)? {
-        return Err(Fail::from("something works on this thread").hint(format!("skein show -f {}", place.typed())));
+        return Err(Fail::from("this thread is working").hint(format!("skein show -f {}", place.typed())));
     }
     let file = place.dir.join(AWAY);
     fs::write(&file, t.records.len().to_string()).map_err(|e| Fail::failed(format!("{}: {e}", file.display())))?;
@@ -300,23 +301,24 @@ pub fn put_away(g: &Given) -> Result<i32, Fail> {
 
 // ---- skein rm ----
 
-/// Delete a thread for good: what was said, what commands printed and the draft of a next question.
-/// What it cost was still paid, so that goes on being counted, and a request whose end is not on
-/// record counts as unknown.
+/// Permanently delete a thread, including its output and unsent draft. Its cost was still incurred, so it
+/// continues to be counted. A request without a recorded result is counted as unknown.
 pub fn rm(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
-    let by_hand = |why: &str| Fail::failed(format!("{why}; you can delete its folder: {}", place.dir.display()));
+    let by_hand = |why: &str| {
+        Fail::failed(format!("{why}; to delete it manually, remove this directory: {}", place.dir.display()))
+    };
     if place.path.is_some() || place.dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-        return Err(by_hand("this thread is not where Skein keeps threads"));
+        return Err(by_hand("this thread is outside Skein's thread directory"));
     }
     if let Some((lead, _)) = place.typed().rsplit_once('/').filter(|_| helpers::lead(&place.dir).is_some()) {
-        // What it cost counts for the stop line of that thread.
+        // The cost of a helper counts towards the threshold of its lead.
         let hint = format!("skein rm {lead}");
-        return Err(Fail::from("a helper is deleted with the thread that sent it").hint(hint));
+        return Err(Fail::from("a helper can only be deleted together with its lead").hint(hint));
     }
     if ![&place.name, &format!("{}:{}", place.role, place.name)].contains(&&g.operands[0]) {
-        // The beginning of a name is enough to read a thread and too little to delete it.
-        return Err(format!("nothing was deleted: write the whole name, {}", place.typed()).into());
+        // A prefix is sufficient to view a thread, but not to delete it.
+        return Err(format!("nothing was deleted; enter the full name: {}", place.typed()).into());
     }
     delete(&place).map(|()| 0)
 }
@@ -326,15 +328,17 @@ fn delete(place: &Place) -> Result<(), Fail> {
     for dir in helpers::of(&place.dir).into_iter().filter(|d| d.join(journal::FILE).is_file()) {
         all.push(Place { role: place.role.clone(), name: helpers::called(&dir), dir, path: None });
     }
-    // Nothing goes before it is certain that all of it can, and that what it cost is kept.
+    // Before deleting anything, make sure that everything can be deleted and that the cost has been recorded.
     let (mut held, mut threads) = (Vec::new(), Vec::new());
     for p in &all {
-        let by_hand = |why: &str| Fail::failed(format!("{why}; you can delete its folder: {}", p.dir.display()));
+        let by_hand = |why: &str| {
+            Fail::failed(format!("{why}; to delete it manually, remove this directory: {}", p.dir.display()))
+        };
         let hold = follow::attend_briefly(&p.dir);
         held.push(hold.map_err(|e| Fail::from(e).hint(format!("skein stop {}", p.typed())))?);
-        let (t, tail) = journal::read(&p.dir).map_err(|e| by_hand(&format!("what it cost cannot be read: {e}")))?;
+        let (t, tail) = journal::read(&p.dir).map_err(|e| by_hand(&format!("its cost can't be read: {e}")))?;
         if let Tail::Corrupt { detail, .. } = tail {
-            return Err(by_hand(&format!("what it cost cannot all be read: {detail}")));
+            return Err(by_hand(&format!("its cost can't be read completely: {detail}")));
         }
         threads.push(t);
     }
@@ -343,7 +347,7 @@ fn delete(place: &Place) -> Result<(), Fail> {
     for (p, t) in all.iter().zip(&threads) {
         let own = fs::canonicalize(&p.dir).map_err(|e| e.to_string())?;
         let (anchor, draft) = (state.join("anchors").join(t.id()), state.join("drafts").join(t.id()));
-        // A copy of a thread has the same id, and these belong to the thread the anchor names.
+        // A copy of a thread has the same ID. These files belong to the thread named in the anchor.
         let owner = fs::read_to_string(&anchor).ok().and_then(|a| Some(a.split_once('\n')?.1.to_string()));
         if owner.is_none_or(|o| Path::new(&o) == own) {
             for beside in [&draft, &anchor] {
@@ -356,7 +360,8 @@ fn delete(place: &Place) -> Result<(), Fail> {
             }
         }
     }
-    // In one step it is no thread any more. Whatever then stays behind goes the next time.
+    // Renaming removes the thread in a single step. If deletion is interrupted, the rest is removed the next
+    // time.
     let deleted = state.join("deleted");
     let bad = |e: std::io::Error| Fail::failed(format!("{}: {e}", deleted.display()));
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&deleted).map_err(bad)?;
@@ -369,10 +374,11 @@ fn delete(place: &Place) -> Result<(), Fail> {
 
 // ---- skein list ----
 
-/// In the order they were begun, which never changes.
+/// In order of creation, so that the order is stable.
 fn all() -> Result<Vec<Value>, String> {
     let places = places()?;
-    // Every record is read and checked as a whole, which a thousand threads would make him wait for.
+    // Every record is read and verified. This is done in parallel, because it would be slow for a thousand
+    // threads.
     let hands = std::thread::available_parallelism().map_or(1, usize::from);
     let row = |p: &Place| look(p, &p.called_among(&places));
     let mut rows: Vec<Value> = std::thread::scope(|s| {
@@ -380,7 +386,7 @@ fn all() -> Result<Vec<Value>, String> {
         let parts: Vec<_> = parts.map(|part| s.spawn(move || part.iter().map(row).collect::<Vec<_>>())).collect();
         parts.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
-    // Helpers after the one that sent them.
+    // List helpers after their lead.
     let began: HashMap<String, Option<u64>> =
         rows.iter().map(|r| (r["name"].to_string(), r["began_unix_ms"].as_u64())).collect();
     rows.sort_by_cached_key(|r| {
@@ -392,7 +398,7 @@ fn all() -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-/// A time here, to the minute.
+/// Format a time in the local time zone, to the minute.
 pub fn when(unix_ms: u64) -> String {
     let t = unsafe {
         let mut t: libc::tm = std::mem::zeroed();
@@ -404,7 +410,8 @@ pub fn when(unix_ms: u64) -> String {
 
 pub fn list(g: &Given) -> Result<i32, Fail> {
     let mut rows = all()?;
-    // A thread by its name, with its helpers. Without one, a helper is only shown while it works.
+    // With a name, list that thread and all its helpers. Without one, helpers are listed only while they are
+    // working.
     let one = g.operands.first().map(|name| find(name)?.called().map_err(Fail::from)).transpose()?;
     let lead = |r: &Value| r["name"].as_str().and_then(|n| n.split_once('/')).map(|n| n.0.to_string());
     let everything = g.has("-a") && g.has("-j");
@@ -446,14 +453,14 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
         let name = p.called_among(&places);
         let t = match journal::read(&p.dir) {
             Ok((t, tail)) => {
-                // While something works on it, a record can be half written.
+                // While a thread is working, its last record can be incomplete.
                 if let Some(detail) = part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true)) {
-                    eprintln!("{}", Fail::from(format!("only a part of {name} could be searched: {detail}")));
+                    eprintln!("{}", Fail::from(format!("only part of {name} was searched: {detail}")));
                 }
                 t
             }
             Err(e) => {
-                eprintln!("{}", Fail::from(format!("{name} could not be searched: {e}")));
+                eprintln!("{}", Fail::from(format!("can't search {name}: {e}")));
                 continue;
             }
         };
@@ -479,7 +486,7 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
 
 // ---- skein show ----
 
-/// Prints what it hears, one line for each event.
+/// Prints one line for each event.
 struct Printer<'a> {
     place: &'a Place,
     name: String,
@@ -487,7 +494,7 @@ struct Printer<'a> {
     ending: Option<Ending>,
 }
 
-/// Nobody reads any more. That ends it without a word.
+/// Marks a closed standard output, which ends the program without an error message.
 const GONE: &str = "gone";
 
 impl Printer<'_> {
@@ -526,38 +533,38 @@ impl Listener for Printer<'_> {
         self.out.flush().map_err(lost)
     }
 
-    /// Whoever reads this has all of it while nothing more comes.
+    /// Flush the output before waiting, so that the reader has everything.
     fn stay(&mut self) -> bool {
         self.out.flush().is_ok()
     }
 }
 
-/// The events of a thread, then how it stands. With `on`, everything that follows as long as
-/// something works on it, and how it stands then.
+/// Print the events of a thread and its state. With `on`, continue while the thread is working, then print
+/// the final state.
 fn tell(place: &Place, on: bool) -> Result<i32, Fail> {
     let name = if place.path.is_some() { place.name.clone() } else { place.called()? };
     let mut p = Printer { place, name, out: BufWriter::new(std::io::stdout().lock()), ending: None };
     match follow::follow(&place.dir, 0, on, &mut p) {
         Err(e) if e == GONE => {
-            // What is left in the buffer has nobody to go to.
+            // Exit without flushing, because there is no reader.
             std::process::exit(0)
         }
         other => other?,
     }
-    // A front end has been told why. The code is for whoever waits for the end.
+    // The reason has already been reported as an event. The exit status is for callers that wait for the end.
     Ok(p.ending.filter(|_| on).map_or(0, |e| e.code()))
 }
 
-/// The answer to the last question, and nothing at all if there is none.
+/// Print the answer to the last question. Prints nothing if there is none.
 fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
     #[derive(Default)]
-    struct Ear {
+    struct AnswerListener {
         words: String,
         ending: Option<Ending>,
         working: bool,
         damage: Option<String>,
     }
-    impl Listener for Ear {
+    impl Listener for AnswerListener {
         fn hear(&mut self, _: &Thread, news: News) -> Result<(), String> {
             match news {
                 News::Event { event, .. } => {
@@ -575,23 +582,23 @@ fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
             Ok(())
         }
     }
-    let mut ear = Ear::default();
-    follow::follow(&place.dir, 0, wait, &mut ear).map_err(|e| kept(place, Fail::failed(e), false))?;
-    if ear.working {
+    let mut listener = AnswerListener::default();
+    follow::follow(&place.dir, 0, wait, &mut listener).map_err(|e| with_hint(place, Fail::failed(e), false))?;
+    if listener.working {
         return Err(Fail::failed("there is no answer yet").hint(format!("skein show -fl {}", place.typed())));
     }
-    if let Some(detail) = ear.damage {
-        // Something came after what can be read, so what can be read is not the last.
+    if let Some(detail) = listener.damage {
+        // There is content after the readable part, so the last readable answer may not be the most recent.
         return Err(
             Fail::failed(format!("the thread is damaged: {detail}")).hint(format!("skein show {}", place.typed()))
         );
     }
-    ended(place, &ear.ending.ok_or(Fail::failed("nothing was asked in this thread"))?)?;
-    say(&format!("{}\n", clean(ear.words.trim_end())))?;
+    ended(place, &listener.ending.ok_or(Fail::failed("this thread contains no question"))?)?;
+    say(&format!("{}\n", clean(listener.words.trim_end())))?;
     Ok(0)
 }
 
-/// Whoever hears that a helper is being sent may ask for it before it has begun.
+/// A helper can be requested as soon as it is announced, before its thread exists.
 fn await_helper(name: &str) {
     let Some((lead, helper)) = name.rsplit_once('/').filter(|n| check_name("name", n.1).is_ok()) else { return };
     let Ok(lead) = find(lead) else { return };
@@ -611,18 +618,18 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
     let (on, data) = (g.has("-f"), g.has("-j"));
     if let Some(page) = g.operands.get(1) {
         if on || data || g.has("-l") {
-            return Err("a page is shown as it is, without options".into());
+            return Err("options can't be combined with a page".into());
         }
         let t = journal::read(&place.dir)?.0;
-        // Also as an answer writes it, with a line.
+        // Accept a citation with a line number, as written in an answer.
         let (file, line) = page.split_once(':').unwrap_or((page, "1"));
         let line = line.split('-').next().and_then(|n| n.parse::<usize>().ok()).filter(|&n| n > 0);
-        let line = line.ok_or_else(|| Fail::from(format!("no line is called {}", one_line(page))))?;
+        let line = line.ok_or_else(|| Fail::from(format!("invalid line number in {}", one_line(page))))?;
         let (what, text) = skein::web::shown(file, &t.records)
-            .ok_or_else(|| Fail::failed(format!("{} has read nothing it calls {}", place.typed(), one_line(file))))?;
+            .ok_or_else(|| Fail::failed(format!("{} has no page named {}", place.typed(), one_line(file))))?;
         let all = text.lines().count();
         if line > all.max(1) {
-            return Err(Fail::failed(format!("{file} has no line {line}, it ends with line {all}")));
+            return Err(Fail::failed(format!("{file} has no line {line}; the last line is {all}")));
         }
         what.iter().for_each(|w| note(&format!("  {}", one_line(w))));
         let rest = text.split_inclusive('\n').skip(line - 1).collect::<String>();
@@ -630,11 +637,11 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
         return Ok(0);
     }
     if data && g.has("-l") {
-        return Err("-j and -l do not go together".into());
+        return Err("-j and -l can't be combined".into());
     }
     if v1::exists(&place.dir) {
         if !data {
-            return Err(Fail::from("this thread is in an old format").hint(format!("skein show -j {}", place.typed())));
+            return Err(Fail::from("this thread uses an old format").hint(format!("skein show -j {}", place.typed())));
         }
         return say(&format!("{}\n", journal::export(&place.dir)?)).map(|()| 0).map_err(Into::into);
     }
@@ -650,15 +657,16 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
 
 // ---- skein diff, skein undo ----
 
-/// What `undo` would take back, as a patch.
+/// `skein diff`: print the changes that `undo` would revert, as a patch.
 pub fn diff(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
-    // If Skein was killed, what that left is found now. While it works, what is on record will do.
+    // If Skein was killed, determine now what the command changed. If the thread is working, use only what is
+    // recorded.
     if let Ok((_held, mut j)) = take(&place) {
         changes::recover(&mut j).map_err(Fail::failed)?;
     }
     let t = journal::read(&place.dir)?.0;
-    let none = || Fail::failed("this thread has changed no files");
+    let none = || Fail::failed("this thread hasn't changed any files");
     let terms = t.terms().ok_or_else(none)?;
     let work = changes::last(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
     if !work.asked.is_empty() {
@@ -667,24 +675,21 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     note(&format!("  {}", one_line(&work.standing(Path::new(&terms.folder)))));
     beside(&work, Path::new(&terms.folder));
     let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
-    // For a program it stays what it is, so that patch(1) takes it.
+    // When the output is not a terminal, print it unchanged, so that patch(1) accepts it.
     say(&if std::io::stdout().is_terminal() { clean(&patch) } else { patch })?;
     Ok(0)
 }
 
-/// What undo leaves as it is.
+/// Report what undo doesn't restore.
 fn beside(work: &changes::Work, folder: &Path) {
     if !work.ignored.is_empty() {
-        note(&format!("  not followed, so undo leaves it: {}", one_line(&below(&work.ignored, folder))));
+        note(&format!("  not tracked, so undo leaves it in place: {}", one_line(&below(&work.ignored, folder))));
     }
     if !work.lost.is_empty() {
-        note(&format!(
-            "  deleted and not followed, so undo can't bring it back: {}",
-            one_line(&below(&work.lost, folder))
-        ));
+        note(&format!("  deleted but not tracked, so undo can't restore it: {}", one_line(&below(&work.lost, folder))));
     }
     if let Some(later) = &work.later {
-        note(&format!("  about a later turn nothing is known: {}", one_line(later)));
+        note(&format!("  the changes of a later turn are unknown: {}", one_line(later)));
     }
 }
 
@@ -704,14 +709,14 @@ pub fn undo(g: &Given) -> Result<i32, Fail> {
 
 // ---- skein shorten ----
 
-/// Send no more of what the commands so far have printed. It stays on record and in sight.
+/// `skein shorten`: omit the output of previous commands from future requests. It remains in the thread.
 pub fn shorten(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let (_held, mut j) = take(&place)?;
     let was = Context::of(j.thread());
-    // A model that takes no pictures cannot go on with one, however small it is.
+    // A model that doesn't accept images can't continue a thread that contains one, regardless of its size.
     if !was.can_be_shortened() && !j.thread().shows_pictures() {
-        return Err(Fail::failed("commands have printed too little here for this to make room; begin a new thread"));
+        return Err(Fail::failed("there is too little command output for this to free up context; start a new thread"));
     }
     j.append(Record::Shortened { kept: None }).map_err(Fail::failed)?;
     let route = j.thread().terms().map(|t| t.route.name.clone());
@@ -722,15 +727,15 @@ pub fn shorten(g: &Given) -> Result<i32, Fail> {
         _ => false,
     };
     if j.thread().records.iter().any(cached) {
-        note("The provider's cache holds only up to the first output left out. The next request sends the rest anew.");
+        note("The provider's cache is valid only up to the first omitted output. The next request sends the rest uncached.");
     }
     Ok(0)
 }
 
 // ---- skein stop ----
 
-/// Ask the work to end, and wait until it has. A lead takes along those it waits for. After that there
-/// may still be helpers that he asked something himself.
+/// `skein stop`: stop the work and wait until it has ended. Helpers that a lead is waiting for stop with it.
+/// Helpers that the user started separately may still be working afterwards and are stopped as well.
 pub fn stop(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let mut any = false;
@@ -738,17 +743,17 @@ pub fn stop(g: &Given) -> Result<i32, Fail> {
         let Some(end) = follow::ask_to_stop(&dir).map_err(Fail::failed)? else { continue };
         any = true;
         if !end.wait(Duration::from_secs(10)).map_err(Fail::failed)? {
-            return Err(Fail::failed("it was asked to stop and has not ended yet"));
+            return Err(Fail::failed("the thread was asked to stop but is still working"));
         }
     }
     if !any {
-        return Err(Fail::failed("nothing was running"));
+        return Err(Fail::failed("the thread is not working"));
     }
     let left = notes::waiting(&place.dir, journal::read(&place.dir).ok().map(|r| r.0).as_ref()).len();
     if left > 0 {
         let name = place.typed();
         note(&format!(
-            "  {left} of your messages were not read. They go along when you go on, unless: skein unsend {name}"
+            "  {left} of your messages were not read. They will be sent when you continue; to withdraw them: skein unsend {name}"
         ));
     }
     Ok(0)
