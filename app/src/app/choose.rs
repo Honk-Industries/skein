@@ -36,7 +36,7 @@ impl App {
             What::Model => {
                 self.world.need_routes(&who)?;
                 if self.world.routes(&who).is_empty() {
-                    return Err(format!("No model is available: {}", self.way_out("")));
+                    return Err(format!("No model is available: {}", self.way_out(None)));
                 }
                 (self.others, self.grants) = self.world.others(&who)?;
                 let mut m = Menu::new(What::Model, format!("Model for {whose}"), self.models());
@@ -48,7 +48,7 @@ impl App {
             What::Effort => {
                 self.world.need_routes(&who)?;
                 let route = self.routes("").into_iter().find(|r| r.goes_by);
-                let route = route.ok_or_else(|| format!("No model is available: {}", self.way_out("")))?;
+                let route = route.ok_or_else(|| format!("No model is available: {}", self.way_out(None)))?;
                 if route.levels.len() < 2 {
                     return Err(format!("Route {} doesn't list the efforts that its model supports.", route.name));
                 }
@@ -65,7 +65,7 @@ impl App {
             What::Role => {
                 self.need_roles()?;
                 if self.world.roles().is_empty() {
-                    return Err(format!("No roles are available: {}", self.way_out("")));
+                    return Err(format!("No roles are available: {}", self.way_out(None)));
                 }
                 let mut m = Menu::new(What::Role, format!("Role for {whose}"), self.role_items(""));
                 m.keys = vec!["Enter selects", "Esc closes", "→ view and change", "Ctrl-G edit prompt"];
@@ -198,7 +198,7 @@ impl App {
                 c.changed.map(|what| (S::Need, format!("Its settings have changed: {what}. Enter accepts this."))),
             );
             let grows = c.add.as_ref().map(|_| {
-                let paid = if c.payer.starts_with('$') || c.payer.starts_with("metered") { ", metered" } else { "" };
+                let paid = if c.metered { ", metered" } else { "" };
                 format!(
                     "Role {} doesn't allow {} yet. Allow it? Threads with this role, and with roles that inherit from it, can then use it{paid}.",
                     self.grants, c.name
@@ -255,7 +255,7 @@ impl App {
                 let now = own.as_ref().map_or(r.goes_by, |own| r.name == *own);
                 let what = match &of {
                     Some(name) if !now => {
-                        let there = if r.reach.starts_with("no files") { "" } else { &there };
+                        let there = if r.files == Some(Files::None) { "" } else { &there };
                         format!(
                             "Enter continues in a copy of {name} with this role. {name} itself is unchanged.{there}"
                         )
@@ -280,7 +280,8 @@ impl App {
         let text = text.trim();
         // Settings created by older versions don't include a role that can change files, and nothing else
         // would mention it.
-        let lacks = !all.iter().any(|r| r.about.contains("can change ")) && !all.iter().any(|r| r.name == "edit");
+        let lacks =
+            !all.iter().any(|r| r.files.is_some_and(Files::can_change)) && !all.iter().any(|r| r.name == "edit");
         if lacks {
             out.push(Item {
                 cols: vec!["not created yet".into(), "changes files".into()],

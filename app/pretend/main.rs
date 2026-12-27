@@ -143,7 +143,7 @@ fn run(args: &[String]) -> Result<i32, String> {
     }
     let model = |w: &Pretend| Model::build(w, &w.events(), now());
     let m = model(&world);
-    let name = || -> Result<&Agent, String> { m.find(rest.first().copied().unwrap_or("")) };
+    let name = || -> Result<&Agent, String> { Ok(m.find(rest.first().copied().unwrap_or(""))?) };
     let words = |from: usize| -> Result<String, String> {
         let t = rest.get(from..).unwrap_or(&[]).join(" ");
         if t.trim().is_empty() {

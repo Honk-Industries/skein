@@ -10,6 +10,7 @@ use skein::claude_code;
 use skein::config::{day, Billing, SkeinConfig};
 use skein::credential::save_key;
 use skein::durability::random_hex;
+use skein::events::{self, plain};
 use skein::exec;
 use skein::models::ON_PLANS;
 use skein::role::{self, short};
@@ -105,7 +106,7 @@ pub fn find_files(cfg: &SkeinConfig) -> Result<(), String> {
     }
 }
 
-const SIGN_IN: &str = "sign in with: skein login chatgpt";
+const SIGN_IN: &str = "chatgpt_sign_in_required: sign in with: skein login chatgpt";
 const DATE: &str = "YYYY-MM-DD, the date you confirmed that extra usage or credits are off";
 
 pub fn read_route(routes: &Path, name: &str) -> Value {
@@ -122,7 +123,8 @@ fn signed_in(route: &Value) -> bool {
 /// Why a route can't be used, for display next to its name. A missing sign-in is reported first.
 pub fn first_trouble(routes: &Path, route: &str, why: String) -> String {
     if signed_in(&read_route(routes, route)) {
-        why.strip_prefix(&format!("route {route:?}: ")).unwrap_or(&why).to_string()
+        // The row in which this is displayed already names the route.
+        events::reworded(&why, |w| w.strip_prefix(&format!("route {route:?}: ")).unwrap_or(w).to_string())
     } else {
         SIGN_IN.into()
     }
@@ -357,7 +359,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         let its = match role::routes(&config, &role, Path::new("/")) {
             Ok(routes) => routes,
             Err(e) => {
-                say(&format!("{role}: not usable: {}\n", one_line(&e)))?;
+                say(&format!("{role}: not usable: {}\n", one_line(plain(&e))))?;
                 continue;
             }
         };
@@ -369,7 +371,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             };
             let trouble = settings.and_then(|(cfg, _)| find_files(&cfg)).err();
             usable |= trouble.is_none();
-            let trouble = trouble.map(|e| one_line(&first_trouble(&routes, &route, e)).to_string());
+            let trouble = trouble.map(|e| one_line(plain(&first_trouble(&routes, &route, e))).to_string());
             let state = trouble.map_or(ready.to_string(), |e| format!("not usable: {e}"));
             match found.iter_mut().find(|f| (&f.0, &f.1) == (&route, &state)) {
                 Some(f) => f.2.push(role.clone()),

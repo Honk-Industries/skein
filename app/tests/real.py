@@ -580,7 +580,7 @@ def one_thread(url):
     done = lambda i, bill, ms=5: {"kind": "receipt", "id": i, "duration_ms": ms, "outcome": {"outcome": "model", "status": "completed", "text": f"answer {i}", "tool_calls": [], "billing": bill}}
     say = lambda t: {"kind": "say", "text": t}
     odd = {
-        "mixed": [say("q"), model("a", "responses"), done("a", {"status": "not_metered"}), say("r"), model("b", "chat"), {"event": "lost", "id": "b", "cost": {"kind": "unknown"}}, {"event": "stopped", "reason": "broke_off", "why": "x"}],
+        "mixed": [say("q"), model("a", "responses"), done("a", {"status": "not_metered"}), say("r"), model("b", "chat"), {"event": "lost", "id": "b", "cost": {"kind": "unknown"}}, {"event": "stopped", "reason": "broke_off", "by_user": False, "why": "x"}],
         "ahead": [say("q"), model("a", "chat"), done("a", {"status": "settled", "cost_picos": 2**63}, 2**63), say("r"), model("b", "chat"), done("b", {"status": "settled", "cost_picos": 2**63}, 2**63)],
         "guess": [say("q"), model("a", "chat"), done("a", {"status": "settled", "cost_picos": 2**63}, 1500)] + [x for i in "bcd" for x in (say(i), model(i, "chat"), done(i, {"status": "unknown", "reason": "x"}, 1500))],
         "quick": [say("q"), {"kind": "intent", "id": "t", "effect": {"effect": "tool", "function": {"name": "exec", "arguments": json.dumps({"command": "ls"})}}}, {"kind": "receipt", "id": "t", "duration_ms": 0, "outcome": {"outcome": "tool", "ran": True, "error": None, "content": json.dumps({"exit_code": 0, "output": "x"})}}, model("a", "chat"), done("a", {"status": "unknown", "reason": "x"})],
@@ -1341,6 +1341,95 @@ def beginning(url):
     t.close()
 
 
+# Stands between the application and the engine, and replaces the text that is only displayed.
+REWORDED = """#!{python}
+import json, subprocess, sys
+SHOWN = "about reach payer error trouble stuck for end why detail state notes purpose".split()
+def reword(v, key=None, diff=False):
+    if isinstance(v, dict):
+        return {{k: reword(x, k, "skein_diff" in v) for k, x in v.items()}}
+    if isinstance(v, list):
+        return [reword(x, key) for x in v]
+    # Only the state of a diff is a sentence. The state of a thread is an identifier.
+    return "Reworded " + key if isinstance(v, str) and v and key in SHOWN and (key != "state" or diff) else v
+def line(l):
+    try:
+        return json.dumps(reword(json.loads(l))) + "\\n"
+    except ValueError:
+        return l
+p = subprocess.Popen(["{skein}", *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+for l in p.stdout:
+    sys.stdout.write(line(l))
+    sys.stdout.flush()
+sys.stderr.write("".join(map(line, p.stderr)))
+sys.exit(p.wait())
+"""
+
+
+def rewording(url):
+    """The application makes the same decisions if the engine words its descriptions, reasons and errors differently."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    write = lambda name, v: open(conf + name, "w").write(v if isinstance(v, str) else json.dumps(v))
+    write("routes/far.json", {"base_url": url, "model": "far", "billing": "metered", "stream": True})
+    write("roles/fix.json", {"routes": ["mock"], "system_prompt": "Do.", "view": {"read": ["."], "write": ["."]}})
+    alone = tempfile.mkdtemp(prefix="skein-reworded-")
+    shutil.copy(BIN + "/skein-app", alone)
+    write_shim = open(alone + "/skein", "w")
+    write_shim.write(REWORDED.format(python=sys.executable, skein=SKEIN))
+    write_shim.close()
+    os.chmod(alone + "/skein", 0o755)
+
+    def window():
+        t = Window(h, 100, 40, args=" ", desk=False, env=f"exec {alone}/skein-app #")
+        t.until("What shall we do|Ask anything|not ready|role talk")
+        return t
+
+    # Without a project, only `talk` can be used.
+    work, h.work = h.work, h.dir
+    t = window()
+    t.type("Hello")
+    Model.replies[:] = ["Good evening."]
+    t.key("Enter", wait=0)
+    ok("reworded: a conversation starts without file access", t.until("Good evening."), t.screen())
+    t.type("/role", wait=0.4)
+    t.key("Enter", wait=0.8)
+    s = t.flat()
+    ok("reworded: the descriptions really are different", "Reworded reach" in s and "reads files" not in s, t.screen())
+    ok("reworded: a role that can change files is recognized", "The role edit doesn't exist yet" not in s and "not created yet" not in s, t.screen())
+    t.close()
+    h.work = work
+
+    t = window()
+    t.type("Slowly")
+    Model.hold.clear()
+    Model.replies[:] = [("Slow", "ly.")]
+    t.key("Enter", wait=0)
+    t.until("Slow")
+    t.key("C-c", wait=0.5)
+    t.key("C-c", wait=0.3)
+    stopped = t.until("Reworded why")
+    Model.hold.set()
+    ok("reworded: a stop by the user is not displayed as a failure", stopped and "×" not in t.screen() and "Stopped:" not in t.screen() and t.screen().count("Reworded why") == 1, t.screen())
+    ok("reworded: the thread can be continued here", t.until("/retry continues"), t.screen())
+    t.type("/model far", wait=0.4)
+    t.key("Enter", wait=0.4)
+    ok("reworded: a metered model is named as metered before it is allowed", "Allow it?" in t.flat() and "can then use it, metered." in t.flat(), t.screen())
+    t.key("Escape", "Escape", wait=0.3)
+    t.key("C-u")
+    t.type("/cost", wait=0.3)
+    t.key("Enter", wait=0.6)
+    ok("reworded: the usage is displayed", re.search(r"(?m)^ *total ", t.screen()) and "mock" in t.screen(), t.screen())
+    t.close()
+
+    write("routes/mock.json", "{\n  oops")
+    t = window()
+    ok("reworded: an invalid settings file is recognized", t.until("correct that file, then press Enter here"), t.screen())
+    t.close()
+    shutil.rmtree(alone)
+    shutil.rmtree(h.dir)
+
+
 def known(url):
     """Context usage, cached tokens and cost are three separate values."""
     h = Home(url)
@@ -1674,8 +1763,8 @@ def manual(url):
     """Every example in skein.1, unchanged and in the same order, in a directory with uncommitted changes."""
     page = open(os.path.join(check.ROOT, "skein.1")).read()
     # Every setting must be documented there.
-    code = open(os.path.join(check.ROOT, "src/config.rs")).read()
-    fields = [f for n in ("Stop", "View", "RunLimits", "Route", "Price") for f in re.findall(r"(?m)^    pub (\w+):", re.search(rf"pub struct {n}Config \{{.*?\n\}}", code, re.S)[0])]
+    code = "".join(open(os.path.join(check.ROOT, "src", f)).read() for f in ("config.rs", "price.rs"))
+    fields = [f for n in ("StopConfig", "ViewConfig", "RunLimitsConfig", "RouteConfig", "PriceConfig", "ConditionalPrice") for f in re.findall(r"(?m)^    pub (\w+):", re.search(rf"pub struct {n} \{{.*?\n\}}", code, re.S)[0])]
     told = page.split(".Sh SETTINGS")[1].split("\n.Sh ")[0]
     missing = [f for f in fields if not re.search(rf"\b{f}\b", told) and f not in ("resolved", "keys", "held")]
     ok("the manual documents every setting", len(fields) > 25 and not missing, missing)
@@ -2324,7 +2413,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["editing", "known", "typing"], ["choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["editing", "known", "typing", "rewording"], ["choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

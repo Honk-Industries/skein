@@ -3,7 +3,7 @@
 
 use crate::cited::{follow, Seen, Stands};
 use crate::code::Ref;
-use crate::event::{Ask, Ms, Sent};
+use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, Sent, Sum};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{clean, cut, one_line, pad, prose, row_width, spread, width, wrap_row, Row, S};
 
@@ -271,7 +271,7 @@ fn outdent(mut row: Row) -> Row {
 fn tool_rows(
     verb: &str,
     arg: &str,
-    end: Option<(&str, bool)>,
+    end: Option<(&str, How)>,
     ms: Ms,
     cut_bytes: u64,
     detail: Option<usize>,
@@ -279,14 +279,13 @@ fn tool_rows(
 ) -> Vec<Row> {
     let mut right: Row = Vec::new();
     let mut long = None;
-    if let Some((e, ok)) = end {
+    if let Some((e, how)) = end {
         let e = one_line(e);
         if width(&e) > 30 {
             // A sentence is placed on its own row, so that the command isn't truncated.
             long = Some(e);
         } else {
-            // An action of the user is not a failure.
-            let style = if ok || e.starts_with("you stopped it") { S::Dim } else { S::Bad };
+            let style = if how.is_ok() || how == How::Stopped { S::Dim } else { S::Bad };
             right.extend((!e.is_empty()).then(|| p(style, e)));
         }
         if ms >= 1000 {
@@ -368,7 +367,7 @@ fn you_rows(text: &str, lead: bool, yarn: u8, w: usize) -> Vec<Row> {
 }
 
 fn quiet(e: &Entry) -> bool {
-    matches!(e, Entry::Tool { verb, end: Some((_, true)), cut: 0, .. } if verb == "read")
+    matches!(e, Entry::Tool { verb, end: Some((_, how)), cut: 0, .. } if verb == "read" && how.is_ok())
 }
 
 /// The number of entries that are displayed as one: consecutive file reads are combined.
@@ -432,11 +431,11 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
         Entry::Tool { verb, arg, end, out: o, cut, ms, sent, .. } => {
             // If a command succeeded, only the size of its output is shown.
             let came = if o.is_empty() { "no output".into() } else { plural(o.len(), "line") };
-            let end_ref = end.as_ref().map(|(e, ok)| match () {
+            let end_ref = end.as_ref().map(|(e, how)| match how {
                 // The rows of the helpers contain their results.
-                () if sent.iter().any(|s| !s.state.is_empty()) => ("", true),
-                () if *ok && e == "exit 0" => (came.as_str(), true),
-                () => (e.as_str(), *ok),
+                _ if sent.iter().any(|s| !s.state.is_empty()) => ("", How::Done),
+                How::Success => (came.as_str(), How::Success),
+                _ => (e.as_str(), *how),
             });
             steps.extend(tool_rows(verb, arg, end_ref, *ms, *cut, detail_no(a, idx), sw));
             if is_change(verb) {
@@ -451,7 +450,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                     row.extend(r);
                     row
                 }));
-            } else if let Some((_, false)) = end {
+            } else if end.as_ref().is_some_and(|(_, how)| !how.is_ok()) {
                 // The output of other steps is displayed only if they failed.
                 let col = if verb == "ran" { 2 } else { 9 };
                 let tail = o.iter().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>();
@@ -485,11 +484,12 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             }
             out.extend(goes_on(a, idx, w));
         }
-        Entry::Stopped(by) => {
+        Entry::Stopped { by_user, why } => {
             let say = if a.timed && !a.here && a.go_on.is_none() { " To continue, send a message." } else { "" };
-            let (style, by) = match by.strip_prefix(crate::real::STOPPED) {
-                Some(when) => (S::Dim, format!("You stopped it{when}")),
-                None => (S::Bad, format!("Stopped: {by}")),
+            let mut letters = why.chars();
+            let (style, by) = match by_user {
+                true => (S::Dim, letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()),
+                false => (S::Bad, format!("Stopped: {why}")),
             };
             let seen = changed(a, idx).map_or(String::new(), |c| c + ". ");
             out.extend(marked("–", style, &format!("{by}. {seen}Everything up to this point is kept.{say}"), w));
@@ -596,10 +596,9 @@ fn changed(a: &Agent, end: usize) -> Option<String> {
     for (_, e) in a.entries[..end].iter().rev() {
         match e {
             Entry::You { steer: false, .. } => break,
-            Entry::Tool { verb, arg, out, .. } if is_change(verb) => match arg.ends_with(" more files") {
-                // `edited src/a.rs  +1 −1`
-                true => files.extend(out.iter().filter_map(|l| Some(l.split_once(' ')?.1.rsplit_once("  ")?.0))),
-                false => files.extend([arg.as_str()]),
+            Entry::Tool { verb, arg, files: several, .. } if is_change(verb) => match several.is_empty() {
+                true => files.extend([arg.as_str()]),
+                false => files.extend(several.iter().map(String::as_str)),
             },
             Entry::Tool { .. } => ran |= files.is_empty(),
             _ => {}
@@ -1399,17 +1398,17 @@ pub fn head(m: &Model, a: &Agent, route: &str, w: usize) -> Vec<Row> {
 pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
     let mut page = Page::new();
     if let Entry::Tool { id, verb, arg, end, out, cut, ms, used, .. } = &a.entries[idx].1 {
-        let end = end.as_ref().map(|(e, ok)| (e.as_str(), *ok));
+        let end = end.as_ref().map(|(e, how)| (e.as_str(), *how));
         let back = is_change(verb) && taken_back(a, id);
         put(&mut page, vec![vec![p(S::Dim, format!("{verb} "))]]);
         put(&mut page, prose(arg, S::Bold, 2, w));
-        if let Some((e, ok)) = end {
+        if let Some((e, how)) = end {
             put(
                 &mut page,
                 vec![vec![p(
-                    if ok { S::Dim } else { S::Bad },
-                    match e {
-                        crate::event::UNKNOWN_END => format!("  {e}"),
+                    if how.is_ok() { S::Dim } else { S::Bad },
+                    match how {
+                        How::Unknown => format!("  {e}"),
                         _ if is_change(verb) => format!("  {e}{}", if back { " · undone since" } else { "" }),
                         _ => {
                             let used = used.map_or(String::new(), |u| {
@@ -1663,16 +1662,15 @@ fn hunks<'a>(
     top
 }
 
-/// The output of `skein diff`: a description followed by the patch. `undone`: whether the changes have been
-/// undone since.
-pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
+/// The changes of the last turn. `undone`: whether they have been undone since.
+pub fn diff(a: &Agent, diff: &Diff, undone: bool, w: usize) -> Page {
     /// A file in a patch: its name, the type of change, and its lines.
     type File<'a> = (String, &'static str, Vec<&'a str>);
-    let (mut about, mut files): (Vec<&str>, Vec<File>) = Default::default();
+    let mut files: Vec<File> = Vec::new();
     // The remaining number of lines of the old and the new file. A new file header can start only after
     // these.
     let (mut old, mut new) = (0, 0);
-    let mut lines = text.lines().peekable();
+    let mut lines = diff.patch.lines().peekable();
     while let Some(l) = lines.next() {
         if (old, new) == (0, 0) {
             if let Some(to) = lines.next_if(|n| l.starts_with("--- ") && n.starts_with("+++ ")) {
@@ -1695,10 +1693,8 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
             old = old.saturating_sub(usize::from(l.starts_with(['-', ' '])));
             new = new.saturating_sub(usize::from(l.starts_with(['+', ' '])));
         }
-        match files.last_mut() {
-            Some(f) => f.2.push(l),
-            None if !l.trim().is_empty() => about.push(l.trim()),
-            None => {}
+        if let Some(f) = files.last_mut() {
+            f.2.push(l);
         }
     }
     let count = |lines: &[&str], sign: char| lines.iter().filter(|l| l.starts_with(sign)).count() as u64;
@@ -1710,15 +1706,14 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
         title += &format!(" · {all}");
     }
     put(&mut page, vec![vec![p(S::Bold, "Last change"), p(S::Dim, title)]]);
-    if undone {
-        // After an undo, only the message that started the turn is still relevant.
-        about.retain(|l| l.starts_with("for "));
-        about.push("undone since");
+    if let Some(asked) = &diff.asked {
+        put(&mut page, prose(&format!("for “{asked}”"), S::Dim, 0, w));
     }
-    for l in about {
-        // Whether the changes are still in place is the most important information.
-        let style = if l.starts_with("for ") { S::Dim } else { S::Plain };
-        put(&mut page, prose(l, style, 0, w));
+    // Whether the changes are still in place is the most important information. After an undo, the rest is no longer
+    // relevant.
+    let since = ["undone since".to_string()];
+    for l in if undone { &since[..] } else { &diff.about } {
+        put(&mut page, prose(l, S::Plain, 0, w));
     }
     for (name, how, lines) in &files {
         gap(&mut page);
@@ -1739,38 +1734,53 @@ pub fn diff(a: &Agent, text: &str, undone: bool, w: usize) -> Page {
     page
 }
 
-/// The output of `skein cost`.
-pub fn costs(text: &str, w: usize) -> Page {
+/// The usage of all threads, by day, model and provider.
+pub fn costs(all: &Costs, w: usize) -> Page {
     let mut page = Page::new();
-    let table = text.lines().take_while(|l| !l.is_empty());
-    let narrow = table.clone().any(|l| width(l) > w);
-    let mut day = "";
-    // Columns are separated by two spaces. If they don't fit, each row is split into two.
-    for l in table.filter(|_| narrow).skip(1) {
-        let cells: Vec<&str> = l.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect();
-        let [head @ .., settled, unknown, plan] = &cells[..] else { continue };
-        let counts = [(unknown, "unknown"), (plan, "on your subscription")];
-        let more = counts.iter().filter(|c| *c.0 != "-").map(|c| format!("{} {}", c.0, c.1));
-        let settled = if *settled == "-" { "" } else { settled };
-        let (name, through) = match head {
-            [on, model, through] => {
-                if *on != day {
-                    put(&mut page, vec![vec![p(S::Bold, crate::text::clean(on))]]);
-                    day = on;
-                }
-                (format!("  {model}"), Some(through.to_string()))
-            }
-            _ => (head.join(" "), None),
+    let day = |r: &CostRow| r.day.clone().unwrap_or("undated".into());
+    let some = |n: u64| if n == 0 { "-".to_string() } else { n.to_string() };
+    let cells = |s: &Sum| [s.settled.clone().unwrap_or("-".into()), some(s.unknown), some(s.plan)];
+    let line = |day: String, model: &str, through: &str, [settled, unknown, plan]: [String; 3]| {
+        [day, model.into(), through.into(), settled, unknown, plan].map(|t| crate::text::clean(&t))
+    };
+    let mut table = vec![["DAY", "MODEL", "THROUGH", "SETTLED", "UNKNOWN", "PLAN"].map(str::to_string)];
+    table.extend(all.rows.iter().map(|r| line(day(r), &r.model, &r.through, cells(&r.sum))));
+    table.push(line("total".into(), "", "", cells(&all.total)));
+    let wide = |i: usize| table.iter().map(|r| width(&r[i])).max().unwrap_or(0);
+    let columns = [10, wide(1), wide(2), wide(3), 7, 5];
+    let narrow = columns.iter().sum::<usize>() + 2 * (columns.len() - 1) > w;
+    if narrow {
+        // Each row is split into two.
+        let entry = |page: &mut Page, name: &str, style: S, through: Option<&str>, s: &Sum| {
+            let settled = s.settled.clone().unwrap_or_default();
+            put(page, spread(vec![p(style, crate::text::clean(name))], vec![p(style, settled)], w));
+            let counts = [(s.unknown, "unknown"), (s.plan, "on your subscription")];
+            let counts = counts.iter().filter(|c| c.0 > 0).map(|c| format!("{} {}", c.0, c.1));
+            let more = through.map(str::to_string).into_iter().chain(counts).collect::<Vec<_>>().join(" · ");
+            put(page, prose(&crate::text::clean(&more), S::Dim, 4, w));
         };
-        let style = if through.is_some() { S::Plain } else { S::Bold };
-        put(&mut page, spread(vec![p(style, crate::text::clean(&name))], vec![p(style, settled.to_string())], w));
-        let more = through.into_iter().chain(more).collect::<Vec<_>>().join(" · ");
-        put(&mut page, prose(&crate::text::clean(&more), S::Dim, 4, w));
+        let mut last = None;
+        for r in &all.rows {
+            if last.replace(day(r)) != Some(day(r)) {
+                put(&mut page, vec![vec![p(S::Bold, crate::text::clean(&day(r)))]]);
+            }
+            entry(&mut page, &format!("  {}", r.model), S::Plain, Some(&r.through), &r.sum);
+        }
+        entry(&mut page, "total", S::Bold, None, &all.total);
+    } else {
+        for (i, r) in table.iter().enumerate() {
+            let pad = |i: usize| " ".repeat(columns[i].saturating_sub(width(&r[i])));
+            let left = (0..3).map(|i| format!("{}{}  ", r[i], pad(i)));
+            let right = (3..6).map(|i| format!("{}{}", pad(i), r[i])).collect::<Vec<_>>().join("  ");
+            let style = if i == 0 || i == table.len() - 1 { S::Bold } else { S::Plain };
+            put(&mut page, wrap_row(&vec![p(style, left.collect::<String>() + &right)], w));
+        }
     }
-    let rest = if narrow { text.lines().position(str::is_empty).unwrap_or(usize::MAX) } else { 0 };
-    for (i, l) in text.lines().enumerate().skip(rest) {
-        let style = if i == 0 || l.starts_with("total") { S::Bold } else { S::Plain };
-        put(&mut page, wrap_row(&vec![p(style, crate::text::clean(l))], w));
+    if !all.missing.is_empty() {
+        gap(&mut page);
+    }
+    for what in &all.missing {
+        put(&mut page, prose(&crate::text::clean(what), S::Plain, 0, w));
     }
     gap(&mut page);
     let what = "THROUGH is the provider. SETTLED is the cost reported by providers. UNKNOWN is the number of requests without a reported cost. PLAN is the number of requests on your subscription. /cost NAME shows one thread.";
@@ -1972,8 +1982,8 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
 fn commands(m: &Model, a: &Agent) -> Option<String> {
     let (mut n, mut unknown, mut cpu, mut peak) = (0, 0, 0, None);
     for (_, e) in m.helpers(&a.who).into_iter().chain([a]).flat_map(|a| &a.entries) {
-        let Entry::Tool { verb, end: Some((end, _)), ms, used, .. } = e else { continue };
-        if verb != "ran" || used.is_none() && *ms == 0 && end != crate::event::UNKNOWN_END {
+        let Entry::Tool { verb, end: Some((_, how)), ms, used, .. } = e else { continue };
+        if verb != "ran" || used.is_none() && *ms == 0 && *how != How::Unknown {
             continue;
         }
         n += 1;
@@ -3369,7 +3379,7 @@ mod tests {
     fn step(verb: &str, arg: &str, out: &[&str]) -> Vec<Ev> {
         let id = format!("{verb} {arg}");
         let out = out.iter().map(|l| l.to_string()).collect();
-        let end = Ev::ToolEnd { id: id.clone(), end: "ok".into(), ok: true, out, cut: 0, ms: 1, used: None };
+        let end = Ev::ToolEnd { id: id.clone(), end: "ok".into(), how: How::Done, out, cut: 0, ms: 1, used: None };
         vec![Ev::Tool { id, verb: verb.into(), arg: arg.into() }, end]
     }
 
@@ -3399,6 +3409,7 @@ mod tests {
             role: "look".into(),
             route: "m".into(),
             reach: String::new(),
+            blind: false,
             lead,
             timed: true,
         };
@@ -3468,13 +3479,28 @@ mod tests {
 
     #[test]
     fn cost_table_fits_a_narrow_window() {
-        let table = "DAY         MODEL       THROUGH                  SETTLED  UNKNOWN   PLAN\n\
-                     2026-12-25  luna        openrouter.ai              $0.12        2      -\n\
-                     2026-12-26  luna        openrouter.ai              $0.01        -      -\n\
-                     2026-12-26  web search  parallel at eu.parallel.ai     -        5      -\n\
-                     total                                              $0.13        7      -\n";
-        assert!(all_of(&costs(table, 100)).starts_with(table));
-        let rows = all_of(&costs(table, 44));
+        let row = |day: &str, model: &str, through: &str, settled: Option<&str>, unknown| CostRow {
+            day: Some(day.into()),
+            model: model.into(),
+            through: through.into(),
+            sum: Sum { settled: settled.map(str::to_string), unknown, plan: 0 },
+        };
+        let all = Costs {
+            rows: vec![
+                row("2026-12-25", "luna", "openrouter.ai", Some("$0.12"), 2),
+                row("2026-12-26", "luna", "openrouter.ai", Some("$0.01"), 0),
+                row("2026-12-26", "web search", "parallel at eu.parallel.ai", None, 5),
+            ],
+            total: Sum { settled: Some("$0.13".into()), unknown: 7, plan: 0 },
+            missing: Vec::new(),
+        };
+        let table = "DAY         MODEL       THROUGH                     SETTLED  UNKNOWN   PLAN\n\
+                     2026-12-25  luna        openrouter.ai                 $0.12        2      -\n\
+                     2026-12-26  luna        openrouter.ai                 $0.01        -      -\n\
+                     2026-12-26  web search  parallel at eu.parallel.ai        -        5      -\n\
+                     total                                                 $0.13        7      -\n";
+        assert!(all_of(&costs(&all, 100)).starts_with(table), "{}", all_of(&costs(&all, 100)));
+        let rows = all_of(&costs(&all, 44));
         let head = "2026-12-25\n  luna                                 $0.12\n    openrouter.ai · 2 unknown\n2026-12-26\n  luna                                 $0.01\n    openrouter.ai\n  web search\n    parallel at eu.parallel.ai · 5 unknown\n";
         assert!(rows.starts_with(head), "{rows}");
         assert!(rows.contains("total                                  $0.13\n    7 unknown\n"), "{rows}");

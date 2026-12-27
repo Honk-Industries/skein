@@ -1,3 +1,7 @@
+/// The environment variable that selects the format of the error that ends a command: `json`, or text if it has
+/// any other value.
+pub const ERRORS: &str = "SKEIN_ERRORS";
+
 pub mod changes;
 pub mod claude_code;
 pub mod config;
@@ -21,6 +25,7 @@ pub mod page;
 mod parallel;
 pub mod picture;
 pub mod plan;
+pub mod price;
 pub mod responses;
 pub mod role;
 pub mod search;

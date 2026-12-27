@@ -14,6 +14,7 @@ use skein::claude_code;
 use skein::config::{day, Billing, PriceConfig, RouteConfig, SkeinConfig, EFFORTS};
 use skein::http_client::look_up;
 use skein::models::ON_PLANS;
+use skein::price::ConditionalPrice;
 use skein::role::{self, check_name, plain, short};
 use std::collections::BTreeMap;
 use std::fs;
@@ -37,16 +38,29 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     (serde_json::from_str::<Value>(&changed).ok()? == wanted).then_some(changed)
 }
 
-/// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
-/// display.
-fn per_million(one: &Value) -> Option<String> {
-    let (whole, part) = one.as_str()?.split_once('.').unwrap_or((one.as_str()?, ""));
+/// An amount in units of 1e-12 US dollars, rounded.
+fn picos(usd: &Value) -> Option<u64> {
+    let (whole, part) = usd.as_str()?.split_once('.').unwrap_or((usd.as_str()?, ""));
     if whole.is_empty() || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
     }
     let digits = format!("{part:0<13}");
-    let millionths =
-        format!("{whole}{}", &digits[..12]).parse::<u64>().ok()? + u64::from(digits.as_bytes()[12] >= b'5');
+    let all = format!("{whole}{}", &digits[..12]).parse::<u64>().ok()?;
+    all.checked_add(u64::from(digits.as_bytes()[12] >= b'5'))
+}
+
+/// The charge for each request, rounded to the 12 decimal places that a price can have. `None` if it is free.
+fn per_request(usd: &Value) -> Option<String> {
+    let picos = picos(usd).filter(|n| *n > 0)?;
+    let part = format!("{:012}", picos % 1_000_000_000_000);
+    let amount = format!("{}.{}", picos / 1_000_000_000_000, part.trim_end_matches('0'));
+    Some(amount.trim_end_matches('.').to_string())
+}
+
+/// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
+/// display.
+fn per_million(one: &Value) -> Option<String> {
+    let millionths = picos(one)?;
     let part = format!("{:06}", millionths % 1_000_000);
     Some(format!("{}.{:0<2}", millionths / 1_000_000, part.trim_end_matches('0')))
 }
@@ -102,29 +116,12 @@ fn like(base: &str, words: &str) -> Result<Vec<Value>, String> {
     found.sort_by_key(|m| std::cmp::Reverse(m["created"].as_u64()));
     let one = |m: &Value| {
         let name = one_line(m["id"].as_str()?).to_string();
-        let price = price(m).map(|p| p.amounts().replacen(" per million tokens", "", 1)).ok();
+        let price = price(m).map(|p| p.brief()).ok();
         let takes = m["context_length"].as_u64().map(|n| format!("takes {}k tokens", n / 1000));
         let about = [price, takes].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         Some(json!({"name": name, "about": one_line(&about)}))
     };
     Ok(found.into_iter().filter_map(one).collect())
-}
-
-/// Format a list of weekdays.
-fn days(named: &Value) -> Option<String> {
-    let named: Vec<String> = named.as_array()?.iter().filter_map(Value::as_str).map(capital).collect();
-    let week = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    Some(match &named[..] {
-        [] => return None,
-        [first, .., last] if named.len() > 2 && week.windows(named.len()).any(|w| w == named) => {
-            format!("{first} to {last}")
-        }
-        _ => named.join(" and "),
-    })
-}
-
-fn capital(word: &str) -> String {
-    word.chars().take(1).flat_map(char::to_uppercase).chain(word.chars().skip(1)).collect()
 }
 
 fn price(served: &Value) -> Result<PriceConfig, String> {
@@ -135,50 +132,37 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
         cached_input_usd: per_million(&all["input_cache_read"]),
         cache_write_usd: per_million(&all["input_cache_write"]),
         output_usd: per_million(&all["completion"]).ok_or_else(missing)?,
-        also: None,
+        request_usd: per_request(&all["request"]),
         checked_on: today(),
+        ..PriceConfig::default()
     };
-    let mut also = Vec::new();
-    let plain =
-        |f: &&str| f.bytes().all(|b| b.is_ascii_digit() || b == b'.') && f.bytes().any(|b| (b'1'..=b'9').contains(&b));
-    if let Some(fee) = all["request"].as_str().filter(plain) {
-        // These texts are stored in the route file and compared by `refresh`, so different wording would be
-        // reported as a changed price.
-        also.push(format!("${fee} for each request"));
-    }
-    // The list contains an entry for every hour of the week. Report only prices that differ, and each price
-    // once.
-    let mut others: Vec<(String, String, Vec<String>)> = Vec::new();
+    // The list contains an entry for every hour of the week. Keep only prices that differ, and each price once.
     for other in all["overrides"].as_array().into_iter().flatten() {
-        let parts: Vec<(&str, String, &str)> = [
-            ("prompt", "in"),
-            ("input_cache_write", "in for the cache"),
-            ("input_cache_read", "cached"),
-            ("completion", "out"),
-        ]
-        .into_iter()
-        .filter_map(|(name, what)| Some((name, per_million(&other[name])?, what)))
-        .collect();
-        if !parts.is_empty() && parts.iter().all(|(name, usd, _)| per_million(&all[*name]).as_ref() == Some(usd)) {
+        let is_usual = |name: &str| per_million(&other[name]).is_none_or(|usd| per_million(&all[name]) == Some(usd));
+        let names = ["prompt", "input_cache_write", "input_cache_read", "completion"];
+        if names.iter().any(|name| per_million(&other[*name]).is_some()) && names.into_iter().all(is_usual) {
             continue;
         }
-        let costs = parts.iter().map(|(_, usd, what)| format!("${usd} {what}")).collect::<Vec<_>>().join(", ");
-        let costs = if costs.is_empty() { "a different price".to_string() } else { costs };
         let hour = |v: &Value| v.as_u64().map(|n| format!("{:02}:{:02}", n / 100, n % 100));
-        let hours = hour(&other["utc_start"]).zip(hour(&other["utc_end"])).map(|(a, b)| format!("{a} to {b}"));
-        let when = [other["min_prompt_tokens"].as_u64().map(|n| format!("above {n} tokens")), days(&other["utc_days"])];
-        let when = when.into_iter().flatten().collect::<Vec<_>>().join(", ");
-        match others.iter_mut().find(|(w, c, h)| (w, c) == (&when, &costs) && !h.is_empty() && hours.is_some()) {
-            Some((.., h)) => h.extend(hours),
-            None => others.push((when, costs, hours.into_iter().collect())),
+        let hours = hour(&other["utc_start"]).zip(hour(&other["utc_end"])).map(|(from, to)| [from, to]);
+        let days = other["utc_days"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let new = ConditionalPrice {
+            above_tokens: other["min_prompt_tokens"].as_u64(),
+            days: days.map(str::to_string).collect(),
+            hours: Vec::new(),
+            input_usd: per_million(&other["prompt"]),
+            cached_input_usd: per_million(&other["input_cache_read"]),
+            cache_write_usd: per_million(&other["input_cache_write"]),
+            output_usd: per_million(&other["completion"]),
+        };
+        let same = |c: &&mut ConditionalPrice| {
+            hours.is_some() && !c.hours.is_empty() && ConditionalPrice { hours: Vec::new(), ..(**c).clone() } == new
+        };
+        match price.conditional.iter_mut().find(same) {
+            Some(c) => c.hours.extend(hours),
+            None => price.conditional.push(ConditionalPrice { hours: hours.into_iter().collect(), ..new }),
         }
     }
-    for (when, costs, hours) in others {
-        let hours = (!hours.is_empty()).then(|| format!("from {} UTC", hours.join(" and ")));
-        let when = hours.into_iter().chain(Some(when).filter(|w| !w.is_empty())).collect::<Vec<_>>().join(", ");
-        also.push(format!("{}: {costs}", if when.is_empty() { "at times" } else { &when }));
-    }
-    price.also = (!also.is_empty()).then(|| also.join("; "));
     Ok(price)
 }
 
@@ -414,7 +398,11 @@ fn create(config: &Path, name: &str, route: &Value) -> Result<String, Fail> {
     check_name("route", name)?;
     if config.join(&file).exists() {
         let existing = about(&config.join("routes"), name);
-        return Err(format!("route {name} already exists: {}; choose another name with -n", one_line(&existing)).into());
+        return Err(format!(
+            "route_exists: route {name} already exists: {}; choose another name with -n",
+            one_line(&existing)
+        )
+        .into());
     }
     write_new(config, &file, route)?;
     Ok(name.to_string())
@@ -444,7 +432,7 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     let wide = listed.all.iter().map(|e| tag(e).len()).max().unwrap_or(0);
     if json {
         let one = |e: &Value| {
-            let price = price(e).map_or_else(|e| e, |p| p.amounts().replacen(" per million tokens", "", 1));
+            let price = price(e).map_or_else(|e| e, |p| p.brief());
             let takes = takes(e).map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
             json!({"name": tag(e), "about": one_line(&(price + &takes))})
         };
@@ -455,7 +443,7 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     // State the most common context size once instead of repeating it for each provider.
     let most = listed.all.iter().filter_map(takes).max();
     for e in &listed.all {
-        let price = price(e).map_or_else(|e| e, |p| p.amounts().replacen(" per million tokens", "", 1));
+        let price = price(e).map_or_else(|e| e, |p| p.brief());
         let less = takes(e).filter(|n| Some(*n) != most);
         let less = less.map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
         say(&format!("{:wide$}  {}{less}\n", tag(e), one_line(&price)))?;
@@ -529,7 +517,9 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
     if let Some(e) = old.reasoning_effort.as_ref().filter(|e| !listed.efforts.contains(e)) {
         return Err(format!("{} no longer supports effort {e}", old.model).into());
     }
-    let (new, tokens) = (price(served)?, takes(served));
+    let (mut new, tokens) = (price(served)?, takes(served));
+    let is_legacy = old.price.as_ref().is_some_and(PriceConfig::is_legacy);
+    new.also = old.price.as_ref().filter(|_| !is_legacy).and_then(|p| p.also.clone());
     let mut said = Vec::new();
     match &old.price {
         Some(p) if p.costs_the_same(&new) => {}
@@ -543,7 +533,7 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
         after = after.and_then(|t| with_value(&t, "context_tokens", &json!(n)));
     }
     let checked = old.price.as_ref().is_some_and(|p| day(&p.checked_on).is_some() && p.checked_on == new.checked_on);
-    if !(said.is_empty() && checked) {
+    if !(said.is_empty() && checked) || is_legacy {
         let now: Value = serde_json::from_str(after.as_deref().unwrap_or(&text)).map_err(|e| e.to_string())?;
         SkeinConfig::parse_strict_json(&json!({"route": now}).to_string())?;
         change(&file, &text, after, "write the price")?;
@@ -572,6 +562,16 @@ mod tests {
         for bad in [json!("-1"), json!("1e-7"), json!(""), json!("."), json!(0.1), json!("99999999999999"), Value::Null]
         {
             assert_eq!(per_million(&bad), None, "{bad}");
+        }
+        for (listed, stored) in [
+            ("0.005", Some("0.005")),
+            ("0.0166666666666667", Some("0.016666666667")),
+            ("2", Some("2")),
+            ("0", None),
+            ("0.0000000000000001", None),
+            ("-1", None),
+        ] {
+            assert_eq!(per_request(&json!(listed)).as_deref(), stored, "{listed}");
         }
     }
 

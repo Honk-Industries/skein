@@ -4,11 +4,25 @@
 use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
-use crate::event::{Act, Ask, Cost, Did, Ev, Event, Kind, Sent, Used, World};
+use crate::event::{Act, Ask, Cost, Did, Ev, Event, How, Kind, Sent, Used, World};
 use std::collections::HashMap;
 
-/// The beginning of the message for an unknown thread name.
-pub const NOBODY: &str = "there is no thread named";
+/// Why a thread wasn't found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotFound {
+    /// No thread matches. It may have been created since the list was read.
+    NoMatch(String),
+    /// The name is missing or ambiguous.
+    Unclear(String),
+}
+
+impl From<NotFound> for String {
+    fn from(e: NotFound) -> Self {
+        match e {
+            NotFound::NoMatch(why) | NotFound::Unclear(why) => why,
+        }
+    }
+}
 
 /// A page request or model request without any activity for this long is reported as silent.
 pub const SILENT_AFTER: Ms = 5 * 60 * 1000;
@@ -160,12 +174,14 @@ pub enum Entry {
         id: String,
         verb: String,
         arg: String,
-        end: Option<(String, bool)>,
+        end: Option<(String, How)>,
         out: Vec<String>,
         cut: u64,
         ms: Ms,
         used: Option<Used>,
         sent: Vec<Sent>,
+        /// The changed files, if the step summarizes several.
+        files: Vec<String>,
     },
     Refused {
         what: String,
@@ -181,7 +197,10 @@ pub enum Entry {
         why: String,
         way: String,
     },
-    Stopped(String),
+    Stopped {
+        by_user: bool,
+        why: String,
+    },
     /// The end of a turn, with its usage.
     End {
         ms: Ms,
@@ -200,6 +219,7 @@ pub struct Agent {
     /// The initial route.
     pub first_route: String,
     pub reach: String,
+    blind: bool,
     pub state: State,
     pub since: Ms,
     pub last: Ms,
@@ -229,6 +249,7 @@ pub struct Agent {
     /// Details from Skein in addition to the state, and the commands to continue the thread.
     pub detail: String,
     pub go_on: Option<String>,
+    pub too_long: bool,
     /// Incremented with every event of the thread. The activity indicator changes only when this does.
     pub pulse: u32,
     /// The directory of the thread, if recorded.
@@ -250,7 +271,7 @@ pub struct Agent {
 impl Agent {
     /// Whether the thread has no file access, so that its directory is irrelevant.
     pub fn is_blind(&self) -> bool {
-        self.reach.ends_with("no file access")
+        self.blind
     }
 
     pub fn evidence(&self) -> &Evidence {
@@ -307,8 +328,13 @@ impl Agent {
     }
 
     pub fn doing(&self) -> Option<String> {
+        self.open_step().map(|(verb, arg)| format!("{verb} {arg}"))
+    }
+
+    /// The verb and argument of the last step that has not ended.
+    fn open_step(&self) -> Option<(&str, &str)> {
         self.entries.iter().rev().find_map(|(_, e)| match e {
-            Entry::Tool { verb, arg, end: None, .. } => Some(format!("{verb} {arg}")),
+            Entry::Tool { verb, arg, end: None, .. } => Some((verb.as_str(), arg.as_str())),
             _ => None,
         })
     }
@@ -365,6 +391,7 @@ impl Model {
             if let Some(f) = world.fact(&a.who) {
                 a.state = State::of(&f.state);
                 (a.detail, a.go_on, a.folder) = (f.detail.clone(), f.go_on.clone(), f.folder.clone());
+                a.too_long = f.too_long;
                 (a.here, a.resend, a.away) = (f.here, f.resend, f.away);
                 a.effort_used.clone_from(&f.effort_used);
                 (a.new_provider, a.context) = (f.new_provider.clone(), Some((f.context, f.limit)));
@@ -381,7 +408,7 @@ impl Model {
                 a.state = State::NeedsYou;
             }
             // Commands have their own time limit. Page and model requests should show activity.
-            let running = a.doing().is_some_and(|d| d.starts_with("ran "));
+            let running = a.open_step().is_some_and(|(verb, _)| verb == "ran");
             if a.state == State::Working && !running && !waits.contains(&a.who) {
                 let at = a.last + SILENT_AFTER;
                 if at <= now {
@@ -400,7 +427,7 @@ impl Model {
     }
 
     fn apply(&mut self, e: &Event) {
-        if let Ev::Open { title, route, reach, lead, timed, .. } = &e.ev {
+        if let Ev::Open { title, route, reach, blind, lead, timed, .. } = &e.ev {
             let top = e.who.split('/').next().and_then(|t| self.get(t)).map(|a| a.yarn);
             let yarn = top.unwrap_or_else(|| (self.assignments().count() % 7) as u8);
             self.index.insert(e.who.clone(), self.agents.len());
@@ -411,6 +438,7 @@ impl Model {
                 route: route.clone(),
                 first_route: route.clone(),
                 reach: reach.clone(),
+                blind: *blind,
                 state: State::Working,
                 since: e.at,
                 last: e.at,
@@ -441,6 +469,7 @@ impl Model {
                 context: None,
                 cache: None,
                 go_on: None,
+                too_long: false,
                 pulse: 0,
                 evidence: Default::default(),
             });
@@ -486,8 +515,9 @@ impl Model {
             }
             Ev::Differs(what) => put(a, Entry::Differs(what.clone())),
             Ev::Undone { what, of } => put(a, Entry::Undone { what: what.clone(), of: of.clone() }),
-            Ev::Moved { what, now, reach } => {
+            Ev::Moved { what, now, reach, blind } => {
                 a.reach.clone_from(reach);
+                a.blind = *blind;
                 put(a, Entry::Moved(what, now.clone()));
             }
             Ev::Partial(t) => a.partial = Some(t.clone()),
@@ -508,8 +538,16 @@ impl Model {
                         ms: 0,
                         used: None,
                         sent: Vec::new(),
+                        files: Vec::new(),
                     },
                 );
+            }
+            Ev::Files { id, all } => {
+                let step = a.entries.iter_mut().rev().find_map(|(_, e)| match e {
+                    Entry::Tool { id: i, files, .. } if i == id => Some(files),
+                    _ => None,
+                });
+                step.into_iter().for_each(|files| files.clone_from(all));
             }
             Ev::Sent { id, all } => {
                 let step = a.entries.iter_mut().rev().find_map(|(_, e)| match e {
@@ -518,7 +556,7 @@ impl Model {
                 });
                 step.into_iter().for_each(|sent| sent.clone_from(all));
             }
-            Ev::ToolEnd { id, end, ok, out, cut, ms, used } => {
+            Ev::ToolEnd { id, end, how, out, cut, ms, used } => {
                 if let Some(Entry::Tool { end: e, out: o, cut: c, ms: m, used: u, .. }) = a
                     .entries
                     .iter_mut()
@@ -526,7 +564,7 @@ impl Model {
                     .map(|x| &mut x.1)
                     .find(|x| matches!(x, Entry::Tool { id: i, end: None, .. } if i == id))
                 {
-                    *e = Some((end.clone(), *ok));
+                    *e = Some((end.clone(), *how));
                     *o = out.clone();
                     *c = *cut;
                     *m = *ms;
@@ -595,7 +633,7 @@ impl Model {
                 put(a, Entry::Failed { why: why.clone(), way: way.clone() });
                 set(a, State::Failed);
             }
-            Ev::Stopped(by) => {
+            Ev::Stopped { by_user, why } => {
                 // No results will be received for these requests, so their cost is unknown.
                 for s in [&mut a.spend, &mut a.turn_spend] {
                     for (_, owed) in std::mem::take(&mut s.asked) {
@@ -611,10 +649,10 @@ impl Model {
                 a.partial = None;
                 for (_, x) in &mut a.entries {
                     if let Entry::Tool { end: end @ None, .. } = x {
-                        *end = Some(("stopped".into(), false));
+                        *end = Some(("stopped".into(), How::Failed));
                     }
                 }
-                put(a, Entry::Stopped(by.clone()));
+                put(a, Entry::Stopped { by_user: *by_user, why: why.clone() });
                 set(a, State::Stopped);
             }
             Ev::Done => {
@@ -704,10 +742,10 @@ impl Model {
     }
 
     /// Find a thread by name, full path, or an unambiguous prefix of either.
-    pub fn find(&self, text: &str) -> Result<&Agent, String> {
+    pub fn find(&self, text: &str) -> Result<&Agent, NotFound> {
         let text = text.trim();
         if text.is_empty() {
-            return Err("specify a thread name".into());
+            return Err(NotFound::Unclear("specify a thread name".into()));
         }
         if let Some(a) = self.agents.iter().find(|a| a.name == text || a.who == text) {
             return Ok(a);
@@ -721,15 +759,15 @@ impl Model {
             ([one], _, _) => Ok(one),
             ([], [one], _) => Ok(one),
             ([], [], [one]) => Ok(one),
-            ([], [], []) => Err(format!("{NOBODY} {text:?}")),
+            ([], [], []) => Err(NotFound::NoMatch(format!("there is no thread named {text:?}"))),
             _ => {
                 let all = if hits.is_empty() { &helpers } else { &hits };
                 let some: Vec<&str> = all.iter().take(6).map(|a| a.name.as_str()).collect();
-                Err(format!(
+                Err(NotFound::Unclear(format!(
                     "{text:?} is ambiguous: {}{}",
                     some.join(", "),
                     if all.len() > 6 { " or others" } else { "" }
-                ))
+                )))
             }
         }
     }

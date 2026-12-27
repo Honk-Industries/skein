@@ -207,11 +207,38 @@ fn refresh_updates_facts_and_keeps_user_settings() {
             {"utc_start": 1500, "utc_end": 100, "prompt": "0.000001"}]);
     }
     let (code, said) = home.skein(&["refresh", "x"]);
-    let also = "$0.005 for each request; above 272000 tokens: $4.00 in, $15.00 out; from 15:00 to 01:00 UTC: $1.00 in";
-    assert!(code == 0 && said.contains("$0.041667 cache write") && said.contains(also), "{said}");
-    assert_eq!(home.route("x")["price"]["also"], also);
+    let more = "$0.005 per request; $4.00 in, $15.00 out above 272000 tokens; $1.00 in from 15:00 to 01:00 UTC";
+    assert!(code == 0 && said.contains("$0.041667 cache write") && said.contains(more), "{said}");
+    let price = home.route("x")["price"].clone();
+    assert_eq!(price["request_usd"], "0.005");
+    assert_eq!(
+        price["conditional"],
+        json!([{"above_tokens": 272_000, "input_usd": "4.00", "output_usd": "15.00"},
+            {"hours": [["15:00", "01:00"]], "input_usd": "1.00"}])
+    );
+    assert!(price["also"].is_null(), "{price}");
     home.write("roles/look.json", &json!({"routes": ["x"]}).to_string());
-    assert!(home.skein(&["model"]).1.contains(also));
+    assert!(home.skein(&["model"]).1.contains(more));
+
+    // Older versions stored these charges as text. The file is converted, and no change is reported.
+    let mut old = home.route("x");
+    let fields = old["price"].as_object_mut().unwrap();
+    fields.remove("request_usd");
+    fields.remove("conditional");
+    fields.insert(
+        "also".into(),
+        json!("$0.005 for each request; above 272000 tokens: $4.00 in, $15.00 out; from 15:00 to 01:00 UTC: $1.00 in"),
+    );
+    home.write("routes/x.json", &old.to_string());
+    assert_eq!(home.skein(&["refresh", "x"]), (0, "x: price unchanged\n".into()));
+    assert_eq!(home.route("x")["price"], price);
+    // A note by the user is kept and not compared.
+    old["price"] = price.clone();
+    old["price"]["also"] = json!("cheaper for students");
+    home.write("routes/x.json", &old.to_string());
+    assert_eq!(home.skein(&["refresh", "x"]), (0, "x: price unchanged\n".into()));
+    assert_eq!(home.route("x")["price"]["also"], "cheaper for students");
+    home.write("routes/x.json", &now);
     // The list contains every hour of the week. Hours with the standard price aren't mentioned.
     {
         let work = json!(["monday", "tuesday", "wednesday", "thursday", "friday"]);
@@ -225,9 +252,11 @@ fn refresh_updates_facts_and_keeps_user_settings() {
             at(100, 400, twice), at(400, 600, same), at(600, 1000, twice), at(1000, 0, same)]);
     }
     let (_, said) = home.skein(&["refresh", "x"]);
-    let also = "from 01:00 to 04:00 and 06:00 to 10:00 UTC, Monday to Friday: $4.00 in";
-    assert!(said.contains(also), "{said}");
-    assert_eq!(home.route("x")["price"]["also"], also);
+    let more = "$4.00 in from 01:00 to 04:00 and 06:00 to 10:00 UTC, on Monday to Friday";
+    assert!(said.contains(more), "{said}");
+    let hours = &home.route("x")["price"]["conditional"];
+    assert_eq!(hours.as_array().map(Vec::len), Some(1), "{hours}");
+    assert_eq!(hours[0]["hours"], json!([["01:00", "04:00"], ["06:00", "10:00"]]));
     // The tier has its own price, which the list doesn't contain.
     let mine = home.read("routes/x.json");
     home.write("routes/x.json", &mine.replacen('{', "{\"service_tier\": \"priority\",", 1));

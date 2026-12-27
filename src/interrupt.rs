@@ -2,6 +2,7 @@
 
 use crate::config::SkeinConfig;
 use crate::credential::begun;
+use crate::events::plain;
 use crate::follow::Live;
 use crate::http_client::{dispatch, unknown_cost, Api, ModelReply, ReplyStatus};
 use crate::money::PicoUsd;
@@ -126,7 +127,7 @@ pub(crate) fn send_and_heed(
 ) -> ModelReply {
     // The request has just been recorded, which takes some time, so check for cancellation again.
     if is_cancelled() {
-        return ModelReply::not_sent("you stopped it before anything was sent".to_string());
+        return ModelReply::not_sent("stopped_by_owner: you stopped it before anything was sent".to_string());
     }
     if let Err(e) = prepare() {
         return ModelReply::not_sent(format!("nothing was sent: {e}"));
@@ -152,9 +153,12 @@ pub(crate) fn send_and_heed(
             }
         }
         if is_cancelled() {
-            let error = "you stopped it while the response was being received".to_string();
-            let mut reply =
-                ModelReply::without_reply(ReplyStatus::Incomplete, unknown_cost(Api::of(&cfg.route), &error), error);
+            let error = "stopped_by_owner: you stopped it while the response was being received".to_string();
+            let mut reply = ModelReply::without_reply(
+                ReplyStatus::Incomplete,
+                unknown_cost(Api::of(&cfg.route), plain(&error)),
+                error,
+            );
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
                 // The response may have been interrupted in the middle of the key.

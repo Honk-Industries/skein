@@ -5,7 +5,7 @@
 //! a thread (`skein::events`). Formatted output is produced by the application, `skein-app`, a separate
 //! program. This keeps the interface code out of the process that has access to the API keys.
 
-use crate::ask::{ended, home, new_price, new_provider, resume_command, state_folder, take, with_hint, Fail};
+use crate::ask::{ended, home, new_price, new_provider, resume, state_folder, take, with_hint, Fail, Resume};
 use crate::voice::{below, clean, note, one_line, say, Ending};
 use crate::Given;
 use serde_json::{json, Value};
@@ -239,6 +239,7 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
     let file = t
         .terms()
         .and_then(|t| route_in(&home().ok()?.join(".config/skein"), &t.route.name, &p.role, Path::new(&t.folder)));
+    let resume = if idle { resume(p, t, tail) } else { None };
     json!({
         // Unaffected by renaming.
         "id": t.id(),
@@ -272,7 +273,9 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         "needs": needs,
         // Messages that have not been read yet.
         "waiting": waiting.collect::<Vec<_>>(),
-        "go_on": if idle { resume_command(p, t, tail) } else { None },
+        "go_on": resume.map(|r| r.command(p)),
+        // What that command does: `retry` or `shorten`.
+        "go_on_with": resume.map(Resume::name),
     })
 }
 
@@ -471,7 +474,7 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
                 Event::Reply { text, .. } => [*text, ""],
                 Event::Tool { argument, .. } => [argument.as_deref().unwrap_or(""), ""],
                 Event::ToolEnd { output, .. } => [output.as_str(), ""],
-                Event::Failed { why } => [&**why, ""],
+                Event::Failed { why, .. } => [&**why, ""],
                 _ => continue,
             };
             for line in texts.iter().flat_map(|t| t.lines()).filter(|l| l.to_lowercase().contains(&wanted)) {
@@ -625,8 +628,9 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
         let (file, line) = page.split_once(':').unwrap_or((page, "1"));
         let line = line.split('-').next().and_then(|n| n.parse::<usize>().ok()).filter(|&n| n > 0);
         let line = line.ok_or_else(|| Fail::from(format!("invalid line number in {}", one_line(page))))?;
-        let (what, text) = skein::web::shown(file, &t.records)
-            .ok_or_else(|| Fail::failed(format!("{} has no page named {}", place.typed(), one_line(file))))?;
+        let (what, text) = skein::web::shown(file, &t.records).ok_or_else(|| {
+            Fail::failed(format!("page_not_found: {} has no page named {}", place.typed(), one_line(file)))
+        })?;
         let all = text.lines().count();
         if line > all.max(1) {
             return Err(Fail::failed(format!("{file} has no line {line}; the last line is {all}")));
@@ -669,28 +673,40 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     let none = || Fail::failed("this thread hasn't changed any files");
     let terms = t.terms().ok_or_else(none)?;
     let work = changes::last(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
+    let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
+    let state = one_line(&work.standing(Path::new(&terms.folder))).to_string();
+    if g.has("-j") {
+        let asked = Some(one_line(&work.asked)).filter(|a| !a.is_empty());
+        let all = json!({"skein_diff": 1, "asked": asked, "state": state,
+            "notes": beside(&work, Path::new(&terms.folder)), "patch": patch});
+        return say(&format!("{all}\n")).map(|()| 0).map_err(Into::into);
+    }
     if !work.asked.is_empty() {
         note(&format!("  for “{}”", one_line(&work.asked)));
     }
-    note(&format!("  {}", one_line(&work.standing(Path::new(&terms.folder)))));
-    beside(&work, Path::new(&terms.folder));
-    let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
+    note(&format!("  {state}"));
+    beside(&work, Path::new(&terms.folder)).iter().for_each(|what| note(&format!("  {what}")));
     // When the output is not a terminal, print it unchanged, so that patch(1) accepts it.
     say(&if std::io::stdout().is_terminal() { clean(&patch) } else { patch })?;
     Ok(0)
 }
 
 /// Report what undo doesn't restore.
-fn beside(work: &changes::Work, folder: &Path) {
+fn beside(work: &changes::Work, folder: &Path) -> Vec<String> {
+    let mut out = Vec::new();
     if !work.ignored.is_empty() {
-        note(&format!("  not tracked, so undo leaves it in place: {}", one_line(&below(&work.ignored, folder))));
+        out.push(format!("not tracked, so undo leaves it in place: {}", one_line(&below(&work.ignored, folder))));
     }
     if !work.lost.is_empty() {
-        note(&format!("  deleted but not tracked, so undo can't restore it: {}", one_line(&below(&work.lost, folder))));
+        out.push(format!(
+            "deleted but not tracked, so undo can't restore it: {}",
+            one_line(&below(&work.lost, folder))
+        ));
     }
     if let Some(later) = &work.later {
-        note(&format!("  the changes of a later turn are unknown: {}", one_line(later)));
+        out.push(format!("the changes of a later turn are unknown: {}", one_line(later)));
     }
+    out
 }
 
 pub fn undo(g: &Given) -> Result<i32, Fail> {
@@ -703,7 +719,8 @@ pub fn undo(g: &Given) -> Result<i32, Fail> {
     for what in &done {
         say(&format!("{}\n", one_line(what)))?;
     }
-    beside(&work, &j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder)));
+    let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
+    beside(&work, &folder).iter().for_each(|what| note(&format!("  {what}")));
     Ok(0)
 }
 

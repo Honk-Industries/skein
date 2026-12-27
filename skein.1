@@ -32,8 +32,10 @@
 .Cm config
 .Nm
 .Cm cost
+.Op Fl j
 .Nm
 .Cm diff
+.Op Fl j
 .Ar thread
 .Nm
 .Cm effort
@@ -464,6 +466,13 @@ Every command supports this option.
 Print JSON.
 .Cm show
 prints one event per line.
+Text in fields such as
+.Cm why ,
+.Cm about
+and
+.Cm end
+is meant for people and can change in any version.
+Programs should use the other fields.
 .It Fl l
 Print only the last answer.
 If the work failed, print nothing to standard output and exit with status 1.
@@ -697,6 +706,22 @@ If set, use only ASCII characters for the application's own symbols.
 If set to
 .Sq 0 ,
 do not ring the terminal bell when the application needs your attention.
+.It Ev SKEIN_ERRORS
+If set to
+.Sq json ,
+print the error that ends a command as a JSON object, for programs that run
+.Nm .
+.Cm error
+is the message,
+.Cm try
+the suggested command, and
+.Cm kind
+a code that identifies some errors and never changes:
+.Sq chatgpt_sign_in_required ,
+.Sq invalid_settings_file ,
+.Sq page_not_found
+or
+.Sq route_exists .
 .It Ev SKEIN_GOOSE
 If set to
 .Sq 0 ,
@@ -789,8 +814,23 @@ and
 .Cm output_usd ,
 with the date they were checked in
 .Cm checked_on .
+.Cm request_usd
+is an additional charge for each request.
+.Cm conditional
+is a list of prices that apply instead under certain conditions:
+to requests with more input tokens than
+.Cm above_tokens ,
+on the weekdays in
+.Cm days ,
+and in the periods in
+.Cm hours ,
+each written as
+.Ql [\(dq15:00\(dq, \(dq01:00\(dq]
+in UTC.
+Each entry can contain the same four prices.
 .Cm also
-describes any other charges, such as higher prices for long conversations.
+is a note about any other charges.
+It is displayed but not compared.
 Prices are displayed and recorded with each request, but never used to calculate
 a cost.
 If a price changes, this is reported before the next request.

@@ -10,7 +10,7 @@ use crate::events;
 use crate::follow;
 use crate::http_client::{ReplyStatus, ToolCall};
 use crate::interrupt::{is_cancelled, sleep, wake};
-use crate::journal::{self, Effect, Outcome, Record, Speaker, Thread, ToolResult};
+use crate::journal::{self, Effect, Outcome, Record, Speaker, Thread, ToolResult, Why};
 use crate::role::check_name;
 use crate::spend::Spend;
 use crate::{search, web, words};
@@ -686,6 +686,7 @@ fn start(errand: &Errand) -> Result<Child, String> {
     let me = std::env::current_exe().map_err(bad)?;
     let mut child = Command::new(me)
         .arg("--helper")
+        .env(crate::ERRORS, "json")
         .current_dir("/")
         .process_group(0)
         .stdin(Stdio::piped())
@@ -803,8 +804,10 @@ fn result(s: &mut Sent) -> Back {
             let _ = child.stderr.take().map(|e| e.take(4096).read_to_string(&mut said));
         }
     }
+    // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating system.
     let said = said.lines().last().unwrap_or("it ended without a word");
-    let said = said.strip_prefix("skein: ").unwrap_or(said).split("; try: ").next().unwrap_or_default().to_string();
+    let told: Value = serde_json::from_str(said).unwrap_or_default();
+    let said = told["error"].as_str().unwrap_or(said).to_string();
     let read = journal::read(&s.dir).map(|(t, _)| t);
     let t = match read {
         Ok(t) if t.records.len() > s.before => t,
@@ -827,7 +830,9 @@ fn result(s: &mut Sent) -> Back {
     let (state, why) = events::ending(&t);
     back.state = state.into();
     // The text is read by the model, for which "you" would refer to itself.
-    back.why = why.map(|w| if w == "you stopped it" { "the user stopped it".into() } else { w });
+    let by_user =
+        matches!(new.last(), Some(Record::End { why: Why::Stopped, detail }) if events::stopped_by_user(detail));
+    back.why = if by_user { Some("the user stopped it".into()) } else { why };
     let last = new.iter().rev().find_map(|r| match r {
         Record::Receipt { outcome: Outcome::Model(m), .. } if !m.text.trim().is_empty() => Some(m.text.trim()),
         _ => None,

@@ -985,6 +985,32 @@ pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a 
     })
 }
 
+/// A reference in the answer of a helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Cited {
+    /// The file name used in the answer, such as `7.txt`, if the helper had that file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The address of the page. Not set for a search result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Why the reference is incorrect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrong: Option<String>,
+}
+
+/// Parse a line written by `sources`. These lines are read by a model and stored in journals, so this is the only
+/// place that parses them, and it must accept those of all earlier versions.
+pub fn cited(line: &str) -> Cited {
+    match line.split_once(" is ") {
+        Some((file, rest)) if file.ends_with(".txt") => {
+            let address = rest.split_once(", read ").map(|r| r.0.to_string()).filter(|a| !a.is_empty());
+            Cited { file: Some(file.into()), address, wrong: None }
+        }
+        _ => Cited { file: None, address: None, wrong: Some(line.into()) },
+    }
+}
+
 /// The sources for references such as `7.txt` or `7.txt:120` in an answer, for readers who don't have these
 /// files: the address, when the page was read, and any reference that is incorrect.
 pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {

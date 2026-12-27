@@ -43,14 +43,14 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
     };
     open().map(Arc::new).map_err(|e: std::io::Error| match e.raw_os_error() {
         Some(libc::EAGAIN | libc::EACCES) => journal::OTHER_WRITER.to_string(),
-        _ => format!("{LIVE}: {e}"),
+        _ => format!("live_not_writable: {LIVE}: {e}"),
     })
 }
 
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
     let f = attend(dir)?;
-    (&*f).write_all(BRIEFLY).map_err(|e| format!("{LIVE}: {e}"))?;
+    (&*f).write_all(BRIEFLY).map_err(|e| format!("live_not_writable: {LIVE}: {e}"))?;
     Ok(f)
 }
 

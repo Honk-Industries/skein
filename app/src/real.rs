@@ -5,7 +5,7 @@
 //! durations of each step, without any pauses.
 
 use crate::context::Context;
-use crate::event::{now, Cost, Ev, Event, Ms, Sent, Used, UNKNOWN_END};
+use crate::event::{now, Cost, Ev, Event, How, Ms, Sent, Used};
 use crate::picture;
 use serde_json::Value;
 
@@ -29,6 +29,9 @@ pub struct Story {
     sees: String,
     folder: String,
     reach: String,
+    blind: bool,
+    /// Whether the last failure was reported because the user stopped the step.
+    stopped: bool,
     route: Option<String>,
     /// The current model and address.
     answers: Option<(String, String)>,
@@ -44,9 +47,6 @@ pub struct Story {
     /// The helpers of a call without a result, until they are followed.
     pub sent: Vec<String>,
 }
-
-/// The wording that Skein uses if the user stopped the work.
-pub const STOPPED: &str = "you stopped it";
 
 /// Abbreviate the home directory to `~`.
 pub fn short(path: &str) -> String {
@@ -64,8 +64,8 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
 
 /// The helpers named in an event.
 fn sent(v: &Value) -> Vec<Sent> {
-    fn sources(h: &Value) -> impl Iterator<Item = &str> {
-        h["sources"].as_array().into_iter().flatten().filter_map(Value::as_str)
+    fn cited(h: &Value) -> impl Iterator<Item = &Value> {
+        h["cited"].as_array().into_iter().flatten()
     }
     let words = |h: &Value, k: &str| h[k].as_str().unwrap_or_default().to_string();
     let all = v["helpers"].as_array().into_iter().flatten();
@@ -77,17 +77,10 @@ fn sent(v: &Value) -> Vec<Sent> {
         model: words(h, "model"),
         requests: h["requests"].as_u64().unwrap_or(0),
         cost: words(h, "cost"),
-        sources: sources(h).filter_map(source).collect(),
-        wrong: sources(h).filter(|s| source(s).is_none()).map(str::to_string).collect(),
+        sources: cited(h).filter_map(|c| Some((c["file"].as_str()?.into(), words(c, "address")))).collect(),
+        wrong: cited(h).filter_map(|c| c["wrong"].as_str().map(str::to_string)).collect(),
     })
     .collect()
-}
-
-/// Parses `7.txt is https://…, read …`.
-fn source(said: &str) -> Option<(String, String)> {
-    let (file, rest) = said.split_once(" is ")?;
-    let address = rest.split_once(", read ").map_or("", |r| r.0);
-    Some((file.to_string(), address.to_string()))
 }
 
 fn number(v: &Value, k: &str) -> Result<u64, String> {
@@ -141,6 +134,8 @@ impl Story {
             sees: String::new(),
             folder: String::new(),
             reach: String::new(),
+            blind: false,
+            stopped: false,
             route: None,
             answers: None,
             said: 0,
@@ -274,11 +269,17 @@ impl Story {
             }
             "tool_end" => {
                 let ok = v["ok"].as_bool().ok_or("`skein` did not return whether a command succeeded")?;
+                let how = match ok {
+                    true if v["exit_code"] == 0 => How::Success,
+                    true => How::Done,
+                    false if v["stopped"] == true => How::Stopped,
+                    false => How::Failed,
+                };
                 let out = text(v, "output")?.lines().map(str::to_string).collect();
                 self.put(Ev::ToolEnd {
                     id: text(v, "id")?.into(),
                     end: text(v, "end")?.into(),
-                    ok,
+                    how,
                     out,
                     cut: number(v, "omitted_bytes")?,
                     ms,
@@ -295,7 +296,7 @@ impl Story {
                 const MOST: usize = 8;
                 let at = v["id"].as_str().unwrap_or("").to_string();
                 let files = v["files"].as_array().ok_or("`skein` did not return the changed files")?;
-                let mut more = Vec::new();
+                let (mut more, mut named) = (Vec::new(), Vec::new());
                 for (i, f) in files.iter().enumerate() {
                     let path = self.below(text(f, "path")?);
                     let verb = match text(f, "how")? {
@@ -311,12 +312,14 @@ impl Story {
                     }
                     if i >= MOST && files.len() > MOST + 1 {
                         more.push(format!("{verb} {path}  {end}"));
+                        named.push(path);
                         continue;
                     }
                     self.change(&at, verb, path, end, out);
                 }
                 if !more.is_empty() {
-                    self.change(&at, "edited", format!("{} more files", more.len()), String::new(), more);
+                    let id = self.change(&at, "edited", format!("{} more files", more.len()), String::new(), more);
+                    self.put(Ev::Files { id, all: named });
                 }
                 for path in v["lost"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     let path = self.below(path.trim_end_matches('/'));
@@ -332,14 +335,14 @@ impl Story {
                     true => "older command output is no longer sent, to free up context. The model can read files again.",
                     false => "images and the output of the commands above are no longer sent. The model can read files again.",
                 };
-                self.put(Ev::Moved { what: "shorter", now: now.into(), reach: self.reach.clone() });
+                self.put(Ev::Moved { what: "shorter", now: now.into(), reach: self.reach.clone(), blind: self.blind });
             }
             "search" => self.put(Ev::Searched(number(v, "price")?)),
             "busy" => {
                 let seconds = v["seconds"].as_u64().ok_or("`skein` did not return the retry delay")?;
                 let why = text(v, "why")?.trim_end_matches('.');
                 let now = format!("{why}. Retrying in {seconds} s.");
-                self.put(Ev::Moved { what: "busy", now, reach: self.reach.clone() });
+                self.put(Ev::Moved { what: "busy", now, reach: self.reach.clone(), blind: self.blind });
             }
             "undone" => {
                 let files = v["files"].as_array().ok_or("`skein` did not return the restored files")?;
@@ -362,8 +365,8 @@ impl Story {
                 let what = if v["cost"].is_null() {
                     self.put(Ev::ToolEnd {
                         id,
-                        end: UNKNOWN_END.into(),
-                        ok: false,
+                        end: "outcome unknown".into(),
+                        how: How::Unknown,
                         out: Vec::new(),
                         cut: 0,
                         ms: 0,
@@ -390,14 +393,17 @@ impl Story {
                 let first = why.split(' ').next().unwrap_or_default().trim_end_matches([',', ':', ';']);
                 let is_word = first.chars().all(|c| c.is_alphabetic() || c == '\'');
                 let n = usize::from(is_word);
+                // An action of the user is not a failure, and is reported only once, by the event that follows.
+                self.stopped = v["stopped"] == true;
                 self.failed =
                     Some(why.chars().take(n).flat_map(char::to_uppercase).chain(why.chars().skip(n)).collect());
             }
             "stopped" => {
-                // An action of the user is not a failure, and is reported only once.
-                self.failed = self.failed.take().filter(|w: &String| !w.to_lowercase().starts_with(STOPPED));
+                let stopped = std::mem::take(&mut self.stopped);
+                self.failed = self.failed.take().filter(|_| !stopped);
                 self.settle();
-                self.put(Ev::Stopped(text(v, "why")?.into()));
+                let by_user = v["by_user"].as_bool().ok_or("`skein` did not return who stopped the thread")?;
+                self.put(Ev::Stopped { by_user, why: text(v, "why")?.into() });
             }
             "finished" => self.put(Ev::Done),
             "renewed" => {}
@@ -407,10 +413,12 @@ impl Story {
     }
 
     /// Add a file changed by a command as a separate step below it.
-    fn change(&mut self, at: &str, verb: &str, path: String, end: String, out: Vec<String>) {
+    /// Returns the ID of the step.
+    fn change(&mut self, at: &str, verb: &str, path: String, end: String, out: Vec<String>) -> String {
         let id = format!("{at} {path}");
         self.put(Ev::Tool { id: id.clone(), verb: verb.into(), arg: path });
-        self.put(Ev::ToolEnd { id, end, ok: true, out, cut: 0, ms: 0, used: None });
+        self.put(Ev::ToolEnd { id: id.clone(), end, how: How::Done, out, cut: 0, ms: 0, used: None });
+        id
     }
 
     /// A path relative to the thread's directory.
@@ -460,14 +468,14 @@ impl Story {
             (true, _) => ("folder", format!("now in {folder}")),
             _ => ("reach", may.to_string()),
         };
-        (self.folder, self.reach, self.sees) = (folder, reach.clone(), sees);
+        (self.folder, self.reach, self.sees, self.blind) = (folder, reach.clone(), sees, reads.is_empty());
         self.answers = Some((model.into(), text(v, "base_url")?.into()));
         if self.open.is_some() {
             if self.route.as_ref() != Some(&route) {
                 self.put(Ev::Route(route.clone()));
             }
             if moved || other {
-                self.put(Ev::Moved { what, now, reach });
+                self.put(Ev::Moved { what, now, reach, blind: self.blind });
             }
         }
         self.route = Some(route);
@@ -507,6 +515,7 @@ impl Story {
                 role: self.role.clone(),
                 route,
                 reach: self.reach.clone(),
+                blind: self.blind,
                 lead,
                 timed: v["at"].is_u64(),
             });

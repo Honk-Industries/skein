@@ -10,8 +10,24 @@ pub fn now() -> Ms {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as Ms)
 }
 
-/// The result of a step for which nothing was recorded.
-pub const UNKNOWN_END: &str = "outcome unknown";
+/// How a step ended. The text that describes the end is only displayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// A command exited with status 0. The size of its output is more informative than its description.
+    Success,
+    Done,
+    Failed,
+    /// Stopped by the user, which is not a failure.
+    Stopped,
+    /// The step was started, but its result was not recorded.
+    Unknown,
+}
+
+impl How {
+    pub fn is_ok(self) -> bool {
+        matches!(self, Self::Success | Self::Done)
+    }
+}
 
 /// The recorded cost of a response, in pico-dollars.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +94,8 @@ pub enum Ev {
         role: String,
         route: String,
         reach: String,
+        /// The thread has no file access.
+        blind: bool,
         lead: bool,
         timed: bool,
     },
@@ -114,6 +132,7 @@ pub enum Ev {
         what: &'static str,
         now: String,
         reach: String,
+        blind: bool,
     },
     Text(String),
     Tool {
@@ -124,11 +143,16 @@ pub enum Ev {
     ToolEnd {
         id: String,
         end: String,
-        ok: bool,
+        how: How,
         out: Vec<String>,
         cut: u64,
         ms: Ms,
         used: Option<Used>,
+    },
+    /// The files changed in a step that summarizes several changes.
+    Files {
+        id: String,
+        all: Vec<String>,
     },
     /// The helpers started in this step or, once it has ended, their results.
     Sent {
@@ -172,7 +196,11 @@ pub enum Ev {
         why: String,
         way: String,
     },
-    Stopped(String),
+    /// `by_user`: the user stopped it.
+    Stopped {
+        by_user: bool,
+        why: String,
+    },
     Done,
 }
 
@@ -277,6 +305,8 @@ pub struct Fact {
     pub detail: String,
     /// The command that continues the thread in its current state.
     pub go_on: Option<String>,
+    /// Whether that command frees up context, because retrying would exceed it again.
+    pub too_long: bool,
     /// A decision required from the user before the thread can continue, such as a directory or accepting an
     /// unknown cost.
     pub needs: Option<String>,
@@ -331,11 +361,15 @@ pub struct Choice {
     pub changed: Option<String>,
     /// Why it can't be used.
     pub trouble: Option<String>,
+    /// How the user can solve that problem, if known.
+    pub remedy: Option<Remedy>,
     /// Whether the role is defined in the current project.
     pub project: bool,
     /// The model name and the billing, for separate columns.
     pub model: String,
     pub payer: String,
+    /// Whether requests are paid for individually.
+    pub metered: bool,
     /// The name with which it can be added, if the role doesn't allow it yet.
     pub add: Option<String>,
     /// Whether it can be used after removing the pinned effort.
@@ -343,6 +377,80 @@ pub struct Choice {
     /// For a role: its purpose and permissions for files.
     pub purpose: String,
     pub reach: String,
+    /// Its access to files, if the role can be read, and whether it can use the web.
+    pub files: Option<Files>,
+    pub web: bool,
+}
+
+/// The access of a role to files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Files {
+    None,
+    Read,
+    ChangeElsewhere,
+    Change,
+}
+
+impl Files {
+    pub fn can_change(self) -> bool {
+        matches!(self, Self::Change | Self::ChangeElsewhere)
+    }
+}
+
+/// What the user has to do before a model or role can be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    /// Run this `skein` command.
+    Run(&'static str),
+    /// Correct a settings file, which is named in the error.
+    EditFile,
+    /// The role can't be used in this directory.
+    OtherRole,
+}
+
+/// Why a new thread can't be started.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lack {
+    pub why: String,
+    pub remedy: Option<Remedy>,
+}
+
+/// The changes that `Act::Undo` would revert.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Diff {
+    /// The beginning of the message that started the turn.
+    pub asked: Option<String>,
+    /// Whether the changes are still in place, and what undo doesn't restore.
+    pub about: Vec<String>,
+    pub patch: String,
+}
+
+/// The usage of all threads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Costs {
+    pub rows: Vec<CostRow>,
+    pub total: Sum,
+    /// What could not be included.
+    pub missing: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CostRow {
+    /// Not recorded by older versions.
+    pub day: Option<String>,
+    pub model: String,
+    pub through: String,
+    pub sum: Sum,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sum {
+    /// The formatted amount, if any cost was reported.
+    pub settled: Option<String>,
+    /// The number of requests without a reported cost.
+    pub unknown: u64,
+    /// The number of requests on a subscription.
+    pub plan: u64,
 }
 
 /// A setting of a role, as reported by Skein.
@@ -437,13 +545,12 @@ pub trait World {
     fn blind(&self) -> Option<bool> {
         None
     }
-    /// The title and text of a web page as read by a helper.
-    fn page(&self, _who: &str, _file: &str) -> Result<(String, String), String> {
+    /// The title and text of a web page as read by a helper, or `None` if there is no such page.
+    fn page(&self, _who: &str, _file: &str) -> Result<Option<(String, String)>, String> {
         Err("Pages are not available here.".into())
     }
 
-    /// The changes that `Act::Undo` would revert, as a patch.
-    fn diff(&self, _who: &str) -> Result<String, String> {
+    fn diff(&self, _who: &str) -> Result<Diff, String> {
         Err("Changes are not available here.".into())
     }
     /// Why an action isn't possible here, and what to do instead.
@@ -480,15 +587,15 @@ pub trait World {
         Ok(())
     }
     /// Why a new thread can't be started.
-    fn lacks(&self) -> Option<String> {
+    fn lacks(&self) -> Option<Lack> {
         None
     }
     /// Load the routes before they are displayed.
     fn need_routes(&mut self, _who: &str) -> Result<(), String> {
         Ok(())
     }
-    /// The usage of all threads as text.
-    fn costs(&self) -> Result<String, String> {
+    /// The usage of all threads.
+    fn costs(&self) -> Result<Costs, String> {
         Err("This information is not available here.".into())
     }
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {

@@ -49,8 +49,8 @@ const COMMANDS: &[Command] = &[
         run: ask::ask,
     },
     Command { name: "config", usage: "", options: &[], takes: &[], spare: 0, run: setup::config },
-    Command { name: "cost", usage: "", options: &[], takes: &[], spare: 0, run: cost::cost },
-    Command { name: "diff", usage: "thread", options: &[], takes: &["a thread"], spare: 0, run: desk::diff },
+    Command { name: "cost", usage: "[-j]", options: &["-j"], takes: &[], spare: 0, run: cost::cost },
+    Command { name: "diff", usage: "[-j] thread", options: &["-j"], takes: &["a thread"], spare: 0, run: desk::diff },
     Command {
         name: "effort",
         usage: "[-r role] [thread [effort]]",
@@ -305,7 +305,7 @@ fn main() {
         },
     };
     std::process::exit(done.unwrap_or_else(|f| {
-        eprintln!("{f}");
+        f.report();
         f.code
     }));
 }

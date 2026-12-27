@@ -13,6 +13,7 @@ use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig, SkeinConfig,
     StopConfig, ViewConfig,
 };
+use crate::events::{self, reworded};
 use crate::exec::{is_shut, View, POSSIBLE};
 use crate::models::on_plan;
 use crate::search::Service;
@@ -157,14 +158,19 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
         ErrorKind::NotFound => format!("there is no {kind} {name:?}: no file {}", short(&file)),
         _ => format!("{kind} {name:?}: {}: {e}", short(&file)),
     })?;
-    parse(&raw).map_err(|e| format!("{kind} {name:?}: {}: {e}", short(&file)))
+    parse(&raw).map_err(|e| reworded(&e, |e| format!("{kind} {name:?}: {}: {e}", short(&file))))
 }
 
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
     // This pass reports syntax errors with their line. The next one detects duplicate names.
-    serde_json::from_str::<Value>(raw).map_err(|e| plain(&e))?;
-    validate_no_duplicate_json_keys(raw)?;
-    serde_json::from_str(raw).map_err(|e| plain(&e))
+    serde_json::from_str::<Value>(raw).map_err(|e| plain(&e)).map_err(invalid)?;
+    validate_no_duplicate_json_keys(raw).map_err(invalid)?;
+    serde_json::from_str(raw).map_err(|e| plain(&e)).map_err(invalid)
+}
+
+/// Only the user can correct such a file, so user interfaces have to recognize this error.
+fn invalid(error: String) -> String {
+    format!("invalid_settings_file: {error}")
 }
 
 /// Describe an error in a settings file. The parser's own message lists every valid setting, which obscures
@@ -217,14 +223,16 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
 }
 
 fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
-    let bad = |at: &Path, e: String| format!("can't determine which files contain keys: {}: {e}", short(at));
+    let bad = |at: &Path, e: String| {
+        reworded(&e, |e| format!("can't determine which files contain keys: {}: {e}", short(at)))
+    };
     let mut keys = Vec::new();
     for entry in fs::read_dir(folder).map_err(|e| bad(folder, e.to_string()))? {
         let file = entry.map_err(|e| bad(folder, e.to_string()))?.path();
         // Match the extension as a case-insensitive file system does.
         if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
             let raw = fs::read_to_string(&file).map_err(|e| bad(&file, e.to_string()))?;
-            let route: Value = serde_json::from_str(&raw).map_err(|e| bad(&file, plain(&e)))?;
+            let route: Value = serde_json::from_str(&raw).map_err(|e| bad(&file, invalid(plain(&e))))?;
             keys.extend(route["credential_file"].as_str().map(str::to_string));
         }
     }
@@ -392,8 +400,8 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
     // Overriding only the prompt of a built-in role keeps its settings, so it doesn't grant file access.
     let settings = settings.or_else(|| base(name).filter(|_| from != From::Project).map(str::to_string));
     let bad = |e: String| match files.first() {
-        Some(file) => format!("role {name:?}: {}: {e}", short(file)),
-        None => format!("role {name:?}: {e}"),
+        Some(file) => reworded(&e, |e| format!("role {name:?}: {}: {e}", short(file))),
+        None => reworded(&e, |e| format!("role {name:?}: {e}")),
     };
     let own: RoleFile = settings.as_deref().map_or(Ok(RoleFile::default()), parse).map_err(bad)?;
     let (title, told) = words.map_or((None, None), |w| {
@@ -432,7 +440,7 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
     let (settings_there, words_there, files_there) =
         self::files(&config.join("roles"), &like, From::User)?.ok_or_else(none)?;
     let base = instead.map(str::to_string).or(settings_there).ok_or_else(none)?;
-    let there: RoleFile = parse(&base).map_err(|e| format!("role {like:?}: {e}"))?;
+    let there: RoleFile = parse(&base).map_err(|e| reworded(&e, |e| format!("role {like:?}: {e}")))?;
     if there.like.is_some() || there.routes.is_none() {
         return Err(bad(format!(
             "it inherits from {like:?}, which itself inherits; name a role that defines \"routes\""
@@ -582,7 +590,7 @@ impl Role {
             View::open(&v, None)
         };
         let why = self.view(here).and_then(|v| v.map(open).transpose()).err()?;
-        Some(why.replace(&format!("view directory {:?}", here.display().to_string()), "this directory"))
+        Some(events::plain(&why).replace(&format!("view directory {:?}", here.display().to_string()), "this directory"))
     }
 
     /// The settings that the role defines itself, for editing: view, limits, spending thresholds and helpers.
@@ -705,7 +713,7 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
         }
         let known = on_plan(&r.model).filter(|_| r.billing == Billing::Subscription).map(|m| m.3);
         let paid = match (r.billing, &r.price) {
-            (Billing::Metered, Some(p)) => Some(p.amounts()),
+            (Billing::Metered, Some(p)) => Some(p.for_models()),
             (Billing::Metered, None) => Some("metered".into()),
             (Billing::Local, _) => Some("on this computer".into()),
             (Billing::Subscription, _) => None,

@@ -5,7 +5,10 @@
 //! helpers are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
 //! the conversation or this program is closed.
 
-use crate::event::{now, Act, Choice, Did, Ev, Event, Fact, Ms, Pick, RolePage, Setting, World};
+use crate::event::{
+    now, Act, Choice, CostRow, Costs, Did, Diff, Ev, Event, Fact, Files, Lack, Ms, Pick, Remedy, RolePage, Setting,
+    Sum, World,
+};
 use crate::picture;
 use crate::real::{self, Story};
 use crate::term;
@@ -74,7 +77,7 @@ pub struct Skein {
     /// Threads that could not be read for a search, with the reason.
     unread: HashMap<String, String>,
     /// The models available for a new thread, and the one selected.
-    fresh: Result<Vec<Choice>, String>,
+    fresh: Result<Vec<Choice>, Failure>,
     chosen: Option<String>,
     pinned: Option<String>,
     role: Option<String>,
@@ -126,7 +129,7 @@ fn keep(file: &str, text: &str) -> Result<(), String> {
 }
 
 /// For a new thread, `role` and `pinned` are the selected role and effort.
-fn choices(program: &Path, who: &str, role: Option<&str>, pinned: Option<&str>) -> Result<Vec<Choice>, String> {
+fn choices(program: &Path, who: &str, role: Option<&str>, pinned: Option<&str>) -> Result<Vec<Choice>, Failure> {
     models(program, "-j", who, role, pinned).map(|all| all.0)
 }
 
@@ -137,7 +140,7 @@ fn models(
     who: &str,
     role: Option<&str>,
     pinned: Option<&str>,
-) -> Result<(Vec<Choice>, String), String> {
+) -> Result<(Vec<Choice>, String), Failure> {
     let who = Some(who).filter(|w| !w.is_empty()).into_iter();
     let args: Vec<&str> = ["model", how]
         .into_iter()
@@ -161,8 +164,10 @@ fn models(
             new_provider: some(&r["new_provider"]),
             changed: some(&r["changed"]),
             trouble: some(&r["trouble"]),
+            remedy: remedy(r["trouble_kind"].as_str()),
             model: some(&r["model"]).unwrap_or_default(),
             payer: some(&r["payer"]).unwrap_or_default(),
+            metered: r["metered"].as_bool()?,
             add: some(&r["add"]),
             only_effort: r["only_effort"] == true,
             ..Choice::default()
@@ -187,8 +192,18 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
     let some = |v: &Value| v.as_str().map(str::to_string);
     let one = |r: &Value| {
         // A role that is valid but can't be used in this directory.
-        let stuck = some(&r["stuck"]).map(|why| format!("Not here: {why}."));
+        let stuck = some(&r["stuck"]);
+        let remedy = stuck.as_ref().map(|_| Remedy::OtherRole);
+        let stuck = stuck.map(|why| format!("Not here: {why}."));
         let (trouble, about) = (some(&r["trouble"]).or(stuck), some(&r["about"]));
+        let files = match r["files"].as_str() {
+            Some("none") => Some(Files::None),
+            Some("read") => Some(Files::Read),
+            Some("change_elsewhere") => Some(Files::ChangeElsewhere),
+            Some("change") => Some(Files::Change),
+            Some(_) => return None,
+            None => None,
+        };
         Some(Choice {
             name: some(&r["name"])?,
             about: about.or(trouble.clone())?,
@@ -197,6 +212,9 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
             goes_by: r["usual"] == true,
             purpose: some(&r["for"]).unwrap_or_default(),
             reach: some(&r["reach"]).unwrap_or_default(),
+            remedy,
+            files,
+            web: r["web"].as_bool()?,
             ..Choice::default()
         })
     };
@@ -241,7 +259,7 @@ impl Skein {
     }
 
     /// The models available for a new thread in the selected role.
-    fn begins(&self) -> Result<Vec<Choice>, String> {
+    fn begins(&self) -> Result<Vec<Choice>, Failure> {
         choices(&self.program, "", self.role.as_deref(), self.pinned.as_deref())
     }
 
@@ -311,7 +329,7 @@ impl Skein {
 
     /// Start a process that reports a conversation from the beginning until its work has ended.
     fn start_follower(&self, who: &str) -> Result<Follower, String> {
-        let mut child = Command::new(&self.program)
+        let mut child = command(&self.program)
             .args(["show", "-fj", who])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -332,7 +350,7 @@ impl Skein {
                 }
                 let mut why = String::new();
                 if err.read_to_string(&mut why).is_ok() && !why.trim().is_empty() {
-                    let _ = tx.send(Err(reason(&why)));
+                    let _ = tx.send(Err(Failure::of(why.as_bytes()).error));
                 }
                 drop(tx);
                 term::nudge();
@@ -566,8 +584,8 @@ impl Skein {
 
     /// Run a command with text and return the current name of the thread. The text is sent through a pipe, so
     /// that it doesn't appear in the process list.
-    fn tell(&self, args: &[&str], words: &str) -> Result<String, String> {
-        let mut child = Command::new(&self.program)
+    fn tell(&self, args: &[&str], words: &str) -> Result<String, Failure> {
+        let mut child = command(&self.program)
             .args(args)
             .stdin(if words.is_empty() { Stdio::null() } else { Stdio::piped() })
             .stdout(Stdio::piped())
@@ -580,7 +598,7 @@ impl Skein {
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(reason(&String::from_utf8_lossy(&out.stderr)));
+            return Err(Failure::of(&out.stderr));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
@@ -599,37 +617,88 @@ fn pictures(along: &[String]) -> impl Iterator<Item = &str> {
     along.iter().flat_map(|p| ["-p", p])
 }
 
-/// The error message of `skein`, without the suggested command, which applies to the shell.
-fn reason(said: &str) -> String {
-    let said = one_line(said.trim().lines().last().unwrap_or("`skein` failed without an error message"));
-    let said = said.strip_prefix("skein: ").unwrap_or(&said);
-    said.rsplit_once("; try: ").map_or(said, |(why, _)| why).to_string()
+/// The error of a `skein` command.
+#[derive(Clone, Debug, PartialEq)]
+struct Failure {
+    /// The stable code of the error, if it has one. `error` is only displayed.
+    kind: Option<String>,
+    error: String,
 }
 
-fn ask(program: &Path, args: &[&str]) -> Result<Vec<Value>, String> {
+impl Failure {
+    /// Parse what a failed command wrote to standard error. Its last line is the error as JSON (`command`). The
+    /// suggested command is not used, because it applies to the shell.
+    fn of(said: &[u8]) -> Self {
+        let said = String::from_utf8_lossy(said);
+        let last = said.trim().lines().last().unwrap_or("`skein` failed without an error message");
+        let v: Value = serde_json::from_str(last).unwrap_or_default();
+        let kind = v["kind"].as_str().map(str::to_string);
+        Self { kind, error: one_line(v["error"].as_str().unwrap_or(last)).to_string() }
+    }
+
+    fn is(&self, kind: &str) -> bool {
+        self.kind.as_deref() == Some(kind)
+    }
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self { kind: None, error }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(error: &str) -> Self {
+        error.to_string().into()
+    }
+}
+
+impl From<Failure> for String {
+    fn from(f: Failure) -> Self {
+        f.error
+    }
+}
+
+/// How the user can solve a problem with this code.
+fn remedy(kind: Option<&str>) -> Option<Remedy> {
+    match kind? {
+        "chatgpt_sign_in_required" => Some(Remedy::Run("login chatgpt")),
+        "invalid_settings_file" => Some(Remedy::EditFile),
+        _ => None,
+    }
+}
+
+/// A `skein` command that reports its error as JSON.
+fn command(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    c.env("SKEIN_ERRORS", "json");
+    c
+}
+
+fn ask(program: &Path, args: &[&str]) -> Result<Vec<Value>, Failure> {
     ask_in(None, program, args)
 }
 
 /// Run a command in this directory.
 fn at(folder: Option<&str>, program: &Path) -> Command {
-    let mut c = Command::new(program);
+    let mut c = command(program);
     if let Some(f) = folder.filter(|f| Path::new(f).is_dir()) {
         c.current_dir(f);
     }
     c
 }
 
-fn ask_in(folder: Option<&str>, program: &Path, args: &[&str]) -> Result<Vec<Value>, String> {
+fn ask_in(folder: Option<&str>, program: &Path, args: &[&str]) -> Result<Vec<Value>, Failure> {
     let out = at(folder, program)
         .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{}: {e}", program.display()))?;
     if !out.status.success() {
-        return Err(reason(&String::from_utf8_lossy(&out.stderr)));
+        return Err(Failure::of(&out.stderr));
     }
     let lines = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>();
-    lines.collect::<Result<_, _>>().map_err(|e| format!("skein {} returned invalid output: {e}", args.join(" ")))
+    lines.collect::<Result<_, _>>().map_err(|e| format!("skein {} returned invalid output: {e}", args.join(" ")).into())
 }
 
 /// Read a complete conversation in its current state.
@@ -687,6 +756,7 @@ fn assignment(v: &Value) -> Result<Assignment, String> {
     };
     let some = |k: &str| or_null(k).map(|t| Some(t).filter(|t| !t.is_empty()));
     let (go_on, needs) = (some("go_on")?, some("needs")?);
+    let too_long = v["go_on_with"] == "shorten";
     let folder = Some(or_null("folder")?).filter(|f| !f.is_empty());
     // Decisions about directories or costs are made in the shell, where they are explained.
     let here =
@@ -702,6 +772,7 @@ fn assignment(v: &Value) -> Result<Assignment, String> {
         state,
         detail: or_null("detail")?,
         go_on,
+        too_long,
         needs,
         changed,
         asked: now(),
@@ -765,6 +836,7 @@ impl Assignment {
                 role: role.clone(),
                 route: String::new(),
                 reach: role,
+                blind: false,
                 lead: self.name.contains('/'),
                 timed: false,
             },
@@ -814,8 +886,8 @@ impl World for Skein {
                 let (along, role) = (along(text), self.role());
                 // Use the message displayed above the input line. `skein ask` might report a different
                 // problem first.
-                if let Some(why) = self.lacks() {
-                    return Err(why);
+                if let Some(lack) = self.lacks() {
+                    return Err(lack.why);
                 }
                 // Specify the route by name, so that it is the one displayed to the user.
                 let shown = self.routes("").into_iter().find(|c| c.goes_by).map(|c| c.name);
@@ -932,7 +1004,7 @@ impl World for Skein {
                         }
                         Ok(Did { at: now(), id: String::new(), act })
                     }
-                    Err(e) => self.need(who, true).and(Err(e)),
+                    Err(f) => self.need(who, true).and(Err(f.error)),
                 };
             }
             Act::Undo { who } => (self.tell(&["undo", who], "").map(|_| who.clone()), who),
@@ -949,7 +1021,9 @@ impl World for Skein {
             let _ = self.need(&who, true);
             self.go_on_with(open.as_deref().filter(|o| *o != who));
             let asks = matches!(act, Act::Tell { .. } | Act::Again { .. });
-            self.refuses(&act).filter(|_| asks && self.fact(&who).is_some_and(|f| f.new_route.is_some())).unwrap_or(e)
+            self.refuses(&act)
+                .filter(|_| asks && self.fact(&who).is_some_and(|f| f.new_route.is_some()))
+                .unwrap_or(e.error)
         })?;
         if matches!(act, Act::Stop { .. }) && self.follower.as_ref().is_some_and(|f| f.name == who) {
             // The last events are still pending.
@@ -1159,35 +1233,37 @@ impl World for Skein {
         all
     }
 
-    fn lacks(&self) -> Option<String> {
+    fn lacks(&self) -> Option<Lack> {
         let all = match &self.fresh {
-            Err(why) => return Some(why.clone()),
+            Err(f) => return Some(Lack { why: f.error.clone(), remedy: remedy(f.kind.as_deref()) }),
             Ok(_) => self.routes(""),
         };
-        let Some(why) = all.iter().find(|c| c.goes_by)?.trouble.clone() else {
+        let usual = all.iter().find(|c| c.goes_by)?;
+        let Some(why) = usual.trouble.clone() else {
             // The model is available, but the role can't be used here. Selecting a different role is up to
             // the user.
             let (_, role) = self.may.as_ref()?;
             let why = role.trouble.as_ref()?.trim_start_matches("Not here: ").trim_end_matches('.');
-            return Some(format!("role {} cannot work here: {why}. For a conversation: /role talk", role.name));
+            let why = format!("role {} cannot work here: {why}. For a conversation: /role talk", role.name);
+            return Some(Lack { why, remedy: Some(Remedy::OtherRole) });
         };
+        let remedy = usual.remedy;
         // Suggest a different model that is available.
-        Some(match all.iter().find(|c| c.trouble.is_none()) {
-            Some(c) => format!("{why}. Or choose a different model: /model {}", c.name),
-            // If there is none, a sign-in may also solve the problem.
-            None => {
-                match all.iter().filter_map(|c| c.trouble.as_ref()).find(|t| t.starts_with("sign in") && **t != why) {
-                    Some(way) => format!("{why}. Or {way}"),
-                    None => why,
-                }
-            }
+        if let Some(c) = all.iter().find(|c| c.trouble.is_none()) {
+            return Some(Lack { why: format!("{why}. Or choose a different model: /model {}", c.name), remedy });
+        }
+        // If there is none, a sign-in may also solve the problem.
+        let sign_in = all.iter().find(|c| matches!(c.remedy, Some(Remedy::Run(_))) && c.remedy != remedy);
+        Some(match sign_in.and_then(|c| c.trouble.as_ref()) {
+            Some(way) => Lack { why: format!("{why}. Or {way}"), remedy },
+            None => Lack { why, remedy },
         })
     }
 
     fn need_routes(&mut self, who: &str) -> Result<(), String> {
         if who.is_empty() {
             (self.fresh, self.may) = (self.begins(), self.may());
-            return self.fresh.as_ref().map(|_| ()).map_err(Clone::clone);
+            return self.fresh.as_ref().map(|_| ()).map_err(|f| f.error.clone());
         }
         self.routes = (who.to_string(), choices(&self.program, who, None, None)?);
         Ok(())
@@ -1265,7 +1341,7 @@ impl World for Skein {
         let out = at(folder, &self.program).args(&args).stdin(Stdio::null()).output();
         let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
         if !out.status.success() {
-            return Err(reason(&String::from_utf8_lossy(&out.stderr)));
+            return Err(Failure::of(&out.stderr).error);
         }
         (self.fresh, self.may) = (self.begins(), self.may());
         self.need_roles(folder)
@@ -1282,14 +1358,14 @@ impl World for Skein {
         let paces = tier.iter().flat_map(|t| ["-t", t]);
         let args: Vec<&str> = ["add", "-r", role].into_iter().chain(paces).collect();
         let first = self.tell(&[args.as_slice(), &[model]].concat(), "");
-        if !first.as_ref().is_err_and(|e| e.contains("choose another name with -n")) {
-            return first.map(|_| ());
+        if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
+            return first.map(|_| ()).map_err(String::from);
         }
         // A route for this model already exists with a different provider or tier, so the name of the new one
         // includes the provider.
         let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
         let name = route_name(what, whom, tier);
-        self.tell(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ())
+        self.tell(&[args.as_slice(), &["-n", &name, model]].concat(), "").map(|_| ()).map_err(String::from)
     }
 
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
@@ -1331,54 +1407,62 @@ impl World for Skein {
         if out.status.success() {
             return Ok(());
         }
-        Err(reason(&String::from_utf8_lossy(&out.stderr)))
+        Err(Failure::of(&out.stderr).error)
     }
 
-    fn costs(&self) -> Result<String, String> {
-        let out = Command::new(&self.program)
-            .arg("cost")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", self.program.display()))?;
-        // Report what could not be included below the usage.
-        let said = String::from_utf8_lossy(&out.stderr);
-        let table = String::from_utf8_lossy(&out.stdout);
-        if table.is_empty() {
-            return Err(reason(&said));
+    fn costs(&self) -> Result<Costs, String> {
+        let out = command(&self.program).args(["cost", "-j"]).stdin(Stdio::null()).output();
+        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
+        // The exit status is also nonzero if something could not be included.
+        if out.stdout.is_empty() {
+            return Err(Failure::of(&out.stderr).error);
         }
-        Ok(if said.is_empty() { table.into() } else { format!("{table}\n{}", said.replace("skein: ", "")) })
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| OTHER_VERSION)?;
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        let sum = |v: &Value| {
+            Some(Sum { settled: text(&v["settled"]), unknown: v["unknown"].as_u64()?, plan: v["plan"].as_u64()? })
+        };
+        let row = |r: &Value| {
+            let (day, model, through) = (text(&r["day"]), text(&r["model"])?, text(&r["through"])?);
+            Some(CostRow { day, model, through, sum: sum(&r["sum"])? })
+        };
+        let read = || {
+            let rows = v["rows"].as_array().filter(|_| v["skein_cost"] == 1)?.iter().map(row).collect::<Option<_>>()?;
+            let missing = v["missing"].as_array()?.iter().map(text).collect::<Option<_>>()?;
+            Some(Costs { rows, total: sum(&v["total"])?, missing })
+        };
+        read().ok_or(OTHER_VERSION.to_string())
     }
 
     fn changes(&self) -> bool {
-        self.may.as_ref().is_some_and(|m| m.1.reach.starts_with("changes"))
+        self.may.as_ref().is_some_and(|m| m.1.files.is_some_and(Files::can_change))
     }
 
     fn blind(&self) -> Option<bool> {
-        // Based on the engine's description of permissions, because the text of a role is arbitrary.
-        let reach = &self.may.as_ref()?.1.reach;
-        reach.starts_with("no files").then(|| reach.contains("the web"))
+        let role = &self.may.as_ref()?.1;
+        (role.files == Some(Files::None)).then_some(role.web)
     }
 
-    fn page(&self, who: &str, file: &str) -> Result<(String, String), String> {
-        let out = Command::new(&self.program).args(["show", who, file]).stdin(Stdio::null()).output();
+    fn page(&self, who: &str, file: &str) -> Result<Option<(String, String)>, String> {
+        let out = command(&self.program).args(["show", who, file]).stdin(Stdio::null()).output();
         let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
-        let [said, text] = [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());
         if out.status.success() {
-            Ok((said, text))
-        } else {
-            Err(reason(&said))
+            let [said, text] = [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());
+            return Ok(Some((said, text)));
+        }
+        match Failure::of(&out.stderr) {
+            f if f.is("page_not_found") => Ok(None),
+            f => Err(f.error),
         }
     }
 
-    fn diff(&self, who: &str) -> Result<String, String> {
-        let mut skein = Command::new(&self.program);
-        let out = skein.args(["diff", who]).stdin(Stdio::null()).output();
-        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
-        match out.status.success() {
-            // The heading comes first.
-            true => Ok(format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))),
-            false => Err(reason(&String::from_utf8_lossy(&out.stderr))),
-        }
+    fn diff(&self, who: &str) -> Result<Diff, String> {
+        let all = ask(&self.program, &["diff", "-j", who])?;
+        let v = all.first().filter(|v| v["skein_diff"] == 1).ok_or(OTHER_VERSION)?;
+        let text = |v: &Value| v.as_str().map(str::to_string).ok_or(OTHER_VERSION.to_string());
+        let notes = v["notes"].as_array().ok_or(OTHER_VERSION)?;
+        let about = std::iter::once(&v["state"]).chain(notes).map(text).collect::<Result<_, _>>()?;
+        Ok(Diff { asked: v["asked"].as_str().map(str::to_string), about, patch: text(&v["patch"])? })
     }
 
     fn draft(&self, who: &str) -> String {

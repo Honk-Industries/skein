@@ -247,6 +247,13 @@ fn web_helper_opens_user_addresses_and_follows_links() {
     let sources: Vec<&str> = w["sources"].as_array().unwrap().iter().map(text).collect();
     assert!(sources[0].starts_with("3.txt is https://docs.example/guide?v=2, read 20"), "{sources:?}");
     assert_eq!(sources[1..], ["9.txt: it opened no such page", "3.txt:99: that page has no such line"]);
+    // Programs read the same information from separate fields.
+    let page = skein::web::cited(sources[0]);
+    assert_eq!(
+        (page.file.as_deref(), page.address.as_deref()),
+        (Some("3.txt"), Some("https://docs.example/guide?v=2"))
+    );
+    assert_eq!(skein::web::cited(sources[1]).wrong.as_deref(), Some(sources[1]));
 
     let r = home.results("t/w");
     assert_eq!((&r[0]["title"], &r[0]["file"]), (&json!("Start & go"), &json!("1.txt")));

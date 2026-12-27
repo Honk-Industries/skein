@@ -340,6 +340,8 @@ fn search_helper_opens_results_and_everything_is_recorded() {
             && sources[1].contains("no page that was opened")
     );
     assert_eq!(sources[2], "s9.txt: it made no such search");
+    let result = skein::web::cited(sources[1]);
+    assert_eq!((result.file.as_deref(), result.address, result.wrong), (Some("s2.txt"), None, None));
 
     // The user can read the stored page by the name used in the answer, without another request to the site.
     let shown = home.skein(&["show", "t/w", "1.txt:1"]);

@@ -215,7 +215,7 @@ fn pause(seconds: u64) -> Result<(), Ended> {
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if is_cancelled() {
-            return Err(stopped("you stopped it before the retry".to_string()));
+            return Err(stopped("stopped_by_owner: you stopped it before the retry".to_string()));
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -389,7 +389,9 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
         Err(e) => return refuse(false, format!("invalid_tool_arguments: expected {{\"command\":\"...\"}}: {e}")),
     };
     if is_cancelled() {
-        return refuse(false, "you stopped it before this ran".to_string());
+        let (mut result, notice) = refuse(false, "you stopped it before this ran".to_string());
+        result.error = result.error.map(|e| format!("stopped_by_owner: {e}"));
+        return (result, notice);
     }
     let done = match view.run(&args, wall, is_cancelled) {
         Ok(done) => done,
@@ -929,7 +931,7 @@ pub fn execute(
         if attended && !said {
             let detail = match why {
                 Why::Stopped if crate::follow::is_orphaned() => "its lead is no longer running".to_string(),
-                Why::Stopped => "you stopped it".to_string(),
+                Why::Stopped => "stopped_by_owner: you stopped it".to_string(),
                 _ => error.clone(),
             };
             // If this can't be written either, the thread is shown as interrupted, which is correct.

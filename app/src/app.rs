@@ -5,10 +5,10 @@ use crate::cited::Stands;
 use crate::code;
 use crate::dogs;
 use crate::edit;
-use crate::event::{now, Act, Choice, Event, Ms, RolePage, World};
+use crate::event::{now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RolePage, World};
 use crate::goose;
 use crate::menu::{Menu, What};
-use crate::model::{words_settle, Agent, Entry, Model, State};
+use crate::model::{words_settle, Agent, Entry, Model, NotFound, State};
 use crate::name::slug;
 use crate::picture;
 use crate::skein::UNPINNED;
@@ -236,6 +236,8 @@ impl Editor {
 #[derive(Clone, Debug, PartialEq)]
 enum Do {
     Nothing,
+    /// The named thread isn't in the list.
+    NoThread,
     Act(Act),
     Go(Target),
     Show(Place),
@@ -285,7 +287,7 @@ pub struct App {
     /// The saved draft of each thread, and whether it is currently covered by a command.
     kept: HashMap<String, (String, bool)>,
     /// The last output of `/cost`.
-    costs: String,
+    costs: Costs,
     /// The role being displayed, with its permissions and prompt.
     role: RolePage,
     /// The open menus, with the topmost one last.
@@ -301,7 +303,7 @@ pub struct App {
     /// When Ctrl-C was pressed without effect. Pressing it again quits.
     leaving: Ms,
     /// The last output of `/diff`, and the number of undone changes in that thread at the time.
-    diff: (String, usize),
+    diff: (Diff, usize),
     /// The web page about to be opened: title, text and marked lines.
     leaf: view::Read,
     /// The web pages loaded for the list of sources.
@@ -373,7 +375,7 @@ impl App {
             unfolded: Vec::new(),
             drafts: HashMap::new(),
             kept: HashMap::new(),
-            costs: String::new(),
+            costs: Costs::default(),
             role: Default::default(),
             menus: Vec::new(),
             others: Vec::new(),
@@ -706,11 +708,7 @@ impl App {
                 continue;
             }
             self.pages.remove(&key);
-            let text = match self.world.page(&key.0, &key.1) {
-                Ok((_, text)) => Some(view::Bare::of(&text)),
-                Err(e) if e.contains("has no page named") => None,
-                Err(e) => return Err(e),
-            };
+            let text = self.world.page(&key.0, &key.1)?.map(|(_, text)| view::Bare::of(&text));
             self.pages.insert(key, text);
         }
         Ok(())
@@ -726,16 +724,16 @@ impl App {
         }
         match place {
             Place::Costs => match self.world.costs() {
-                Ok(text) => self.costs = text,
+                Ok(costs) => self.costs = costs,
                 Err(e) => {
                     self.note = Some(e);
                     return false;
                 }
             },
             Place::Diff(who) => match self.world.need(who, false).and_then(|_| self.world.diff(who)) {
-                Ok(text) => {
+                Ok(diff) => {
                     self.changed();
-                    self.diff = (text, self.m.get(who).map_or(0, view::undone));
+                    self.diff = (diff, self.m.get(who).map_or(0, view::undone));
                 }
                 Err(e) => {
                     self.note = Some(e);
@@ -745,7 +743,11 @@ impl App {
             // The content never changes, so an open page doesn't have to be loaded again.
             Place::Page(..) if self.stack.iter().any(|s| s.place == *place) => {}
             Place::Page(who, file, line, end) => match self.world.page(who, file) {
-                Ok((what, text)) => {
+                Ok(None) => {
+                    self.note = Some(format!("{who} has no page named {file}"));
+                    return false;
+                }
+                Ok(Some((what, text))) => {
                     let turn = if let Place::Turn(_, t) = self.place() { Some(*t) } else { None };
                     let near = self.place().who().and_then(|w| self.m.get(w));
                     let near = near.map(|a| (a, view::names_page(a, turn, who, file).unwrap_or_default()));
@@ -1357,8 +1359,7 @@ impl App {
                 if let Some(a) = self.m.get(w).filter(|a| !a.busy()) {
                     if a.here && matches!(a.state, State::Failed | State::Stopped) {
                         // If the context was exceeded, retrying without changes would fail again.
-                        let too_long = a.go_on.as_deref().is_some_and(|way| way.starts_with("skein shorten "));
-                        let way = if too_long { "/shorten, then /retry continues" } else { "/retry continues" };
+                        let way = if a.too_long { "/shorten, then /retry continues" } else { "/retry continues" };
                         t.insert(0, (STAYS, way.into()));
                     }
                     // Printed output isn't interactive. This explains how to open its references.
@@ -1577,7 +1578,7 @@ impl App {
             _ => return no("Keep typing, or press Tab to complete."),
         };
         // The thread to which a command applies: the named, open or selected one.
-        let named = || -> Result<&Agent, String> {
+        let named = || -> Result<&Agent, (Do, String)> {
             if !args.is_empty() {
                 if let Some(h) = here.filter(|_| !args.contains('/')) {
                     let top = h.who.split('/').next().unwrap_or("");
@@ -1585,19 +1586,22 @@ impl App {
                         return Ok(a);
                     }
                 }
-                return self.m.find(args);
+                return self.m.find(args).map_err(|e| match e {
+                    NotFound::NoMatch(why) => (Do::NoThread, why),
+                    NotFound::Unclear(why) => (Do::Nothing, why),
+                });
             }
             let sel = match self.stack.last().and_then(|s| s.sel.as_ref()) {
                 Some(Target::Talk(w)) => self.m.get(w),
                 _ => None,
             };
-            here.or(sel).ok_or_else(|| "Which one? Give its name.".to_string())
+            here.or(sel).ok_or_else(|| (Do::Nothing, "Which one? Give its name.".to_string()))
         };
         macro_rules! which {
             () => {
                 match named() {
                     Ok(a) => a,
-                    Err(e) => return (Do::Nothing, e),
+                    Err(e) => return e,
                 }
             };
         }
@@ -2466,7 +2470,7 @@ impl App {
     fn enter(&mut self, after: bool) -> Result<bool, String> {
         let (mut what, mut hint) = self.intent(after);
         // The thread may have been created elsewhere since the list was read.
-        if matches!(what, Do::Nothing) && hint.starts_with(crate::model::NOBODY) && self.world.looked().is_some() {
+        if matches!(what, Do::NoThread) && self.world.looked().is_some() {
             let who = self.place().who().map(str::to_string);
             self.look(None);
             if who.is_some() {
@@ -2504,7 +2508,7 @@ impl App {
             }
         };
         match what {
-            Do::Nothing | Do::PutBack(_) => {
+            Do::Nothing | Do::NoThread | Do::PutBack(_) => {
                 if !line.is_empty() {
                     self.note = Some(hint);
                 }
@@ -2879,20 +2883,20 @@ impl App {
     }
 
     /// How to resolve a problem that prevents asking.
-    fn way_out(&self, why: &str) -> String {
-        if why.ends_with("/role talk") {
+    fn way_out(&self, remedy: Option<Remedy>) -> String {
+        if remedy == Some(Remedy::OtherRole) {
             return "/role selects a different role, /role talk a conversation".into();
         }
         if self.world.routes("").iter().any(|r| r.trouble.is_none()) {
             return "/model selects a different one".into();
         }
         // `skein config` doesn't change existing files.
-        if why.contains(".json: line ") {
+        if remedy == Some(Remedy::EditFile) {
             return "correct that file, then press Enter here".into();
         }
         // Report the problem of the selected model first. A missing sign-in for a different one is
         // irrelevant.
-        let command = why.strip_prefix("sign in with: skein ").unwrap_or("config");
+        let command = if let Some(Remedy::Run(command)) = remedy { command } else { "config" };
         format!("run skein {command} in the shell, then press Enter here")
     }
 
@@ -2918,8 +2922,8 @@ impl App {
         if self.place().who().is_some() && !starts {
             return Vec::new();
         }
-        if let Some(why) = self.world.lacks() {
-            return vec![vec![(S::Dim, cut(&format!("not ready: {}", self.way_out(&why)), w))]];
+        if let Some(lack) = self.world.lacks() {
+            return vec![vec![(S::Dim, cut(&format!("not ready: {}", self.way_out(lack.remedy)), w))]];
         }
         let new = self.world.routes("").into_iter().find(|r| r.goes_by);
         let begins = |r: Choice| {
@@ -3102,7 +3106,7 @@ impl App {
         let room = room && company.is_none();
         let mut live = view::welcome(
             &self.m,
-            self.world.lacks().as_deref(),
+            self.world.lacks().map(|l| l.why).as_deref(),
             self.world.role().as_deref(),
             self.world.changes(),
             self.world.blind(),
@@ -3191,7 +3195,7 @@ impl App {
         while from < a.entries.len() && done(&a.entries[from].1) {
             // Consecutive file reads are combined into one line when the last one is known.
             let n = view::span(a, from);
-            if matches!(&a.entries[from].1, Entry::Tool { verb, end: Some((_, true)), .. } if verb == "read")
+            if matches!(&a.entries[from].1, Entry::Tool { verb, end: Some((_, how)), .. } if verb == "read" && how.is_ok())
                 && from + n == a.entries.len()
                 && a.busy()
                 && a.partial.is_none()

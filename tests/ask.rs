@@ -38,13 +38,13 @@ impl Home {
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(f, v.to_string()).unwrap();
     }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_skein"));
+        c.args(args).env("HOME", &self.0).current_dir(self.0.join("work"));
+        c
+    }
     fn skein(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_skein"))
-            .args(args)
-            .env("HOME", &self.0)
-            .current_dir(self.0.join("work"))
-            .output()
-            .unwrap()
+        self.command(args).output().unwrap()
     }
     /// The thread names of a role, in no particular order.
     fn threads(&self) -> Vec<String> {
@@ -1338,6 +1338,84 @@ fn unknown_cost_error_names_the_option_to_continue() {
     let refused = home.skein(&["reply", &name, "more"]);
     let err = text(&refused.stderr);
     assert!(refused.status.code() == Some(1) && err.contains("stop line $5") && !err.contains("try:"), "{err}");
+    // This depends on the cost, not on the wording of the recorded reason.
+    let limit = |detail: &str| {
+        let mut j = unlocked(|| Journal::open_existing(&home.thread(&name), Some("look"))).unwrap();
+        j.append(Record::End { why: journal::Why::Limit, detail: detail.into() }).unwrap();
+    };
+    limit("worded differently");
+    assert_eq!(home.way(), Vec::<String>::new());
+    let role = home.config().join("roles/look.json");
+    let mut raised: Value = serde_json::from_slice(&fs::read(&role).unwrap()).unwrap();
+    raised["stop"] = json!({"warn_usd": "50", "stop_usd": "100"});
+    fs::write(&role, raised.to_string()).unwrap();
+    limit("this mentions a stop line");
+    assert_eq!(home.way(), ["retry", "hello"]);
+}
+
+/// The stop line applies to metered routes only, so it doesn't prevent a thread from continuing on another one.
+#[test]
+fn unmetered_route_can_continue_after_the_stop_line() {
+    let (url, _) = serve(vec![json!({"error": "busy"})]);
+    let home = Home::new(&url);
+    home.skein(&["ask", "hello"]);
+    let name = home.threads().pop().unwrap();
+    let mut j = unlocked(|| Journal::open_existing(&home.thread(&name), Some("look"))).unwrap();
+    let paid = BillingOutcome::Settled { cost_picos: PicoUsd::parse_decimal_str("9.00", false).unwrap() };
+    call("dear", Api::Chat, Some(paid)).into_iter().for_each(|r| j.append(r).unwrap());
+    j.append(Record::End { why: journal::Why::Limit, detail: "the work has reached its request limit".into() })
+        .unwrap();
+    drop(j);
+    assert_eq!(home.way(), ["retry", "hello"]);
+}
+
+/// Error codes are for programs. Lists and descriptions contain only the text.
+#[test]
+fn error_codes_are_not_displayed() {
+    let home = Home::new("http://127.0.0.1:9/v1");
+    let has_code = |out: &Output| {
+        let all = text(&out.stdout) + &text(&out.stderr);
+        assert!(all.contains("line 2"), "the invalid file must be reported: {all}");
+        all.split(|c: char| !(c.is_ascii_lowercase() || c == '_' || c == ':'))
+            .any(|w| w.contains('_') && w.ends_with(':'))
+    };
+    let check = |commands: &[&[&str]]| {
+        for args in commands {
+            let out = home.skein(args);
+            assert!(!has_code(&out), "{args:?}: {out:?}");
+        }
+    };
+    home.write("roles/look.json", &json!({"routes": ["mock"], "view": {"read": ["."]}}));
+    let route = home.config().join("routes/broken.json");
+    fs::write(&route, "{\n  oops").unwrap();
+    check(&[&["role"], &["role", "look"], &["role", "-j"], &["ask", "hi"]]);
+    fs::remove_file(route).unwrap();
+    fs::write(home.config().join("roles/look.json"), "{\n  oops").unwrap();
+    check(&[&["role"], &["role", "look"], &["role", "-j"], &["config"], &["ask", "hi"]]);
+}
+
+/// Programs that run `skein` rely on these codes, while the text can change.
+#[test]
+fn errors_can_be_requested_as_json_with_a_stable_code() {
+    let (url, _) = serve(vec![says("Fine.")]);
+    let home = Home::new(&url);
+    assert!(home.skein(&["ask", "-n", "one", "hi"]).status.success());
+    let ask = |args: &[&str]| -> Value {
+        let out = home.command(args).env("SKEIN_ERRORS", "json").output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        serde_json::from_slice(&out.stderr).unwrap()
+    };
+    let v = ask(&["show", "one", "7.txt"]);
+    assert_eq!((&v["skein_error"], &v["kind"]), (&json!(1), &json!("page_not_found")), "{v}");
+    assert!(!v["error"].as_str().unwrap().contains("page_not_found"), "{v}");
+    let v = ask(&["show", "none"]);
+    assert!(v["kind"].is_null() && v["error"].as_str().is_some_and(|e| !e.starts_with("skein: ")), "{v}");
+    assert!(v["try"].as_str().is_some_and(|t| t.starts_with("skein ")), "{v}");
+    fs::write(home.config().join("routes/mock.json"), "{\n  oops").unwrap();
+    assert_eq!(ask(&["ask", "hi"])["kind"], "invalid_settings_file");
+    // Without the variable, errors remain text.
+    let err = text(&home.skein(&["show", "one", "7.txt"]).stderr);
+    assert!(err.starts_with("skein: one has no page named 7.txt"), "{err}");
 }
 
 /// The engine itself checks before every metered request, regardless of the caller.

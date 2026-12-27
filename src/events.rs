@@ -139,6 +139,12 @@ pub enum Event<'a> {
         id: &'a str,
         ms: u64,
         ok: bool,
+        /// The user stopped it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
+        /// The exit status of a command that exited.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
         /// `None` if it was not recorded.
         used: Option<Used>,
         end: String,
@@ -146,7 +152,7 @@ pub enum Event<'a> {
         omitted_bytes: u64,
         /// The result of each helper. Their answers are in `output`.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        helpers: Vec<Back>,
+        helpers: Vec<Returned>,
     },
     /// A query was sent to a search service. The service doesn't report a cost.
     Search {
@@ -193,9 +199,14 @@ pub enum Event<'a> {
     },
     Failed {
         why: Cow<'a, str>,
+        /// The step failed because the user stopped it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     Stopped {
         reason: Reason,
+        /// The user stopped it. If a lead ends without waiting for its helper, `reason` is `owner` as well.
+        by_user: bool,
         why: Cow<'a, str>,
     },
     Finished,
@@ -220,6 +231,22 @@ impl<'a> ChangedFile<'a> {
             _ => "changed",
         };
         Self { path: &c.path, how, added: c.added, removed: c.removed, patch: &c.patch }
+    }
+}
+
+/// The result of a helper, with the sources of its answer as separate fields.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Returned {
+    #[serde(flatten)]
+    pub back: Back,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cited: Vec<web::Cited>,
+}
+
+impl Returned {
+    fn of(b: Back) -> Self {
+        let cited = b.sources.iter().map(|s| web::cited(s)).collect();
+        Self { cited, back: Back { answer: None, unfinished: None, ..b } }
     }
 }
 
@@ -253,13 +280,38 @@ fn cost(b: &BillingOutcome) -> Cost {
     }
 }
 
-/// Remove the error code with which some stored errors begin.
-pub fn plain(error: &str) -> &str {
+/// Split an error into its code and its text. An error on whose kind a program depends begins with a code, as in
+/// `timed_out: stopped at its time limit`. Codes are stored and exchanged, so they never change. The text is for
+/// people, can change at any time, and must not be interpreted.
+fn parts(error: &str) -> (Option<&str>, &str) {
     let is_code = |c: &str| c.contains('_') && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     match error.split_once(": ") {
-        Some((code, words)) if is_code(code) => words,
-        _ => error,
+        Some((code, words)) if is_code(code) => (Some(code), words),
+        _ => (None, error),
     }
+}
+
+pub fn code(error: &str) -> Option<&str> {
+    parts(error).0
+}
+
+/// The text of an error without its code.
+pub fn plain(error: &str) -> &str {
+    parts(error).1
+}
+
+/// Replace the text of an error and keep its code.
+pub fn reworded(error: &str, words: impl FnOnce(&str) -> String) -> String {
+    match parts(error) {
+        (Some(code), text) => format!("{code}: {}", words(text)),
+        (None, text) => words(text),
+    }
+}
+
+/// Whether an error means that the user stopped the work.
+pub fn stopped_by_user(error: &str) -> bool {
+    // Older versions stored most of these errors without a code. All of them began with these words.
+    code(error) == Some("stopped_by_owner") || error.starts_with("you stopped it")
 }
 
 /// Why a response isn't a usable answer. A provider can reject a request without a message.
@@ -372,7 +424,7 @@ impl Teller {
         let lost = self.lost(&mut out);
         if self.asked && (!self.over || lost.is_some()) {
             let why = lost.unwrap_or("the thread ended before there was an answer").into();
-            out.push(Event::Stopped { reason: Reason::BrokeOff, why });
+            out.push(Event::Stopped { reason: Reason::BrokeOff, by_user: false, why });
             self.over = true;
         }
         out
@@ -487,9 +539,13 @@ impl Teller {
                 self.lost(&mut out);
                 self.over = true;
                 out.push(match why {
-                    Why::Stopped => Event::Stopped { reason: Reason::Owner, why: plain(detail).into() },
-                    Why::Limit => Event::Stopped { reason: Reason::Limit, why: plain(detail).into() },
-                    Why::Failed => Event::Failed { why: plain(detail).into() },
+                    Why::Stopped => Event::Stopped {
+                        reason: Reason::Owner,
+                        by_user: stopped_by_user(detail),
+                        why: plain(detail).into(),
+                    },
+                    Why::Limit => Event::Stopped { reason: Reason::Limit, by_user: false, why: plain(detail).into() },
+                    Why::Failed => Event::Failed { why: plain(detail).into(), stopped: stopped_by_user(detail) },
                 });
             }
         }
@@ -524,7 +580,13 @@ impl Teller {
                     return;
                 }
                 match trouble(m) {
-                    Some(why) => out.push(Event::Failed { why }),
+                    Some(why) => {
+                        // Otherwise, the error can contain text from the provider, which could imitate a code.
+                        let is_own =
+                            matches!(m.status, ReplyStatus::Incomplete | ReplyStatus::NoReply | ReplyStatus::NotSent);
+                        let stopped = is_own && m.error.as_deref().is_some_and(stopped_by_user);
+                        out.push(Event::Failed { why, stopped });
+                    }
                     None if m.tool_calls.is_empty() => out.push(Event::Finished),
                     None => return,
                 }
@@ -553,13 +615,15 @@ impl Teller {
                     n("omitted_bytes").or(of_helpers).unwrap_or(if c["truncated"] == true { unread } else { 0 });
                 out.push(Event::ToolEnd {
                     id,
+                    stopped: t.error.as_deref().is_some_and(stopped_by_user),
                     ms,
                     used: t.used,
+                    exit_code: code,
                     ok: t.error.is_none() && code.unwrap_or(0) == 0 && back.iter().all(|b| b.state == "finished"),
                     end,
                     output,
                     omitted_bytes,
-                    helpers: back.into_iter().map(|b| Back { answer: None, unfinished: None, ..b }).collect(),
+                    helpers: back.into_iter().map(Returned::of).collect(),
                 });
             }
             Outcome::Search(end) => {
@@ -568,7 +632,7 @@ impl Teller {
             }
             Outcome::Renewal { error: Some(e), .. } => {
                 self.over = true;
-                out.push(Event::Failed { why: plain(e).into() });
+                out.push(Event::Failed { why: plain(e).into(), stopped: stopped_by_user(e) });
             }
             Outcome::Renewal { error: None, .. } => out.push(Event::Renewed),
         }
@@ -598,7 +662,7 @@ pub fn ending(t: &Thread) -> (&'static str, Option<String>) {
     last = teller.rest().pop().or(last);
     match last {
         Some(Event::Finished) => ("finished", None),
-        Some(Event::Failed { why }) => ("failed", Some(why.into_owned())),
+        Some(Event::Failed { why, .. }) => ("failed", Some(why.into_owned())),
         Some(Event::Stopped { why, .. }) => ("stopped", Some(why.into_owned())),
         _ => ("stopped", Some("the thread contains no question".into())),
     }
@@ -616,4 +680,41 @@ pub struct Line<'a, T: Serialize> {
     pub at: Option<u64>,
     #[serde(flatten)]
     pub event: T,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_have_a_code_only_if_they_begin_with_one() {
+        assert_eq!((code("timed_out: too slow"), plain("timed_out: too slow")), (Some("timed_out"), "too slow"));
+        for text in ["live: denied", "role \"x\": timed_out: y", "no code", "Not_one: x"] {
+            assert_eq!((code(text), plain(text)), (None, text));
+        }
+        assert_eq!(reworded("a_code: text", |t| format!("file: {t}")), "a_code: file: text");
+        assert_eq!(reworded("text", |t| format!("file: {t}")), "file: text");
+    }
+
+    #[test]
+    fn stops_by_the_user_are_recognized_by_their_code_and_in_older_journals() {
+        assert!(stopped_by_user("stopped_by_owner: worded differently"));
+        assert!(stopped_by_user("you stopped it while the reply was on its way"));
+        assert!(!stopped_by_user("its lead is no longer running"));
+        assert!(!stopped_by_user("timed_out: you stopped it too late"));
+    }
+
+    #[test]
+    fn provider_text_cannot_claim_that_the_user_stopped_the_work() {
+        let stopped = |status: ReplyStatus| {
+            let error = "stopped_by_owner: quota exhausted".to_string();
+            let m = ModelReply::without_reply(status, BillingOutcome::NotMetered, error);
+            let receipt = Record::Receipt { id: "a".into(), duration_ms: 1, outcome: Outcome::Model(Box::new(m)) };
+            let mut teller = Teller::default();
+            let events = teller.tell(&receipt);
+            events.iter().any(|e| matches!(e, Event::Failed { stopped: true, .. }))
+        };
+        assert!(stopped(ReplyStatus::NotSent) && stopped(ReplyStatus::Incomplete));
+        assert!(!stopped(ReplyStatus::Refused) && !stopped(ReplyStatus::Failed));
+    }
 }

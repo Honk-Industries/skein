@@ -95,8 +95,8 @@ impl Ending {
         *last = match e {
             Event::Said { .. } => None,
             Event::Finished => Some(Self::Finished),
-            Event::Failed { why } => Some(Self::Failed(why.to_string())),
-            Event::Stopped { reason, why } => Some(Self::Stopped(*reason, why.to_string())),
+            Event::Failed { why, .. } => Some(Self::Failed(why.to_string())),
+            Event::Stopped { reason, why, .. } => Some(Self::Stopped(*reason, why.to_string())),
             _ => return,
         };
     }
@@ -206,7 +206,7 @@ impl Voice {
                 }
             }
             Event::ToolEnd { ms, helpers, .. } if !helpers.is_empty() => {
-                for h in helpers {
+                for h in helpers.iter().map(|h| &h.back) {
                     let why = h.why.as_ref().map_or(String::new(), |w| format!(": {}", line(w)));
                     let took = match h.requests {
                         0 => String::new(),

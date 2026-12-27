@@ -287,7 +287,7 @@ impl Session {
                 Ok(line) => return Ok(serde_json::from_str(&line).unwrap_or_default()),
                 Err(TryRecvError::Disconnected) => return Err(ENDED.to_string()),
                 Err(TryRecvError::Empty) if is_cancelled() => {
-                    return Err("you stopped it during the response".to_string())
+                    return Err("stopped_by_owner: you stopped it during the response".to_string())
                 }
                 Err(TryRecvError::Empty) => match deadline.saturating_duration_since(Instant::now()) {
                     Duration::ZERO => return Err("Claude Code exceeded the timeout of the route".to_string()),
@@ -363,7 +363,7 @@ pub fn step(
     let request: Value = serde_json::from_slice(request).unwrap_or_default();
     let tools = &request["tools"];
     if is_cancelled() {
-        return ModelReply::not_sent("you stopped it before anything was sent".to_string());
+        return ModelReply::not_sent("stopped_by_owner: you stopped it before anything was sent".to_string());
     }
     if let Err(shut) = check_lockout() {
         return ModelReply::not_sent(shut);

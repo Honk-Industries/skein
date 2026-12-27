@@ -12,7 +12,7 @@ use skein::config::{Billing, RouteConfig, SkeinConfig};
 use skein::context::Context;
 use skein::durability::random_hex;
 use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, TAKEN_ALREADY};
-use skein::events::{plain, Reason};
+use skein::events::{self, plain, Reason};
 use skein::exec::View;
 use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
@@ -55,6 +55,18 @@ impl Fail {
     /// Suggest a command. It must be complete, without placeholders for the user to fill in.
     pub fn hint(self, command: impl Into<String>) -> Self {
         Self { hint: Some(command.into()), ..self }
+    }
+}
+
+impl Fail {
+    /// Print the error that ends a command. A program can request it as JSON, so that it never has to interpret
+    /// the text: `kind` is the code of the error (`events::code`), if it has one.
+    pub fn report(&self) {
+        if std::env::var(skein::ERRORS).as_deref() != Ok("json") {
+            return eprintln!("{self}");
+        }
+        let (kind, error) = (events::code(&self.error), one_line(plain(&self.error)));
+        eprintln!("{}", json!({"skein_error": 1, "kind": kind, "error": error, "try": self.hint}));
     }
 }
 
@@ -647,10 +659,49 @@ impl Listener for Window {
 
 // ---- failures and suggested commands ----
 
-/// The command that continues the thread in its current state, if there is one that needs no new message.
-pub fn resume_command(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<String> {
+/// How a thread can continue in its current state without a new message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resume {
+    Retry {
+        /// The engine refuses to continue until the user accepts unknown costs (`Spend::may_go_on`).
+        accept_unknown_cost: bool,
+    },
+    /// The context is full. Retrying would fail for the same reason.
+    Shorten,
+}
+
+impl Resume {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Retry { .. } => "retry",
+            Self::Shorten => "shorten",
+        }
+    }
+
+    pub fn command(self, place: &Place) -> String {
+        let flag = if self == (Self::Retry { accept_unknown_cost: true }) { " --accept-unknown-cost" } else { "" };
+        format!("skein {}{flag} {}", self.name(), place.typed())
+    }
+}
+
+/// Whether the estimated cost has reached the stop line of the role, so that no request can be sent until it is
+/// raised. As in the engine, this applies only while the thread uses a metered route.
+fn is_at_stop_line(place: &Place, t: &Thread) -> bool {
+    if !t.terms().is_some_and(|terms| terms.route.spends_money()) {
+        return false;
+    }
+    let stop = || {
+        let (config, terms) = (home().ok()?.join(".config/skein"), t.terms()?);
+        let role = role::open(&config, &place.role, Path::new(&terms.folder)).ok()?;
+        Some(role.parts().2.amounts().ok()?.1)
+    };
+    let spent = Spend::of_all(t, &place.dir).and_then(|s| s.estimate());
+    matches!((stop(), spent), (Some(line), Ok(Some(spent))) if spent >= line)
+}
+
+pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<Resume> {
     let last = t.records.iter().rev().find(|r| !matches!(r, Record::Terms(_) | Record::Shortened { .. }));
-    let at_the_line = matches!(last, Some(Record::End { why: Why::Limit, detail }) if detail.contains("stop line"));
+    let at_the_line = matches!(last, Some(Record::End { why: Why::Limit, .. })) && is_at_stop_line(place, t);
     if !matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }))
         || (t.next() == Next::Wait && notes::waiting(&place.dir, Some(t)).is_empty())
         || at_the_line
@@ -658,7 +709,6 @@ pub fn resume_command(place: &Place, t: &Thread, tail: &Result<Tail, String>) ->
     {
         return None;
     }
-    // Retrying would fail for the same reason.
     let context = Context::of(t);
     let limit = home().ok().and_then(|h| role::context_limit(&h.join(".config/skein"), &t.terms()?.route.name));
     let refused = t.records.iter().rev().find_map(|r| match r {
@@ -668,23 +718,18 @@ pub fn resume_command(place: &Place, t: &Thread, tail: &Result<Tail, String>) ->
     let too_much =
         context.part(limit).is_some_and(|p| p > 1.0) || (refused == Some(true) && context.is_nearly_full(limit));
     if too_much && t.next() != Next::Wait && context.can_be_shortened() {
-        return Some(format!("skein shorten {}", place.typed()));
+        return Some(Resume::Shorten);
     }
-    // Without this flag, the engine would refuse to continue (`Spend::may_go_on`).
-    let flag =
-        if t.terms()?.route.spends_money() && Spend::of_all(t, &place.dir).is_ok_and(|s| s.estimate() == Ok(None)) {
-            " --accept-unknown-cost"
-        } else {
-            ""
-        };
-    Some(format!("skein retry{flag} {}", place.typed()))
+    let accept_unknown_cost =
+        t.terms()?.route.spends_money() && Spend::of_all(t, &place.dir).is_ok_and(|s| s.estimate() == Ok(None));
+    Some(Resume::Retry { accept_unknown_cost })
 }
 
 /// Add a suggested command to a failure. `begun`: the turn was recorded, so the suggestion is based on the
 /// thread and not on the error, which can contain text from a provider.
 pub fn with_hint(place: &Place, f: Fail, begun: bool) -> Fail {
     let name = place.typed();
-    if !begun && (f.error == journal::COPY || f.error.starts_with("live: ")) {
+    if !begun && (f.error == journal::COPY || events::code(&f.error) == Some("live_not_writable")) {
         // Files that are shared with a copy can't be written, but the thread can be copied.
         return f.hint(format!("skein fork {name}"));
     }
@@ -718,7 +763,7 @@ pub fn with_hint(place: &Place, f: Fail, begun: bool) -> Fail {
         _ => "",
     };
     let error = plain(&f.error).trim_start_matches("the provider rejected the request, ");
-    Fail { error: format!("{error}{owed}"), hint: resume_command(place, &t, &tail), ..f }
+    Fail { error: format!("{error}{owed}"), hint: resume(place, &t, &tail).map(|r| r.command(place)), ..f }
 }
 
 /// Report the result of a turn to the user who waited for it.
@@ -1200,10 +1245,12 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
         let recorded = terms.filter(|_| goes_by).map(|t| t.route.effort.as_deref());
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": goes_by,
             "levels": levels(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null,
-            "model": null, "payer": null, "add": null, "only_effort": false});
+            "trouble_kind": null, "model": null, "payer": null, "metered": false, "add": null,
+            "only_effort": false});
         if let Ok((cfg, _)) = &read {
             out["model"] = json!(one_line(&cfg.route.model));
             out["payer"] = json!(payer(&cfg.route));
+            out["metered"] = json!(cfg.route.billing == Billing::Metered);
             // In this case, choosing another effort is sufficient. No sign-in or configuration change is
             // needed.
             out["only_effort"] = json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
@@ -1226,7 +1273,7 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
                 out["changed"] = json!(terms.filter(|_| changed).map(|t| one_line(&route.changes(&t.route))));
                 out["new_provider"] = json!(t.as_ref().and_then(|t| new_provider(t, &route)));
             }
-            Err(e) => out["trouble"] = json!(one_line(&e)),
+            Err(e) => cannot_be_used(&mut out, &e),
         }
         out
     };
@@ -1237,11 +1284,16 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
     Ok(all)
 }
 
+/// Add the reason to a row of `skein model -j`. `trouble_kind` is the code of the error, if it has one.
+fn cannot_be_used(row: &mut Value, error: &str) {
+    row["trouble"] = json!(one_line(plain(error)));
+    row["trouble_kind"] = json!(events::code(error));
+}
+
 /// A short description of the billing for lists. The price is included only for metered routes.
 fn payer(r: &RouteConfig) -> String {
-    let plan = Route::of(String::new(), r).plan();
     match (r.billing, &r.price) {
-        (Billing::Subscription, _) if plan.contains("Claude") => "Claude plan".into(),
+        (Billing::Subscription, _) if r.claude_code.is_some() => "Claude plan".into(),
         (Billing::Subscription, _) => "ChatGPT plan".into(),
         (Billing::Local, _) => "this computer".into(),
         (Billing::Metered, Some(p)) => format!("${} in, ${} out", p.input_usd, p.output_usd),
@@ -1255,8 +1307,8 @@ fn not_yet(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
     let folder = config.join("routes");
     let row = |name: &str, add: &str, r: Result<RouteConfig, String>| {
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": false,
-            "levels": [], "new_provider": null, "changed": null, "trouble": null, "model": null, "payer": null,
-            "add": add, "only_effort": false});
+            "levels": [], "new_provider": null, "changed": null, "trouble": null, "trouble_kind": null,
+            "model": null, "payer": null, "metered": false, "add": add, "only_effort": false});
         match r {
             Ok(r) => {
                 let route = Route::of(name.to_string(), &r);
@@ -1267,10 +1319,11 @@ fn not_yet(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
                 out["brief"] = json!(one_line(&route.brief()));
                 out["model"] = json!(one_line(&r.model));
                 out["payer"] = json!(payer(&r));
+                out["metered"] = json!(r.billing == Billing::Metered);
                 out["levels"] = json!(levels(r.levels(), r.reasoning_effort.clone(), None, None));
                 out["new_provider"] = json!(t.and_then(|t| new_provider(t, &route)));
             }
-            Err(e) => out["trouble"] = json!(one_line(&e)),
+            Err(e) => cannot_be_used(&mut out, &e),
         }
         out
     };

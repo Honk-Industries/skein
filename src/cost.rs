@@ -6,8 +6,10 @@ use crate::desk::{part, places, when};
 use crate::voice::{one_line, say};
 use crate::Given;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use skein::config::is_loopback_base_url;
 use skein::durability::durable_sync_dir;
+use skein::events::plain;
 use skein::http_client::{Api, ReplyStatus};
 use skein::journal::{self, Effect, ModelRequest, Outcome, Record, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
@@ -16,6 +18,9 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+/// The day of requests recorded by older versions, which did not store the time.
+const UNDATED: &str = "undated";
 
 /// A request that was sent or may have been sent.
 #[derive(Serialize, Deserialize)]
@@ -59,6 +64,10 @@ impl Sum {
         Ok(())
     }
 
+    fn fields(&self) -> Value {
+        json!({"settled": self.settled.map(|s| s.to_string()), "unknown": self.unknown, "plan": self.plan})
+    }
+
     fn cells(&self) -> [String; 3] {
         let some = |n: u64| if n == 0 { "-".to_string() } else { n.to_string() };
         [self.settled.map_or("-".to_string(), |s| s.to_string()), some(self.unknown), some(self.plan)]
@@ -70,7 +79,7 @@ impl Sum {
 fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
     let mut open: HashMap<&str, (&ModelRequest, String)> = HashMap::new();
     let mut searches: HashMap<&str, Call> = HashMap::new();
-    let day = |at: &Option<u64>| at.map_or("undated".to_string(), |at| when(at)[..10].to_string());
+    let day = |at: &Option<u64>| at.map_or(UNDATED.to_string(), |at| when(at)[..10].to_string());
     for (r, at) in records.iter().zip(times) {
         match r {
             Record::Intent { id, effect: Effect::Model(m) } => {
@@ -174,11 +183,12 @@ fn deleted(all: &mut Calls) -> Vec<String> {
     missing
 }
 
-pub fn cost(_: &Given) -> Result<i32, Fail> {
-    let (mut all, mut whole) = (Calls::new(), true);
+pub fn cost(g: &Given) -> Result<i32, Fail> {
+    // What could not be included.
+    let (mut all, mut missing) = (Calls::new(), Vec::new());
     let places = places()?;
     for p in &places {
-        let missing = match journal::read(&p.dir) {
+        let trouble = match journal::read(&p.dir) {
             Ok((t, tail)) => {
                 calls(&t.records, &t.times, &mut all);
                 part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true))
@@ -187,27 +197,35 @@ pub fn cost(_: &Given) -> Result<i32, Fail> {
             Err(_) if !p.dir.exists() => None,
             Err(e) => Some(e),
         };
-        if let Some(why) = missing {
-            whole = false;
-            eprintln!("{}", Fail::from(format!("{} is not completely included: {why}", p.typed())));
+        if let Some(why) = trouble {
+            missing.push(format!("{} is not completely included: {}", p.typed(), plain(&why)));
         }
     }
     for why in deleted(&mut all) {
-        whole = false;
-        eprintln!("{}", Fail::from(format!("deleted threads are not completely included: {why}")));
+        missing.push(format!("deleted threads are not completely included: {}", plain(&why)));
     }
     let (mut rows, mut total) = (BTreeMap::<(&str, &str, &str), Sum>::new(), Sum::default());
     for c in all.values().flatten() {
         rows.entry((&c.day, &c.model, &c.through)).or_default().add(c)?;
         total.add(c)?;
     }
+    if g.has("-j") {
+        // Entries without a date are older than all others.
+        let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
+        let row = |((day, model, through), sum): (&(&str, &str, &str), &Sum)| json!({"day": Some(day).filter(|d| **d != UNDATED), "model": model, "through": through, "sum": sum.fields()});
+        let rows: Vec<Value> = old.into_iter().chain(dated).map(row).collect();
+        let all = json!({"skein_cost": 1, "rows": rows, "total": total.fields(), "missing": missing});
+        say(&format!("{all}\n"))?;
+        return Ok(i32::from(!missing.is_empty()));
+    }
+    missing.iter().for_each(|what| eprintln!("{}", Fail::from(what.as_str())));
     let mut table = vec![["DAY", "MODEL", "THROUGH", "SETTLED", "UNKNOWN", "PLAN"].map(str::to_string)];
     let line = |day: &str, model: &str, through: &str, sum: &Sum| {
         let [settled, unknown, plan] = sum.cells();
         [day.to_string(), model.to_string(), through.to_string(), settled, unknown, plan]
     };
     // Entries without a date are older than all others.
-    let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == "undated");
+    let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
     table.extend(old.into_iter().chain(dated).map(|((day, model, through), sum)| line(day, model, through, sum)));
     table.push(line("total", "", "", &total));
     let wide = |i: usize| table.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
@@ -219,5 +237,5 @@ pub fn cost(_: &Given) -> Result<i32, Fail> {
         })
         .collect();
     say(&text)?;
-    Ok(i32::from(!whole))
+    Ok(i32::from(!missing.is_empty()))
 }

@@ -4,8 +4,10 @@ use crate::ask::{home, Fail};
 use crate::setup::{find_files, first_trouble, private_folder, save};
 use crate::voice::{self, note, one_line, say};
 use crate::Given;
+use serde::Serialize;
 use serde_json::{json, Value};
 use skein::config::{SkeinConfig, EFFORTS};
+use skein::events::plain;
 use skein::exec::POSSIBLE;
 use skein::role::{self, check_name, reach, short, From, Role, PLAIN};
 use skein::terms::Route;
@@ -51,17 +53,17 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
         let usual = role::usual(&config, &here);
         let one = |(role, name): &(Result<Role, String>, String)| {
             let ok = role.as_ref().ok();
-            json!({"name": one_line(name), "about": ok.map(|r| one_line(&r.line(&config, &here))), "trouble": role.as_ref().err().map(|e| one_line(e)),
+            json!({"name": one_line(name), "about": ok.map(|r| one_line(&r.line(&config, &here))), "trouble": role.as_ref().err().map(|e| one_line(plain(e))),
                 "project": ok.is_some_and(|r| r.from == From::Project), "for": ok.and_then(purpose),
                 "stuck": ok.and_then(|r| r.stuck(&config, &here)).map(|e| one_line(&e).to_string()), "usual": name == usual,
-                "reach": ok.map(|r| one_line(&brief_reach(r)))})
+                "reach": ok.map(|r| one_line(&brief_reach(r))), "files": ok.map(Files::of), "web": ok.is_some_and(Role::goes_out)})
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
         return say(&format!("{}\n", json!({"skein_role": 1, "roles": rows}))).map(|()| 0).map_err(Fail::from);
     }
     let wide = all.iter().map(|(_, name)| name.len()).max().unwrap_or(0);
     for (role, name) in &all {
-        let what = role.as_ref().map_or_else(|e| format!("not usable: {e}"), |r| r.line(&config, &here));
+        let what = role.as_ref().map_or_else(|e| format!("not usable: {}", plain(e)), |r| r.line(&config, &here));
         say(&format!("{:wide$}  {}\n", one_line(name), one_line(&what)))?;
     }
     Ok(0)
@@ -90,7 +92,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 }
                 words
             }
-            Err(e) => format!("not usable: {}", first_trouble(&config.join("routes"), route, e)),
+            Err(e) => format!("not usable: {}", plain(&first_trouble(&config.join("routes"), route, e))),
         };
         let first = if routes.is_empty() { " · the default" } else { "" };
         routes.push(("model", format!("{route}: {words}{first}")));
@@ -180,13 +182,35 @@ fn purpose(r: &Role) -> Option<String> {
     Some(if r.from == From::Project { quoted(&words) } else { words })
 }
 
+/// The access of a role to files.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Files {
+    None,
+    Read,
+    /// Commands can change files, but not in the current directory.
+    ChangeElsewhere,
+    Change,
+}
+
+impl Files {
+    fn of(r: &Role) -> Self {
+        match r.parts().0 {
+            None => Self::None,
+            Some(v) if v.write.iter().any(|f| f == ".") => Self::Change,
+            Some(v) if !v.write.is_empty() => Self::ChangeElsewhere,
+            Some(_) => Self::Read,
+        }
+    }
+}
+
 /// A short description of the role's access, for a column.
 fn brief_reach(r: &Role) -> String {
-    let files = match r.parts().0 {
-        None => "no files",
-        Some(v) if v.write.iter().any(|f| f == ".") => "changes files",
-        Some(v) if !v.write.is_empty() => "changes some files",
-        Some(_) => "reads files",
+    let files = match Files::of(r) {
+        Files::None => "no files",
+        Files::Change => "changes files",
+        Files::ChangeElsewhere => "changes some files",
+        Files::Read => "reads files",
     };
     let out = if r.goes_out() { ", the web" } else { "" };
     format!("{files}{out}")

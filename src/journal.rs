@@ -255,6 +255,8 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// An action whose outcome Skein has to determine.
+// Few records are in memory at the same time, so the size of a price doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum Effect {

@@ -2,7 +2,7 @@
 
 use crate::engine::Pretend;
 use crate::talk::{self, Step};
-use skein_app::event::{Act, Ask, Cost, Did, Ev, Event, Kind, Ms, Sent};
+use skein_app::event::{Act, Ask, Cost, Did, Ev, Event, How, Kind, Ms, Sent};
 use skein_app::view;
 
 const S: Ms = 1000;
@@ -67,7 +67,7 @@ impl<'a> Tape<'a> {
     fn end_if_stopped(&mut self, until: Ms) {
         if let Some(at) = self.stop_at().filter(|&at| at <= until && !self.over) {
             self.t = at;
-            self.push(Ev::Stopped("you stopped it".into()));
+            self.push(Ev::Stopped { by_user: true, why: "you stopped it".into() });
             self.over = true;
         }
     }
@@ -228,14 +228,19 @@ impl<'a> Tape<'a> {
                 used: None,
                 id,
                 end: "stopped for your message".into(),
-                ok: false,
+                how: How::Failed,
                 out: Vec::new(),
                 cut: 0,
                 ms,
             });
         }
         let out = if out.is_empty() { Vec::new() } else { out.lines().map(str::to_string).collect() };
-        self.put(Ev::ToolEnd { id, end: end.into(), ok, out, cut, ms, used: None });
+        let how = match ok {
+            true if end == "exit 0" => How::Success,
+            true => How::Done,
+            false => How::Failed,
+        };
+        self.put(Ev::ToolEnd { id, end: end.into(), how, out, cut, ms, used: None });
     }
 
     /// `None` until the user has decided. Messages are delivered but don't close the question, unless a
@@ -349,6 +354,7 @@ fn open(title: &str, role: &str, route: &str, reach: &str) -> Ev {
         role: role.into(),
         route: route.into(),
         reach: reach.into(),
+        blind: false,
         lead: false,
         timed: true,
     }
@@ -447,7 +453,7 @@ pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
                         used: None,
                         id,
                         end: "stopped for your message".into(),
-                        ok: false,
+                        how: How::Failed,
                         out: Vec::new(),
                         cut: 0,
                         ms: 1400,
@@ -561,7 +567,7 @@ fn photo_copy(w: &Pretend) -> Vec<Event> {
         used: None,
         id,
         end: "outcome unknown".into(),
-        ok: false,
+        how: How::Unknown,
         out: vec!["no receipt: the connection was lost when this Mac went to sleep".into()],
         cut: 0,
         ms: 11 * M,
@@ -765,6 +771,7 @@ fn helper(w: &Pretend, lead: &Tape, i: usize) -> (Vec<Event>, Sent, Option<Ms>) 
         role: "role research".into(),
         route: route.into(),
         reach: "public web pages".into(),
+        blind: true,
         lead: true,
         timed: true,
     });
@@ -888,7 +895,8 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
         0 => format!("{good} finished"),
         n => format!("{good} finished, {n} failed"),
     };
-    lead.put(Ev::ToolEnd { id: id.clone(), end, ok: good == all.len(), out: text.collect(), cut: 0, ms, used: None });
+    let how = if good == all.len() { How::Done } else { How::Failed };
+    lead.put(Ev::ToolEnd { id: id.clone(), end, how, out: text.collect(), cut: 0, ms, used: None });
     lead.put(Ev::Sent { id, all });
     lead.think(Cost::Settled(9_700_000), 41_000, 1_700, 700);
     lead.stream(Cost::Settled(7_200_000), "**Expect to pay $16,000 to $19,000 after the state rebate, and buy a cold-climate model.**\n\n\

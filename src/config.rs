@@ -7,6 +7,7 @@
 
 use crate::claude_code;
 use crate::money::PicoUsd;
+pub use crate::price::PriceConfig;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -304,27 +305,6 @@ pub struct RouteConfig {
     pub price: Option<PriceConfig>,
 }
 
-/// US dollars per million tokens.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PriceConfig {
-    pub input_usd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_input_usd: Option<String>,
-    /// For input written to the prompt cache, if it costs more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_usd: Option<String>,
-    pub output_usd: String,
-    /// A description of other charges, for example for long conversations or at certain times.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub also: Option<String>,
-    /// The date the price was checked (`YYYY-MM-DD`).
-    pub checked_on: String,
-}
-
-/// Prices older than this number of days are marked as possibly outdated.
-const PRICE_DAYS: i64 = 30;
-
 /// The number of days since 1970-01-01. `None` if the text is not a valid date.
 pub fn day(date: &str) -> Option<i64> {
     let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| (b == b'-') == (i == 4 || i == 7));
@@ -363,41 +343,6 @@ fn holds_key(name: &str, value: &Value) -> bool {
             Value::Object(all) => all.iter().any(|(n, v)| holds_key(n, v)),
             _ => false,
         }
-}
-
-impl PriceConfig {
-    /// Whether two prices are the same, regardless of when they were checked.
-    pub fn costs_the_same(&self, other: &Self) -> bool {
-        let amounts = |p: &Self| {
-            let of = |a: &Option<String>| a.as_deref().map(|a| PicoUsd::parse_decimal_str(a, false).ok());
-            let plain = |a: &String| PicoUsd::parse_decimal_str(a, false).ok();
-            (plain(&p.input_usd), of(&p.cached_input_usd), of(&p.cache_write_usd), plain(&p.output_usd))
-        };
-        amounts(self) == amounts(other) && self.also == other.also
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        for amount in
-            [&self.input_usd, &self.output_usd].into_iter().chain(&self.cached_input_usd).chain(&self.cache_write_usd)
-        {
-            PicoUsd::parse_decimal_str(amount, false).map_err(|e| format!("route.price: {e}"))?;
-        }
-        day(&self.checked_on).map(|_| ()).ok_or("route.price.checked_on must be a date (YYYY-MM-DD)".to_string())
-    }
-
-    /// The prices only.
-    pub fn amounts(&self) -> String {
-        let some = |usd: &Option<String>, what| usd.as_ref().map_or(String::new(), |c| format!("${c} {what}, "));
-        let cached = some(&self.cache_write_usd, "cache write") + &some(&self.cached_input_usd, "cached");
-        let also = self.also.as_ref().map_or(String::new(), |a| format!("; {a}"));
-        format!("${} in, {cached}${} out per million tokens{also}", self.input_usd, self.output_usd)
-    }
-
-    pub fn words(&self) -> String {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let old = day(&self.checked_on).is_none_or(|d| (now / 86_400) as i64 - d > PRICE_DAYS);
-        format!("{}, checked {}{}", self.amounts(), self.checked_on, if old { ", may be out of date" } else { "" })
-    }
 }
 
 fn default_timeout_s() -> u64 {
