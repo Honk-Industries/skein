@@ -23,92 +23,100 @@ Skein is not an assistant platform, a chat gateway, a plugin marketplace or a re
 
 ## Rules
 
-The tests listed in each section enforce its rules. Anything that isn't enforced by a test is a goal, not a rule.
+The key words "MUST", "MUST NOT" and "MAY" in this section are to be interpreted as described in BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when, and only when, they appear in all capitals.
+
+The tests listed in each section enforce its rules. Anything that isn't enforced by a test is a goal, not a rule. Statements without a key word explain a rule or describe a limitation.
 
 ### Requests
 
 `tests/route.rs`, `tests/ask.rs`, `tests/attended.rs`, `tests/subscription.rs`, `tests/b3_b5_invariants.rs`
 
-- Each step sends one request. Skein follows no redirects, uses no proxy and makes no hidden second call.
-- If a response is lost, the request is not repeated automatically. The one exception is a provider that reports being busy: OpenRouter and local models are retried up to three times, and every attempt is recorded.
-- A response from a different model or provider than the route specifies is rejected. Its cost is still recorded.
-- Unknown settings, unsupported options, unavailable sandboxing and unsupported effort levels are rejected before anything is sent. Skein never silently substitutes something else.
-- A role can use only the routes it names. Before a thread is sent to a provider that hasn't received it before, Skein names that provider.
-- A request submitted twice by accident is counted once.
+- Each step MUST send exactly one request to a model, except for the retries defined in the next rule. Skein MUST NOT make any other call to a model. Requests to a model MUST NOT follow redirects or use a proxy.
+- A request to OpenRouter or a local model is retryable if the provider reports that it is busy (HTTP 429 or 503). Skein MUST retry it, after a delay, until an attempt has any other outcome, three retries have been made, or one of these exclusions applies:
+  - The failed attempt may have been billed.
+  - The provider rules out a retry, or asks for a delay that is longer than 60 seconds or that Skein can't interpret.
+  - The limits of the turn don't allow another attempt.
+  - The user stops the thread.
+
+  The exclusions MUST be evaluated again after each attempt, and each attempt MUST be recorded as a separate request. In every other case, including a lost response, Skein MUST NOT repeat a request automatically.
+- A response from a different model or provider than the route specifies MUST be rejected. Its cost MUST still be recorded.
+- Unknown settings, unsupported options, unavailable sandboxing and unsupported effort levels MUST be rejected before anything is sent. Skein MUST NOT silently substitute something else.
+- A role MUST use only the routes it names. Before a thread is sent to a provider that hasn't received it before, Skein MUST name that provider.
+- A request submitted twice by accident MUST be counted once.
 
 ### Costs
 
 `tests/ask.rs`, `tests/edit.rs`, `tests/add.rs`, `tests/b3_b5_invariants.rs`
 
-- A cost is one of four things: the amount the provider reported, zero for a stated reason, "not metered" for a subscription, or unknown. An unknown cost is never shown as zero, and no cost is calculated from a price list.
-- A thread on a metered route warns at $1 and stops at $5 unless its role sets other thresholds. The thresholds are checked against an estimate, so they are never described as a cap. Only a limit on the provider's API key is a cap.
-- Settled costs, unknown costs and subscription usage are never added together. A request copied by a fork is counted once.
-- Context usage, cached tokens and the amount charged are reported as separate figures.
+- A cost MUST be one of four things: the amount the provider reported, zero for a stated reason, "not metered" for a subscription, or unknown. An unknown cost MUST NOT be shown as zero, and a cost MUST NOT be calculated from a price list.
+- A thread on a metered route MUST warn at $1 and stop at $5 unless its role sets other thresholds. The thresholds are checked against an estimate, so Skein MUST NOT describe them as a cap. Only a limit on the provider's API key is a cap.
+- Settled costs, unknown costs and subscription usage MUST NOT be added together. A request copied by a fork MUST be counted once.
+- Context usage, cached tokens and the amount charged MUST be reported as separate figures.
 
 ### The journal
 
 `tests/journal_v2.rs`, `tests/b3_b5_invariants.rs`, `tests/ask.rs`, `tests/view.rs`
 
-- Skein records each action before performing it and records the result afterwards. If the result is missing, the outcome is unknown and the action is never repeated automatically.
-- Only one process writes to a thread at a time. If Skein is killed at any point, no completed record is lost and none is invented. Skein makes no guarantee about power loss.
-- Within one home directory, Skein refuses to continue an outdated or duplicate copy of a thread; `skein fork` creates one that can continue. Viewing threads sends nothing to a model and changes nothing, with one exception: `diff` completes the record of a command that was killed.
-- Nothing is omitted from a request unless the user asks for it. Helpers are the exception, because no user is present to free up context for them. Only images and command output are omitted. They remain in the thread, and the model is told that they were omitted. Skein never replaces the history with a model-written summary.
-- Resource usage of commands is recorded as reported by the operating system. Unavailable figures are shown as unavailable, not as zero, and no energy figure is derived from them.
-- The user's messages, piped input and images are recorded as distinct kinds of content. An image is sent only if the user names it.
+- Skein MUST record each action before performing it, and its result afterwards. If the result is missing, the outcome is unknown, and Skein MUST NOT repeat the action automatically.
+- A thread MUST NOT have more than one writing process at a time. If Skein is killed at any point, completed records MUST NOT be lost, and records MUST NOT be invented. Skein makes no guarantee about power loss.
+- Within one home directory, Skein MUST refuse to continue an outdated or duplicate copy of a thread; `skein fork` creates one that can continue. Viewing threads MUST NOT send anything to a model or change anything, with one exception: `diff` completes the record of a command that was killed.
+- Skein MUST NOT omit anything from a request unless the user asks for it. Helpers are the exception, because no user is present to free up context for them. In both cases, Skein MUST NOT omit anything other than images and command output. They MUST remain in the thread, and the model MUST be told that they were omitted. Skein MUST NOT replace the history with a model-written summary.
+- Resource usage of commands MUST be recorded as reported by the operating system. Unavailable figures MUST be shown as unavailable, not as zero, and Skein MUST NOT derive an energy figure from them.
+- The user's messages, piped input and images MUST be recorded as distinct kinds of content. An image MUST be sent only if the user names it.
 
 ### Commands and changes
 
 `tests/view.rs`, `tests/edit.rs`, `tests/desk.rs`
 
-- A command can read the directories in its view and the system's programs. It has no network access. It can write to a temporary directory and, only if the role allows it, to the files in the view's writable directories.
-- Files that other programs execute or trust automatically stay protected even in a writable directory: `.git`, and the configuration of hooks, editors and agents.
-- The changes a command made are recorded before its result. A turn is undone as a whole, or not at all if one of its files has been modified since. Undo names whatever it can't restore. Threads that write to the same directory take turns.
-- All processes started by a command end with it, or the result says that they didn't. Processes can be left behind only if Skein itself is killed with `SIGKILL`, and they remain sandboxed.
-- No view can include the entire home directory, or the directories where Skein stores keys and threads. API keys are read from private files that no command can access.
-- Text from a model or a file can't control the terminal or imitate Skein's own messages. When output is truncated, both the model and the user are told.
+- A command MUST be able to read the directories in its view and the system's programs, and MUST NOT be able to read the user's other files. It MUST be able to write to a temporary directory and, if the role allows it, to the view's writable directories, and MUST NOT be able to write anywhere else. The protected files in the next rule are excluded. It MUST NOT have network access.
+- Files that other programs execute or trust automatically MUST stay protected even in a writable directory: `.git`, and the configuration of hooks, editors and agents.
+- The changes a command made MUST be recorded before its result. Undo MUST apply to a turn as a whole, and MUST NOT change anything if one of its files has been modified since. If a file can't be restored, undo MUST name it. Threads that write to the same directory MUST take turns.
+- All processes started by a command MUST end with it, or the result MUST say that they didn't. Processes can be left behind only if Skein itself is killed with `SIGKILL`, and they MUST remain sandboxed.
+- A view MUST NOT include the entire home directory, or the directories where Skein stores keys and threads. API keys MUST be read from private files that no command can access.
+- Text from a model or a file MUST NOT be able to control the terminal or imitate Skein's own messages. When output is truncated, both the model and the user MUST be told.
 
 ### Helpers
 
 `tests/helpers.rs`
 
-- A helper's access never exceeds its lead's. Helpers are read-only, except that a helper sent on its own may be allowed to change files; those changes are undone with the lead's turn. Helpers can't start helpers. A web helper has access to public pages instead, and to none of the lead's files.
-- A helper receives its task and exactly the material the lead passes to it. Only its final message is returned.
-- A thread and its helpers share one spending threshold and one time limit, and all helpers together share one request limit. On metered routes, the lead can start a helper only on its own route or on one that the role names for helpers, so it never uses a paid route the user hasn't agreed to.
-- The user can start helpers directly, and can stop one or all of them. Helpers end when their lead does.
+- A helper's access MUST NOT exceed its lead's. Helpers MUST be read-only, except that a helper sent on its own MAY be allowed to change files; those changes MUST be undone with the lead's turn. Helpers MUST NOT start helpers. A web helper has access to public pages instead, and to none of the lead's files.
+- A helper MUST receive only its task and exactly the material the lead passes to it. Skein MUST return only its final message.
+- A thread and its helpers MUST share one spending threshold and one time limit, and all helpers together MUST share one request limit. On metered routes, the lead MUST NOT start a helper on any route other than its own and those that the role names for helpers, so it never uses a paid route the user hasn't agreed to.
+- The user MUST be able to start helpers directly, and to stop one or all of them. Helpers MUST end when their lead does.
 
 ### Web access
 
 `tests/web.rs`, `tests/page.rs`
 
-- Reading public pages and sending out private data are separate concerns. A thread that reads the web has no access to the user's material, and a thread with access to that material can't reach the web. Only helpers read the web, and only if one of the user's own roles enables `web`.
-- A web helper receives no directory, no text from the role's prompt, no piped input, no images, and no answers from helpers that read files. Its commands can access only the pages it has opened, have no network access, and are limited to a few text-processing programs.
-- A web helper selects addresses by number and can't write one itself. The numbered addresses come from the user's messages and from links on pages it has opened.
-- Addresses must use HTTPS and resolve only to public IP addresses. The address that was checked is the address that is connected to. Redirects to another site are not followed.
-- A task that copies text found only in private material is rejected. This guards against carelessness, not intent: a lead can paraphrase private information, and the choice of links reveals a little to the sites visited.
-- Pages are stored with their address and retrieval time. Skein reports when a page was truncated, couldn't be read or appears to be generated by scripts. A page cited in an answer opens as it was retrieved, without fetching it again. Skein shows where text similar to a quotation appears, but doesn't verify that the quotation is accurate. A cited page that no helper opened is marked as such.
-- Helpers in the same turn share pages and failures. An unresponsive site delays a helper by at most 45 seconds per page.
+- Reading public pages and sending out private data are separate concerns. A thread that reads the web MUST NOT have access to the user's material, and a thread with access to that material MUST NOT reach the web. A thread that isn't a helper MUST NOT read the web, and a helper MUST NOT read it unless one of the user's own roles enables `web`.
+- A web helper MUST NOT receive a directory, text from the role's prompt, piped input, images, or answers from helpers that read files. Its commands MUST access only the pages it has opened, MUST NOT have network access, and MUST be limited to a few text-processing programs.
+- A web helper MUST select addresses by number and MUST NOT be able to write one itself. The numbered addresses MUST come from the user's messages and from links on pages it has opened.
+- Addresses MUST use HTTPS and resolve only to public IP addresses. The address that was checked MUST be the address that is connected to. Redirects to another site MUST NOT be followed.
+- A task that copies text found only in private material MUST be rejected. This guards against carelessness, not intent: a lead can paraphrase private information, and the choice of links reveals a little to the sites visited.
+- Pages MUST be stored with their address and retrieval time. Skein MUST report when a page was truncated, couldn't be read or appears to be generated by scripts. A page cited in an answer MUST open as it was retrieved, without being fetched again. Skein shows where text similar to a quotation appears, but doesn't verify that the quotation is accurate. A cited page that no helper opened MUST be marked as such.
+- Helpers in the same turn MUST share pages and failures. An unresponsive site MUST NOT delay a helper by more than 45 seconds per page.
 
 ### Search
 
 `tests/search.rs`
 
-- A search query sends data out, so search is a separate permission. One of the user's own roles must name the search service, and the lead decides for each helper whether it may search.
-- The restriction depends on what the lead has seen, not on how the text looks. A lead can write the task for a search helper only until it has seen a file, command output, piped input, an image, or an answer derived from any of these. After that, it can only pass on the user's own words verbatim. The lead always knows the role's prompt and, if it can read files, the names of its directories. Those are protected only by the check for copied text.
-- Each search is one request to one service, recorded before it is sent. Skein never repeats a search, and helpers in the same turn don't send the same query twice.
-- All helpers share one search limit. Search services don't report a price, so searches are counted separately and never included in the cost. The price in the user's settings counts only towards the spending threshold.
-- Addresses found by a search are numbered in the same way as links. An answer that cites a search result rather than a page is marked as such.
+- A search query sends data out, so search MUST be a separate permission. One of the user's own roles MUST name the search service, and the lead decides for each helper whether it may search.
+- The restriction MUST depend on what the lead has seen, not on how the text looks. Once a lead has seen a file, command output, piped input, an image, or an answer derived from any of these, it MUST NOT write the task for a search helper itself, and MUST pass on only the user's own words, verbatim. The lead always knows the role's prompt and, if it can read files, the names of its directories. Those are protected only by the check for copied text.
+- Each search MUST be one request to one service, recorded before it is sent. Skein MUST NOT repeat a search, and helpers in the same turn MUST NOT send the same query twice.
+- All helpers MUST share one search limit. Search services don't report a price, so searches MUST be counted separately and MUST NOT be included in the cost. The price in the user's settings MUST count only towards the spending threshold.
+- Addresses found by a search MUST be numbered in the same way as links. An answer that cites a search result rather than a page MUST be marked as such.
 
 ### User interaction
 
 `app/tests/real.py`, `app/tests/check.py`, `tests/attended.rs`
 
-- Closing the window doesn't stop work, stopping takes effect promptly, and unsent text is never lost. Messages sent while the model is working are read before its next step.
-- Skein uses no resources while waiting for the user, and an idle screen doesn't redraw. It doesn't poll, except when a command is waiting for exclusive access to its directory.
-- When work in another open thread finishes, the application shows it once, at the edge of the screen. The end of a helper is shown only in its lead's thread. If a helper fails, the start screen and the thread list also say so until the lead continues, because the lead may be able to finish without it. A thread's row shows the number of failures where there is room.
-- After a failure, Skein names a command that continues from that point.
-- Conversations are printed to the terminal and don't change afterwards; typing there writes a message. All other pages use pager keys, so nothing typed on them is sent to a model. ↑, ↓, Enter and ← work the same way on every page. Esc closes the innermost element and never leaves a conversation. A name becomes a link only if its target is certain.
-- Text uses the full width of the window, including prose. Resizing loses neither text nor position. There are no side panels. The interface works without color and in ASCII.
-- Skein displays source files and doesn't edit them. A goose that has been sent away stays away.
+- Closing the window MUST NOT stop work, stopping MUST take effect promptly, and unsent text MUST NOT be lost. Messages sent while the model is working MUST be read before its next step.
+- Skein MUST NOT use resources while waiting for the user, and an idle screen MUST NOT redraw. Skein MUST NOT poll, except when a command is waiting for exclusive access to its directory.
+- When work in another open thread finishes, the application MUST show it once, at the edge of the screen. The end of a helper MUST be shown only in its lead's thread. If a helper fails, the start screen and the thread list MUST also say so until the lead continues, because the lead may be able to finish without it. A thread's row shows the number of failures where there is room.
+- After a failure, Skein MUST name a command that continues from that point.
+- Conversations are printed to the terminal and MUST NOT change afterwards; typing there writes a message. All other pages use pager keys, so text typed on them MUST NOT be sent to a model. ↑, ↓, Enter and ← MUST work the same way on every page. Esc closes the innermost element and MUST NOT leave a conversation. A name MUST become a link only if its target is certain.
+- Text uses the full width of the window, including prose. Resizing MUST NOT lose text or position. There are no side panels. The interface MUST work without color and in ASCII.
+- Skein displays source files and MUST NOT edit them. A goose that has been sent away MUST stay away.
 
 ### Claude Code as a transport
 
@@ -116,12 +124,10 @@ The tests listed in each section enforce its rules. Anything that isn't enforced
 
 Claude Code sends the requests for Claude subscriptions. It is a replaceable transport: the journal, commands and limits remain Skein's.
 
-Skein enforces the following:
-
-- Nothing is sent unless Claude Code reports a Claude subscription and no API key.
-- Claude Code has no tools except Skein's, and every call is recorded before it runs.
-- The operating system restricts which programs Claude Code can start and which files it can open.
-- If Claude Code reports extra usage, every route through it is disabled until the user has checked their account.
+- Skein MUST NOT send anything unless Claude Code reports a Claude subscription and no API key.
+- Claude Code MUST NOT have any tools except Skein's, and every call MUST be recorded before it runs.
+- The operating system MUST restrict which programs Claude Code can start and which files it can open.
+- If Claude Code reports extra usage, every route through it MUST be disabled until the user has checked their account.
 
 If Skein is killed during a response, that response still completes and counts against the subscription. Skein can only observe, not control, exactly what Claude Code sends, how often it retries after a refusal, and what is ultimately billed.
 
