@@ -1065,7 +1065,7 @@ def reading():
     t.until("stand-in without a model. A real")
     t.until(r"● .*\n\n%")
     h = t.history()
-    ok("the answer is printed once in the conversation", h.count("You are asking about") == 1 and "broke off" not in h, h[-2500:])
+    ok("the answer is printed once in the conversation", h.count("You are asking about") == 1 and "response was interrupted here" not in h, h[-2500:])
     t.key("C-t")
     ok("Ctrl-T lists the turns by the user's messages", "src/exec.rs:258-260 what is this" in t.screen() and "later" in t.screen(), t.screen())
     t.key("Left")
