@@ -110,6 +110,13 @@ def check_style(repo_root: Path) -> str | None:
     return None
 
 
+def language_notes(repo_root: Path) -> str:
+    """Comments and test names worth rereading in the changes to be pushed. They don't affect the result."""
+    cmd = [sys.executable, "scripts/check_language.py", "origin/main"]
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False, timeout=60)
+    return proc.stdout if proc.returncode == 0 else f"gate: warning: check_language.py failed: {proc.stderr[-500:]}"
+
+
 def check_core_loc(src_dir: Path) -> dict[str, Any]:
     files: dict[str, dict[str, int]] = {}
     review: list[str] = []
@@ -573,6 +580,7 @@ def gate(args: argparse.Namespace) -> int:
         print(f"gate: not ok: {', '.join(invs['tests_not_ok'])}", file=sys.stderr)
     if app["output_tail"]:
         print(app["output_tail"], file=sys.stderr)
+    print(language_notes(REPO_ROOT).rstrip(), file=sys.stderr)
     print(
         f"gate: {'PASS' if report['all_passed'] else 'FAIL'}: "
         f"{invs['tests_passed']} tests passed, {login['tests_passed']} login tests passed, {app['checks_passed']} checks of the application passed, "
