@@ -21,6 +21,8 @@ python3 scripts/check.py     # the full gate, about three minutes
 - Run the full gate once before pushing code to `main`, not after every edit or commit. If it fails, fix the problem, rerun the failed part, then run the full gate once more.
 - Changes to `*.md` files don't need the gate, except for `src/roles/*.md`, which are compiled into the binary. `skein.1` needs only `app/tests/real.py` and `mandoc -T lint skein.1`, which must print nothing.
 - Test behavior that a user would notice. Every bug fix includes a test that fails without the fix.
+- Report a gate result from its `gate: PASS` or `gate: FAIL` line, not from the exit status of a pipeline.
+- Run web and search test scenes only with a debug build. A release build ignores `SKEIN_PRETEND_WEB` and sends real requests.
 
 ## After a Claude Code update
 
@@ -71,7 +73,7 @@ Human-readable text must not serve as a machine-readable interface. Represent be
 - When a decision changes, update `DESIGN.md` and explain the reason in the commit message.
 - Keep editorial changes and behavioral changes in separate commits.
 - Don't commit raw reviews, audits, transcripts or handoff notes.
-- Changes to views, credentials, spending or stored data require one independent review. Report the findings in the conversation, and either fix each one or list it in one line.
+- Changes to views, credentials, spending or stored data require one independent review before they are pushed. Report the findings in the conversation, and either fix each one or list it in one line.
 
 ## Principles
 
@@ -83,6 +85,13 @@ Skein is a personal Unix application. Real security boundaries and honest cost a
 4. Require a demonstrated problem before introducing an abstraction.
 5. Accept recoverable failures without elaborate prevention. Design for the ordinary ones: crashes, interrupted requests, network loss, accidental double submission and file errors. A documented limitation or a simple manual workaround is often enough.
 6. Complexity needs justification; simplicity doesn't. Once something is reliable enough for daily use, stop and ship it. Let actual use justify further work.
+
+## Autonomous work
+
+- Stop when the next step depends on the owner's experience of using Skein, and say so. An instruction to continue doesn't justify inventing work.
+- A memory note or a session summary records an agent's interpretation. Before treating one as a rule, check what the owner actually said.
+- A permission given for one question doesn't extend to other questions.
+- At each milestone, list the assumptions that the work depends on and that the owner never stated.
 
 ## Ask the owner first
 
