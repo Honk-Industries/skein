@@ -153,7 +153,7 @@ Settings are small files in `~/.config/skein`. A **route** defines how to reach 
 
 ## Security and privacy
 
-**Whatever the model reads is sent to the provider.** Files whose names usually indicate secrets are not accessible: `.env*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and similar keys, and the directories `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes` and `Keychains`. The list is not complete. A key in any other file can be sent, and so can one that was ever committed to the repository.
+**Whatever the model reads is sent to the provider.** Files whose names usually indicate secrets are not accessible: `.env`, `.env.*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, and the directories `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes` and `Keychains`. The list is not complete, and copies under other names, such as `.env~` or `id_rsa.bak`, are accessible. A key in any other file can be sent, and so can one that was ever committed to the repository. Commands can also read the environment of your launchd jobs.
 
 **Files can contain prompt injections.** Commands have no network access, which limits the consequences but doesn't eliminate them. Review the output of `skein diff` before running anything that a turn has changed.
 

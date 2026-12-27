@@ -386,6 +386,27 @@ fn other_processes_are_inaccessible() {
     victim.wait().unwrap();
 }
 
+/// macOS hides the environment of its own programs, so the other process must be one compiled here.
+#[test]
+fn arguments_and_environment_of_other_processes_are_inaccessible() {
+    let dir = Dir::new();
+    let program = probe().join("p");
+    let view = open(&[&dir.inside(), probe()], None, 4096);
+    for (argument, variable, backwards) in
+        [("canary-argument-41", "none", "14-tnemugra-yranac"), ("x", "canary-variable-52", "25-elbairav-yranac")]
+    {
+        let mut victim = Command::new(&program).args(["hold", argument]).env("CANARY", variable).spawn().unwrap();
+        let search = format!("{} search {backwards}", program.display());
+        let outside = Command::new("/bin/sh").args(["-c", &search]).output().unwrap();
+        let (end, inside) = sh(&view, &search);
+        victim.kill().unwrap();
+        victim.wait().unwrap();
+        assert!(String::from_utf8_lossy(&outside.stdout).contains("FOUND"), "control: {outside:?}");
+        // The processes of the command itself remain visible to it.
+        assert_eq!((end, inside.as_str()), (End::Exited(0), "searched some processes"));
+    }
+}
+
 #[test]
 fn open_files_and_the_environment_are_not_inherited() {
     let dir = Dir::new();

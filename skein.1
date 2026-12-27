@@ -1158,9 +1158,11 @@ and
 are hidden from commands by name only.
 The list is not complete, and a secret in any other file can be sent.
 .Pp
-Commands can see the arguments and environment of your other processes, which
-the sandbox can't prevent.
-Do not put secrets there.
+Commands can list your other processes, but can't read their arguments or
+environment.
+They can read the environment of your launchd jobs, so do not put secrets in a
+launch agent or set them with
+.Ql launchctl setenv .
 .Pp
 Files and web pages can contain text intended to manipulate the model.
 Read-only access and the lack of network access limit the consequences for
@@ -1298,6 +1300,7 @@ itself is killed with
 a process that has left the process group of its command can continue to run,
 but
 remains sandboxed.
+The CPU time limit applies to each process separately.
 .Pp
 The CPU time of each command and the peak memory of its largest process are
 recorded as reported by the system.

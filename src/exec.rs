@@ -6,10 +6,11 @@
 //! If the view allows it, a command can also change files in a directory; `changes` records these changes.
 //!
 //! Known limitations, all on macOS:
-//! - Commands can read the environment and arguments of the user's other processes. The sandbox can't prevent
-//!   this, so environments must not contain secrets.
+//! - Commands can list the user's other processes, but can't read their arguments or environment. They can
+//!   query launchd, which discloses the environment of the user's launchd jobs. No sandbox rule prevents this.
 //! - If Skein is killed with SIGKILL, a process continues to run if it left the process group of its command
-//!   or killed the watchdog process first. It remains sandboxed, and its CPU time is limited.
+//!   or killed the watchdog process first. It remains sandboxed. The CPU time limit applies to each process, so
+//!   a process that starts others can exceed it in total.
 //! - If Skein is killed with SIGKILL, the command is terminated too, but its temporary directory remains
 //!   until macOS cleans it up.
 //! - Files that contain secrets are recognized only by name (`SECRETS`). A key in any other file can be read,
@@ -349,6 +350,9 @@ pub(crate) fn plain_path(path: &Path) -> Result<String, String> {
 /// Deny everything, then allow what programs need. Apple's `system.sb` is not imported, because it allows
 /// access to services such as preferences, and a later general `deny` doesn't override an earlier specific
 /// `allow`.
+///
+/// Two rules together prevent commands from reading the arguments and environment of processes outside their
+/// sandbox, including Skein's own: macOS returns them if either operation is allowed.
 const BASE: &str = r#"(version 1)
 (deny default)
 (deny file-test-existence)
@@ -356,6 +360,8 @@ const BASE: &str = r#"(version 1)
 (allow syscall* mach-bootstrap)
 (deny syscall-unix (syscall-number SYS_getfsstat SYS_getfsstat64))
 (allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny process-info-pidinfo (target others))
 (allow process-fork process-exec file-map-executable)
 (allow signal (target same-sandbox))
 (allow mach-lookup
@@ -381,8 +387,8 @@ const BASE: &str = r#"(version 1)
   (literal "/opt/homebrew") (literal "/Applications") (literal "/Library") (literal "/private/var/db"))
 "#;
 
-/// The programs that commands of a web helper can run. Interpreters are excluded: they could read the
-/// arguments of the user's other processes, which the sandbox can't prevent.
+/// The programs that commands of a web helper can run. Interpreters are excluded because they could
+/// make arbitrary system calls.
 const READERS: [&str; 20] = [
     "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls", "nl", "paste", "sed",
     "sort", "tail", "tr", "uniq", "wc",
