@@ -409,7 +409,7 @@ fn ignored_files_are_reported_and_secrets_are_not_stored() {
     let kept = Command::new("grep").args(["-rl", "verysecret"]).arg(home.0.join(".local")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&kept.stdout), "");
     // The user's repository was not deleted together with the temporary directory.
-    let at = err.split("moved a repository or a secret away. It is in ").nth(1).expect(&err).lines().next().unwrap();
+    let at = err.split("moved protected files away. They are in ").nth(1).expect(&err).lines().next().unwrap();
     assert_eq!(fs::read_to_string(PathBuf::from(at).join("lib/.git/config")).unwrap(), "[core]\n");
     let (code, _, err) = home.skein(&["undo", "x"]);
     assert!(code == 1 && err.contains(at), "{err}");
@@ -424,9 +424,20 @@ fn moved_directory_with_cargo_settings_is_kept() {
     home.put("lib/.cargo/config.toml", "[build]\n");
     let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
     assert_eq!(code, 0, "{err}");
-    let at = err.split("It is in ").nth(1).expect(&err).lines().next().unwrap();
+    let at = err.split("They are in ").nth(1).expect(&err).lines().next().unwrap();
     assert_eq!(fs::read_to_string(PathBuf::from(at).join("lib/.cargo/config.toml")).unwrap(), "[build]\n");
     fs::remove_dir_all(at).unwrap();
+}
+
+#[test]
+fn ignored_file_is_reported_although_a_tracked_name_begins_with_its_name() {
+    let (url, _) = serve(vec![runs("echo 1 > build"), says("done")]);
+    let home = Home::new(&url);
+    home.git();
+    home.put(".gitignore", "build\n");
+    home.put("build.rs", "fn main() {}\n");
+    let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
+    assert!(code == 0 && err.contains("created but not tracked: build\n"), "{err}");
 }
 
 #[test]
@@ -538,7 +549,7 @@ fn moved_and_locked_repository_is_not_deleted() {
     let home = Home::new(&url);
     home.put("lib/.git/config", "[core]\n");
     let (_, _, err) = home.skein(&["ask", "-r", "edit", "-n", "x", "go"]);
-    let at = err.split("moved a repository or a secret away. It is in ").nth(1).expect(&err).lines().next().unwrap();
+    let at = err.split("moved protected files away. They are in ").nth(1).expect(&err).lines().next().unwrap();
     let kept = PathBuf::from(at).join("p");
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read_to_string(kept.join(".git/config")).unwrap(), "[core]\n");

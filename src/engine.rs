@@ -416,7 +416,7 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
     if let Some(e) = &error {
         content["error"] = json!(e);
     }
-    let moved = done.kept.map(|at| format!("a command moved a repository or a secret away. It is in {at}"));
+    let moved = done.kept.map(|at| format!("a command moved protected files away. They are in {at}"));
     (ToolResult { ran: true, error, content: content.to_string(), used: done.used }, moved)
 }
 

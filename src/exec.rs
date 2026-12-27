@@ -438,8 +438,8 @@ const PROTECTED_FILES: &str = r#"(deny file-write*
   (regex #"/\.[cC][aA][rR][gG][oO]$")
   (regex #"/\.([hH][uU][sS][kK][yY]|[gG][iI][tT][hH][oO][oO][kK][sS]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[sS][kK][eE][iI][nN]|[aA][gG][eE][nN][tT][sS]|[cC][uU][rR][sS][oO][rR]|[gG][eE][mM][iI][nN][iI]|[vV][sS][cC][oO][dD][eE]|[iI][dD][eE][aA]|[zZ][eE][dD]|[dD][eE][vV][cC][oO][nN][tT][aA][iI][nN][eE][rR]|[dD][oO][cC][kK][eE][rR]|[mM][cC][pP]\.[jJ][sS][oO][nN])(/|$)"))"#;
 
-/// Whether a file or directory with this name is protected. Must match `PROTECTED_FILES` and `SECRETS`, which
-/// define the same rules for the sandbox.
+/// Whether a file or directory with this name is protected. Must include every name in `PROTECTED_FILES` and
+/// `SECRETS`, which are the rules for the sandbox.
 fn is_protected(name: &str) -> bool {
     const NAMES: [&str; 16] = [
         "head",
@@ -463,8 +463,8 @@ fn is_protected(name: &str) -> bool {
     is_secret(&name) || name.ends_with(".git") || NAMES.contains(&name.as_str())
 }
 
-/// Whether a file or directory with this name is assumed to contain a secret. Must match `SECRETS`, which
-/// defines the same rule for the sandbox.
+/// Whether a file or directory with this name is assumed to contain a secret. Must include every name in
+/// `SECRETS`. It also includes all of `.docker`, of which the sandbox hides only `config.json`.
 fn is_secret(name: &str) -> bool {
     let name = name.to_lowercase();
     let names = [
@@ -493,10 +493,13 @@ fn is_secret(name: &str) -> bool {
         || [".pem", ".key", ".p12", ".pfx"].iter().any(|e| name.ends_with(e))
 }
 
-/// Whether commands can neither read nor change this file, because of its name or that of a parent directory.
+/// Whether Skein must not copy, store or name this file, because its name or that of a parent directory
+/// indicates a secret. This includes every file that `SECRETS` hides from commands.
 pub fn is_hidden(path: &Path) -> bool {
+    let lowercase = path.to_string_lossy().to_lowercase();
     let of_cargo = [".cargo/credentials", ".cargo/credentials.toml"];
-    path.iter().any(|name| is_secret(&name.to_string_lossy())) || of_cargo.iter().any(|f| path.ends_with(f))
+    path.iter().any(|name| is_secret(&name.to_string_lossy()))
+        || of_cargo.iter().any(|f| Path::new(&lowercase).ends_with(f))
 }
 
 /// Whether a directory contains a protected file, which a command can only have moved there, not created.

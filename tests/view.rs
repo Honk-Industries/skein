@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use skein::config::{SkeinConfig, ViewConfig};
-use skein::exec::{End, View};
+use skein::exec::{is_hidden, End, View};
 use skein::journal::{self, Effect, Outcome, Record};
 use std::fs;
 use std::io::{Read, Write};
@@ -790,4 +790,33 @@ fn commands_run_by_a_model_cannot_read_the_key() {
     let ran = |r: &&Record| matches!(r, Record::Receipt { outcome: Outcome::Tool(t), .. } if t.ran);
     let intents = |r: &&Record| matches!(r, Record::Intent { effect: Effect::Tool(_), .. });
     assert_eq!((t.records.iter().filter(intents).count(), t.records.iter().filter(ran).count()), (3, 3));
+}
+
+/// `is_hidden` decides which files Skein itself copies and stores, so it must cover every file that the
+/// sandbox hides from commands, regardless of case.
+#[test]
+fn files_hidden_from_commands_are_hidden_from_change_tracking() {
+    let dir = Dir::new();
+    let names = [
+        ".env",
+        ".Env.local",
+        ".SSH/config",
+        "deploy.PEM",
+        "ID_rsa",
+        ".cargo/credentials",
+        ".Cargo/Credentials.toml",
+        ".docker/config.json",
+        "notes.txt",
+        ".cargo/config.toml",
+    ];
+    for name in names {
+        let path = dir.inside().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "content").unwrap();
+    }
+    let view = dir.view(4096);
+    for name in names {
+        let (_, text) = sh(&view, &format!("cat '{name}' 2>/dev/null"));
+        assert_eq!(is_hidden(Path::new(name)), text != "content", "{name}");
+    }
 }

@@ -446,6 +446,8 @@ fn role_details_mark_settings_that_extend_permissions() {
     home.user_config("roles/long.json", &json!({"like": "look"}).to_string());
     let page = |name: &str| -> Value { serde_json::from_slice(&home.skein(&["role", "-j", name]).stdout).unwrap() };
     let look = page("look");
+    assert!(look["skein_role"] == 2 && look["user"] == true && look["project"] == false, "{look}");
+    assert!(look["prompt"].is_string(), "{look}");
     // A description of the additional permissions, or an empty string.
     let gains = |page: &Value, key: &str, value: &str| -> String {
         let row = page["settings"].as_array().unwrap().iter().find(|r| r["key"] == key).unwrap().clone();

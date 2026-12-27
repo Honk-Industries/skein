@@ -450,7 +450,11 @@ impl Before {
             durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("can't store the changes: {e}"))?;
         }
         // A path that is tracked, or a directory that contains a tracked file, already existed.
-        let known = |new: &String| self.list.files.range(new.clone()..).next().is_some_and(|f| f.0.starts_with(new));
+        // Git writes a slash after the name of a directory.
+        let known = |new: &String| {
+            let next = self.list.files.range(new.clone()..).next();
+            next.is_some_and(|f| f.0 == new || (new.ends_with('/') && f.0.starts_with(new)))
+        };
         let mut new: Vec<String> =
             ignored.into_iter().filter(|i| !self.list.ignored.contains(i) && !known(i)).collect();
         new.retain(|i| !is_hidden(Path::new(i)));
