@@ -35,18 +35,20 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
         let role = role::open(&config, name, &here).map_err(|e| Fail::from(e).hint("skein role"))?;
         let rows = facts(&config, name, &role, &here);
         if g.has("-j") {
-            let told = role.system_prompt.as_deref().unwrap_or("");
+            let prompt = role.system_prompt.as_deref().unwrap_or("");
             let facts: Vec<Value> = rows.iter().map(|(what, is)| json!([what, is])).collect();
             let first = role.files.first().filter(|_| role.from != From::Skein);
-            let page = json!({"skein_role": 1, "name": name, "facts": facts, "told": told, "file": first,
-                "settings": settings(&config, name, &role), "followers": role::followers(&config, name, &here), "his": role.from == From::User, "project": role.from == From::Project});
+            let page = json!({"skein_role": 2, "name": name, "facts": facts, "prompt": prompt, "file": first,
+                "settings": settings(&config, name, &role), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
             return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
         }
         for (what, is) in rows {
             say(&format!("{what:9}{}\n", one_line(&is)))?;
         }
-        let told = role.system_prompt.map_or("no prompt".into(), |t| voice::clean(&t));
-        return say(&format!("{:9}{}\n", "told", told.replace('\n', "\n         "))).map(|()| 0).map_err(Fail::from);
+        let prompt = role.system_prompt.map_or("no prompt".into(), |t| voice::clean(&t));
+        return say(&format!("{:9}{}\n", "prompt", prompt.replace('\n', "\n         ")))
+            .map(|()| 0)
+            .map_err(Fail::from);
     }
     let all: Vec<_> = role::all(&config, &here).into_iter().map(|n| (role::open(&config, &n, &here), n)).collect();
     if g.has("-j") {

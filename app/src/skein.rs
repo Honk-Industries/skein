@@ -1296,7 +1296,7 @@ impl World for Skein {
 
     fn role_page(&self, name: &str, folder: Option<&str>) -> Result<RolePage, String> {
         let all = ask_in(folder, &self.program, &["role", "-j", name])?;
-        let v = all.first().filter(|v| v["skein_role"] == 1).ok_or(OTHER_VERSION)?;
+        let v = all.first().filter(|v| v["skein_role"] == 2).ok_or(OTHER_VERSION)?;
         let some = |v: &Value| v.as_str().map(str::to_string).ok_or(OTHER_VERSION.to_string());
         let facts = v["facts"].as_array().ok_or(OTHER_VERSION)?;
         let facts = facts.iter().map(|f| Ok((some(&f[0])?, some(&f[1])?))).collect::<Result<_, String>>()?;
@@ -1323,10 +1323,10 @@ impl World for Skein {
         let followers = v["followers"].as_array().ok_or_else(bad)?;
         Ok(RolePage {
             facts,
-            prompt: some(&v["told"])?,
+            prompt: some(&v["prompt"])?,
             settings: settings.iter().map(setting).collect::<Result<_, String>>()?,
             followers: followers.iter().map(some).collect::<Result<_, String>>()?,
-            is_user_role: v["his"] == true,
+            is_user_role: v["user"] == true,
             project: v["project"] == true,
         })
     }
