@@ -1,6 +1,6 @@
 # Skein design
 
-This document defines Skein's rules, design decisions and goals. When a decision changes, update this document and explain the reason in the commit message. Usage is documented in `skein.1`. The history behind earlier decisions is in the commit log and under the tag `docs-archive-2026-12`.
+This document defines Skein's rules, design decisions and goals. When a decision changes, update this document and explain the reason in the commit message. Usage is documented in `skein.1`. The reasons, evidence and rejected alternatives are described in [`docs/design`](docs/design/README.md). The history behind earlier decisions is in the commit log and under the tag `docs-archive-2026-12`.
 
 ## Overview
 

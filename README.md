@@ -165,6 +165,6 @@ A goose may be asleep on your desk. `/goose` sends her away, and she stays away.
 
 ## More
 
-[`DESIGN.md`](DESIGN.md) documents the rules and design decisions, and [`AGENTS.md`](AGENTS.md) the development process. Skein is mostly written by language models, supervised by one person.
+[`DESIGN.md`](DESIGN.md) documents the rules and design decisions, [`docs/design`](docs/design/README.md) the reasons, evidence and rejected alternatives, and [`AGENTS.md`](AGENTS.md) the development process. Skein is mostly written by language models, supervised by one person.
 
 Apache-2.0.

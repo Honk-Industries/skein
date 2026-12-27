@@ -1,0 +1,100 @@
+# Lessons
+
+This document groups the defects that were found during development by their causes. Most were found by independent reviews or by using the program, not by its own tests.
+
+## Defaults that favor good news
+
+A failed local request was counted as free in four different ways. Silence about extra usage was interpreted as no extra usage. `skein config` reported "ready" although a program was missing. "Nothing needs you" was displayed above "1 failed".
+
+*When a program doesn't know something, the pleasant answer needs positive evidence. The default is "unknown".*
+
+## Lists of exceptions
+
+Links in command output were first created everywhere except after commands known to be unreliable. Five of seven findings in the review were missing entries in that list. The same problem affected parameters that a provider must not receive.
+
+*Prefer a short list of what is known to be correct to a long list of what may be wrong. A list of forbidden names supports only the statement that these names are rejected.*
+
+## The order of two checks
+
+Checking for a process's access before checking whether it is sandboxed misidentified unrelated processes in half of the attempts of a deliberate race. A stop request reached work that had started later.
+
+*If two facts are read one after the other, consider what another process can do in between, and document why the order matters.*
+
+## Consent that outlives its question
+
+Input typed before a question was displayed answered it. Consent to an unknown cost applied to all queued questions. After a settings file was edited, Enter started a metered thread while the screen showed a different model.
+
+*Consent applies to what was displayed. The engine verifies that this is still what would happen.*
+
+## Deletion
+
+The first review of `skein rm` had eight findings. A message to a thread that had been deleted elsewhere started a new thread. An interrupted deletion left the text on the disk. An open window wrote a deleted draft again.
+
+*Make deletion a single step, such as renaming the directory, and let a later run complete an interrupted one.*
+
+## Records without a time
+
+Undo examined the directories that a thread could write to now, not those it could write to when the change was made. A requested command ran with permissions granted later.
+
+*Evaluate a record under the conditions that applied when it was written.*
+
+## Absence that was not recorded
+
+Before the first command in an empty directory, there were no files to record, so nothing was written. After a crash, Skein concluded that the thread had not changed any files. Similarly, files that Skein saw for the first time were treated as new files, and undo deleted them.
+
+*Record that there was nothing. Distinguish "seen for the first time" from "created".*
+
+## Fixes that were too broad
+
+Denying `clonefile` for directories closed a hole in the sandbox. The first fix also denied it for files, which broke `cargo` and other programs. The test had used `cp`, which has a fallback.
+
+*After closing a hole, test the programs that people use, not only the attack.*
+
+## Tests that didn't test anything
+
+- New checks were written but never called. This was noticed only because the number of checks had not changed.
+- Tests ran against an old build after a compilation error.
+- A failing gate was reported as passing, because its output was piped through another command, whose exit status was 0.
+- Two tests expected incorrect behavior.
+- Simulated models don't forget anything. Helpers passed every test, but the first live run failed because of a rule of the provider's cache that the simulation didn't implement.
+- Assertions that a text is absent passed after the text had been reworded, because they could no longer fail.
+
+*Check the number of tests, verify that a new test fails without its fix, and read the result itself, not the status of the last command.*
+
+## A test that failed once
+
+A test failed in one run and passed in the next thirteen. It had hit a short interval in which work had finished but the thread was still locked. A user who pressed Enter at that moment received an error. In 480 attempts it occurred 14 times, and in none of 360 after the fix.
+
+*An intermittent failure of a test reports an intermittent failure of the program, until proven otherwise.*
+
+## Checks that are sometimes wrong
+
+The notice about changed sources was often displayed for files that Skein simply can't open. The check of quotations needed five reviews, and its claim was reduced each time.
+
+*A warning that is often wrong is worse than none, because users either believe it or learn to ignore all warnings.*
+
+## Prose that controls behavior
+
+Several parts of Skein compared texts that were written for people. The application recognized a role without file access, a metered model and an invalid settings file by their descriptions. The engine searched a recorded explanation for "stop line" to decide whether a thread can be continued. A price was considered changed when its explanation had been reworded. This was discovered while the messages were being edited, because changing the wording changed the behavior.
+
+A test now runs the application against an engine whose descriptions, reasons and errors are all replaced with other text. With the previous version, three of its checks fail: a stop by the user is displayed as a failure, a metered model is no longer named as metered before it is allowed, and an invalid settings file is not recognized.
+
+*Text for people is not an interface between programs. Behavior depends on fields, enumerations and error codes.*
+
+## A register that spread
+
+Until 2026-12-26, identifiers, comments, test names and error messages were written in an increasingly literary style, for example `From::Him` for a role that belongs to the user. It had started in a prototype of the interface and spread because new code imitated the surrounding code. No test or review examined it, and no guideline mentioned it.
+
+*A codebase is the strongest style guide it has. If its style is wrong, a rule must say so explicitly.*
+
+## Limitations stated as facts
+
+A comment said that the sandbox can't hide the environment of other processes from a command. Two rules in the profile do exactly that. Everyone who read the comment, including reviewers, accepted it (see [Security](security.md)).
+
+*A statement that something is impossible needs evidence, like any other statement.*
+
+## Reviews
+
+Independent reviews found serious defects in features whose tests had all passed, because the tests shared the assumptions of the code. Reviewers also made mistakes: one proposed a fix that would have broken ordinary use, and one assumed that a local model can never cost anything. Findings are verified like code.
+
+Most of Skein was written by one language model and reviewed by other instances of the same model. A blind spot that they share would remain undetected.

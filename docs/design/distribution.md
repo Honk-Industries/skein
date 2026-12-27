@@ -1,0 +1,47 @@
+# Distribution
+
+No release has been published.
+
+## Archives
+
+A release is one archive, `skein-VERSION-SYSTEM-ARCH.tar.gz`, that contains `bin` and `share`. Unpacking it in `~/.local` installs or upgrades Skein, and deleting the same files removes it. There is no installer and no service, and administrator rights are not needed. The archive contains nothing that belongs in the directories for settings or threads.
+
+`scripts/release.py` builds the archive from the last commit in a temporary directory. `--twice` builds it in two directories and compares every byte. `--check` installs, uses, upgrades and uninstalls it in a temporary home directory. Whether two different computers produce identical archives has not been tested.
+
+Defects found while preparing this:
+
+- An ordinary Rust build contained the path of the builder's home directory 124 times. The script replaces these paths and rejects an archive that still contains one.
+- The first archive contained entries for directories. If `~/.local/bin` was a symbolic link, the `tar` program of macOS replaced it with a new directory. The archive now contains only files.
+- The completion for bash could run a command. Bash expands completion words, and a project can contain a role named `$(command).md`. Names that are not valid role names are no longer listed.
+
+## Platforms
+
+| System | Supported | Verified by |
+|---|---|---|
+| macOS on Apple silicon | Everything | The full gate |
+| Linux, arm64 | Conversation, following and stopping threads, the application | Installing and using the archive on Debian 13 in a virtual machine |
+| Linux, x86-64 | Presumably the same | Built, never run |
+| FreeBSD 15.2, arm64 | The same as on Linux | Built and tested in a virtual machine |
+| macOS on Intel | Unknown | Not built |
+
+[Security](security.md) explains why commands require macOS.
+
+## Distribution channels
+
+| Channel | Assessment |
+|---|---|
+| GitHub releases | First. Other channels refer to these archives |
+| Homebrew tap | Suitable for macOS |
+| `cargo install --git` | Works, but installs neither the manual nor `skein-login` |
+| crates.io | Rejected. The name belongs to another package, and Skein is not a library |
+| `curl … \| sh` | Rejected. It requires trust in a script that does the work of one `tar` command |
+| Self-update | Rejected. It would be the only part of Skein that contacts its developer |
+| Packages for Linux distributions, containers | Rejected. A static binary doesn't need them |
+
+## Signing
+
+The linker signs programs for Apple silicon without an identity. This is sufficient for archives downloaded with `curl` or Homebrew. macOS blocks programs downloaded with a browser until the user allows them. A Developer ID and notarization would avoid this and require a paid membership.
+
+## Downgrades
+
+There are no migrations. An older version reads all threads that it recognizes. A thread that contains newer record types is reported as damaged and is not modified, and the newer version can still read it.

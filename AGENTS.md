@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Read [`DESIGN.md`](DESIGN.md) before changing Skein's behavior. It defines the rules, design decisions and goals.
+Read [`DESIGN.md`](DESIGN.md) before changing Skein's behavior. It defines the rules, design decisions and goals. [`docs/design`](docs/design/README.md) explains the reasons and what was tried before; it isn't normative.
 
 ## Commands
 
