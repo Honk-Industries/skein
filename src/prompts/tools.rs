@@ -165,12 +165,23 @@ pub(crate) fn delegate_tool_description(
     )
 }
 
-pub(crate) const OPEN_TOOL_DESCRIPTION: &str =
-    "Retrieve a public web page by its number: the number of a user-provided URL or a ⟦n⟧ link from \
-     an opened page. Arbitrary URLs are not accepted. The complete extracted text is saved as N.txt \
-     in your working directory, followed by its numbered links. The tool output returns page headings \
-     and excerpts relevant to your task with line numbers. Script-rendered pages return mostly empty \
-     text. Forms and sign-ins are not supported.";
+pub(crate) fn allowed_open_url_sources(has_search: bool) -> &'static str {
+    if has_search {
+        "the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously opened page"
+    } else {
+        "the number of a user-provided URL or a ⟦n⟧ link from a previously opened page"
+    }
+}
+
+pub(crate) fn open_tool_description(has_search: bool) -> String {
+    let allowed_sources = allowed_open_url_sources(has_search);
+    format!(
+        "Retrieve a public web page by its number: {allowed_sources}. Arbitrary URLs are not accepted. \
+         The complete extracted text is saved as N.txt in your working directory, followed by its numbered \
+         links. The tool output returns page headings and excerpts relevant to your task with line numbers. \
+         Script-rendered pages return mostly empty text. Forms and sign-ins are not supported."
+    )
+}
 
 pub(crate) const OPEN_LOOK_FOR_DESCRIPTION: &str =
     "Optional keywords for selecting relevant excerpts from the page (literal word matching, not \
@@ -241,5 +252,20 @@ mod tests {
 
         let search_files = delegate_search_description(true, "Parallel", 10);
         assert!(search_files.contains("exact, contiguous quotation from the user"));
+
+        let open_with_search = open_tool_description(true);
+        let open_without_search = open_tool_description(false);
+        assert!(open_with_search.contains(allowed_open_url_sources(true)));
+        assert!(open_with_search.contains("returned by `search`"));
+        assert!(open_without_search.contains(allowed_open_url_sources(false)));
+        assert!(!open_without_search.contains("search"));
+
+        let web_and_search_prompt = crate::prompts::subagents::online_subagent_instructions(
+            true,
+            Some("Parallel (eu.parallel.ai, basic)"),
+        );
+        let web_only_prompt = crate::prompts::subagents::online_subagent_instructions(true, None);
+        assert!(web_and_search_prompt.contains(allowed_open_url_sources(true)));
+        assert!(web_only_prompt.contains(allowed_open_url_sources(false)));
     }
 }

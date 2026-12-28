@@ -41,11 +41,7 @@ fn search_rules(recipient: &str) -> String {
 }
 
 fn web_read_rules(has_search: bool) -> String {
-    let allowed_numbers = if has_search {
-        "the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously opened page"
-    } else {
-        "the number of a user-provided URL or a ⟦n⟧ link from a previously opened page"
-    };
+    let allowed_numbers = super::tools::allowed_open_url_sources(has_search);
     format!(
         "You can retrieve public web pages using `open`. You cannot supply arbitrary URLs; `open` accepts only \
          {allowed_numbers}. Each opened page is saved as N.txt in your working directory; inspect it with grep -n \

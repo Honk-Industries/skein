@@ -677,7 +677,7 @@ pub fn execute(
     };
     if folder.is_some() {
         tools.extend(cfg.search.as_ref().map(|s| search::tool_schema(s, cfg.web)));
-        tools.extend(cfg.web.then(web::tool_schema));
+        tools.extend(cfg.web.then(|| web::tool_schema(cfg.search.is_some())));
     }
     tools.extend(subagents::tool_schema(cfg).filter(|_| stored_thread.is_some()));
     let with_tools = !tools.is_empty();

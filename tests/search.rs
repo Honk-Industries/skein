@@ -813,21 +813,84 @@ fn search_and_web_are_separate_permissions() {
     assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
         .contains("does not allow web access"));
     assert_eq!(queries(&web).len(), 2);
-    // The lead never has these tools itself, and they are offered to subagents only if the role allows it.
-    for b in seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|b| b.to_string().contains("GO0"))
-    {
-        let names: Vec<&str> = b["tools"]
+    // The lead never has these tools itself, and each subagent's tools and instructions match its exact
+    // capabilities across all three online combinations (web+search, web-only, search-only).
+    fn tool_names(request: &Value) -> Vec<&str> {
+        request["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| text(&t["function"]["name"]))
-            .collect();
-        assert_eq!(names, ["exec", "delegate"]);
+            .map(|tool| text(&tool["function"]["name"]))
+            .collect()
     }
+    fn tool_description(request: &Value, name: &str) -> String {
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == name)
+            .map(|tool| text(&tool["function"]["description"]).to_string())
+            .unwrap()
+    }
+    let mut saw_web_and_search = false;
+    let mut saw_web_only = false;
+    let mut saw_search_only = false;
+    for request in seen.lock().unwrap().iter() {
+        let names = tool_names(request);
+        if request.to_string().contains("GO0") {
+            assert_eq!(names, ["exec", "delegate"]);
+            continue;
+        }
+        let system = text(&request["messages"][0]["content"]);
+        match names.as_slice() {
+            ["exec", "search", "open"] => {
+                saw_web_and_search = true;
+                let expected = "the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously opened page";
+                let open_description = tool_description(request, "open");
+                let search_description = tool_description(request, "search");
+                assert!(system.contains(expected), "{system}");
+                assert!(open_description.contains(expected), "{open_description}");
+                assert!(
+                    search_description.contains("by its ⟦n⟧ number"),
+                    "{search_description}"
+                );
+            }
+            ["exec", "open"] => {
+                saw_web_only = true;
+                let expected =
+                    "the number of a user-provided URL or a ⟦n⟧ link from a previously opened page";
+                let open_description = tool_description(request, "open");
+                assert!(system.contains(expected), "{system}");
+                assert!(!system.contains("returned by `search`"), "{system}");
+                assert!(open_description.contains(expected), "{open_description}");
+                assert!(
+                    !open_description.contains("search"),
+                    "web-only open description must not mention search: {open_description}"
+                );
+            }
+            ["exec", "search"] => {
+                saw_search_only = true;
+                let search_description = tool_description(request, "search");
+                assert!(
+                    system.contains("You cannot open web pages directly"),
+                    "{system}"
+                );
+                assert!(
+                    !system.contains("retrieve public web pages using `open`"),
+                    "{system}"
+                );
+                assert!(
+                    search_description.contains("you cannot open pages directly"),
+                    "{search_description}"
+                );
+            }
+            other => panic!("unexpected subagent tool set: {other:?}"),
+        }
+    }
+    assert!(
+        saw_web_and_search && saw_web_only && saw_search_only,
+        "expected all three online capability combinations: web+search={saw_web_and_search}, web={saw_web_only}, search={saw_search_only}"
+    );
     // A project role can't grant this.
     home.role(json!({}));
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();

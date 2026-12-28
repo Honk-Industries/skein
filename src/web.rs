@@ -946,12 +946,13 @@ fn read(file: &Path) -> Option<FetchedPage> {
 
 // ---- opening a page ----
 
-pub fn tool_schema() -> Value {
+/// `has_search`: whether the subagent also has the `search` tool.
+pub fn tool_schema(has_search: bool) -> Value {
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": crate::prompts::tools::OPEN_TOOL_DESCRIPTION,
+            "description": crate::prompts::tools::open_tool_description(has_search),
             "parameters": {
                 "type": "object",
                 "additionalProperties": false,
