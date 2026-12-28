@@ -12,7 +12,7 @@ use crate::http_client::ReplyStatus;
 use crate::journal::{shortened, Effect, Outcome, Record, Thread};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::TOKENS;
-use crate::{follow, helpers, journal};
+use crate::{follow, journal, subagents};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub struct Spend {
     pub settled: PicoUsd,
     /// Requests that may have cost money, but whose cost was not reported.
     pub unknown: u32,
-    /// Helper requests that are still in progress.
+    /// Subagent requests that are still in progress.
     pub under_way: u32,
     /// Searches sent. Search services don't report a price, so searches are not included in any cost.
     pub searches: u32,
@@ -87,19 +87,22 @@ impl Spend {
         Ok(s)
     }
 
-    /// The combined cost of all threads that share a spending threshold: a lead and its helpers. A helper's
+    /// The combined cost of all threads that share a spending threshold: a lead and its subagents. A subagent's
     /// request in progress is not counted as unknown.
     pub fn of_all(thread: &Thread, dir: &Path) -> Result<Self, String> {
         let mut all = Self::of(thread)?;
-        for other in helpers::lead_and_helpers(dir).iter().filter(|d| *d != dir) {
+        for other in subagents::lead_and_subagents(dir)
+            .iter()
+            .filter(|d| *d != dir)
+        {
             let bad = |e: String| {
                 format!(
                     "can't read the cost of {}: {e}",
-                    helpers::qualified_name(other)
+                    subagents::qualified_name(other)
                 )
             };
             let busy = follow::at_work(other).map_err(bad)?;
-            // A helper that has just been started has no journal yet.
+            // A subagent that has just been started has no journal yet.
             if !other.join(journal::FILE).is_file() {
                 continue;
             }

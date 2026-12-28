@@ -22,7 +22,7 @@ case $words[CURRENT-1] in
   -p) _files; return ;;
   -C) _files -/; return ;;
   -t) compadd flex priority; return ;;
-  -s) compadd -S '' {files,web,search,routes,default,effort,helpers,minutes,requests,commands,warn,stop,about}=; return ;;
+  -s) compadd -S '' {files,web,search,routes,default,effort,subagents,minutes,requests,commands,warn,stop,about}=; return ;;
   -n) return ;;
 esac
 
@@ -54,7 +54,7 @@ case $cmd:$#operands in
   role:0) roles ;;
   login:0) compadd claude chatgpt openrouter ;;
   (diff|effort|fork|list|model|name|put-away|reply|retry|rm|shorten|show|stop|undo|unsend):0)
-    # After a slash, the helpers of that thread.
+    # After a slash, the subagents of that thread.
     [[ $PREFIX == */* ]] && word=${PREFIX%%/*} || word=-a
     threads=(${(f)"$(skein list $word 2>/dev/null | sed 's/:/\\:/g; s/  */:/')"})
     _describe thread threads

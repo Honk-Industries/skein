@@ -58,7 +58,7 @@ Consent applies to what was displayed. Several defects had this cause: input typ
 
 ## Notifications
 
-When work in another thread of the window finishes, the application shows this once, at the edge of the screen and in the terminal title. There is no sound. The end of a helper is shown only in the thread that started it. If a helper failed, the start screen and the list also say so until its lead continues. After a failure, Skein names a command that continues from that point.
+When work in another thread of the window finishes, the application shows this once, at the edge of the screen and in the terminal title. There is no sound. The end of a subagent is shown only in the thread that started it. If a subagent failed, the start screen and the list also say so until its lead continues. After a failure, Skein names a command that continues from that point.
 
 The start screen and the list are snapshots. They show the time at which they were created. This is the cost of an idle screen that uses no processor time.
 

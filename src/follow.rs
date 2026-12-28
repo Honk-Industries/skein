@@ -394,7 +394,7 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
 
 static LEAD_EXITED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the helper was stopped because its lead exited, and not by the user.
+/// Whether the subagent was stopped because its lead exited, and not by the user.
 pub fn was_lead_lost() -> bool {
     LEAD_EXITED.load(Ordering::SeqCst)
 }
@@ -405,7 +405,7 @@ pub fn end_with(parent: u32) -> Result<(), String> {
     let there = queue.process(parent as libc::pid_t)?;
     // If the parent exited before it was watched, this process already has a different parent.
     if !there || unsafe { libc::getppid() }.unsigned_abs() != parent {
-        return Err("the lead of this helper is no longer running".into());
+        return Err("the lead of this subagent is no longer running".into());
     }
     std::thread::spawn(move || {
         while !queue

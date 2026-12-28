@@ -59,7 +59,7 @@ Apply the principles of these standards. Don't claim compliance with them.
 - **Clarity and accuracy take precedence over brevity.** Keep qualifications, limitations and uncertainty. If a claim is ambiguous, check the code or ask; don't guess.
 - **Identifiers** name a domain concept, a behavior or a state. If a comment only explains a name, rename the identifier and delete the comment.
 - **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it, except in a list of fields whose type provides the context.
-- **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_helper_costs`.
+- **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_subagent_costs`.
 - **Error messages** say what failed and why, then what to do about it.
 - **System prompts and tool descriptions** give direct instructions in conventional terms. Changing them can change a model's behavior, so make such changes separately and say how they were checked.
 - **Human-readable text must not serve as a machine-readable interface.** Represent behavior, permissions, errors, prices and state as structured data.

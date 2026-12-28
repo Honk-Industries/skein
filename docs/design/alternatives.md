@@ -11,7 +11,7 @@ Each entry states the reason at the time of the decision. A reason that no longe
 - **Content shared between threads.** It would save space and make deletion incomplete.
 - **A provider framework.** Two integrations don't justify one.
 - **An agent service on each computer.** No task has required it. A single sandboxed command over `ssh` would be the first step.
-- **Workflow graphs.** The shell has loops, and a lead can start helpers.
+- **Workflow graphs.** The shell has loops, and a lead can start subagents.
 
 ## Models and requests
 

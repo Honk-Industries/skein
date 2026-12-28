@@ -69,11 +69,11 @@ Skein sends less because it has a short prompt and two tools. The difference rec
 
 The conditions were not identical. In two of its three runs, Claude Code's own permission check refused a command, which cost a request. Claude Code kept its built-in skills, and Codex read a global `AGENTS.md`. The task says nothing about the quality of work on difficult problems.
 
-### Models as helpers
+### Models as subagents
 
 Sonnet 5.6 led four tasks with known answers: finding places in source code, questions of which some had no answer in the files, a log of 12,098 lines, and 160 reports with too few requests to read them all. Each combination ran once.
 
-| Helper | The helper's correct answers, of 23 | Final correct answers, of 23 | Duration | Cost at list prices |
+| Subagent | The subagent's correct answers, of 23 | Final correct answers, of 23 | Duration | Cost at list prices |
 |---|---|---|---|---|
 | None | | 23 | 58 s | $0.41 |
 | Haiku 5.5 | 22 | 23 | 138 s | $0.24 |
@@ -81,7 +81,7 @@ Sonnet 5.6 led four tasks with known answers: finding places in source code, que
 | Luna | 9 | 23 | 206 s | $0.45 |
 | Sonnet 5.6 | 23 | 23 | 114 s | $0.67 |
 
-The lead corrected every wrong answer, so the final results don't differ. The tasks were too easy to show that helpers are needed: without one, the lead was fastest. One run per combination can exclude an unsuitable helper but can't rank similar ones. The program that scored the answers was wrong three times before a model was, which was noticed only by reading the answers.
+The lead corrected every wrong answer, so the final results don't differ. The tasks were too easy to show that subagents are needed: without one, the lead was fastest. One run per combination can exclude an unsuitable subagent but can't rank similar ones. The program that scored the answers was wrong three times before a model was, which was noticed only by reading the answers.
 
 ### Rewritten role prompts
 

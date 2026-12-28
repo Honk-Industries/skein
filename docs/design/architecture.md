@@ -65,31 +65,31 @@ The resulting principle: a queued question is planned when it is asked, not when
 
 A role defines which providers may receive the data, which directories commands can read and change, the limits, and the prompt. Its settings are stored in `NAME.json` and its prompt in `NAME.md`.
 
-Roles come from three sources, in this order of precedence: the user, the project (`.skein/roles`), and Skein itself. Only the user's own roles grant permissions. The others inherit from one of the user's roles. They can add a prompt, lower limits, request an effort level, or remove access. A project role that sets routes, helpers, spending thresholds or a view is rejected, including one that sets them to `null`. A cloned repository can therefore provide instructions but not permissions, and there is no question whether to trust a project.
+Roles come from three sources, in this order of precedence: the user, the project (`.skein/roles`), and Skein itself. Only the user's own roles grant permissions. The others inherit from one of the user's roles. They can add a prompt, lower limits, request an effort level, or remove access. A project role that sets routes, subagents, spending thresholds or a view is rejected, including one that sets them to `null`. A cloned repository can therefore provide instructions but not permissions, and there is no question whether to trust a project.
 
 A thread keeps its role, because the role names the providers that may receive what was read under it. If a thread could change its role, data read under a private role could be sent to a provider that the new role allows. Instead, `skein fork -r ROLE` creates a copy with a different role. The copy is refused if the new role allows a route that the old one does not.
 
-`look` reads the current directory. `talk` has no file access and is offered no commands. Skein uses `talk` by default where a directory can't be exposed, such as the home directory. File access, web access and search are independent, so `talk` can send helpers to the web without gaining access to files.
+`look` reads the current directory. `talk` has no file access and is offered no commands. Skein uses `talk` by default where a directory can't be exposed, such as the home directory. File access, web access and search are independent, so `talk` can send subagents to the web without gaining access to files.
 
 Role settings can be changed in the application. An early version decided by the kind of setting whether a change increased permissions. A review found several cases in which this was wrong: a metered model could become the default without a question. Skein now compares the effective permissions before and after the change, lists every increase, and requires a second confirmation.
 
-## Helpers
+## Subagents
 
-A helper is an ordinary thread with its own process. It starts with an empty history and receives a task from its lead. Only its final message is returned. The design differs from other agents in several ways:
+A subagent is an ordinary thread with its own process. It starts with an empty history and receives a task from its lead. Only its final message is returned. The design differs from other agents in several ways:
 
 | Decision | Reason | Cost |
 |---|---|---|
-| The lead waits for all helpers | Needs no mailbox, polling or scheduler | The slowest helper determines the duration |
-| The history is not copied | Every helper would pay for it again, and no cache applies to a different model | A poor task description produces a poor answer |
-| Helpers can't start helpers | Cost and access stay easy to understand | No deeper hierarchies |
-| Helpers only read, unless a single helper is started | Nothing has to be merged, and undo of the lead's turn covers the changes | No parallel changes |
-| One spending threshold and one time limit for the lead and its helpers | Delegation can't bypass a limit | A costly helper reduces what remains for the others |
-| No model-written summaries | A summary can omit something without anyone noticing | A helper that runs out of context loses old command output and is told so |
+| The lead waits for all subagents | Needs no mailbox, polling or scheduler | The slowest subagent determines the duration |
+| The history is not copied | Every subagent would pay for it again, and no cache applies to a different model | A poor task description produces a poor answer |
+| Subagents can't start subagents | Cost and access stay easy to understand | No deeper hierarchies |
+| Subagents only read, unless a single subagent is started | Nothing has to be merged, and undo of the lead's turn covers the changes | No parallel changes |
+| One spending threshold and one time limit for the lead and its subagents | Delegation can't bypass a limit | A costly subagent reduces what remains for the others |
+| No model-written summaries | A summary can omit something without anyone noticing | A subagent that runs out of context loses old command output and is told so |
 
-In early runs, a capable lead always started helpers that used its own model, even when it was offered an inexpensive one described as suitable for reading. More instructions didn't seem a reliable remedy. The role therefore defines which routes helpers can use, and the lead chooses among those. With helpers restricted to DeepSeek V4.1 Flash and Claude Sonnet as the lead, a question about Skein's source code was answered in 96 seconds. The three helpers cost $0.0118, and the lead corrected two of their mistakes. This was a single run.
+In early runs, a capable lead always started subagents that used its own model, even when it was offered an inexpensive one described as suitable for reading. More instructions didn't seem a reliable remedy. The role therefore defines which routes subagents can use, and the lead chooses among those. With subagents restricted to DeepSeek V4.1 Flash and Claude Sonnet as the lead, a question about Skein's source code was answered in 96 seconds. The three subagents cost $0.0118, and the lead corrected two of their mistakes. This was a single run.
 
 ## Context
 
-The entire conversation is sent with each request. Skein doesn't let a model summarize it: a summary costs a request, and afterwards it can't be determined what was omitted. Omitting content also resets the provider's prompt cache, which can cost more than it saves. `/omit-output` therefore omits only images and command output, and only when the user requests it. Helpers are the exception, because no user is present to do so.
+The entire conversation is sent with each request. Skein doesn't let a model summarize it: a summary costs a request, and afterwards it can't be determined what was omitted. Omitting content also resets the provider's prompt cache, which can cost more than it saves. `/omit-output` therefore omits only images and command output, and only when the user requests it. Subagents are the exception, because no user is present to do so.
 
 A model that reaches the request limit of a turn would end without an answer. Skein reserves the last request and tells the model to answer. This instruction is sent as a separate message, not as part of a command's output. In a test, DeepSeek had treated the same text inside a command's output as a prompt injection, which is the correct reaction. Tools remain declared in that request, because removing them emptied the prompt cache and, for DeepSeek, removed the model's earlier reasoning.

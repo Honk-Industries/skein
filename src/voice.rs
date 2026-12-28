@@ -151,7 +151,7 @@ pub struct TerminalOutput {
     warned: bool,
     /// The last reported deviation of the provider from the request.
     differs: Option<String>,
-    /// The name of the thread, which is the prefix of its helpers' names.
+    /// The name of the thread, which is the prefix of its subagents' names.
     thread: String,
 }
 
@@ -187,12 +187,12 @@ impl TerminalOutput {
         }
     }
 
-    /// The name of a helper, as an argument for a command line.
-    fn named(&self, helper: &str) -> String {
+    /// The name of a subagent, as an argument for a command line.
+    fn named(&self, subagent: &str) -> String {
         if self.thread.is_empty() {
-            line(helper)
+            line(subagent)
         } else {
-            format!("{}/{}", self.thread, line(helper))
+            format!("{}/{}", self.thread, line(subagent))
         }
     }
 
@@ -223,7 +223,7 @@ impl TerminalOutput {
             Event::Tool {
                 name,
                 argument,
-                helpers,
+                subagents,
                 ..
             } => {
                 // Text that accompanies a tool call.
@@ -240,16 +240,16 @@ impl TerminalOutput {
                 } else {
                     format!("> {} {what}", line(name))
                 };
-                if !helpers.is_empty() {
-                    // Print the names, so that the user can view or stop a helper while it is working.
+                if !subagents.is_empty() {
+                    // Print the names, so that the user can view or stop a subagent while it is working.
                     self.command = String::new();
-                    helpers.iter().for_each(|h| {
+                    subagents.iter().for_each(|h| {
                         note(&format!("> {}  {}", self.named(&h.name), line(&h.task)))
                     });
                 }
             }
-            Event::ToolEnd { ms, helpers, .. } if !helpers.is_empty() => {
-                for h in helpers.iter().map(|h| &h.back) {
+            Event::ToolEnd { ms, subagents, .. } if !subagents.is_empty() => {
+                for h in subagents.iter().map(|h| &h.back) {
                     let why = h
                         .why
                         .as_ref()

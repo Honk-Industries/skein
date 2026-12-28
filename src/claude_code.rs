@@ -10,11 +10,11 @@
 use crate::events::stopped_by_user;
 use crate::exec::{homes, plain_path, PrivateFolder};
 use crate::follow::Live;
-use crate::helpers;
 use crate::http_client::{parse_tool_calls_value, ModelReply, ReplyStatus};
 use crate::interrupt::{is_cancelled, sleep, wake};
 use crate::journal::Turn;
 use crate::money::BillingOutcome;
+use crate::subagents;
 use crate::{search, web};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -65,9 +65,9 @@ const ENVIRONMENT: [&str; 19] = [
     "CLAUDE_CODE_DISABLE_ULTRATHINK=1",
     "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
     "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0",
-    // As long as the longest turn, because a lead waits for all its helpers within a single call.
+    // As long as the longest turn, because a lead waits for all its subagents within a single call.
     "MCP_TOOL_TIMEOUT=28800000",
-    // No output is sent while the helpers are working.
+    // No output is sent while the subagents are working.
     "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=28800000",
     "CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT=28800000",
     // Otherwise long results are truncated, and the full text is saved to a file.
@@ -99,7 +99,7 @@ fn names(tools: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The lifetime of the provider's prompt cache. Helpers are short-lived.
+/// The lifetime of the provider's prompt cache. Subagents are short-lived.
 fn cache_lifetime(request: &Value) -> &str {
     request["cache"].as_str().unwrap_or("1h")
 }
@@ -514,7 +514,7 @@ pub fn step(
         .iter()
         .all(|c| match c.function.name.as_str() {
             "exec" => runs(&c.function.arguments),
-            helpers::NAME => helpers::read(&c.function.arguments).is_ok(),
+            subagents::NAME => subagents::read(&c.function.arguments).is_ok(),
             web::NAME => web::is_call(&c.function.arguments),
             search::NAME => search::is_call(&c.function.arguments),
             _ => false,

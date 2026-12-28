@@ -26,7 +26,7 @@
 .Op Fl n Ar name
 .Op Fl p Ar picture
 .Op Fl r Ar role
-.Op Fl w Ar helper
+.Op Fl w Ar subagent
 .Ar question
 .Nm
 .Cm config
@@ -82,7 +82,7 @@
 .Op Fl e Ar effort
 .Op Fl m Ar route
 .Op Fl p Ar picture
-.Op Fl w Ar helper
+.Op Fl w Ar subagent
 .Op Fl -accept-unknown-cost
 .Ar thread
 .Ar question
@@ -124,7 +124,7 @@ utility sends a question to a language model and prints the answer.
 The model can run commands that read the current directory.
 Commands have no network access, and can change files only if the role allows
 it.
-Public web pages are read by helpers that have no access to files, and only if
+Public web pages are read by subagents that have no access to files, and only if
 the role allows it.
 In the home directory, which can't be exposed to commands as a whole, a new
 thread is a conversation without file access.
@@ -232,7 +232,7 @@ The thread stays pinned, even if its model changes, until another effort is set;
 restores the effort set in the route.
 Nothing is sent.
 .It Cm fork
-Copy a thread, including its helpers, and print the name of the copy.
+Copy a thread, including its subagents, and print the name of the copy.
 With
 .Fl r ,
 the copy continues in another role, for example one that can change files.
@@ -244,10 +244,10 @@ A thread that was moved or restored from a backup can be continued only as a
 copy.
 .It Cm list
 List the threads, one per line, with name, state, time and question.
-Helpers are listed below their thread while they are working.
+Subagents are listed below their thread while they are working.
 With a
 .Ar thread ,
-list all of its helpers.
+list all of its subagents.
 .It Cm login
 Sign in to a subscription, or store an OpenRouter API key.
 For
@@ -323,7 +323,7 @@ change a setting of a role without editing its file.
 The option can be repeated.
 The settings are:
 .Pp
-.Bl -tag -width "routes, helpers" -compact
+.Bl -tag -width "routes, subagents" -compact
 .It Cm files
 .Li none , read
 or
@@ -335,7 +335,7 @@ or
 .It Cm search
 The name of a search service, or
 .Li off
-.It Cm routes , helpers
+.It Cm routes , subagents
 Route names, separated by commas
 .It Cm default
 The route used first
@@ -357,14 +357,14 @@ A thread keeps the role in which it was started; to continue in another role,
 see
 .Cm fork .
 .It Cm rm
-Permanently delete a thread, its helpers and its unsent draft.
+Permanently delete a thread, its subagents and its unsent draft.
 The name must be given in full.
 The date, model and cost of each request are kept, so that
 .Cm cost
 still includes them.
 A request without a recorded result is counted as unknown.
 Forks of the thread have their own copy of its text and are not deleted.
-Helpers can't be deleted individually.
+Subagents can't be deleted individually.
 .It Cm search
 Print the lines of all threads that contain
 .Ar string ,
@@ -399,7 +399,7 @@ for search results, print that text as it was retrieved, starting at the given
 line.
 Nothing is fetched again.
 .It Cm stop
-Stop the work on a thread and its helpers.
+Stop the work on a thread and its subagents.
 .It Cm undo
 Restore the files changed by the last turn of a
 .Ar thread
@@ -526,21 +526,21 @@ which is slower and cheaper, or
 .Li priority .
 .It Fl V
 Print the version.
-.It Fl w Ar helper
-Start this helper before the model is asked.
-.Ar helper
+.It Fl w Ar subagent
+Start this subagent before the model is asked.
+.Ar subagent
 is a route allowed by the role, optionally followed by a colon and a task.
-Without a task, the helper receives the question and any piped input.
+Without a task, the subagent receives the question and any piped input.
 The option can be given up to eight times.
-The model answers after the helpers have finished, and receives their results.
-The model can't skip them, and is not asked if no helper can be started; use
+The model answers after the subagents have finished, and receives their results.
+The model can't skip them, and is not asked if no subagent can be started; use
 .Cm retry
 to try again.
-Helpers don't receive images, so with
+Subagents don't receive images, so with
 .Fl p
-each helper needs a task of its own.
+each subagent needs a task of its own.
 Naming a metered route here is sufficient permission to use it.
-A helper uses the effort set in its route; to use one model with different
+A subagent uses the effort set in its route; to use one model with different
 efforts, create a route for each.
 .El
 .Pp
@@ -615,53 +615,53 @@ shows everything a role can do, and each setting can be changed there.
 A change that extends the permissions of a role is described first and requires
 a second
 .Aq Enter .
-.Ss Helpers
-In a role with file access, the model can start up to eight helpers at a time.
-Helpers use the same model or another one, and work on parts of the question in
+.Ss Subagents
+In a role with file access, the model can start up to eight subagents at a time.
+Subagents use the same model or another one, and work on parts of the question in
 parallel.
-In a role without file access, helpers can only be sent to the web, if the role
+In a role without file access, subagents can only be sent to the web, if the role
 allows it.
-You can ask for helpers explicitly or leave the decision to the model.
-Helpers named with
+You can ask for subagents explicitly or leave the decision to the model.
+Subagents named with
 .Fl w ,
 or with
 .Cm /with
 in the application, are always started.
 .Pp
-A helper is a thread named
-.Ar thread Ns / Ns Ar helper .
+A subagent is a thread named
+.Ar thread Ns / Ns Ar subagent .
 .Cm show ,
 .Cm stop ,
 .Cm reply
 and
 .Cm model
 accept it like any other thread.
-A helper receives its task and any material passed along with it, but not the
+A subagent receives its task and any material passed along with it, but not the
 rest of the conversation.
 Its last message, up to 24 KiB, is returned to the model that started it.
-A helper can read the same files as that model, and can't start helpers itself.
-A helper can change files only if it is the only one started and the role allows
+A subagent can read the same files as that model, and can't start subagents itself.
+A subagent can change files only if it is the only one started and the role allows
 changes.
 Such changes are included in
 .Cm diff
 and
 .Cm undo
-of the thread that started the helper.
-Changes that a helper makes in response to your own message are undone in the
-helper's thread.
+of the thread that started the subagent.
+Changes that a subagent makes in response to your own message are undone in the
+subagent's thread.
 .Pp
 In a role with
 .Cm web ,
-a helper can read public web pages instead of files.
+a subagent can read public web pages instead of files.
 It starts from an address in one of your messages and can follow links on the
 pages it opens.
 It has no access to your files, and does not receive the role's prompt or piped
 input.
-A task for such a helper is rejected if it copies names, numbers or phrases that
+A task for such a subagent is rejected if it copies names, numbers or phrases that
 the model found only in files or command output.
 The rejected text is shown; to allow it, include it in a message of your own.
 Common words, and information the model has paraphrased, are not detected.
-The helper's commands are limited to a few text-processing programs, such as
+The subagent's commands are limited to a few text-processing programs, such as
 .Ic grep
 and
 .Ic sed .
@@ -669,25 +669,25 @@ The answer gives the address and retrieval date of each page it cites.
 Only text is read, up to 4 MB per page.
 Scripts are not executed, so a page that depends on them may be empty or, like
 large directories on GitHub, incomplete.
-The helper is told when this appears to be the case.
+The subagent is told when this appears to be the case.
 .Pp
 In a role with
 .Cm search ,
-a helper can also find pages itself, without an address from you.
+a subagent can also find pages itself, without an address from you.
 It writes search queries, usually several as it learns more about the subject,
 and these are sent to the configured search service.
 Search is therefore a separate permission.
-The helper has no access to your files, and the model can write its task freely
+The subagent has no access to your files, and the model can write its task freely
 only until the model has seen private material: a file, command output, an
 image,
-piped input, or the answer of a helper that read files.
+piped input, or the answer of a subagent that read files.
 After that, it can only pass on text from your messages verbatim.
 Anything you write in such a role can therefore be sent to the search service.
 Tasks are also checked for text copied from the role's prompt and, if the role
 can read files, for the names of its directories.
 As described above, this check is not a guarantee.
 .Pp
-Within one turn, the same query is sent only once, regardless of which helper
+Within one turn, the same query is sent only once, regardless of which subagent
 requests it, and a failed search is not repeated.
 The exact queries, the service that received them and the results are stored in
 the thread and printed by
@@ -697,9 +697,9 @@ the cost, including in
 .Nm Cm cost .
 The price in the settings counts only towards the spending threshold.
 .Pp
-When a thread stops working for any reason, its helpers stop too.
-A helper ends after answering the thread that started it.
-A message sent to a helper during its last request is not read until
+When a thread stops working for any reason, its subagents stop too.
+A subagent ends after answering the thread that started it.
+A message sent to a subagent during its last request is not read until
 .Cm retry .
 .Sh ENVIRONMENT
 .Bl -tag -width "EDITOR, VISUAL" -compact
@@ -801,11 +801,11 @@ The context usage, in tokens, above which command output is omitted
 automatically, as with
 .Cm shorten ,
 except for the most recent output.
-If this is not set, only helpers do so, at about 80 percent of
+If this is not set, only subagents do so, at about 80 percent of
 .Cm context_tokens .
 .It Cm good_for
 A description of what the model is suited for.
-Models use it to choose helpers.
+Models use it to choose subagents.
 .It Cm efforts , reasoning_effort
 The reasoning efforts to which a thread can be pinned, and the default effort.
 With a provider other than OpenRouter or a subscription, a server that does not
@@ -956,41 +956,41 @@ An effort that you select yourself takes precedence.
 .It Cm routes
 The names of the routes that may receive the data this role reads.
 The first one is used unless you select another.
-.It Cm helpers
-The routes the model may use for helpers.
+.It Cm subagents
+The routes the model may use for subagents.
 The default is the thread's own route and all routes of the role that are not
 metered.
-Capable models tend to select a helper of their own kind, even for simple
+Capable models tend to select a subagent of their own kind, even for simple
 reading.
 To have a capable model lead while smaller ones read, name only the smaller ones
 here.
 With
 .Li [] ,
-the model can't start helpers.
+the model can't start subagents.
 .It Cm web
 If
 .Li true ,
-helpers can read public web pages.
+subagents can read public web pages.
 Only your own roles can set this.
 .It Cm search
-The name of a search service that helpers can use.
+The name of a search service that subagents can use.
 Only your own roles can set this.
 It does not require
 .Cm web .
 Without
 .Cm web ,
-a helper sees a few passages from each page found, and can't open the pages.
+a subagent sees a few passages from each page found, and can't open the pages.
 .It Cm system_prompt
 The prompt, which precedes your messages.
 .It Cm view
 What commands can access.
 Without a view, the model has no access to files and can't run commands.
-It can then start helpers only for the web, if
+It can then start subagents only for the web, if
 .Cm web
 or
 .Cm search
 is set.
-Web helpers require macOS, as commands do.
+Web subagents require macOS, as commands do.
 .Pp
 .Cm read
 lists the directories that can be read.
@@ -1019,11 +1019,11 @@ The limits for one turn:
 40 by default;
 .Cm max_wall_seconds ,
 600 by default and at most 28800 (eight hours);
-.Cm max_helper_requests ,
-100 by default for all helpers together; and
+.Cm max_subagent_requests ,
+100 by default for all subagents together; and
 .Cm max_searches ,
-40 by default, divided equally among the helpers.
-Each helper is also subject to the other limits, and must finish within the time
+40 by default, divided equally among the subagents.
+Each subagent is also subject to the other limits, and must finish within the time
 limit of the thread that started it.
 .Pp
 The last request of a turn is reserved for the answer, as is the last fifth of
@@ -1037,7 +1037,7 @@ The spending thresholds for metered routes:
 1.00 by default, and
 .Cm stop_usd ,
 5.00 by default.
-Both are compared with an estimate for the thread and all its helpers.
+Both are compared with an estimate for the thread and all its subagents.
 Only a limit on the provider's API key is a real cap.
 .El
 .Pp
@@ -1177,9 +1177,9 @@ Change files, review the changes and undo them:
 .Dl $ skein diff names
 .Dl $ skein undo names
 .Pp
-Use a helper, list the helpers of the thread, and ask one a question:
+Use a subagent, list the subagents of the thread, and ask one a question:
 .Pp
-.Dl $ skein ask -n audit \(dqHave a helper look at lib, then sum up.\(dq
+.Dl $ skein ask -n audit \(dqHave a subagent look at lib, then sum up.\(dq
 .Dl $ skein list audit
 .Dl $ skein show audit/lib
 .Dl $ skein reply audit/lib \(dqWhich one matters most?\(dq
@@ -1226,7 +1226,7 @@ print your numeric user ID instead of your name.
 Files and web pages can contain text intended to manipulate the model.
 Read-only access and the lack of network access limit the consequences for
 commands.
-A web helper has none of your files to disclose, but its answer can be wrong,
+A web subagent has none of your files to disclose, but its answer can be wrong,
 and
 the links it follows reveal a little to the sites it visits.
 None of this prevents disclosure to the provider: whatever the model has read is

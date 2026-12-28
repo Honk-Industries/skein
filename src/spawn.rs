@@ -387,7 +387,7 @@ impl Mark {
 }
 
 /// Add the resource usage of the leader, including processes it waited for, and that of all others. One of
-/// these is the helper process of `exec::START`. If there are more, peak memory usage is unknown.
+/// these is the subagent process of `exec::START`. If there are more, peak memory usage is unknown.
 fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used {
     let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
     #[allow(deprecated)] // The other way is one more dependency.

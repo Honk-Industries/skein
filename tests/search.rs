@@ -1,4 +1,4 @@
-//! Helpers that search: the real program, a mock model that follows its task, and a mock search service and
+//! Subagents that search: the real program, a mock model that follows its task, and a mock search service and
 //! web, all on this computer. The mock service implements Parallel's published specification (2026-12-26)
 //! and rejects everything else. No test accesses the network or costs anything.
 #![cfg(target_os = "macos")]
@@ -52,7 +52,7 @@ fn reply(s: &mut TcpStream, status: u16, header: &str, body: &str) {
     let _ = write!(s, "HTTP/1.1 {status} Said\r\n{header}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}");
 }
 
-/// A helper follows the steps of its task: `search A | B >> GOAL`, `open N`, `run COMMAND`, `say WORDS`.
+/// A subagent follows the steps of its task: `search A | B >> GOAL`, `open N`, `run COMMAND`, `say WORDS`.
 fn models() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -275,7 +275,7 @@ impl Home {
     }
     fn role(&self, more: Value) {
         let all = json!({"routes": ["m"], "system_prompt": "Work for Honk.", "view": {"read": ["."]}, "web": true,
-            "search": "parallel", "limits": {"max_helper_requests": 200}});
+            "search": "parallel", "limits": {"max_subagent_requests": 200}});
         self.write("roles/look.json", all, more);
     }
     fn write(&self, file: &str, mut all: Value, more: Value) {
@@ -315,11 +315,11 @@ impl Home {
         assert!(o.status.success(), "{o:?}");
         self.results("t").split_off(before)
     }
-    /// A helper called `w` with search and web access.
+    /// A subagent called `w` with search and web access.
     fn send(&self, own: &str, task: &str) -> Value {
         self.lead(
             own,
-            vec![("delegate", json!({"helpers": [who("w", task)]}))],
+            vec![("delegate", json!({"subagents": [who("w", task)]}))],
         )
         .remove(0)
     }
@@ -369,7 +369,7 @@ fn out(o: &Output) -> String {
 }
 
 #[test]
-fn search_helper_opens_results_and_everything_is_recorded() {
+fn search_subagent_opens_results_and_everything_is_recorded() {
     let (url, seen) = models();
     let (at, web) = world(|q, _| match q[0].as_str() {
         "landlock execve" => found(json!([
@@ -388,7 +388,7 @@ fn search_helper_opens_results_and_everything_is_recorded() {
     let task = "search landlock execve | Landlock inherited >> Whether rules survive execve; open 1; \
         search landlock_restrict_self child; run ls && grep -c example s1.txt; say it does (1.txt:1, s2.txt:1, s9.txt)";
     let back = home.send("Do Landlock rules survive execve?", task);
-    let w = &back["helpers"][0];
+    let w = &back["subagents"][0];
     assert_eq!(w["state"], "finished", "{back}");
     let r = home.results("t/w");
     let first = text(&r[0]["output"]);
@@ -553,7 +553,7 @@ fn search_helper_opens_results_and_everything_is_recorded() {
     );
     assert_eq!(fs::read_dir(home.0.join("tmp")).unwrap().count(), 0);
 
-    // When the helper continues, it still has everything, and numbers and files are continued.
+    // When the subagent continues, it still has everything, and numbers and files are continued.
     home.send("And clone?", "run ls; search landlock clone; say done");
     let r = home.results("t/w");
     assert_eq!(
@@ -580,7 +580,7 @@ fn context_with_private_data_cannot_write_search_queries() {
             .unwrap()
             .iter()
             .for_each(|(k, v)| one[k] = v.clone());
-        ("delegate", json!({"helpers": [one]}))
+        ("delegate", json!({"subagents": [one]}))
     };
     let look = || ("exec", json!({"command": "cat a.txt"}));
     let r = home.lead(
@@ -593,9 +593,9 @@ fn context_with_private_data_cannot_write_search_queries() {
         r[1]
     );
     assert_eq!(queries(&web), Vec::<Value>::new());
-    // The restriction is permanent for the thread, and naming a helper that read files doesn't circumvent
+    // The restriction is permanent for the thread, and naming a subagent that read files doesn't circumvent
     // it.
-    let reads = json!({"helpers": [{"name": "r", "task": "say the lawyer is to go", "web": false, "search": false}]});
+    let reads = json!({"subagents": [{"name": "r", "task": "say the lawyer is to go", "web": false, "search": false}]});
     let r = home.lead(
         "go on",
         vec![
@@ -622,7 +622,7 @@ fn context_with_private_data_cannot_write_search_queries() {
     }
     assert_eq!(queries(&web), [json!(["fees of lawyers"])]);
 
-    // Results of a helper that read files are treated like files, and those of a web helper aren't.
+    // Results of a subagent that read files are treated like files, and those of a web subagent aren't.
     let other = Home::new(&url, &at);
     let r = other.lead(
         "q",
@@ -640,7 +640,7 @@ fn context_with_private_data_cannot_write_search_queries() {
         ],
     );
     assert!(
-        text(&r[1]["error"]).contains("what a helper brought from there"),
+        text(&r[1]["error"]).contains("what a subagent brought from there"),
         "{}",
         r[1]
     );
@@ -664,7 +664,7 @@ fn context_with_private_data_cannot_write_search_queries() {
 }
 
 #[test]
-fn reused_helper_name_does_not_make_private_answers_public() {
+fn reused_subagent_name_does_not_make_private_answers_public() {
     let (url, _) = models();
     let (at, web) = world(|_, _| found(json!([])));
     let home = Home::new(&url, &at);
@@ -683,9 +683,9 @@ fn reused_helper_name_does_not_make_private_answers_public() {
     route("m", json!({"efforts": ["low", "high"]}));
     route("n", json!({}));
     let reads = json!({"name": "r", "task": "say the client wants to dismiss counsel", "effort": "high", "web": false, "search": false});
-    home.lead("q", vec![("delegate", json!({"helpers": [reads]}))]);
+    home.lead("q", vec![("delegate", json!({"subagents": [reads]}))]);
     home.role(json!({"routes": ["m", "n"]}));
-    // In the fork, the first `r` isn't copied because this route has no efforts, so a different helper can
+    // In the fork, the first `r` isn't copied because this route has no efforts, so a different subagent can
     // use its name.
     home.write(
         "roles/two.json",
@@ -698,10 +698,10 @@ fn reused_helper_name_does_not_make_private_answers_public() {
     let words = go(
         "https://b.example/",
         vec![
-            ("delegate", json!({"helpers": [other]})),
+            ("delegate", json!({"subagents": [other]})),
             (
                 "delegate",
-                json!({"helpers": [who("w", "search how to dismiss counsel; say done")]}),
+                json!({"subagents": [who("w", "search how to dismiss counsel; say done")]}),
             ),
         ],
     );
@@ -742,7 +742,7 @@ fn command_that_did_not_run_still_counts_as_private() {
     fs::set_permissions(work.join("x"), fs::Permissions::from_mode(0o000)).unwrap();
     let search = (
         "delegate",
-        json!({"helpers": [who("w", "search firing a solicitor; say done")]}),
+        json!({"subagents": [who("w", "search firing a solicitor; say done")]}),
     );
     let r = home.lead("q", vec![("exec", json!({"command": "true"})), search]);
     fs::set_permissions(work.join("x"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -775,7 +775,7 @@ fn search_and_web_are_separate_permissions() {
         let r = home
             .lead(
                 "See https://b.example/",
-                vec![("delegate", json!({"helpers": [one]}))],
+                vec![("delegate", json!({"subagents": [one]}))],
             )
             .remove(0);
         (
@@ -804,16 +804,16 @@ fn search_and_web_are_separate_permissions() {
         "no number: {}",
         searches[0]
     );
-    // If a lead omits it, the call is rejected and no helper starts.
+    // If a lead omits it, the call is rejected and no subagent starts.
     assert!(text(&sent(&home, json!(true), json!(null)).0["error"]).contains("say whether"));
     home.role(json!({"search": null}));
     assert!(text(&sent(&home, json!(false), json!(true)).0["error"])
-        .contains("sends no helpers to search"));
+        .contains("sends no subagents to search"));
     home.role(json!({"web": false}));
     assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
-        .contains("sends no helpers to the web"));
+        .contains("sends no subagents to the web"));
     assert_eq!(queries(&web).len(), 2);
-    // The lead never has these tools itself, and they are offered to helpers only if the role allows it.
+    // The lead never has these tools itself, and they are offered to subagents only if the role allows it.
     for b in seen
         .lock()
         .unwrap()
@@ -848,7 +848,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         found(json!([one("https://a.example/", "words")]))
     });
     let home = Home::new(&url, &at);
-    home.role(json!({"limits": {"max_helper_requests": 200, "max_searches": 17}}));
+    home.role(json!({"limits": {"max_subagent_requests": 200, "max_searches": 17}}));
     let task = |n: usize| {
         let same = [
             "search Same  Thing | other words",
@@ -864,12 +864,12 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
             "q",
             vec![(
                 "delegate",
-                json!({"helpers": (0..8).map(task).collect::<Vec<_>>()}),
+                json!({"subagents": (0..8).map(task).collect::<Vec<_>>()}),
             )],
         )
         .remove(0);
     assert!(
-        back["helpers"]
+        back["subagents"]
             .as_array()
             .unwrap()
             .iter()
@@ -882,7 +882,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         .filter(|q| q.to_string().to_lowercase().contains("other words"))
         .count();
     assert_eq!(same, 1, "{sent:?}");
-    // Two for each helper. The one that received the shared result without a request has one more.
+    // Two for each subagent. The one that received the shared result without a request has one more.
     assert_eq!(sent.len(), 16, "{sent:?}");
     let shared = (0..8)
         .filter(|n| home.results(&format!("t/h{n}"))[0]["asked_before"].is_string())
@@ -894,7 +894,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         "{last}"
     );
     let costs = (0..8)
-        .map(|n| back["helpers"][n]["searches"].as_u64().unwrap())
+        .map(|n| back["subagents"][n]["searches"].as_u64().unwrap())
         .sum::<u64>();
     assert_eq!(costs, 16);
     // Only one is left, which isn't enough for two.
@@ -903,7 +903,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
             "q",
             vec![(
                 "delegate",
-                json!({"helpers": [who("h0", "search new; say done")]}),
+                json!({"subagents": [who("h0", "search new; say done")]}),
             )],
         )
         .remove(0);
@@ -912,7 +912,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         "a new turn must have its own search limit: {again}"
     );
     home.role(json!({"limits": {"max_searches": 1}}));
-    let two = json!({"helpers": [who("h8", "say x"), who("h9", "say y")]});
+    let two = json!({"subagents": [who("h8", "say x"), who("h9", "say y")]});
     let r = home.lead("q", vec![("delegate", two)]).remove(0);
     assert!(
         text(&r["error"]).contains("of the 1 search for one turn"),
@@ -921,7 +921,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
 }
 
 #[test]
-fn persistent_search_failure_disables_search_for_all_helpers() {
+fn persistent_search_failure_disables_search_for_all_subagents() {
     let answer = |q: &[String], _: &Value| match q[0].as_str() {
         "busy" => (
             429,
@@ -961,7 +961,7 @@ fn persistent_search_failure_disables_search_for_all_helpers() {
         let task = format!("search {what}; search {what}; search other; say done");
         home.lead(
             "q",
-            vec![("delegate", json!({"helpers": [who(what, &task)]}))],
+            vec![("delegate", json!({"subagents": [who(what, &task)]}))],
         );
         let r = home.results(&format!("t/{what}"));
         let [first, second] = [0, 1].map(|n| text(&r[n]["error"]).to_string());
@@ -1011,7 +1011,7 @@ fn persistent_search_failure_disables_search_for_all_helpers() {
     let (url, _) = models();
     let (at, web) = world(answer);
     let home = Home::new(&url, &at);
-    // A temporary error doesn't end the work of any helper.
+    // A temporary error doesn't end the work of any subagent.
     let all = (0..6).map(|n| {
         who(
             &format!("p{n}"),
@@ -1021,7 +1021,7 @@ fn persistent_search_failure_disables_search_for_all_helpers() {
     });
     home.lead(
         "q",
-        vec![("delegate", json!({"helpers": all.collect::<Vec<_>>()}))],
+        vec![("delegate", json!({"subagents": all.collect::<Vec<_>>()}))],
     );
     assert!((1..6).all(|n| home.results(&format!("t/p{n}"))[0]["error"].is_null()));
     // The service reports an invalid key in a different format.
@@ -1133,7 +1133,7 @@ fn interrupted_search_is_recorded_and_not_resent() {
             "q",
             vec![(
                 "delegate",
-                json!({"helpers": [who("w", "search slow; say done")]}),
+                json!({"subagents": [who("w", "search slow; say done")]}),
             )],
         );
         assert!(home
@@ -1179,7 +1179,7 @@ fn interrupted_search_is_recorded_and_not_resent() {
         assert_eq!(queries(&web).len(), 1, "kill: {kill}");
         assert!(
             !home.dir("t").join("web").exists(),
-            "the directory shared by the helpers must be deleted"
+            "the directory shared by the subagents must be deleted"
         );
         assert_eq!(fs::read_dir(home.0.join("tmp")).unwrap().count(), 0);
     }
@@ -1192,11 +1192,12 @@ fn searches_count_toward_the_threshold_on_unmetered_routes() {
     let home = Home::new(&url, &at);
     home.service(json!({"price_usd": "2.00"}));
     home.role(json!({"stop": {"stop_usd": "3.50"}}));
-    // A helper that doesn't search isn't affected.
+    // A subagent that doesn't search isn't affected.
     let plain =
         json!({"name": "p", "task": "run cat a.txt; say done", "web": false, "search": false});
     assert_eq!(
-        home.lead("q", vec![("delegate", json!({"helpers": [plain]}))])[0]["helpers"][0]["state"],
+        home.lead("q", vec![("delegate", json!({"subagents": [plain]}))])[0]["subagents"][0]
+            ["state"],
         "finished"
     );
     let page = out(&home.skein(&["role", "look"]));
@@ -1263,7 +1264,7 @@ fn search_settings_are_validated_before_sending() {
     let role = role.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         role.contains(
-            "helpers can search with Parallel (eu.parallel.ai, fast), up to 40 searches per turn"
+            "subagents can search with Parallel (eu.parallel.ai, fast), up to 40 searches per turn"
         ),
         "{role}"
     );
@@ -1281,7 +1282,7 @@ fn search_settings_are_validated_before_sending() {
         "{}",
         r[0]
     );
-    // An existing helper doesn't continue with a different service or mode without confirmation.
+    // An existing subagent doesn't continue with a different service or mode without confirmation.
     home.send("search a; say done", "search a; say done");
     home.service(json!({"mode": "basic", "credential_file": key}));
     let r = home.send("search a; say done", "search a; say done");
@@ -1324,23 +1325,23 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
         });
         back.unwrap()
     };
-    let helper = |more: Value| {
+    let subagent = |more: Value| {
         let mut one = json!({"name": "w", "task": "search rye bread | rye; say done"});
         one.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
-        vec![("delegate", json!({"helpers": [one]}))]
+        vec![("delegate", json!({"subagents": [one]}))]
     };
     let back = sent(
         "a",
-        &go("How long does rye keep?", helper(json!({"search": true}))),
+        &go("How long does rye keep?", subagent(json!({"search": true}))),
         false,
     );
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     assert_eq!(queries(&web).len(), 1);
     let back = sent(
         "b",
-        &go("And this?", helper(json!({"search": false}))),
+        &go("And this?", subagent(json!({"search": false}))),
         false,
     );
     assert!(
@@ -1351,7 +1352,7 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
     // The thread now contains private data.
     let back = sent(
         "c",
-        &go("What of it is true?", helper(json!({"search": true}))),
+        &go("What of it is true?", subagent(json!({"search": true}))),
         true,
     );
     assert!(text(&back["error"]).contains("words of the user"), "{back}");

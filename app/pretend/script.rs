@@ -1,4 +1,4 @@
-//! The demo data: seven tasks, one of them with helpers. All of it is fictional.
+//! The demo data: seven tasks, one of them with subagents. All of it is fictional.
 
 use crate::engine::Pretend;
 use crate::talk::{self, Step};
@@ -29,7 +29,7 @@ struct AgentScript<'a> {
     out: Vec<Event>,
 }
 
-/// Whether an action on agent `target` applies to agent `who`. It also applies to the helpers of `target`.
+/// Whether an action on agent `target` applies to agent `who`. It also applies to the subagents of `target`.
 fn applies_to(target: &str, who: &str) -> bool {
     who == target || who.strip_prefix(target).is_some_and(|r| r.starts_with('/'))
 }
@@ -907,7 +907,7 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
     t.converse()
 }
 
-/// The differences between helpers.
+/// The differences between subagents.
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
     Fine,
@@ -916,8 +916,8 @@ enum Outcome {
     LosesReply,
 }
 
-/// The name, task, search location and outcome of each helper.
-const HOUSE_HELPERS: [(&str, &str, &str, &str, Outcome); 7] = [
+/// The name, task, search location and outcome of each subagent.
+const HOUSE_SUBAGENTS: [(&str, &str, &str, &str, Outcome); 7] = [
     (
         "quotes",
         "Collect published quotes for this house size from installers in the county, with what they leave out.",
@@ -969,9 +969,9 @@ const HOUSE_HELPERS: [(&str, &str, &str, &str, Outcome); 7] = [
     ),
 ];
 
-/// Simulate one helper. Returns its events and, if it ended, how and when.
-fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Option<Ms>) {
-    let (name, task, source, says, fate) = HOUSE_HELPERS[i];
+/// Simulate one subagent. Returns its events and, if it ended, how and when.
+fn subagent(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Option<Ms>) {
+    let (name, task, source, says, fate) = HOUSE_SUBAGENTS[i];
     let mut t = AgentScript::new(w, &format!("{}/{name}", lead.who), lead.t + 300 * i as Ms);
     // Two of them use the subscription, for more difficult tasks.
     let paid = i % 3 != 2;
@@ -1030,9 +1030,9 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
                 ]),
                 choices: pairs(&[
                     ("Yes, this once", "Sends the street address to that one page, one time."),
-                    ("No", "The helper reports the question as open."),
+                    ("No", "The subagent reports the question as open."),
                 ]),
-                waits: "This helper waits, and its lead waits for it. The others continue.".into(),
+                waits: "This subagent waits, and its lead waits for it. The others continue.".into(),
             });
             match picked {
                 Some(0) => t.tool(
@@ -1104,15 +1104,15 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
     (t.converse(), sent, end)
 }
 
-/// One call that starts seven helpers, and the summary of their answers. The lead waits for all of them.
+/// One call that starts seven subagents, and the summary of their answers. The lead waits for all of them.
 fn heat_pumps(w: &Pretend) -> Vec<Event> {
     let mut lead = AgentScript::new(w, "heat-pumps", w.t0 + TIME_BEFORE_START - 4 * M);
     lead.put(open("What would a heat pump really cost us in this house, and would it cope with January? Check the claims against each other.", "research", PAID, "public web pages · your folder ~/house, read only"));
     lead.put(Ev::Turn);
     lead.think(Cost::Settled(4_100_000), 1_800, 0, 1_350);
-    lead.say("Seven parts of this can be looked up apart from each other, so I send a helper for each and compare what they bring.");
-    let (id, began) = ("heat-pumps#helpers".to_string(), lead.t);
-    let mut all: Vec<Sent> = HOUSE_HELPERS
+    lead.say("Seven parts of this can be looked up apart from each other, so I send a subagent for each and compare what they bring.");
+    let (id, began) = ("heat-pumps#subagents".to_string(), lead.t);
+    let mut all: Vec<Sent> = HOUSE_SUBAGENTS
         .iter()
         .map(|h| Sent {
             name: h.0.into(),
@@ -1123,7 +1123,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     lead.put(Ev::Tool {
         id: id.clone(),
         verb: "sent".into(),
-        arg: view::plural(all.len(), "helper"),
+        arg: view::plural(all.len(), "subagent"),
     });
     lead.put(Ev::Sent {
         id: id.clone(),
@@ -1131,7 +1131,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     });
     let (mut out, mut last) = (Vec::new(), Some(lead.t));
     for (i, one) in all.iter_mut().enumerate() {
-        let (ev, sent, end) = helper(w, &lead, i);
+        let (ev, sent, end) = subagent(w, &lead, i);
         out.extend(ev);
         *one = sent;
         last = last.zip(end).map(|(a, b)| a.max(b));
@@ -1144,7 +1144,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     };
     lead.wait(last.saturating_sub(lead.t));
     let good = all.iter().filter(|s| s.state == "finished").count();
-    let text = HOUSE_HELPERS.iter().zip(&all).flat_map(|(h, s)| {
+    let text = HOUSE_SUBAGENTS.iter().zip(&all).flat_map(|(h, s)| {
         [
             format!("{}, {}", s.name, s.state),
             h.3.to_string(),
@@ -1177,7 +1177,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
         2. **The coldest week.** A cold-climate model should manage: a field study of 23 homes held 68 F down to -2 F.\n\
         3. **Running costs.** Cheaper than gas only on the winter heating rate, which you must apply for.\n\
         4. **Place.** Ten feet from the side boundary, and quiet after ten in the evening.\n\n\
-        Not settled: what contracts commonly leave out. That helper could not read its source.");
+        Not settled: what contracts commonly leave out. That subagent could not read its source.");
     lead.put(Ev::Done);
     out.extend(lead.converse());
     out

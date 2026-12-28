@@ -64,14 +64,14 @@ impl Home {
             .collect();
         assert!(lines
             .iter()
-            .all(|l| l["v"] == 1 && l["thread"].as_str().unwrap().len() == 32));
+            .all(|l| l["v"] == 2 && l["thread"].as_str().unwrap().len() == 32));
         let state = lines.pop().unwrap();
         assert_eq!(state["event"], "state");
         (lines, state)
     }
     fn list(&self) -> BTreeMap<String, Value> {
         let v = self.data(&["list", "-j"]);
-        assert_eq!(v["skein_list"], 1);
+        assert_eq!(v["skein_list"], 2);
         v["threads"]
             .as_array()
             .unwrap()

@@ -345,7 +345,7 @@ impl App {
                 .collect(),
             None => {
                 let mut all: Vec<&Agent> =
-                    self.m.agents.iter().filter(|a| !a.is_helper()).collect();
+                    self.m.agents.iter().filter(|a| !a.is_subagent()).collect();
                 all.sort_by_key(|a| a.began);
                 all.into_iter().map(|a| a.title.clone()).collect()
             }

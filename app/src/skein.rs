@@ -2,7 +2,7 @@
 //! of a thread directly.
 //!
 //! The thread list reflects its state when it was last read. Only the open conversation and its working
-//! helpers are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
+//! subagents are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
 //! the conversation or this program is closed.
 
 use crate::event::{
@@ -38,7 +38,7 @@ const KNOWN: &[&str] = &[
     "sources",
     "omit-output",
     "copy",
-    "helpers",
+    "subagents",
     "rename",
     "fork",
     "archive",
@@ -73,7 +73,7 @@ struct Follower {
     name: String,
     child: Child,
     received: Receiver<Result<Value, String>>,
-    /// The events received so far while the history of a helper is still being read.
+    /// The events received so far while the history of a subagent is still being read.
     initial_events: Option<Vec<Value>>,
 }
 
@@ -93,8 +93,8 @@ pub struct Skein {
     asked_at: Ms,
     all: Vec<Assignment>,
     follower: Option<Follower>,
-    /// The processes that follow its working helpers.
-    helpers: Vec<Follower>,
+    /// The processes that follow its working subagents.
+    subagents: Vec<Follower>,
     loading: Option<Receiver<LoadedThread>>,
     /// Threads that were still working when the user left them, with their last known state.
     away: Vec<(Follower, String)>,
@@ -329,7 +329,7 @@ impl Skein {
             asked_at: 0,
             all: Vec::new(),
             follower: None,
-            helpers: Vec::new(),
+            subagents: Vec::new(),
             away: Vec::new(),
             ended: Vec::new(),
             loading: None,
@@ -494,7 +494,7 @@ impl Skein {
         self.unread.remove(who);
         self.follower = a.fact.live.then_some(f);
         self.put(a);
-        self.follow_helpers();
+        self.follow_subagents();
         Ok(())
     }
 
@@ -506,9 +506,9 @@ impl Skein {
         }
     }
 
-    /// Read the activity and cost of helpers that are not known yet. Without them, the total would be
+    /// Read the activity and cost of subagents that are not known yet. Without them, the total would be
     /// incomplete.
-    fn read_helpers(&mut self, who: &str) -> Result<(), String> {
+    fn read_subagents(&mut self, who: &str) -> Result<(), String> {
         let its = |a: &&Assignment| {
             a.all.is_none() && a.name.strip_prefix(who).is_some_and(|n| n.starts_with('/'))
         };
@@ -538,9 +538,9 @@ impl Skein {
         Ok(())
     }
 
-    /// Load the helpers of a single thread, for printing it in the shell. Returns whether it has any.
-    pub fn with_helpers(&mut self, who: &str) -> Result<bool, String> {
-        // A helper has no helpers, and a thread given by its path isn't in the list.
+    /// Load the subagents of a single thread, for printing it in the shell. Returns whether it has any.
+    pub fn with_subagents(&mut self, who: &str) -> Result<bool, String> {
+        // A subagent has no subagents, and a thread given by its path isn't in the list.
         if who.contains('/') {
             return Ok(false);
         }
@@ -557,12 +557,12 @@ impl Skein {
                 self.put(a);
             }
         }
-        self.read_helpers(who).map(|()| any)
+        self.read_subagents(who).map(|()| any)
     }
 
-    /// Follow the helpers that the open conversation has just started. If a helper produces no output, its
+    /// Follow the subagents that the open conversation has just started. If a subagent produces no output, its
     /// failure is reported in the result for its lead.
-    fn follow_helpers(&mut self) {
+    fn follow_subagents(&mut self) {
         let Some(lead) = self.follower.as_ref().map(|f| f.name.clone()) else {
             return;
         };
@@ -576,18 +576,18 @@ impl Skein {
             .unwrap_or_default()
         {
             let who = format!("{lead}/{name}");
-            self.helpers.retain(|f| f.name != who);
+            self.subagents.retain(|f| f.name != who);
             if let Ok(mut f) = self.start_follower(&who) {
                 f.initial_events = Some(Vec::new());
-                self.helpers.push(f);
+                self.subagents.push(f);
             }
         }
     }
 
-    /// Process the events received from helpers. `timeout`: the maximum time to wait for further ones.
-    fn process_helper_events(&mut self, timeout: Duration) {
+    /// Process the events received from subagents. `timeout`: the maximum time to wait for further ones.
+    fn process_subagent_events(&mut self, timeout: Duration) {
         let until = std::time::Instant::now() + timeout;
-        for mut f in std::mem::take(&mut self.helpers) {
+        for mut f in std::mem::take(&mut self.subagents) {
             let gone = loop {
                 let left = until.saturating_duration_since(std::time::Instant::now());
                 let v = match f.received.try_recv() {
@@ -622,7 +622,7 @@ impl Skein {
                 }
             };
             if !gone {
-                self.helpers.push(f);
+                self.subagents.push(f);
             }
         }
     }
@@ -654,7 +654,7 @@ impl Skein {
 
     /// `line_timeout`: how long to wait for each line. `None`: process only lines that are already available.
     fn listen(&mut self, line_timeout: Option<Duration>) -> Result<(), String> {
-        self.process_helper_events(Duration::ZERO);
+        self.process_subagent_events(Duration::ZERO);
         while let Some(f) = &self.follower {
             let name = f.name.clone();
             let line = match line_timeout {
@@ -670,10 +670,10 @@ impl Skein {
                     .map(|()| false),
                 None => Ok(true),
             };
-            self.follow_helpers();
+            self.follow_subagents();
             if done != Ok(false) {
-                // The helpers ended before their lead, and their last events are still pending.
-                self.process_helper_events(Duration::from_millis(300));
+                // The subagents ended before their lead, and their last events are still pending.
+                self.process_subagent_events(Duration::from_millis(300));
                 self.leave();
                 return done.map(|_| ());
             }
@@ -693,7 +693,7 @@ impl Skein {
                 }
                 Err(TryRecvError::Empty) => return true,
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                    // Only the lead is informed when a helper ends.
+                    // Only the lead is informed when a subagent ends.
                     if !f.name.contains('/')
                         && ["finished", "failed", "stopped"].contains(&state.as_str())
                     {
@@ -757,7 +757,7 @@ fn attached_images(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn helpers(with: &[String]) -> impl Iterator<Item = &str> {
+fn subagents(with: &[String]) -> impl Iterator<Item = &str> {
     with.iter().flat_map(|m| ["-w", m])
 }
 
@@ -1147,7 +1147,7 @@ impl World for Skein {
                 let args = ["ask", "-d", "--typed", "--after", "0", "-n", name]
                     .into_iter()
                     .chain(model)
-                    .chain(helpers(with))
+                    .chain(subagents(with))
                     .chain(pictures(&along));
                 (
                     self.run_with_input(&args.chain(["-"]).collect::<Vec<_>>(), text),
@@ -1167,7 +1167,7 @@ impl World for Skein {
                     .into_iter()
                     .chain(later)
                     .chain(told)
-                    .chain(helpers(with))
+                    .chain(subagents(with))
                     .chain(pictures(&along));
                 (
                     self.run_with_input(&args.chain([who, "-"]).collect::<Vec<_>>(), text),
@@ -1363,9 +1363,9 @@ impl World for Skein {
         {
             // The last events are still pending.
             self.listen(Some(Duration::from_secs(1)))?;
-        } else if matches!(act, Act::Stop { .. }) && self.helpers.iter().any(|f| f.name == who) {
-            // A helper of the open conversation was stopped, while the conversation continues.
-            self.process_helper_events(Duration::from_millis(300));
+        } else if matches!(act, Act::Stop { .. }) && self.subagents.iter().any(|f| f.name == who) {
+            // A subagent of the open conversation was stopped, while the conversation continues.
+            self.process_subagent_events(Duration::from_millis(300));
         } else {
             // The action has been recorded. If it can't be displayed now, the next refresh reports the
             // reason.
@@ -1444,7 +1444,7 @@ impl World for Skein {
         let v = all.first().unwrap_or(&Value::Null);
         let list = v["threads"]
             .as_array()
-            .filter(|_| v["skein_list"] == 1)
+            .filter(|_| v["skein_list"] == real::VERSION)
             .ok_or(OTHER_VERSION)?;
         let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
         self.leave();
@@ -1478,7 +1478,7 @@ impl World for Skein {
         if !followed && (!known || anew) {
             self.follow(who)?;
         }
-        self.read_helpers(who)
+        self.read_subagents(who)
     }
 
     fn leave(&mut self) {
@@ -1487,12 +1487,12 @@ impl World for Skein {
             .as_ref()
             .and_then(|f| self.get(&f.name))
             .is_some_and(|a| a.fact.state == "working");
-        for f in open.iter().chain(&self.helpers) {
+        for f in open.iter().chain(&self.subagents) {
             if let Some(a) = self.all.iter_mut().find(|a| a.name == f.name) {
                 (a.fact.live, a.fact.asked) = (false, now());
             }
         }
-        self.helpers.clear();
+        self.subagents.clear();
         // Following is inexpensive, because the process sleeps. If there are more threads than this, the user
         // has to check them.
         if let Some(f) = open.filter(|_| goes_on && self.away.len() < 8) {
@@ -1561,7 +1561,7 @@ impl World for Skein {
         // While the thread is working, messages are queued.
         if let ("working", Act::Tell { with, .. }) = (fact.state.as_str(), act) {
             return (!with.is_empty()).then(|| {
-                format!("{who} is working. Helpers can be added to a question when it is done.")
+                format!("{who} is working. Subagents can be added to a question when it is done.")
             });
         }
         // `skein` would reject this as well, but only after the message was sent.

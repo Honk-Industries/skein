@@ -1,7 +1,7 @@
 //! Built-in information about models, available without a request.
 
 /// The models available with a subscription: short name, full name, context size, and a description that is
-/// given to models that choose helpers.
+/// given to models that choose subagents.
 pub const SUBSCRIPTION_MODELS: [(&str, &str, u64, &str); 8] = [
     (
         "sonnet",

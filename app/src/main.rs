@@ -38,7 +38,7 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
     // The number of entries printed, and of rows of the response being received.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
     loop {
-        let sent = end.is_some() && world.with_helpers(&name)?;
+        let sent = end.is_some() && world.with_subagents(&name)?;
         let m = Model::build(&world, &world.events(), now());
         let a = m.get(&name).ok_or("the thread no longer exists")?;
         if std::mem::take(&mut first) {
@@ -77,7 +77,7 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                     }),
                 );
             }
-            let with = if sent { ", with its helpers" } else { "" };
+            let with = if sent { ", with its subagents" } else { "" };
             let (stale, all_valid) = view::refs_page(a, m.now, w, false);
             show([
                 vec![],

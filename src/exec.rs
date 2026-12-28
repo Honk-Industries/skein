@@ -52,7 +52,7 @@ pub struct View {
     keys: Vec<String>,
     timeout: Duration,
     max_output: usize,
-    /// The lead already holds the lock on the directories, so this helper doesn't acquire it.
+    /// The lead already holds the lock on the directories, so this subagent doesn't acquire it.
     held: bool,
     /// The view contains only downloaded pages, and none of the user's files.
     pages: bool,
@@ -232,7 +232,7 @@ impl View {
         )
     }
 
-    /// The tool definition for web helpers. It omits the path of the page directory, which changes every time
+    /// The tool definition for web subagents. It omits the path of the page directory, which changes every time
     /// and is irrelevant to the model.
     pub fn pages_schema(&self, requests: u32, what: &str) -> Value {
         let there = format!(
@@ -446,14 +446,14 @@ const BASE: &str = r#"(version 1)
   (literal "/opt/homebrew") (literal "/Applications") (literal "/Library") (literal "/private/var/db"))
 "#;
 
-/// The programs that commands of a web helper can run. Interpreters are excluded because they could
+/// The programs that commands of a web subagent can run. Interpreters are excluded because they could
 /// make arbitrary system calls.
 const PAGE_PROGRAMS: [&str; 20] = [
     "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls",
     "nl", "paste", "sed", "sort", "tail", "tr", "uniq", "wc",
 ];
 
-/// The sandbox profile for web helpers, whose behavior may be influenced by an untrusted page. They can't
+/// The sandbox profile for web subagents, whose behavior may be influenced by an untrusted page. They can't
 /// determine the user's name, the computer's name or the installed software.
 fn for_pages() -> String {
     let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"]
@@ -855,7 +855,7 @@ impl View {
             "GIT_PAGER=cat".into(),
             "GIT_OPTIONAL_LOCKS=0".into(),
         ];
-        // The user database can't be queried. A web helper must not learn the name.
+        // The user database can't be queried. A web subagent must not learn the name.
         if !self.pages {
             env.push(format!("USER={}", passwd()?.0));
         }

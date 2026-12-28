@@ -39,14 +39,14 @@ struct RoleFile {
     /// The names of the routes this role can use. The first is the default.
     #[serde(default)]
     routes: Option<Vec<String>>,
-    /// The routes the model can use for helpers. The default is the thread's own route and all routes that
-    /// are not metered. An empty list disables helpers.
+    /// The routes the model can use for subagents. The default is the thread's own route and all routes that
+    /// are not metered. An empty list disables subagents.
     #[serde(default)]
-    helpers: Option<Vec<String>>,
-    /// Whether helpers can read public web pages. Such helpers have no access to the user's files.
+    subagents: Option<Vec<String>>,
+    /// Whether subagents can read public web pages. Such subagents have no access to the user's files.
     #[serde(default)]
     web: Option<bool>,
-    /// The search service that helpers can use, which receives their queries. Such helpers have no access to
+    /// The search service that subagents can use, which receives their queries. Such subagents have no access to
     /// the user's files.
     #[serde(default)]
     search: Option<String>,
@@ -110,7 +110,7 @@ pub struct Role {
     pub about: Option<String>,
     pub routes: Vec<String>,
     pub effort: Option<String>,
-    helpers: Option<Vec<String>>,
+    subagents: Option<Vec<String>>,
     pub web: bool,
     pub search: Option<String>,
     pub system_prompt: Option<String>,
@@ -175,9 +175,23 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
 
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
     // This pass reports syntax errors with their line. The next one detects duplicate names.
-    serde_json::from_str::<Value>(raw)
+    let v = serde_json::from_str::<Value>(raw)
         .map_err(|e| plain(&e))
         .map_err(invalid)?;
+    for (was, is_used, now) in [
+        ("helpers", v.get("helpers").is_some(), "subagents"),
+        (
+            "max_helper_requests",
+            v["limits"].get("max_helper_requests").is_some(),
+            "max_subagent_requests",
+        ),
+    ] {
+        if is_used {
+            return Err(invalid(format!(
+                "{was:?} is now called {now:?}; rename it in this file"
+            )));
+        }
+    }
     validate_no_duplicate_json_keys(raw).map_err(invalid)?;
     serde_json::from_str(raw)
         .map_err(|e| plain(&e))
@@ -557,7 +571,7 @@ fn build(
             said.get(what)
                 .is_some_and(|v| what != "view" || !v.is_null())
         };
-        if let Some(what) = ["routes", "helpers", "web", "search", "view", "stop"]
+        if let Some(what) = ["routes", "subagents", "web", "search", "view", "stop"]
             .into_iter()
             .find(|w| granted(w))
         {
@@ -610,7 +624,7 @@ fn build(
             max_requests: own.max_requests.min(most.max_requests),
             max_tool_calls: own.max_tool_calls.min(most.max_tool_calls),
             max_wall_seconds: own.max_wall_seconds.min(most.max_wall_seconds),
-            max_helper_requests: own.max_helper_requests.min(most.max_helper_requests),
+            max_subagent_requests: own.max_subagent_requests.min(most.max_subagent_requests),
             max_searches: own.max_searches.min(most.max_searches),
         });
     }
@@ -655,7 +669,7 @@ fn whole(
         about,
         routes: file.routes.unwrap_or_default(),
         effort: file.effort,
-        helpers: file.helpers,
+        subagents: file.subagents,
         web: file.web.unwrap_or(false),
         search: file.search,
         system_prompt,
@@ -766,14 +780,14 @@ impl Role {
         Ok(view)
     }
 
-    /// Whether the model can start helpers of any kind.
-    pub fn can_start_helpers(&self) -> bool {
-        self.view.is_some() || self.helpers_can_go_online()
+    /// Whether the model can start subagents of any kind.
+    pub fn can_start_subagents(&self) -> bool {
+        self.view.is_some() || self.subagents_can_go_online()
     }
 
-    /// Whether helpers can use the web or search. Downloaded pages are examined with sandboxed commands, so
+    /// Whether subagents can use the web or search. Downloaded pages are examined with sandboxed commands, so
     /// this requires a system where sandboxing is available.
-    pub fn helpers_can_go_online(&self) -> bool {
+    pub fn subagents_can_go_online(&self) -> bool {
         SANDBOX_AVAILABLE && (self.web || self.search.is_some())
     }
 
@@ -793,7 +807,7 @@ impl Role {
         ))
     }
 
-    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and helpers.
+    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and subagents.
     pub fn parts(
         &self,
     ) -> (
@@ -806,12 +820,12 @@ impl Role {
             self.limits.clone().unwrap_or_default(),
             self.stop.clone().unwrap_or_default(),
         );
-        (self.view.as_ref(), limits, stop, self.helpers.as_deref())
+        (self.view.as_ref(), limits, stop, self.subagents.as_deref())
     }
 
-    /// The metered routes that helpers could use if the thread itself uses `own`.
-    pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
-        let all = if self.can_start_helpers() {
+    /// The metered routes that subagents could use if the thread itself uses `own`.
+    pub fn paid_subagents(&self, config: &Path, own: &str) -> Vec<String> {
+        let all = if self.can_start_subagents() {
             offers(config, self, own)
         } else {
             Vec::new()
@@ -855,12 +869,12 @@ impl Role {
             None => self.reach(),
         };
         let out = match (self.web, &self.search) {
-            _ if !self.helpers_can_go_online() => None,
+            _ if !self.subagents_can_go_online() => None,
             (false, None) => None,
-            (true, None) => Some("helpers can read public pages".to_string()),
-            (false, Some(who)) => Some(format!("helpers can search with {who}")),
+            (true, None) => Some("subagents can read public pages".to_string()),
+            (false, Some(who)) => Some(format!("subagents can search with {who}")),
             (true, Some(who)) => Some(format!(
-                "helpers can search with {who} and read public pages"
+                "subagents can search with {who} and read public pages"
             )),
         };
         let parts = [
@@ -880,10 +894,10 @@ impl Role {
     }
 }
 
-/// Describes the access of a web helper.
+/// Describes the access of a web subagent.
 pub const ON_THE_WEB: &str = "reads public pages, no access to your files";
 
-/// Describes the access of a search helper. `who` is the name of the service.
+/// Describes the access of a search subagent. `who` is the name of the service.
 pub fn outside(opens: bool, who: &str) -> String {
     let pages = if opens { ", reads public pages" } else { "" };
     format!("searches with {who}{pages}, no access to your files")
@@ -952,14 +966,14 @@ fn apply_preferred_effort(route: &mut RouteConfig, effort: Option<&str>) {
     }
 }
 
-/// The routes available for helpers of a thread that uses `own`, with the descriptions given to the model.
+/// The routes available for subagents of a thread that uses `own`, with the descriptions given to the model.
 /// Unreadable routes are omitted.
 fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
-    let all = file.helpers.as_ref().unwrap_or(&file.routes).iter();
+    let all = file.subagents.as_ref().unwrap_or(&file.routes).iter();
     let one = |name: &String| {
         let r = route_file(folder, name)?;
         // Metered routes other than the thread's own require explicit permission in the role.
-        if file.helpers.is_none() && name != own && r.spends_money() {
+        if file.subagents.is_none() && name != own && r.spends_money() {
             return None;
         }
         let known = subscription_model(&r.model)
@@ -1025,20 +1039,20 @@ fn settings_of(
         None => first,
     };
     if let Some(other) = file
-        .helpers
+        .subagents
         .iter()
         .flatten()
         .find(|h| !file.routes.contains(h))
     {
         return Err(format!(
-            "role {role:?}: \"helpers\" contains {other:?}, which is not one of its routes"
+            "role {role:?}: \"subagents\" contains {other:?}, which is not one of its routes"
         ));
     }
     let route_name = route_name.to_string();
     let mut route = load_route(folder, &route_name)?;
     apply_preferred_effort(&mut route, file.effort.as_deref());
-    // Without a view and without helpers, the model has no tools and can only answer.
-    let helpers = if file.can_start_helpers() {
+    // Without a view and without subagents, the model has no tools and can only answer.
+    let subagents = if file.can_start_subagents() {
         offers(folder, &file, &route_name)
     } else {
         Vec::new()
@@ -1063,10 +1077,10 @@ fn settings_of(
         authority: AuthorityConfig::default(),
         view,
         limits: file.limits,
-        web: file.web && !helpers.is_empty(),
-        search: search.filter(|_| !helpers.is_empty()),
-        helpers,
-        helper: false,
+        web: file.web && !subagents.is_empty(),
+        search: search.filter(|_| !subagents.is_empty()),
+        subagents,
+        subagent: false,
         pages: None,
         origin,
     };

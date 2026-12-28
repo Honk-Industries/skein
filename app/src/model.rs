@@ -159,7 +159,7 @@ impl Spend {
 /// An entry of a conversation, which occupies one or more rows.
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// `steer`: sent while the thread was working. `lead`: written by the model that started this helper.
+    /// `steer`: sent while the thread was working. `lead`: written by the model that started this subagent.
     You {
         text: String,
         steer: bool,
@@ -281,7 +281,7 @@ impl Agent {
         self.evidence.get_or_init(|| Evidence::of(&self.entries))
     }
 
-    pub fn is_helper(&self) -> bool {
+    pub fn is_subagent(&self) -> bool {
         self.who.contains('/')
     }
 
@@ -320,7 +320,7 @@ impl Agent {
         format!("{verb} {arg}")
     }
 
-    /// The helpers for which it is waiting.
+    /// The subagents for which it is waiting.
     pub fn waits_for(&self) -> &[Sent] {
         let open = self.entries.iter().rev().find_map(|(_, e)| match e {
             Entry::Tool {
@@ -400,11 +400,11 @@ impl Model {
         for d in world.actions().iter().filter(|d| d.at <= now) {
             m.apply_act(d);
         }
-        // A lead that is waiting for active helpers isn't silent.
+        // A lead that is waiting for active subagents isn't silent.
         let waits: std::collections::HashSet<String> = m
             .agents
             .iter()
-            .filter(|a| a.is_helper() && (a.busy() || a.ask.is_some()))
+            .filter(|a| a.is_subagent() && (a.busy() || a.ask.is_some()))
             .filter_map(|a| a.who.split('/').next().map(str::to_string))
             .collect();
         for a in &mut m.agents {
@@ -812,26 +812,26 @@ impl Model {
         }
     }
 
-    pub fn helpers(&self, who: &str) -> Vec<&Agent> {
+    pub fn subagents(&self, who: &str) -> Vec<&Agent> {
         self.agents
             .iter()
             .filter(|a| a.who.strip_prefix(who).is_some_and(|r| r.starts_with('/')))
             .collect()
     }
 
-    /// The number of failed helpers whose results the lead has not processed yet. Once the lead continues, it
+    /// The number of failed subagents whose results the lead has not processed yet. Once the lead continues, it
     /// has been informed and its answer takes this into account.
-    pub fn failed_helpers(&self, a: &Agent) -> usize {
+    pub fn failed_subagents(&self, a: &Agent) -> usize {
         let failed = |x: &&&Agent| x.state == State::Failed && x.last >= a.last;
         if a.busy() {
-            self.helpers(&a.who).iter().filter(failed).count()
+            self.subagents(&a.who).iter().filter(failed).count()
         } else {
             0
         }
     }
 
     pub fn assignments(&self) -> impl Iterator<Item = &Agent> {
-        self.agents.iter().filter(|a| !a.is_helper())
+        self.agents.iter().filter(|a| !a.is_subagent())
     }
 
     /// Whether a thread has been removed from the list. Problems and questions are never removed
@@ -844,7 +844,7 @@ impl Model {
 
     pub fn total(&self, who: &str) -> Spend {
         let mut s = self.get(who).map(|a| a.spend.clone()).unwrap_or_default();
-        for w in self.helpers(who) {
+        for w in self.subagents(who) {
             s.add(&w.spend);
         }
         s
@@ -862,9 +862,9 @@ impl Model {
         self.agents.iter().filter(|a| a.ask.is_some()).collect()
     }
 
-    /// Whether the thread or one of its helpers is working.
+    /// Whether the thread or one of its subagents is working.
     pub fn is_busy(&self, who: &str) -> bool {
-        self.get(who).is_some_and(Agent::busy) || self.helpers(who).iter().any(|w| w.busy())
+        self.get(who).is_some_and(Agent::busy) || self.subagents(who).iter().any(|w| w.busy())
     }
 
     /// Find a thread by name, full path, or an unambiguous prefix of either.
@@ -881,13 +881,13 @@ impl Model {
             .iter()
             .filter(|a| a.name.starts_with(text) || a.who.starts_with(text))
             .collect();
-        let tops: Vec<&&Agent> = hits.iter().filter(|a| !a.is_helper()).collect();
-        let helpers: Vec<&Agent> = self
+        let tops: Vec<&&Agent> = hits.iter().filter(|a| !a.is_subagent()).collect();
+        let subagents: Vec<&Agent> = self
             .agents
             .iter()
-            .filter(|a| a.is_helper() && a.short().starts_with(text))
+            .filter(|a| a.is_subagent() && a.short().starts_with(text))
             .collect();
-        match (tops.as_slice(), hits.as_slice(), helpers.as_slice()) {
+        match (tops.as_slice(), hits.as_slice(), subagents.as_slice()) {
             ([one], _, _) => Ok(one),
             ([], [one], _) => Ok(one),
             ([], [], [one]) => Ok(one),
@@ -895,7 +895,7 @@ impl Model {
                 "there is no thread named {text:?}"
             ))),
             _ => {
-                let all = if hits.is_empty() { &helpers } else { &hits };
+                let all = if hits.is_empty() { &subagents } else { &hits };
                 let some: Vec<&str> = all.iter().take(6).map(|a| a.name.as_str()).collect();
                 Err(NotFound::Unclear(format!(
                     "{text:?} is ambiguous: {}{}",

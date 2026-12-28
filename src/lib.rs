@@ -13,7 +13,6 @@ pub mod events;
 pub mod exec;
 pub mod follow;
 pub mod frame;
-pub mod helpers;
 pub mod http_client;
 pub mod interrupt;
 pub mod journal;
@@ -32,6 +31,7 @@ pub mod search;
 #[cfg(target_os = "macos")]
 mod spawn;
 pub mod spend;
+pub mod subagents;
 pub mod terms;
 pub mod v1;
 mod wake;

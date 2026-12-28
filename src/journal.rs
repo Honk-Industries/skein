@@ -77,10 +77,10 @@ pub enum Record {
         /// The ID of the note, if the message was sent while the thread was working.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        /// Helpers the user requested for this message. Recorded so that a retry includes them.
+        /// Subagents the user requested for this message. Recorded so that a retry includes them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         with: Vec<String>,
-        /// Addresses that a web helper can open from here on, numbered consecutively.
+        /// Addresses that a web subagent can open from here on, numbered consecutively.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         offers: Vec<String>,
         /// The number of records the sender had seen, if known. The same message with the same number is a
@@ -124,7 +124,7 @@ pub enum Record {
         number: u64,
         /// The redirects followed within the site. The last entry is the address of the page.
         way: Vec<String>,
-        /// When the site was contacted, and whether the page was reused from another helper.
+        /// When the site was contacted, and whether the page was reused from another subagent.
         read_at: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shared: bool,
@@ -172,7 +172,7 @@ pub enum Record {
     },
     /// Context was freed up: the output of earlier commands is no longer sent. It remains in the journal.
     Shortened {
-        /// Set if Skein did this automatically, as configured in the route or for a helper, and kept the most
+        /// Set if Skein did this automatically, as configured in the route or for a subagent, and kept the most
         /// recent output.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept: Option<Newest>,
@@ -219,7 +219,7 @@ pub enum Speaker {
     Owner,
     /// The question itself was piped in.
     Piped,
-    /// The lead of this helper.
+    /// The lead of this subagent.
     Lead,
 }
 
@@ -699,7 +699,7 @@ fn unknown() -> String {
         .to_string()
 }
 
-/// The last group of helpers started for a question before the model responded, with their result, if known.
+/// The last group of subagents started for a question before the model responded, with their result, if known.
 pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolResult>)> {
     let (id, call) = answers(after)
         .filter_map(|r| match r {
@@ -835,11 +835,11 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                         names.join(", ")
                     ));
                 }
-                // These helpers were requested by the user and not by a response, and ran before the first
+                // These subagents were requested by the user and not by a response, and ran before the first
                 // request.
                 if let Some((c, back)) = first_sent(&records[i + 1..]) {
                     let back = back.map_or_else(unknown, |t| t.content.clone());
-                    words.to_mut().push_str(&format!("\n\n{}", crate::helpers::results_with_question(c, &back, text)));
+                    words.to_mut().push_str(&format!("\n\n{}", crate::subagents::results_with_question(c, &back, text)));
                 }
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
             }

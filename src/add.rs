@@ -462,7 +462,7 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|p| p == "tools"))
             {
-                say("It doesn't support tools, so it can be used only in roles without file access and helpers.\n")?;
+                say("It doesn't support tools, so it can be used only in roles without file access and subagents.\n")?;
             }
             made
         }

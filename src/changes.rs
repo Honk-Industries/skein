@@ -15,10 +15,10 @@ use crate::durability::{
     durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock,
 };
 use crate::exec::{is_hidden, End, View, PATH};
-use crate::helpers;
 use crate::http_client::ReplyStatus;
 use crate::interrupt::is_cancelled;
 use crate::journal::{Journal, Outcome, Record, Speaker, FILE};
+use crate::subagents;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -940,13 +940,13 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
     };
     let open = j.thread().open_command().filter(|(id, _)| !known(id));
     if let (Some(list), Some((id, at))) = (list, open) {
-        // A command runs for at most ten minutes, but may have waited for the directory first. A helper is
+        // A command runs for at most ten minutes, but may have waited for the directory first. A subagent is
         // active as long as it writes to its journal.
         let written = |f: &Path| fs::metadata(f).map_or(0, |m| m.mtime());
-        let of_helpers = helpers::helper_dirs(&thread)
+        let of_subagents = subagents::subagent_dirs(&thread)
             .into_iter()
             .map(|h| written(&h.join(FILE)));
-        let last = of_helpers.fold(written(&copies.join(LIST)), i64::max);
+        let last = of_subagents.fold(written(&copies.join(LIST)), i64::max);
         let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
         match reader(&list.folders) {
             // If the comparison fails, `record` stores that the changes are unknown, and the thread can
@@ -978,7 +978,7 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
 pub struct Work {
     /// The beginning of the message that started the turn.
     pub asked: String,
-    /// The turn was requested by the lead of this helper, not by the user.
+    /// The turn was requested by the lead of this subagent, not by the user.
     pub for_lead: bool,
     /// The commands that changed something.
     pub commands: Vec<String>,
@@ -1223,7 +1223,7 @@ impl Work {
 }
 
 pub const FOR_LEAD: &str =
-    "changes that a helper made for its lead can only be undone in the lead's thread";
+    "changes that a subagent made for its lead can only be undone in the lead's thread";
 
 /// Restore the files to their state before the last turn that changed any. Nothing is changed unless all
 /// files are still as the turn left them and no other process is known to have modified them. If interrupted,

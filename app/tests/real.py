@@ -47,7 +47,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        call = {"index": 0, "id": f"c{Model.asked}", "type": "function", "function": {"name": "delegate" if "helpers" in say else "open" if "number" in say else "search" if "queries" in say else "exec", "arguments": json.dumps(say)}}
+        call = {"index": 0, "id": f"c{Model.asked}", "type": "function", "function": {"name": "delegate" if "subagents" in say else "open" if "number" in say else "search" if "queries" in say else "exec", "arguments": json.dumps(say)}}
         parts = [{"tool_calls": [call]}] if isinstance(say, dict) else [{"content": first}, {"content": say}] if first else [{"content": say}]
         usage = {"prompt_tokens": 1200, "completion_tokens": 34, "total_tokens": 1234, "prompt_tokens_details": Model.cache}
         if self.model == "paid-mock":
@@ -171,7 +171,7 @@ def upgraded(url):
     t.key("Enter", wait=0.2)
     ok("the application starts through a link", t.until("continues with earlier"), t.screen())
     # A thread of the old version is working during the upgrade.
-    Model.replies[:] = [{"command": "sleep 3"}, {"helpers": [{"name": "one", "task": "Count."}]}, "Done without help."]
+    Model.replies[:] = [{"command": "sleep 3"}, {"subagents": [{"name": "one", "task": "Count."}]}, "Done without help."]
     subprocess.run([f"{prefix}/Cellar/skein/1/skein", "ask", "-d", "-n", "busy", "Work."], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True)
     install(2)
     shutil.rmtree(f"{prefix}/Cellar/skein/1")
@@ -181,7 +181,7 @@ def upgraded(url):
     ok("a window of a removed version says how to continue", "no longer exists. If Skein was upgraded or moved, close this window and run skein again" in s, t.screen())
     ok("the message that couldn't be sent stays in the input line", "% And what came next?" in t.screen(), t.screen())
     ok("the thread that was working finishes", wait_for(lambda: "Done without help." in h.run("show", "busy")[1]), h.run("show", "busy"))
-    ok("it reports why it can't start helpers", "Skein was upgraded or moved while this thread was working" in h.run("show", "-j", "busy")[1], h.run("show", "-j", "busy")[1][-1500:])
+    ok("it reports why it can't start subagents", "Skein was upgraded or moved while this thread was working" in h.run("show", "-j", "busy")[1], h.run("show", "-j", "busy")[1][-1500:])
     ok("the start page doesn't suggest skein config", "not ready: close this window and run skein again" in s and "kept.." not in s, t.screen())
     t.close()
     t = Window(h, 110, 34, shell=True)
@@ -607,19 +607,19 @@ def one_thread(url):
     shutil.copy(BIN + "/skein-app", alone)
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
     ok("the application reports a missing skein executable", r.returncode == 2 and "/skein no longer exists" in r.stderr, r)
-    for what, prints in (("different versions", '{"v": 2, "event": "state"}'), ("no data", "hello")):
+    for what, prints in (("different versions", '{"v": 1, "event": "state"}'), ("no data", "hello")):
         open(alone + "/skein", "w").write(f"#!/bin/sh\necho '{prints}'\n")
         os.chmod(alone + "/skein", 0o755)
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
         ok(f"{what} is rejected", r.returncode == 2 and not r.stdout, r)
-    stands = lambda r: json.dumps({"v": 1, "thread": "0" * 32, "event": "state", **r}) + "\n"
+    stands = lambda r: json.dumps({"v": 2, "thread": "0" * 32, "event": "state", **r}) + "\n"
     row = {"name": "x", "role": "look", "state": "finished", "detail": None, "asked": "q", "answer": "a", "began_unix_ms": 1, "changed_unix_ms": 1, "go_on": None, "needs": None, "folder": None, "resend": False, "records": 1, "id": "", "away": False, "new_provider": None, "new_price": None, "waiting": [], "effort_used": None, "context_measured": None, "context_estimated": 0, "context_limit": None}
     for gone in ("name", "role", "state", "asked", "changed_unix_ms", "go_on", "id", "away", "new_provider", "effort_used", "context_measured", "context_limit"):
         part = {k: v for k, v in row.items() if k != gone}
         open(alone + "/skein", "w").write("#!/bin/sh\necho '" + stands(part).strip() + "'\n")
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
         ok(f"thread data without {gone} is rejected", r.returncode == 2 and gone in r.stderr and not r.stdout, r)
-    json.dump({"skein_list": 1, "threads": [row]}, open(alone + "/desk", "w"))
+    json.dump({"skein_list": 2, "threads": [row]}, open(alone + "/desk", "w"))
     open(alone + "/x", "w").write(check.told([{"kind": "open"}, {"kind": "say", "text": "q"}]))
     open(alone + "/skein", "w").write(f"#!/bin/sh\n[ $1 = list ] && exec cat {alone}/desk\nexec cat {alone}/$3\n")
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
@@ -638,7 +638,7 @@ def one_thread(url):
         "later": [say("laterword"), model("a", "chat"), done("a", {"status": "unknown", "reason": "x"})],
     }
     rows = [{**row, "name": n, "began_unix_ms": i + 1} for i, n in enumerate(odd)]
-    json.dump({"skein_list": 1, "threads": rows}, open(alone + "/desk", "w"))
+    json.dump({"skein_list": 2, "threads": rows}, open(alone + "/desk", "w"))
     for r, (n, records) in zip(rows, odd.items()):
         open(f"{alone}/{n}", "w").write(check.told([{"kind": "open"}] + records) + stands(r))
     open(alone + "/skein", "w").write(f"#!/bin/sh\n[ $1 = list ] && exec cat {alone}/desk\nexec cat {alone}/$3\n")
@@ -666,7 +666,7 @@ def one_thread(url):
     old, new = {**row, "name": "x"}, {**row, "name": "x", "answer": "NEWER", "changed_unix_ms": 2}
     talk = lambda *r: check.told([{"kind": "open"}, say("q"), model("a", "chat"), done("a", {"status": "unknown", "reason": "x"}), *r])
     more = [say("r"), model("b", "chat"), {**done("b", {"status": "unknown", "reason": "x"}), "outcome": {"outcome": "model", "status": "completed", "text": "NEWER", "tool_calls": [], "billing": {"status": "unknown", "reason": "x"}}}]
-    json.dump({"skein_list": 1, "threads": [old]}, open(alone + "/desk", "w"))
+    json.dump({"skein_list": 2, "threads": [old]}, open(alone + "/desk", "w"))
     open(alone + "/old", "w").write(talk() + stands(old))
     open(alone + "/new", "w").write(talk(*more) + stands(new))
     open(alone + "/skein", "w").write(f"#!/bin/sh\ncd {alone}\n[ $1 = list ] && exec cat desk\n[ $1 = model -o $1 = role ] && exit 1\nmkdir once 2>/dev/null && {{ sleep 1.5; exec cat old; }}\nexec cat new\n")
@@ -1001,7 +1001,7 @@ def elsewhere(url):
 
 
 def helping(url):
-    """A model that starts helpers, and what the user sees during and after their work."""
+    """A model that starts subagents, and what the user sees during and after their work."""
     h = Home(url)
     other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=other.serve_forever, daemon=True).start()
@@ -1015,66 +1015,66 @@ def helping(url):
         "Read the moon.": ["FAIL"],
     }
     sent = [{"name": "finder", "task": "Find step five.", "model": "small", "effort": "low"}, {"name": "counter", "task": "Count the steps."}, {"name": "moon", "task": "Read the moon."}]
-    Model.replies[:] = [{"helpers": sent}, "Step five is at `lib/a.rs:5`, and the moon cannot be read."]
+    Model.replies[:] = [{"subagents": sent}, "Step five is at `lib/a.rs:5`, and the moon cannot be read."]
     Model.to["Wait for me."] = [("Waiting", " no more.")]
     h.run("ask", "-d", "-n", "old", "Wait for me.")
     t = Window(h, 100, 40, desk=False)
     # Long enough to fill the window. In an emptier one, tmux moves rows out of reach when wrapping them.
     t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of text." for n in range(24)))
     t.key("Enter")
-    ok("each helper has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 helpers" in t.screen(), t.screen())
-    # The list states where a helper failed, in every layout, and not as a failure of the thread.
+    ok("each subagent has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 subagents" in t.screen(), t.screen())
+    # The list states where a subagent failed, in every layout, and not as a failure of the thread.
     for w, high in ((151, 44), (80, 24), (50, 30), (60, 14), (40, 20)):
         g = Window(h, w, high, desk=False)
-        said = g.until("What shall we do") and re.search(r"2 working\. 1 helper failed in [\w-]+\.", g.flat())
+        said = g.until("What shall we do") and re.search(r"2 working\. 1 subagent failed in [\w-]+\.", " ".join(re.sub("[▀▄█]", " ", g.screen()).split()))
         g.type("/list")
         g.key("Enter", wait=0.4)
-        ok(f"{w}x{high}: a failed helper is reported next to the list", high > 15 or "2 working · 1 helper failed" in g.flat(), g.screen())
-        ok(f"{w} columns: the start screen and the list report a failed helper", said and "1 failed:" not in g.flat() and re.search(r"working.* 1 helper failed|3 helpers, 1 failed, 2 working", g.flat()), g.screen())
+        ok(f"{w}x{high}: a failed subagent is reported next to the list", high > 15 or "2 working · 1 subagent failed" in g.flat(), g.screen())
+        ok(f"{w} columns: the start screen and the list report a failed subagent", said and "1 failed:" not in g.flat() and re.search(r"working.* 1 subagent failed|3 subagents, 1 failed, 2 working", g.flat()), g.screen())
         g.close()
     first = t.tmux("display", "-p", "-t", "t", "#{window_width} #{window_height}").split()
     # Each narrower window wraps the rows of the previous one.
     for w, high in ((200, 58), (130, 40), (130, 18), (90, 34), tuple(map(int, first))):
         t.size(w, high)
         rows = [len(re.findall(rf"(?m)^\W*{n} +(?:writing|failed)", t.screen())) for n in ("finder", "counter", "moon")]
-        ok(f"{w} columns: each helper has its own row", rows == [1, 1, 1] and "waiting for 2 helpers" in t.flat(), t.screen())
+        ok(f"{w} columns: each subagent has its own row", rows == [1, 1, 1] and "waiting for 2 subagents" in t.flat(), t.screen())
     here = int(re.search(r":(\d+)", url)[1])
-    ok("each helper uses its own provider, model and effort", {w for w in Model.where if w[1] == "small-mock"} == {(other.server_port, "small-mock", "low")} and (here, "mock", None) in Model.where and other.server_port != here, Model.where)
+    ok("each subagent uses its own provider, model and effort", {w for w in Model.where if w[1] == "small-mock"} == {(other.server_port, "small-mock", "low")} and (here, "mock", None) in Model.where and other.server_port != here, Model.where)
     show(t, "live")
-    t.type("/helpers")
+    t.type("/subagents")
     t.key("Enter", wait=0.3)
     s = t.screen()
-    ok("/helpers shows the task and state of each helper", "Count the steps." in s and s.count("moon  ") == 1 and re.search(r"finder  working", s) and re.search(r"moon  failed", s), s)
+    ok("/subagents shows the task and state of each subagent", "Count the steps." in s and s.count("moon  ") == 1 and re.search(r"finder  working", s) and re.search(r"moon  failed", s), s)
     show(t, "page")
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("Enter opens a helper with its commands and partial response", "> Find step five." in s and "grep -n step_5" in s and "It is" in s, s)
+    ok("Enter opens a subagent with its commands and partial response", "> Find step five." in s and "grep -n step_5" in s and "It is" in s, s)
     show(t, "one")
     t.key("Left", "Left", wait=0.4)
-    ok("← returns to the lead, which is still followed", "waiting for 2 helpers" in t.screen(), t.screen())
+    ok("← returns to the lead, which is still followed", "waiting for 2 subagents" in t.screen(), t.screen())
     t.type("/stop counter")
-    ok("/stop can stop a single helper", "Enter, or Ctrl-C again, stops" in t.flat(), t.screen())
+    ok("/stop can stop a single subagent", "Enter, or Ctrl-C again, stops" in t.flat(), t.screen())
     t.key("Enter")
-    ok("the other helpers continue after one is stopped", t.until(r"counter +stopped") and "waiting for 1 helper" in t.screen(), t.screen())
-    # The user opens the helper that is still working, and changes a different one from there.
-    t.type("/helpers")
+    ok("the other subagents continue after one is stopped", t.until(r"counter +stopped") and "waiting for 1 subagent" in t.screen(), t.screen())
+    # The user opens the subagent that is still working, and changes a different one from there.
+    t.type("/subagents")
     t.key("Enter", wait=0.3)
     t.key("Enter", wait=0.4)
     t.type("/stop old")
     t.key("Enter", wait=0.8)
     Model.hold.set()
-    ok("an open helper is followed to its end while another is stopped", t.until("says quaggafinch"), t.screen())
+    ok("an open subagent is followed to its end while another is stopped", t.until("says quaggafinch"), t.screen())
     t.key("C-u")
     t.key("Left", "Left", wait=0.4)
-    ok("the lead answers after its last helper has ended", t.until("the moon cannot be read"), t.screen())
+    ok("the lead answers after its last subagent has ended", t.until("the moon cannot be read"), t.screen())
     time.sleep(0.5)
-    ok("the end of a helper opened by the user produces no notice", "Ctrl-N" not in t.screen(), t.screen())
+    ok("the end of a subagent opened by the user produces no notice", "Ctrl-N" not in t.screen(), t.screen())
     g = Window(h, 80, 24, desk=False)
-    ok("the start screen stops reporting a failed helper once the lead has continued", g.until("What shall we do") and "helper failed" not in g.flat(), g.screen())
+    ok("the start screen stops reporting a failed subagent once the lead has continued", g.until("What shall we do") and "subagent failed" not in g.flat(), g.screen())
     g.close()
     s = t.history()
-    ok("the thread records the outcome of each helper", re.search(r"sent +3 helpers", s) and re.search(r"● finder +small-mock · 2 requests", s) and re.search(r"– counter +stopped: the user stopped it", s) and re.search(r"× moon +failed: ", s), s)
-    ok("the cost of a turn states that helpers are excluded", "excluding helper usage" in s, s)
+    ok("the thread records the outcome of each subagent", re.search(r"sent +3 subagents", s) and re.search(r"● finder +small-mock · 2 requests", s) and re.search(r"– counter +stopped: the user stopped it", s) and re.search(r"× moon +failed: ", s), s)
+    ok("the cost of a turn states that subagents are excluded", "excluding subagent usage" in s, s)
     show(t, "done")
     t.key("Right", wait=0.3)
     for _ in range(8):
@@ -1083,20 +1083,20 @@ def helping(url):
         t.key("Up", wait=0.05)
     show(t, "turn")
     t.key("Enter", wait=0.4)
-    ok("a helper's name links to its conversation", "says quaggafinch" in t.screen() and "Say something to finder" in t.screen(), t.screen())
+    ok("a subagent's name links to its conversation", "says quaggafinch" in t.screen() and "Say something to finder" in t.screen(), t.screen())
     Model.to["Find step five."].append("Sure.")
     t.type("Are you sure?")
     t.key("Enter")
-    ok("the user can send a message to a helper", t.until(r"% Are you sure\?") and t.until(r"  Sure\."), t.screen())
-    ok("a helper continued by the user still can't start helpers", "delegate" not in json.dumps(Model.bodies[-1]["tools"]), Model.bodies[-1]["tools"])
+    ok("the user can send a message to a subagent", t.until(r"% Are you sure\?") and t.until(r"  Sure\."), t.screen())
+    ok("a subagent continued by the user still can't start subagents", "delegate" not in json.dumps(Model.bodies[-1]["tools"]), Model.bodies[-1]["tools"])
     t.key("Escape")
     t.type("/list")
     t.key("Enter", wait=0.4)
-    ok("the list shows the helper the user messaged and the lead's helper count", "3 helpers" in t.screen() and "/finder" not in t.screen(), t.screen())
+    ok("the list shows the subagent the user messaged and the lead's subagent count", "3 subagents" in t.screen() and "/finder" not in t.screen(), t.screen())
     show(t, "list")
     t.type("/search quaggafinch")
-    ok("search finds text from a helper", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
-    # Helpers started by the user, which the lead model can't prevent.
+    ok("search finds text from a subagent", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
+    # Subagents started by the user, which the lead model can't prevent.
     t.key("C-u", "Escape")
     t.key("n", wait=0.2)
     t.type("/with ")
@@ -1108,59 +1108,59 @@ def helping(url):
     t.key("Tab", wait=0.2)
     ok("Tab completes several names in /with", "/with small,mock" in t.screen(), t.screen())
     t.type(" What is new?")
-    ok("the hint says that the helpers answer first", re.search(r"Enter starts new, which asks small and mock first|Enter asks small and mock first, and then", t.flat()), t.screen())
+    ok("the hint says that the subagents answer first", re.search(r"Enter starts new, which asks small and mock first|Enter asks small and mock first, and then", t.flat()), t.screen())
     Model.to = {"What is new?": ["The roof.", "The door."]}
     Model.replies[:] = ["The roof and the door."]
     t.key("Enter")
-    ok("the helpers' answers are shown before the lead is asked", t.until(r"The roof and the door\."), t.screen())
+    ok("the subagents' answers are shown before the lead is asked", t.until(r"The roof and the door\."), t.screen())
     ok("/with sends the question to both providers", sorted(p for p, *_ in Model.where[-3:]) == sorted([here, here, other.server_port]), Model.where[-3:])
     asked = Model.bodies[-1]["messages"][-1]["content"]
-    ok("the lead receives the helpers' answers with the question", all(w in asked for w in ("What is new?", '<helper name="small">', '<helper name="mock">', "The roof.", "The door.")), asked)
-    ok("the thread shows the helpers, but not the text Skein adds for the model", re.search(r"sent +2 helpers", t.screen()) and "from Skein" not in t.screen(), t.screen())
+    ok("the lead receives the subagents' answers with the question", all(w in asked for w in ("What is new?", '<subagent name="small">', '<subagent name="mock">', "The roof.", "The door.")), asked)
+    ok("the thread shows the subagents, but not the text Skein adds for the model", re.search(r"sent +2 subagents", t.screen()) and "from Skein" not in t.screen(), t.screen())
     show(t, "with-done")
     t.close()
     Model.to = {}
     lead = next(n for n in os.listdir(h.state + "/threads/look") if n.startswith("step-five"))
-    # Two metered helpers, viewed afterwards.
+    # Two metered subagents, viewed afterwards.
     json.dump({"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True}, open(h.dir + "/.config/skein/routes/paid.json", "w"))
-    json.dump({"routes": ["mock", "paid"], "helpers": ["paid"], "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/paid.json", "w"))
+    json.dump({"routes": ["mock", "paid"], "subagents": ["paid"], "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/paid.json", "w"))
     Model.cost = 0.25
-    out = h.ask("-r", "paid", "-n", "dear", "Send two.", replies=[{"helpers": [{"name": n, "task": f"Look at {n}.", "model": "paid"} for n in ("one", "two")]}, "One.", "Two.", "Both are done."])
+    out = h.ask("-r", "paid", "-n", "dear", "Send two.", replies=[{"subagents": [{"name": n, "task": f"Look at {n}.", "model": "paid"} for n in ("one", "two")]}, "One.", "Two.", "Both are done."])
     del Model.cost
-    ok("skein ask includes the helpers' cost in its total", out[1] == 0 and "this thread cost $0.50" in out[3], out)
-    ok("skein show includes the helpers' cost in its total", h.run("show", "dear")[1].rstrip().endswith("Cost: $0.50, with its helpers"), h.run("show", "dear"))
+    ok("skein ask includes the subagents' cost in its total", out[1] == 0 and "this thread cost $0.50" in out[3], out)
+    ok("skein show includes the subagents' cost in its total", h.run("show", "dear")[1].rstrip().endswith("Cost: $0.50, with its subagents"), h.run("show", "dear"))
     t = Window(h, 100, 34)
     t.type("/show dear")
     t.key("Enter", wait=0.4)
     ok("the application shows the same total cost", re.search(r"on this computer +\$0\.50", t.screen()), t.screen())
-    t.type("/helpers")
+    t.type("/subagents")
     t.key("Enter", wait=0.3)
-    ok("/helpers shows the cost of each helper", len(re.findall(r"paid-mock · \$0\.25", t.screen())) == 2, t.screen())
+    ok("/subagents shows the cost of each subagent", len(re.findall(r"paid-mock · \$0\.25", t.screen())) == 2, t.screen())
     t.type("/cost dear")
     t.key("Enter", wait=0.3)
-    ok("/cost shows the exact total and the helpers' share", "$0.500000000 for 4 requests" in t.flat() and "Helpers $0.50 of this" in t.flat(), t.screen())
+    ok("/cost shows the exact total and the subagents' share", "$0.500000000 for 4 requests" in t.flat() and "Subagents $0.50 of this" in t.flat(), t.screen())
     t.close()
-    # A web helper. The host name can't exist, so no request is sent.
+    # A web subagent. The host name can't exist, so no request is sent.
     json.dump({"routes": ["mock"], "web": True, "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/far.json", "w"))
-    out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"helpers": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
-    ok("skein show lists the pages a web helper requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "was not found" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
-    # A search helper. The key file doesn't exist, so no request is sent.
+    out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"subagents": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
+    ok("skein show lists the pages a web subagent requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "was not found" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
+    # A search subagent. The key file doesn't exist, so no request is sent.
     os.makedirs(h.dir + "/.config/skein/search", exist_ok=True)
     json.dump({"service": "parallel", "url": "https://eu.parallel.ai/v1/search", "mode": "fast", "credential_file": h.dir + "/none.key", "price_usd": "0.001", "checked_on": "2026-12-26"}, open(h.dir + "/.config/skein/search/parallel.json", "w"))
     json.dump({"routes": ["mock"], "search": "parallel", "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/seek.json", "w"))
-    out = h.ask("-r", "seek", "-n", "seek", "Who made the goose?", replies=[{"helpers": [{"name": "who", "task": "Find it.", "search": True}]}, {"queries": ["goose maker", "goose origin"]}, "I could not search.", "Nobody knows."])
+    out = h.ask("-r", "seek", "-n", "seek", "Who made the goose?", replies=[{"subagents": [{"name": "who", "task": "Find it.", "search": True}]}, {"queries": ["goose maker", "goose origin"]}, "I could not search.", "Nobody knows."])
     shown = h.run("show", "seek/who")[1]
-    ok("skein show lists queries, service and error of a search helper", out[1] == 0 and "goose maker · goose origin" in shown and "eu.parallel.ai, fast" in shown and "nothing was sent" in shown, (out, shown))
+    ok("skein show lists queries, service and error of a search subagent", out[1] == 0 and "goose maker · goose origin" in shown and "eu.parallel.ai, fast" in shown and "nothing was sent" in shown, (out, shown))
     t = Window(h, 100, 34)
     t.type("/show far/page")
     t.key("Enter", wait=0.4)
-    ok("the application shows the same requests and that the helper has no file access", re.search(r"opened +https://nobody\.invalid/x", t.screen()) and "reads public pages, none of your files" in t.flat(), t.screen())
+    ok("the application shows the same requests and that the subagent has no file access", re.search(r"opened +https://nobody\.invalid/x", t.screen()) and "reads public pages, none of your files" in t.flat(), t.screen())
     t.type("/show seek/who")
     t.key("Enter", wait=0.4)
     ok("the application shows the queries and the search service", "searched goose maker · goose origin" in t.flat() and "searches with Parallel" in t.flat(), t.screen())
     t.close()
     rows = h.run("list", lead)[1].splitlines()
-    ok("skein list prints helpers below their lead", rows[0].split()[0] == lead and {r.split()[0] for r in rows[1:]} == {f"{lead}/{n}" for n in ("counter", "finder", "moon")}, rows)
+    ok("skein list prints subagents below their lead", rows[0].split()[0] == lead and {r.split()[0] for r in rows[1:]} == {f"{lead}/{n}" for n in ("counter", "finder", "moon")}, rows)
     if shutil.which("zsh"):
         z = Window(h, 110, 20, shell=True)
         z.type(f"PATH={BIN}:$PATH PS1='> ' exec zsh -f -i")
@@ -1169,7 +1169,7 @@ def helping(url):
         z.key("Enter", wait=1)
         z.type(f"skein show {lead}/f")
         z.key("Tab", wait=0)
-        ok("zsh completes the name of a helper", z.until(f"skein show {lead}/finder"), z.screen())
+        ok("zsh completes the name of a subagent", z.until(f"skein show {lead}/finder"), z.screen())
         z.close()
 
 
@@ -1265,7 +1265,7 @@ def conversing(url):
     t.key("Enter", wait=0.6)
     t.key("Down", wait=0.5)
     t.key("Enter", wait=1.0)
-    ok("enabling web access for talk lists the new permission first", "This gives the role additional permissions: helpers can read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
+    ok("enabling web access for talk lists the new permission first", "This gives the role additional permissions: subagents can read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
     t.key("Enter", wait=1.0)
     ok("web access for talk is stored after confirmation", t.until("Role talk was changed") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
     t.key("Left", wait=0.5)
@@ -1273,7 +1273,7 @@ def conversing(url):
     t.type("And now?")
     t.key("Enter", wait=0)
     t.until("not looked it up")
-    ok("the open talk thread can start helpers and still has no file access", [x["function"]["name"] for x in Model.bodies[-1].get("tools", [])] == ["delegate"], Model.bodies[-1])
+    ok("the open talk thread can start subagents and still has no file access", [x["function"]["name"] for x in Model.bodies[-1].get("tools", [])] == ["delegate"], Model.bodies[-1])
     t.close()
 
     t = Window(h, 100, 34, desk=False)
@@ -1858,7 +1858,7 @@ def manual(url):
         if edits:
             Model.replies[:] = [{"command": "echo x > lib/stage"}, "Renamed."]
         if " audit " in line and sends(line):
-            Model.replies[:] = [{"helpers": [{"name": "lib", "task": "Look at lib."}]}, "Nothing there.", "All is well."]
+            Model.replies[:] = [{"subagents": [{"name": "lib", "task": "Look at lib."}]}, "Nothing there.", "All is well."]
         if cut:
             Model.hold.clear()
         elif " stop " not in line:

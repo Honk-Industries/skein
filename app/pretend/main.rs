@@ -33,7 +33,7 @@ Usage: skein-pretend [command]          Everything here is pretend.
   tell NAME \"WORDS\"         say something before its next step
   later NAME \"WORDS\"        say something once it is done
   stop | again NAME         stop it, or let it go on
-  helpers | cost | all NAME
+  subagents | cost | all NAME
   refs NAME                 whether the lines its answers name still say the same. Exit code 1 if not
   put-away NAME
   name NAME NEW-NAME
@@ -221,7 +221,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                             json!({
                                 "name": a.name, "id": a.who, "state": a.state.word(), "since_unix_ms": a.since,
                                 "needs_you": m.asks_of(&a.who).into_iter().filter_map(ask).collect::<Vec<_>>(),
-                                "helpers": m.helpers(&a.who).len(),
+                                "subagents": m.subagents(&a.who).len(),
                                 "settled_usd": s.settled as f64 / 1e9, "unknown_cost_requests": s.unknown, "plan_requests": s.plan, "open_requests": s.open,
                             })
                         })
@@ -232,12 +232,12 @@ fn run(args: &[String]) -> Result<i32, String> {
             }
             return Ok(if asks.is_empty() { 0 } else { 3 });
         }
-        "helpers" => {
+        "subagents" => {
             let a = name()?;
-            if m.helpers(&a.who).is_empty() {
-                return Err(format!("{} has sent no helpers", a.name));
+            if m.subagents(&a.who).is_empty() {
+                return Err(format!("{} has sent no subagents", a.name));
             }
-            page(view::helpers(&m, a, w, 1000));
+            page(view::subagents(&m, a, w, 1000));
         }
         "cost" => page(view::cost_page(&m, name()?, w)),
         "all" => {
@@ -263,7 +263,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                     format!("{} has no open question", a.name)
                 } else {
                     format!(
-                        "{} itself asks nothing; its helper does: {}",
+                        "{} itself asks nothing; its subagent does: {}",
                         a.name,
                         inside.join(", ")
                     )
@@ -378,7 +378,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "put-away" => {
             alone(1)?;
             let a = name()?;
-            if a.is_helper() || m.is_busy(&a.who) || !m.asks_of(&a.who).is_empty() {
+            if a.is_subagent() || m.is_busy(&a.who) || !m.asks_of(&a.who).is_empty() {
                 return Err(format!("{} is not over yet", a.name));
             }
             world.act(Act::PutAway { who: a.who.clone() })?;
@@ -387,8 +387,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         "name" => {
             let a = name()?;
             let new = name::slug(&words(1)?, 40);
-            if a.is_helper() {
-                return Err("helpers keep the name their lead gave them".into());
+            if a.is_subagent() {
+                return Err("subagents keep the name their lead gave them".into());
             }
             if m.agents.iter().any(|x| x.name == new || x.who == new) {
                 return Err(format!("{new} is taken"));

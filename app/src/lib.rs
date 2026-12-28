@@ -43,7 +43,7 @@ pub const VERBS: &[Verb] = &[
     v("search", "TEXT", "search all threads and file names"),
     v("stop", "[NAME]", "stop the work"),
     v("retry", "[NAME]", "continue work that failed or was stopped"),
-    v("helpers", "[NAME]", "show the helpers of a thread, with their activity, answers and cost"),
+    v("subagents", "[NAME]", "show the subagents of a thread, with their activity, answers and cost"),
     v(
         "with",
         "MODEL,MODEL WORDS",

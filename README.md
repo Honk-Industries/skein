@@ -26,11 +26,11 @@ Source files open at the cited line. If that line has moved or changed since, Sk
 ![Source code, open at the line cited in the answer](art/screens/line.webp)
 
 <details>
-<summary>More: models, roles, helpers, the thread list, work in progress, help, a mistyped command, a narrow window, the dogs</summary>
+<summary>More: models, roles, subagents, the thread list, work in progress, help, a mistyped command, a narrow window, the dogs</summary>
 
 ![Favorite models, recently used models, and models the role doesn't allow yet, with their prices](art/screens/model.webp)
 ![A role, with a description of what a change would allow, before it takes effect](art/screens/role.webp)
-![Three helpers, the cost of each, and the answer based on their results](art/screens/helpers.webp)
+![Three subagents, the cost of each, and the answer based on their results](art/screens/helpers.webp)
 ![The thread list, with the state of each thread](art/screens/list.webp)
 ![An answer while it is being written](art/screens/working.webp)
 ![Help, starting with the keys for the current page](art/screens/help.webp)
@@ -44,7 +44,7 @@ The screenshots show the real application, with a script in place of the model.
 
 ## Status
 
-Skein is at an early stage. It runs on macOS (arm64), as a command-line tool and as a terminal application. Helpers are new: with Claude as the lead and DeepSeek reading, two real questions about this repository were answered in about two minutes each, for one cent plus some of the Claude subscription's allowance. With other providers, helpers have only been tested with scripted models.
+Skein is at an early stage. It runs on macOS (arm64), as a command-line tool and as a terminal application. Subagents are new: with Claude as the lead and DeepSeek reading, two real questions about this repository were answered in about two minutes each, for one cent plus some of the Claude subscription's allowance. With other providers, subagents have only been tested with scripted models.
 
 With Skein, you can:
 
@@ -53,8 +53,8 @@ With Skein, you can:
 - See what a thread cost and how much of the context it uses, and free up context.
 - Drag a screenshot into the window and ask about it.
 - Let the model change files, review each change in place, and undo a whole turn.
-- Let the model start helpers that work in parallel: small models to read a lot of material, or a more capable one for a second opinion. You can also start them yourself. You can see what each helper does and costs, and open, stop or question any of them.
-- Let helpers read public web pages, starting from an address you provide or found through a search service with which you have an account. These helpers have no access to your files, so there is little they could disclose. Cited pages open as they were retrieved, at the text that appears to match the quotation. Reading pages has been tested with a real model; search has only been tested with a simulated service.
+- Let the model start subagents that work in parallel: small models to read a lot of material, or a more capable one for a second opinion. You can also start them yourself. You can see what each subagent does and costs, and open, stop or question any of them.
+- Let subagents read public web pages, starting from an address you provide or found through a search service with which you have an account. These subagents have no access to your files, so there is little they could disclose. Cited pages open as they were retrieved, at the text that appears to match the quotation. Reading pages has been tested with a real model; search has only been tested with a simulated service.
 
 Commands have no access to the network or to your home directory as a whole, so projects that need either can't be built or tested. Support for Claude subscriptions is new: renewing a sign-in, reaching the usage limit and encountering extra usage have not been observed in practice yet.
 
@@ -80,7 +80,7 @@ scripts/release.py out                              # built from the last commit
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 
-The same `tar` command upgrades an existing installation. After an upgrade, close any open Skein windows and run `skein` again. Threads that are working finish, but can't start helpers until your next message if the old programs were deleted. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
+The same `tar` command upgrades an existing installation. After an upgrade, close any open Skein windows and run `skein` again. Threads that are working finish, but can't start subagents until your next message if the old programs were deleted. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
 
 ## Usage
 
@@ -122,13 +122,13 @@ skein ask -r review "What is wrong with this change?"
 skein role -e docs    # creates or edits your own role
 ```
 
-To have parts of the work done in parallel, ask for helpers or let the model decide:
+To have parts of the work done in parallel, ask for subagents or let the model decide:
 
 ```sh
 skein ask -n audit "Have a small model check each folder of src for unhandled errors. Then judge what they found."
-skein list audit             # lists its helpers
+skein list audit             # lists its subagents
 skein reply audit/net "Which of these can a user cause?"
-skein ask -w luna -w claude "Is this lock needed?"   # starts these helpers; in the application, use /with luna,claude
+skein ask -w luna -w claude "Is this lock needed?"   # starts these subagents; in the application, use /with luna,claude
 ```
 
 So far, the best results have come from a capable model as the lead and an inexpensive one for reading:
@@ -137,14 +137,14 @@ So far, the best results have come from a capable model as the lead and an inexp
 skein add -n deepseek -r look deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8:high
 ```
 
-Capable models tend to choose helpers of their own kind, so specify which route helpers should use. With `web` enabled, helpers can also read public web pages:
+Capable models tend to choose subagents of their own kind, so specify which route subagents should use. With `web` enabled, subagents can also read public web pages:
 
 ```sh
-skein role -s helpers=deepseek -s web=on look
+skein role -s subagents=deepseek -s web=on look
 ```
 
 ```sh
-skein ask "Have a helper read https://sqlite.org/limits.html. How many columns can a table have?"
+skein ask "Have a subagent read https://sqlite.org/limits.html. How many columns can a table have?"
 ```
 
 Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models, and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.

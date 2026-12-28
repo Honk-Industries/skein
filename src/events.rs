@@ -11,18 +11,18 @@
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing};
 use crate::context::Context;
-use crate::helpers::{self, Assignment, HelperResult};
 use crate::http_client::{ModelReply, ReplyStatus};
 use crate::journal::{Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::Picture;
+use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
 use crate::{search, web};
 use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// How the requests of a route are billed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -131,9 +131,9 @@ pub enum Event<'a> {
         id: &'a str,
         name: &'a str,
         argument: Option<String>,
-        /// The helpers started by this call.
+        /// The subagents started by this call.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        helpers: Vec<Assignment>,
+        subagents: Vec<Assignment>,
     },
     ToolEnd {
         id: &'a str,
@@ -150,9 +150,9 @@ pub enum Event<'a> {
         end: String,
         output: String,
         omitted_bytes: u64,
-        /// The result of each helper. Their answers are in `output`.
+        /// The result of each subagent. Their answers are in `output`.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        helpers: Vec<Returned>,
+        subagents: Vec<Returned>,
     },
     /// A query was sent to a search service. The service doesn't report a cost.
     Search {
@@ -210,7 +210,7 @@ pub enum Event<'a> {
     },
     Stopped {
         reason: Reason,
-        /// The user stopped it. If a lead ends without waiting for its helper, `reason` is `owner` as well.
+        /// The user stopped it. If a lead ends without waiting for its subagent, `reason` is `owner` as well.
         by_user: bool,
         why: Cow<'a, str>,
     },
@@ -245,21 +245,21 @@ impl<'a> ChangedFile<'a> {
     }
 }
 
-/// The result of a helper, with the sources of its answer as separate fields.
+/// The result of a subagent, with the sources of its answer as separate fields.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Returned {
     #[serde(flatten)]
-    pub back: HelperResult,
+    pub back: SubagentResult,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cited: Vec<web::Cited>,
 }
 
 impl Returned {
-    fn of(b: HelperResult) -> Self {
+    fn of(b: SubagentResult) -> Self {
         let cited = b.sources.iter().map(|s| web::cited(s)).collect();
         Self {
             cited,
-            back: HelperResult {
+            back: SubagentResult {
                 answer: None,
                 unfinished: None,
                 ..b
@@ -355,8 +355,8 @@ fn reply_problem(m: &ModelReply) -> Option<Cow<'_, str>> {
     }
 }
 
-/// A summary of the results of helpers, such as `2 finished, 1 failed`.
-fn summarize(back: &[HelperResult]) -> String {
+/// A summary of the results of subagents, such as `2 finished, 1 failed`.
+fn summarize(back: &[SubagentResult]) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for b in back {
         match counts.iter_mut().find(|c| c.0 == b.state) {
@@ -371,8 +371,8 @@ fn summarize(back: &[HelperResult]) -> String {
         .join(", ")
 }
 
-/// The result of a helper as text.
-fn helper_result(b: &HelperResult) -> String {
+/// The result of a subagent as text.
+fn subagent_result(b: &SubagentResult) -> String {
     let why = b.why.as_ref().map_or(String::new(), |w| format!(": {w}"));
     let words = match (&b.answer, &b.unfinished) {
         (Some(a), _) => format!("{a}\n"),
@@ -625,8 +625,8 @@ impl EventBuilder {
                     argument = search::requested_queries(&call.function.arguments).or(argument);
                 }
                 let mut sent = Vec::new();
-                if call.function.name == helpers::NAME {
-                    sent = helpers::read(&call.function.arguments).unwrap_or_default();
+                if call.function.name == subagents::NAME {
+                    sent = subagents::read(&call.function.arguments).unwrap_or_default();
                     let names: Vec<&str> = sent.iter().map(|h| h.name.as_str()).collect();
                     argument = Some(names.join(", "))
                         .filter(|n| !n.is_empty())
@@ -636,7 +636,7 @@ impl EventBuilder {
                     id,
                     name: &call.function.name,
                     argument,
-                    helpers: sent,
+                    subagents: sent,
                 });
             }
             Record::Intent {
@@ -778,8 +778,7 @@ impl EventBuilder {
                     serde_json::from_str(&t.content).unwrap_or_default()
                 };
                 let code = c["exit_code"].as_i64();
-                let back: Vec<HelperResult> =
-                    serde_json::from_value(c["helpers"].clone()).unwrap_or_default();
+                let back: Vec<SubagentResult> = subagents::results_of(&c);
                 let end = t
                     .error
                     .as_deref()
@@ -798,7 +797,7 @@ impl EventBuilder {
                     .to_string();
                 output += &back
                     .iter()
-                    .map(helper_result)
+                    .map(subagent_result)
                     .collect::<Vec<_>>()
                     .join("\n");
                 // A command reports how much output was omitted, a read only that it was truncated.
@@ -807,12 +806,12 @@ impl EventBuilder {
                     .unwrap_or(0)
                     .saturating_sub(n("bytes_read").unwrap_or(0))
                     .max(1);
-                let of_helpers = back
+                let of_subagents = back
                     .iter()
                     .filter_map(|b| b.omitted_bytes)
                     .reduce(|a, b| a + b);
                 let omitted_bytes = n("omitted_bytes")
-                    .or(of_helpers)
+                    .or(of_subagents)
                     .unwrap_or(if c["truncated"] == true { unread } else { 0 });
                 out.push(Event::ToolEnd {
                     id,
@@ -826,7 +825,7 @@ impl EventBuilder {
                     end,
                     output,
                     omitted_bytes,
-                    helpers: back.into_iter().map(Returned::of).collect(),
+                    subagents: back.into_iter().map(Returned::of).collect(),
                 });
             }
             Outcome::Search(end) => {

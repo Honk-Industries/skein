@@ -213,16 +213,16 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
 }
 
 #[test]
-fn claude_code_helper_runs_in_a_separate_process() {
-    let send = json!({"name": "mcp__skein__delegate", "input": {"helpers": [{"name": "one", "task": "Read a.txt"}]}});
+fn claude_code_subagent_runs_in_a_separate_process() {
+    let send = json!({"name": "mcp__skein__delegate", "input": {"subagents": [{"name": "one", "task": "Read a.txt"}]}});
     let home = Home::new(json!([
         {"calls": [send, exec("echo beside")]},
         {"calls": [exec("cat a.txt")]},
         {"text": "It says forty-two."},
-        {"text": "Forty-two, says the helper."}
+        {"text": "Forty-two, says the subagent."}
     ]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "What is in it?"]);
-    assert!(ok && out == "Forty-two, says the helper.\n", "{out}{err}");
+    assert!(ok && out == "Forty-two, says the subagent.\n", "{out}{err}");
     assert!(
         home.results()[0].contains("It says forty-two.") && home.results()[0].contains("on a plan")
     );
@@ -239,7 +239,7 @@ fn claude_code_helper_runs_in_a_separate_process() {
     assert_eq!(
         (starts.len(), tools(&starts[0]), tools(&starts[1])),
         (2, true, false),
-        "a helper must not have the delegate tool"
+        "a subagent must not have the delegate tool"
     );
     // A short conversation isn't cached for an hour, which would use more of the subscription.
     let told = |v: &Value, what| v["env"].to_string().contains(what);

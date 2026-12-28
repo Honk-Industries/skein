@@ -207,7 +207,7 @@ fn add_requires_a_provider_and_changes_no_role() {
     // A role that inherits its models keeps them, and no invalid setting is written.
     home.write(
         "roles/patient.json",
-        "{\n  \"like\": \"look\", \"helpers\": [\"own\"]\n}\n",
+        "{\n  \"like\": \"look\", \"subagents\": [\"own\"]\n}\n",
     );
     home.write("roles/look.json", &role);
     let (code, said) = home.skein(&["add", "-r", "patient", "swift-2-5"]);

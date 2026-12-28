@@ -239,7 +239,7 @@ impl PriceConfig {
         self.with_unit("")
     }
 
-    /// The prices as a model sees them, for the choice of a helper. The wording is that of older versions: a
+    /// The prices as a model sees them, for the choice of a subagent. The wording is that of older versions: a
     /// changed tool description would invalidate the provider's cache of existing threads.
     pub fn for_models(&self) -> String {
         self.with_charges(

@@ -84,7 +84,7 @@ def told(records):
             cut = max(c.get("file_size", 0) - c.get("bytes_read", 0), 1) if c.get("truncated") else 0
             end = o["error"] or (f"exit {c['exit_code']}" if "exit_code" in c else "ok")
             out.append({"event": "tool_end", "id": r["id"], "ms": r["duration_ms"], "ok": not o["error"] and not c.get("exit_code"), "end": end, "output": text, "omitted_bytes": cut})
-    return "".join(json.dumps({"v": 1, "thread": "0" * 32, **e}) + "\n" for e in out)
+    return "".join(json.dumps({"v": 2, "thread": "0" * 32, **e}) + "\n" for e in out)
 
 
 def keep(file, records):
@@ -501,7 +501,7 @@ def hostile():
     for ascii in ("", "1"):
         out = subprocess.run([BIN, "read", f], env={**t.env, "COLUMNS": "24", "SKEIN_ASCII": ascii}, capture_output=True, text=True).stdout
         ok(f"wide, joined and replaced characters fit 24 columns{' in ASCII' if ascii else ''}", len(out) > 200 and max(map(cols, out.split("\n"))) <= 24, out)
-    for what, line in [("different versions", {"v": 2, "event": "finished"}), ("an unknown event", {"event": "danced"}), ("unknown cost", {"event": "reply", "id": "z", "text": "", "cost": {"kind": "cheap"}}),
+    for what, line in [("different versions", {"v": 1, "event": "finished"}), ("an unknown event", {"event": "danced"}), ("unknown cost", {"event": "reply", "id": "z", "text": "", "cost": {"kind": "cheap"}}),
                        ("a sum left out", {"event": "reply", "id": "z", "text": "", "cost": {"kind": "settled"}}), ("a command without its end", {"event": "tool_end", "id": "t", "ok": True, "output": "", "omitted_bytes": 0})]:
         keep(f, doc + [line])
         code, out = t.cli("read", f)
@@ -888,7 +888,7 @@ def sizes():
         t = T(w, h, "desk")
         s = used[w] = t.screen()
         ok(f"{w}x{h}: the start screen says whether the user is needed and what Enter does", ("need you" in s or w == 20) and "Enter opens" in s, s)
-        for page in ("/helpers heat", "/help", "/cost heat", "/show exec-limit", "/show"):
+        for page in ("/subagents heat", "/help", "/cost heat", "/show exec-limit", "/show"):
             t.type(page, wait=0.05)
             t.key("Enter", wait=0.1)
             lines = t.screen().split("\n")
@@ -1010,30 +1010,30 @@ def terminal():
     t.close()
 
 
-def helpers():
+def subagents():
     t = T(100, 40, "open heat-pumps")
     s = t.screen()
-    ok("each working helper has a row, and a helper that needs the user is marked", re.search(r"(?m)^  \? utility-rebate +needs you: May I", s) and "waiting for 6 helpers" in s and "→ helpers" in s, s)
+    ok("each working subagent has a row, and a subagent that needs the user is marked", re.search(r"(?m)^  \? utility-rebate +needs you: May I", s) and "waiting for 6 subagents" in s and "→ subagents" in s, s)
     t.key("Right")
     s = t.screen()
-    ok("→ lists the helpers with task, state, model and cost", "The helpers of heat-pumps" in s and "contract-traps  failed" in s and "needs a membership" in s and "gpt-6-luna · 3 requests" in s, s)
+    ok("→ lists the subagents with task, state, model and cost", "The subagents of heat-pumps" in s and "contract-traps  failed" in s and "needs a membership" in s and "gpt-6-luna · 3 requests" in s, s)
     for _ in range(8):
         if "Enter opens heat-pumps/contract-traps" in t.screen():
             break
         t.key("Down", wait=0.05)
     t.key("Enter")
     s = t.screen()
-    ok("a helper opens as a conversation, and its task is not shown as the user's message", "> Find what quotes" in s and "% Find" not in s and "Say something to contract-traps" in s, s)
+    ok("a subagent opens as a conversation, and its task is not shown as the user's message", "> Find what quotes" in s and "% Find" not in s and "Say something to contract-traps" in s, s)
     t.key("Left")
-    ok("← returns to the list of helpers", "The helpers of heat-pumps" in t.screen(), t.screen())
+    ok("← returns to the list of subagents", "The subagents of heat-pumps" in t.screen(), t.screen())
     t.key("Left")
-    ok("← returns to the lead", "Say something to heat-pumps" in t.screen() and "waiting for 6 helpers" in t.screen(), t.screen())
+    ok("← returns to the lead", "Say something to heat-pumps" in t.screen() and "waiting for 6 subagents" in t.screen(), t.screen())
     t.cli("stop", "heat-pumps/utility-rebate")
     t.cli("stop", "heat-pumps/quotes")
-    ok("a stopped helper is marked, and the others continue", t.until(r"quotes +stopped"), t.screen())
+    ok("a stopped subagent is marked, and the others continue", t.until(r"quotes +stopped"), t.screen())
     t.close()
     t = T(80, 20, "open heat-pumps")
-    ok("a small window shows one summary row for all helpers", re.search(r"(?m)^  7 helpers  \? 1 needs you", t.screen()), t.screen())
+    ok("a small window shows one summary row for all subagents", re.search(r"(?m)^  7 subagents  \? 1 needs you", t.screen()), t.screen())
     t.close()
 
 
@@ -1148,7 +1148,7 @@ if __name__ == "__main__":
     files()
     # Each has its own terminals and spends most of its time waiting.
     with ThreadPoolExecutor(4) as pool:
-        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, helpers)]:
+        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, subagents)]:
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)

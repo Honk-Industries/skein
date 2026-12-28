@@ -9,7 +9,7 @@ use crate::event::{now, Cost, Ev, Event, How, Ms, Sent, Used};
 use crate::picture;
 use serde_json::Value;
 
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// A conversation, built from its events.
 pub struct Story {
@@ -44,7 +44,7 @@ pub struct Story {
     local: bool,
     /// Whether a local model has responded in this thread, always free of charge.
     free: Option<bool>,
-    /// The helpers of a call without a result, until they are followed.
+    /// The subagents of a call without a result, until they are followed.
     pub sent: Vec<String>,
 }
 
@@ -65,13 +65,13 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {k:?}"))
 }
 
-/// The helpers named in an event.
+/// The subagents named in an event.
 fn sent(v: &Value) -> Vec<Sent> {
     fn cited(h: &Value) -> impl Iterator<Item = &Value> {
         h["cited"].as_array().into_iter().flatten()
     }
     let words = |h: &Value, k: &str| h[k].as_str().unwrap_or_default().to_string();
-    let all = v["helpers"].as_array().into_iter().flatten();
+    let all = v["subagents"].as_array().into_iter().flatten();
     all.map(|h| Sent {
         name: words(h, "name"),
         task: words(h, "task"),
@@ -290,7 +290,7 @@ impl Story {
                 let (name, all) = (text(v, "name")?, sent(v));
                 let id = text(v, "id")?.to_string();
                 if !all.is_empty() {
-                    let arg = crate::view::plural(all.len(), "helper");
+                    let arg = crate::view::plural(all.len(), "subagent");
                     self.sent = all.iter().map(|h| h.name.clone()).collect();
                     self.put(Ev::Tool {
                         id: id.clone(),

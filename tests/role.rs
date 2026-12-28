@@ -147,7 +147,7 @@ fn project_role_cannot_grant_permissions() {
     let home = Home::new();
     for (what, value) in [
         ("routes", json!(["plain"])),
-        ("helpers", json!(["plain"])),
+        ("subagents", json!(["plain"])),
         ("view", json!({"read": ["/"]})),
         ("stop", json!({"stop_usd": "500"})),
     ] {
@@ -165,7 +165,7 @@ fn project_role_cannot_grant_permissions() {
         assert!(home.about("sly").contains("a project role can't set"));
     }
     // Removing a restriction of the user's role would also grant a permission.
-    for what in ["routes", "helpers", "web", "stop"] {
+    for what in ["routes", "subagents", "web", "stop"] {
         home.project("sly.json", &json!({"like": "look", what: null}).to_string());
         assert!(
             home.about("sly")
@@ -175,7 +175,7 @@ fn project_role_cannot_grant_permissions() {
         );
     }
     // It can reduce the limits but not increase them.
-    let limits = json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_helper_requests": 500});
+    let limits = json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_subagent_requests": 500});
     home.project(
         "sly.json",
         &json!({"like": "look", "limits": limits}).to_string(),
@@ -186,7 +186,7 @@ fn project_role_cannot_grant_permissions() {
             l.max_requests,
             l.max_tool_calls,
             l.max_wall_seconds,
-            l.max_helper_requests
+            l.max_subagent_requests
         ),
         (10, 5, 600, 100)
     );
@@ -773,10 +773,11 @@ fn role_details_mark_settings_that_extend_permissions() {
     assert_eq!(gains(&look, "commands", "20"), "");
 
     // A change of billing is reported in all cases: the first route, one that becomes the first, and
-    // helpers.
+    // subagents.
     let dear = json!({"base_url": "https://provider.example/v1", "model": "m", "billing": "metered", "credential_file": "/k"});
     home.user_config("routes/dear.json", &dear.to_string());
-    let role = json!({"routes": ["plain", "dear", "deep"], "helpers": [], "view": {"read": ["."]}});
+    let role =
+        json!({"routes": ["plain", "dear", "deep"], "subagents": [], "view": {"read": ["."]}});
     home.user_config("roles/pays.json", &role.to_string());
     let pays = page("pays");
     assert!(
@@ -791,12 +792,12 @@ fn role_details_mark_settings_that_extend_permissions() {
     );
     assert_eq!(gains(&pays, "routes", "deep"), "");
     assert!(
-        gains(&pays, "helpers", "auto").contains("helpers can use dear, which is metered"),
+        gains(&pays, "subagents", "auto").contains("subagents can use dear, which is metered"),
         "{pays}"
     );
     assert!(
-        gains(&pays, "helpers", "dear").contains("metered")
-            && gains(&pays, "helpers", "plain").is_empty()
+        gains(&pays, "subagents", "dear").contains("metered")
+            && gains(&pays, "subagents", "plain").is_empty()
     );
     // A directory that wasn't readable before. Web access is a separate permission, with and without files.
     home.user_config(
@@ -817,7 +818,7 @@ fn role_details_mark_settings_that_extend_permissions() {
         "{all}"
     );
     assert!(gains(&page("talk"), "web", "on").contains("public pages"));
-    // A different service receives the queries written by helpers, regardless of its position in the list.
+    // A different service receives the queries written by subagents, regardless of its position in the list.
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
         "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
     home.user_config("search/one.json", &service.to_string());
@@ -855,7 +856,7 @@ fn change_that_breaks_an_inheriting_role_is_rejected() {
     let home = Home::new();
     home.user_config(
         "roles/docs.json",
-        &json!({"like": "look", "helpers": ["plain"]}).to_string(),
+        &json!({"like": "look", "subagents": ["plain"]}).to_string(),
     );
     let look = || fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap();
     let before = look();
@@ -870,7 +871,7 @@ fn change_that_breaks_an_inheriting_role_is_rejected() {
     // A role that was already invalid doesn't prevent the change, and neither does a project role.
     home.user_config(
         "roles/docs.json",
-        &json!({"like": "look", "helpers": ["gone"]}).to_string(),
+        &json!({"like": "look", "subagents": ["gone"]}).to_string(),
     );
     assert!(home
         .skein(&["role", "-s", "routes=deep", "look"])
@@ -948,7 +949,7 @@ fn role_settings_are_saved_atomically() {
 fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     let home = Home::new();
     let talk = home.cfg("talk");
-    assert!(talk.view.is_none() && talk.helpers.is_empty() && !talk.web && talk.search.is_none());
+    assert!(talk.view.is_none() && talk.subagents.is_empty() && !talk.web && talk.search.is_none());
     let words = talk.system_prompt.unwrap();
     assert!(
         words.starts_with("Have a conversation with the user.") && !words.contains("Look."),
@@ -970,7 +971,7 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     assert!(
         mine.view.is_none()
             && mine.web
-            && !mine.helpers.is_empty()
+            && !mine.subagents.is_empty()
             && mine.system_prompt.unwrap() == words
     );
     assert!(
@@ -1137,4 +1138,29 @@ fn only_threads_without_file_access_continue_after_their_directory_is_gone() {
         !said.contains("folder") && said.contains("no file access"),
         "{said}"
     );
+}
+
+/// Ignoring the old key would silently change which subagents a role allows, and how many requests.
+#[test]
+fn role_with_a_renamed_key_is_rejected_with_the_new_name() {
+    let home = Home::new();
+    for (settings, was, now) in [
+        (json!({"helpers": ["deep"]}), "helpers", "subagents"),
+        (
+            json!({"limits": {"max_helper_requests": 5}}),
+            "max_helper_requests",
+            "max_subagent_requests",
+        ),
+    ] {
+        home.user_config("roles/old.json", &settings.to_string());
+        let trouble = home.about("old");
+        assert!(
+            trouble.contains(&format!("{was:?} is now called {now:?}")),
+            "{trouble}"
+        );
+        let o = home.skein(&["ask", "-r", "old", "Anyone there?"]);
+        assert!(!o.status.success(), "{o:?}");
+        let error = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(error.contains("rename it in this file"), "{error}");
+    }
 }

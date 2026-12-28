@@ -16,7 +16,6 @@ use skein::events::{self, plain, Reason};
 use skein::exec::View;
 use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
-use skein::helpers::{self, HelperJob};
 use skein::interrupt::{install_signal_handlers, is_cancelled};
 use skein::journal::{self, Effect, Journal, Next, Outcome, Record, Speaker, Thread, Watch, Why};
 use skein::models::SUBSCRIPTION_MODELS;
@@ -26,7 +25,8 @@ use skein::notes::{self, Note};
 use skein::picture::{Picture, TOKENS};
 use skein::role::{self, check_name, short};
 use skein::spend::Spend;
-use skein::terms::{pin, Helper, Route, RunSettings, TermChanges, Terms, UNPINNED};
+use skein::subagents::{self, SubagentJob};
+use skein::terms::{pin, Route, RunSettings, Subagent, TermChanges, Terms, UNPINNED};
 use std::cell::{OnceCell, RefCell};
 use std::fmt;
 use std::fs::DirBuilder;
@@ -149,9 +149,9 @@ struct Order {
     detach: bool,
     /// Notices the application has already shown to the user: new providers and changed prices.
     told: Vec<String>,
-    /// Set if this thread is a helper, whose lead is waiting for it.
-    job: Option<HelperJob>,
-    /// Helpers to run first, each given as a route or as a route and a task.
+    /// Set if this thread is a subagent, whose lead is waiting for it.
+    job: Option<SubagentJob>,
+    /// Subagents to run first, each given as a route or as a route and a task.
     with: Vec<String>,
 }
 
@@ -199,19 +199,19 @@ fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail
 /// an incomplete record left by a crash.
 fn plan(order: &Order) -> Result<Plan, Fail> {
     let job = order.job.as_ref();
-    let helper = job.map(|e| match (e.web || e.search, e.changes) {
-        (true, _) => Helper::Outside {
+    let subagent = job.map(|e| match (e.web || e.search, e.changes) {
+        (true, _) => Subagent::Outside {
             web: e.web,
             search: e.search,
         },
-        (_, true) => Helper::Changes,
-        (_, false) => Helper::Reads,
+        (_, true) => Subagent::Changes,
+        (_, false) => Subagent::Reads,
     });
     let requested = TermChanges {
         route: order.route.as_deref(),
         effort: order.effort.as_deref(),
         here: order.moves,
-        helper,
+        subagent,
     };
     let config = home()?.join(".config/skein");
     let say = order
@@ -245,7 +245,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         })?;
         may_send(&config, role, order, &settled)?;
         let place = match (&order.name, order.after) {
-            _ if job.is_some() => helper_place(job)?,
+            _ if job.is_some() => subagent_place(job)?,
             (Some(name), after) => named_thread(role, name, after.is_some())?,
             (None, _) => fresh_thread(role, &slug(order.say.as_deref().unwrap_or(""), 24))?,
         };
@@ -298,12 +298,12 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         Some(after) => t.has_taken(after, say).map_err(refused)?,
         None => false,
     };
-    // A helper keeps its access, even when the user writes to it. A copy of a web helper also continues
+    // A subagent keeps its access, even when the user writes to it. A copy of a web subagent also continues
     // without file access.
-    let stays = |t: &&Terms| t.outside() || helpers::lead(&place.dir).is_some();
-    let helper = t.terms().filter(stays).map(Helper::of);
+    let stays = |t: &&Terms| t.outside() || subagents::lead(&place.dir).is_some();
+    let subagent = t.terms().filter(stays).map(Subagent::of);
     let requested = TermChanges {
-        helper,
+        subagent,
         ..requested
     };
     let settled =
@@ -347,29 +347,31 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     })
 }
 
-/// Check the helpers named with `-w` before anything is recorded, instead of having each of them fail
+/// Check the subagents named with `-w` before anything is recorded, instead of having each of them fail
 /// separately.
 fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> Result<(), Fail> {
     if order.with.is_empty() {
         return Ok(());
     }
-    if order.with.len() > helpers::MAX_HELPERS {
-        return Err(format!("-w can be given at most {} times", helpers::MAX_HELPERS).into());
+    if order.with.len() > subagents::MAX_SUBAGENTS {
+        return Err(format!("-w can be given at most {} times", subagents::MAX_SUBAGENTS).into());
     }
-    if settled.cfg.view.is_none() || settled.cfg.helper {
-        return Err(match settled.cfg.helper {
-            true => "helpers can't start other helpers".to_string(),
+    if settled.cfg.view.is_none() || settled.cfg.subagent {
+        return Err(match settled.cfg.subagent {
+            true => "subagents can't start other subagents".to_string(),
             false => {
-                format!("helpers started with -w read files, but role {role:?} has no file access")
+                format!(
+                    "subagents started with -w read files, but role {role:?} has no file access"
+                )
             }
         }
         .into());
     }
     let all = role::routes(config, role, Path::new(&settled.terms.folder))?;
-    let named: Vec<_> = order.with.iter().map(|w| helpers::named(w)).collect();
+    let named: Vec<_> = order.with.iter().map(|w| subagents::named(w)).collect();
     if !order.pictures.is_empty() && named.iter().any(|(_, task)| task.is_none()) {
         return Err(
-            "helpers don't receive images; give each one its own task (-w ROUTE:TASK)".into(),
+            "subagents don't receive images; give each one its own task (-w ROUTE:TASK)".into(),
         );
     }
     match named
@@ -478,16 +480,16 @@ fn make_folder(role: &str, name: &str) -> Result<(Place, bool), Fail> {
     ))
 }
 
-/// The directory of a helper, inside that of its lead.
-fn helper_place(job: Option<&HelperJob>) -> Result<Place, Fail> {
-    let e = job.ok_or("this helper has no lead")?;
+/// The directory of a subagent, inside that of its lead.
+fn subagent_place(job: Option<&SubagentJob>) -> Result<Place, Fail> {
+    let e = job.ok_or("this subagent has no lead")?;
     check_name("name", &e.name)?;
-    let dir = helpers::place(&e.lead, &e.name);
+    let dir = subagents::place(&e.lead, &e.name);
     let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     made.map_err(|e| format!("create {}: {e}", dir.display()))?;
     Ok(Place {
         role: e.role.clone(),
-        name: helpers::qualified_name(&dir),
+        name: subagents::qualified_name(&dir),
         dir,
         path: None,
     })
@@ -596,7 +598,7 @@ fn run_turn(
 ) -> Result<bool, Fail> {
     reject_private_input(p.settled.cfg.pages.is_some(), order)?;
     if let Some(e) = &order.job {
-        // A helper is limited to what remains of its lead's limits.
+        // A subagent is limited to what remains of its lead's limits.
         let limits = p.settled.cfg.limits.get_or_insert_default();
         limits.max_requests = limits.max_requests.min(e.requests);
         limits.max_wall_seconds = limits.max_wall_seconds.min(e.seconds);
@@ -881,7 +883,7 @@ pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<
             ..
         })
     );
-    // Read only if needed, because this includes the journals of all helpers.
+    // Read only if needed, because this includes the journals of all subagents.
     let spent = OnceCell::new();
     let spent = || {
         let read = || {
@@ -1112,10 +1114,10 @@ pub fn reply(g: &Given) -> Result<i32, Fail> {
     }
 }
 
-/// Helpers with web access receive the user's message, but nothing that comes from files or programs.
+/// Subagents with web access receive the user's message, but nothing that comes from files or programs.
 fn reject_private_input(outside: bool, order: &Order) -> Result<(), Fail> {
     if outside && order.job.is_none() && (order.piped.is_some() || !order.pictures.is_empty()) {
-        return Err("this helper has web access, so it accepts only text messages, not images or piped input".into());
+        return Err("this subagent has web access, so it accepts only text messages, not images or piped input".into());
     }
     Ok(())
 }
@@ -1194,7 +1196,7 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
         .ending
         .as_ref()
         .map_or(Ok(0), |e| report_result(&place, e))?;
-    // A helper ends after answering its lead and doesn't start another turn.
+    // A subagent ends after answering its lead and doesn't start another turn.
     if notes::waiting(&place.dir, None)
         .iter()
         .any(|w| Some(&w.id) == left.as_ref())
@@ -1235,29 +1237,29 @@ pub fn unsend(g: &Given) -> Result<i32, Fail> {
     }
 }
 
-/// The main function of a helper process. The lead reads the result from the helper's journal; only a failure
-/// to start is reported here. The helper ends when its lead does.
+/// The main function of a subagent process. The lead reads the result from the subagent's journal; only a failure
+/// to start is reported here. The subagent ends when its lead does.
 pub fn help() -> Result<i32, Fail> {
     install_signal_handlers();
     let mut raw = Vec::new();
     std::io::stdin()
         .read_to_end(&mut raw)
         .map_err(|e| format!("standard input: {e}"))?;
-    let job: HelperJob =
+    let job: SubagentJob =
         serde_json::from_slice(&raw).map_err(|e| {
             // The program can be replaced while a lead is working.
             format!(
-                "this helper was started by a different version of Skein; it can be started again after the user's \
+                "this subagent was started by a different version of Skein; it can be started again after the user's \
                  next message ({e})"
             )
         })?;
     follow::end_with(job.pid)?;
     let (lead, _) = journal::read(&job.lead)?;
     let sender = lead.terms().ok_or("the lead has no recorded permissions")?;
-    let dir = helpers::place(&job.lead, &job.name);
+    let dir = subagents::place(&job.lead, &job.name);
     let is_new = !dir.join(journal::FILE).is_file();
     let order = Order {
-        thread: (!is_new).then(|| format!("{}:{}", job.role, helpers::qualified_name(&dir))),
+        thread: (!is_new).then(|| format!("{}:{}", job.role, subagents::qualified_name(&dir))),
         role: Some(job.role.clone()),
         route: job.route.clone(),
         effort: job.effort.clone(),
@@ -1270,7 +1272,7 @@ pub fn help() -> Result<i32, Fail> {
         ..Order::default()
     };
     let p = plan(&order)?;
-    // A helper never gets more access than its lead, even if the settings have changed.
+    // A subagent never gets more access than its lead, even if the settings have changed.
     let own = &p.settled.terms;
     if own.reads.iter().any(|r| !sender.reads.contains(r))
         || own.writes.iter().any(|w| !sender.writes.contains(w))
@@ -1278,13 +1280,14 @@ pub fn help() -> Result<i32, Fail> {
         return Err("the role now allows more access than the lead has".into());
     }
     if let Some(who) = &p.new_provider {
-        return Err(
-            format!("{who} hasn't received this helper's thread before; nothing was sent").into(),
-        );
+        return Err(format!(
+            "{who} hasn't received this subagent's thread before; nothing was sent"
+        )
+        .into());
     }
     if let Some(what) = &p.price_change {
         return Err(format!(
-            "{what}; nothing was sent, and only the user can continue this helper"
+            "{what}; nothing was sent, and only the user can continue this subagent"
         )
         .into());
     }
@@ -1382,9 +1385,9 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     // If nothing was started, there is no cost to report.
     if let Ok((t, _)) = journal::read(&place.dir) {
         let spend = Spend::of_all(&t, &place.dir).ok();
-        // The cost shown is that of the thread and its helpers. The spending threshold also includes the
+        // The cost shown is that of the thread and its subagents. The spending threshold also includes the
         // lead.
-        let own = if helpers::lead(&place.dir).is_some() {
+        let own = if subagents::lead(&place.dir).is_some() {
             Spend::of(&t).ok()
         } else {
             spend
@@ -1410,9 +1413,9 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     }
 }
 
-/// Copy a helper. In another role, the copy is limited to what both the original and the new role allow.
+/// Copy a subagent. In another role, the copy is limited to what both the original and the new role allow.
 /// `moved` is the directory of the lead's copy, if it differs from that of the original.
-fn fork_helper(
+fn fork_subagent(
     from: &Path,
     to: &Path,
     role: Option<&str>,
@@ -1431,11 +1434,11 @@ fn fork_helper(
             } else {
                 routes.first()
             };
-            let helper = Some(Helper::of(old));
+            let subagent = Some(Subagent::of(old));
             let requested = TermChanges {
                 route: route.map(String::as_str),
                 here: true,
-                helper,
+                subagent,
                 ..TermChanges::default()
             };
             Some((
@@ -1510,11 +1513,11 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             let route = routes.first().filter(|_| !routes.contains(&old.route.name));
             // Name the route explicitly, so that the preferred effort of the new role applies.
             let on = route.unwrap_or(&old.route.name);
-            let helper = old.outside().then(|| Helper::of(old));
+            let subagent = old.outside().then(|| Subagent::of(old));
             let requested = TermChanges {
                 route: Some(on),
                 here: true,
-                helper,
+                subagent,
                 ..TermChanges::default()
             };
             let new = Terms::next(Some(old), &config, other, requested, folder)?;
@@ -1552,20 +1555,20 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         // The directory was just created by this process and is not in use.
         let _ = std::fs::remove_dir_all(&to.dir);
     })?;
-    // Copy the helpers too: the thread refers to them, and their cost counts towards its spending threshold.
-    for dir in helpers::helper_dirs(&from.dir)
+    // Copy the subagents too: the thread refers to them, and their cost counts towards its spending threshold.
+    for dir in subagents::subagent_dirs(&from.dir)
         .iter()
         .filter(|d| d.join(journal::FILE).is_file())
     {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        if let Err(e) = fork_helper(
+        if let Err(e) = fork_subagent(
             dir,
-            &helpers::place(&to.dir, &name),
+            &subagents::place(&to.dir, &name),
             new_role,
             moved.as_deref(),
         ) {
             note(&format!(
-                "  helper {name} and its cost were not copied: {}",
+                "  subagent {name} and its cost were not copied: {}",
                 one_line(&e)
             ));
         }
@@ -1933,8 +1936,8 @@ pub fn lock_thread(place: &Place) -> Result<(Arc<File>, Journal), Fail> {
 pub fn name(g: &Given) -> Result<i32, Fail> {
     let (place, new) = (desk::find(&g.operands[0])?, &g.operands[1]);
     check_name("name", new)?;
-    if helpers::lead(&place.dir).is_some() {
-        return Err("helpers can't be renamed, because their lead refers to them by name".into());
+    if subagents::lead(&place.dir).is_some() {
+        return Err("subagents can't be renamed, because their lead refers to them by name".into());
     }
     if place.path.is_some() || place.role.is_empty() {
         return Err(
@@ -1950,10 +1953,10 @@ pub fn name(g: &Given) -> Result<i32, Fail> {
     }
     let (_held, j) = lock_thread(&place)?;
     let to = place.dir.with_file_name(new);
-    // Helpers are stored inside the thread's directory and move with it. Lock each one to make sure that none
+    // Subagents are stored inside the thread's directory and move with it. Lock each one to make sure that none
     // is working.
-    let its = helpers::helper_dirs(&place.dir).into_iter().map(|dir| {
-        let name = helpers::qualified_name(&dir);
+    let its = subagents::subagent_dirs(&place.dir).into_iter().map(|dir| {
+        let name = subagents::qualified_name(&dir);
         let held = lock_thread(&Place {
             role: place.role.clone(),
             name,
@@ -1966,7 +1969,7 @@ pub fn name(g: &Given) -> Result<i32, Fail> {
     j.rename(&to).map_err(Fail::failed)?;
     let to = to.canonicalize().map_err(|e| Fail::failed(e.to_string()))?;
     for (dir, (_held, j)) in its {
-        j.followed(&helpers::place(
+        j.followed(&subagents::place(
             &to,
             &dir.file_name().unwrap_or_default().to_string_lossy(),
         ))

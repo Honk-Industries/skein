@@ -1,14 +1,14 @@
-//! Checks the origin of the text in a task before it is passed to a web helper.
+//! Checks the origin of the text in a task before it is passed to a web subagent.
 //!
-//! A task can be disclosed to the provider of the helper's model and, to a small extent, through the pages
-//! the helper chooses to open. Therefore, words that the lead has seen only in command output, piped input or
-//! the answers of helpers with file access are rejected, and the lead is told which. The user can allow them
+//! A task can be disclosed to the provider of the subagent's model and, to a small extent, through the pages
+//! the subagent chooses to open. Therefore, words that the lead has seen only in command output, piped input or
+//! the answers of subagents with file access are rejected, and the lead is told which. The user can allow them
 //! by including them in a message. This detects copied text, which a lead tends to include without
 //! considering it. It doesn't detect common words (unless several appear in the same order as in the source),
 //! paraphrases, or words that are deliberately split.
 
-use crate::helpers;
 use crate::journal::{Effect, Outcome, Record, Speaker, Thread};
+use crate::subagents;
 use std::collections::HashSet;
 use std::fs;
 
@@ -100,7 +100,7 @@ pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
         Record::Intent {
             id,
             effect: Effect::Tool(call),
-        } if call.function.name == helpers::NAME => {
+        } if call.function.name == subagents::NAME => {
             sends = id;
             None
         }
@@ -110,9 +110,10 @@ pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
             outcome: Outcome::Tool(result),
             ..
         } if result.ran || id != sends => {
-            let all = helpers::helper_results(&result.content);
+            let all = subagents::subagent_results(&result.content);
             let public = !all.is_empty() && all.iter().all(|b| b.requests == 0 || b.outside);
-            (!public).then_some("files, what commands printed, or what a helper brought from there")
+            (!public)
+                .then_some("files, what commands printed, or what a subagent brought from there")
         }
         _ => None,
     })
@@ -167,7 +168,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             Record::Receipt {
                 outcome: Outcome::Tool(result),
                 ..
-            } => match helpers::helper_results(&result.content) {
+            } => match subagents::subagent_results(&result.content) {
                 all if all.is_empty() => {
                     // Use the decoded output, not its JSON encoding.
                     let v: serde_json::Value =
@@ -176,7 +177,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 }
                 all => {
                     for b in all {
-                        // Answers of web helpers are based on public information. All others are private.
+                        // Answers of web subagents are based on public information. All others are private.
                         for text in [&b.answer, &b.unfinished].into_iter().flatten() {
                             if b.outside {
                                 own.extend(words(text));
@@ -282,4 +283,42 @@ fn forms(word: &str) -> Vec<String> {
         out.push(format!("{stem}y"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::ToolResult;
+    use serde_json::json;
+
+    /// A thread whose only tool result is that of one subagent.
+    fn thread(key: &str, outside: bool) -> Thread {
+        let mut t = Thread::default();
+        let content = json!({key: [{"name": "a", "state": "finished", "answer": "Quaggafinch.",
+            "requests": 1, "outside": outside}]});
+        t.records.push(Record::Receipt {
+            id: "c".into(),
+            duration_ms: 0,
+            outcome: Outcome::Tool(ToolResult {
+                ran: true,
+                error: None,
+                content: content.to_string(),
+                used: None,
+            }),
+        });
+        t
+    }
+
+    /// Threads recorded before 2026-12-28 use the key "helpers".
+    #[test]
+    fn answer_from_files_is_private_with_either_key() {
+        for key in ["helpers", "subagents"] {
+            assert!(private_source(&thread(key, false)).is_some(), "{key}");
+            assert!(private_source(&thread(key, true)).is_none(), "{key}");
+            assert!(
+                !private(&thread(key, false), "Find quaggafinch").is_empty(),
+                "{key}"
+            );
+        }
+    }
 }

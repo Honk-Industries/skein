@@ -29,19 +29,19 @@ pub struct SkeinConfig {
     /// When to stop spending on a remote metered route (default: warn at $1, stop at $5).
     #[serde(default)]
     pub stop: Option<StopConfig>,
-    /// The routes the model can use for helpers. If empty, the `delegate` tool isn't offered.
+    /// The routes the model can use for subagents. If empty, the `delegate` tool isn't offered.
     #[serde(skip)]
-    pub helpers: Vec<Offer>,
-    /// Whether this thread is a helper.
+    pub subagents: Vec<Offer>,
+    /// Whether this thread is a subagent.
     #[serde(skip)]
-    pub helper: bool,
-    /// Whether helpers can read public web pages.
+    pub subagent: bool,
+    /// Whether subagents can read public web pages.
     #[serde(skip)]
     pub web: bool,
-    /// The search service that helpers can use or, for a helper, that this thread uses.
+    /// The search service that subagents can use or, for a subagent, that this thread uses.
     #[serde(skip)]
     pub search: Option<crate::search::Service>,
-    /// Set for web helpers, which have no access to the user's files: the limits for commands that examine
+    /// Set for web subagents, which have no access to the user's files: the limits for commands that examine
     /// downloaded pages.
     #[serde(skip)]
     pub pages: Option<ViewConfig>,
@@ -50,7 +50,7 @@ pub struct SkeinConfig {
     pub origin: Option<crate::role::Origin>,
 }
 
-/// A route for helpers, with the description given to the lead.
+/// A route for subagents, with the description given to the lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub route: String,
@@ -189,13 +189,13 @@ pub struct RunLimitsConfig {
     /// Max commands in one run (default 40; 1..=500).
     #[serde(default = "default_max_tool_calls")]
     pub max_tool_calls: u32,
-    /// Max total wall-clock seconds for the run (default 600; 1..=28800). Helpers work within it.
+    /// Max total wall-clock seconds for the run (default 600; 1..=28800). Subagents work within it.
     #[serde(default = "default_max_wall_seconds")]
     pub max_wall_seconds: u64,
-    /// Max requests of all helpers together in one run (default 100; 0..=500).
-    #[serde(default = "default_max_helper_requests")]
-    pub max_helper_requests: u32,
-    /// Max searches of all helpers together in one run (default 40; 0..=500).
+    /// Max requests of all subagents together in one run (default 100; 0..=500).
+    #[serde(default = "default_max_subagent_requests")]
+    pub max_subagent_requests: u32,
+    /// Max searches of all subagents together in one run (default 40; 0..=500).
     #[serde(default = "default_max_searches")]
     pub max_searches: u32,
 }
@@ -206,7 +206,7 @@ impl Default for RunLimitsConfig {
             max_requests: default_max_requests(),
             max_tool_calls: default_max_tool_calls(),
             max_wall_seconds: default_max_wall_seconds(),
-            max_helper_requests: default_max_helper_requests(),
+            max_subagent_requests: default_max_subagent_requests(),
             max_searches: default_max_searches(),
         }
     }
@@ -224,7 +224,7 @@ fn default_max_wall_seconds() -> u64 {
     600
 }
 
-fn default_max_helper_requests() -> u32 {
+fn default_max_subagent_requests() -> u32 {
     100
 }
 
@@ -311,7 +311,7 @@ pub struct RouteConfig {
     /// The context usage in tokens above which older command output is omitted automatically between steps.
     #[serde(default)]
     pub shorten_at: Option<u64>,
-    /// The user's description of what the model is suited for, given to models that choose helpers.
+    /// The user's description of what the model is suited for, given to models that choose subagents.
     #[serde(default)]
     pub good_for: Option<String>,
     /// The provider's price at the time it was checked. Displayed only; never used to calculate a cost.
@@ -853,10 +853,10 @@ impl SkeinConfig {
                     lim.max_wall_seconds
                 ));
             }
-            if lim.max_helper_requests > 500 {
+            if lim.max_subagent_requests > 500 {
                 return Err(format!(
-                    "limits.max_helper_requests out of bounds (0..=500): {}",
-                    lim.max_helper_requests
+                    "limits.max_subagent_requests out of bounds (0..=500): {}",
+                    lim.max_subagent_requests
                 ));
             }
             if lim.max_searches > 500 {

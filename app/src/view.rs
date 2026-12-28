@@ -22,7 +22,7 @@ pub enum Target {
     Detail(usize),
     /// A file, the relevant lines, and the entry that refers to them, if any.
     Code(String, usize, usize, Option<usize>),
-    /// A web page as read by a helper: helper, file name and lines. 0 means that no line was specified.
+    /// A web page as read by a subagent: subagent, file name and lines. 0 means that no line was specified.
     Page(String, String, usize, usize),
     /// A line of the displayed file.
     Line(usize),
@@ -520,7 +520,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                 plural(o.len(), "line")
             };
             let end_ref = end.as_ref().map(|(e, how)| match how {
-                // The rows of the helpers contain their results.
+                // The rows of the subagents contain their results.
                 _ if sent.iter().any(|s| !s.state.is_empty()) => ("", How::Done),
                 How::Success => (came.as_str(), How::Success),
                 _ => (e.as_str(), *how),
@@ -643,7 +643,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
                 .into_iter()
                 .any(|(_, e)| matches!(e, Entry::Tool { sent, .. } if !sent.is_empty()))
             {
-                t += " · excluding helper usage";
+                t += " · excluding subagent usage";
             }
             // Display the turn summary.
             for (i, r) in wrap_row(&vec![p(S::Dim, t)], w - 2).into_iter().enumerate() {
@@ -804,19 +804,19 @@ fn headed(word: &str, s: S, text: &str, w: usize) -> Vec<Row> {
     out
 }
 
-/// The current activity. A lead is waiting while its helpers are working.
+/// The current activity. A lead is waiting while its subagents are working.
 fn doing(m: &Model, a: &Agent) -> String {
     let sent = a.waits_for();
     if !sent.is_empty() {
         let over =
             |x: &&&Agent| !x.busy() && x.ask.is_none() && sent.iter().any(|s| s.name == x.short());
         let left = sent.len()
-            - m.helpers(&a.who)
+            - m.subagents(&a.who)
                 .iter()
                 .filter(over)
                 .count()
                 .min(sent.len());
-        return format!("waiting for {}", plural(left.max(1), "helper"));
+        return format!("waiting for {}", plural(left.max(1), "subagent"));
     }
     one_line(&a.current_activity())
 }
@@ -829,12 +829,12 @@ fn spindle(a: &Agent) -> (S, String) {
     )
 }
 
-/// The current activity, displayed above the input line. `most`: the maximum number of rows for helpers.
+/// The current activity, displayed above the input line. `most`: the maximum number of rows for subagents.
 pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<Row>>) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
-    let helpers = at_work(m, a, w, most);
-    if !helpers.is_empty() {
-        out.extend(helpers);
+    let subagents = at_work(m, a, w, most);
+    if !subagents.is_empty() {
+        out.extend(subagents);
         out.push(Row::new());
     }
     match &a.state {
@@ -975,8 +975,8 @@ fn names(v: &[&Agent]) -> String {
         }
 }
 
-fn helpers_failed(n: usize) -> String {
-    format!("{} failed", plural(n, "helper"))
+fn subagents_failed(n: usize) -> String {
+    format!("{} failed", plural(n, "subagent"))
 }
 
 /// A summary in one line, which shows whether anything needs the user's attention.
@@ -1047,10 +1047,10 @@ fn attention_summary_after(m: &Model, hello: &str) -> Vec<Row> {
             n => format!("{n} working."),
         },
     ));
-    // The thread itself hasn't failed and may not need these helpers. This is reported once and not in red.
+    // The thread itself hasn't failed and may not need these subagents. This is reported once and not in red.
     let short: Vec<(&Agent, usize)> = m
         .assignments()
-        .map(|a| (a, m.failed_helpers(a)))
+        .map(|a| (a, m.failed_subagents(a)))
         .filter(|x| x.1 > 0 && !m.is_earlier(x.0))
         .collect();
     if !short.is_empty() {
@@ -1059,7 +1059,7 @@ fn attention_summary_after(m: &Model, hello: &str) -> Vec<Row> {
             S::Plain,
             format!(
                 " {} in {}.",
-                helpers_failed(short.iter().map(|x| x.1).sum()),
+                subagents_failed(short.iter().map(|x| x.1).sum()),
                 names(&leads)
             ),
         ));
@@ -1119,7 +1119,7 @@ pub fn goodbye(m: &Model) -> Vec<Row> {
 fn summary(m: &Model, a: &Agent) -> (S, String) {
     if let Some(q) = m.asks_of(&a.who).first() {
         let title = q.ask.as_ref().map_or(String::new(), |x| one_line(&x.title));
-        let from = if q.is_helper() && q.who != a.who {
+        let from = if q.is_subagent() && q.who != a.who {
             format!("{}: ", q.short())
         } else {
             String::new()
@@ -1155,14 +1155,14 @@ fn list_summary(m: &Model, h: usize) -> Vec<Row> {
         return attention_summary(m);
     }
     let asks = m.asks().len();
-    let failed = all.iter().map(|a| m.failed_helpers(a)).sum();
+    let failed = all.iter().map(|a| m.failed_subagents(a)).sum();
     let mut row = state_counts(
         &all.into_iter()
             .filter(|a| a.state != State::NeedsYou)
             .collect::<Vec<_>>(),
     );
     if failed > 0 {
-        row.push(p(S::Plain, format!(" · {}", helpers_failed(failed))));
+        row.push(p(S::Plain, format!(" · {}", subagents_failed(failed))));
     }
     if asks > 0 {
         row.splice(
@@ -1250,14 +1250,14 @@ const DETAILS_WIDTH: usize = 30;
 
 /// A thread with all available information. `most`: the maximum number of rows for the last answer.
 fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> {
-    let helpers = m.helpers(&a.who);
+    let subagents = m.subagents(&a.who);
     let asks = m.asks_of(&a.who).len();
     let (needs, news) = (asks > 0, a.is_new() && asks == 0);
     let mut state = vec![match needs {
         true if a.ask.is_none() => p(
             S::Need,
             format!(
-                "{asks} helper{} you",
+                "{asks} subagent{} you",
                 if asks == 1 { " needs" } else { "s need" }
             ),
         ),
@@ -1267,17 +1267,20 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
     if news {
         state.push(p(S::YarnBold(a.color), " · new"));
     }
-    let failed = helpers.iter().filter(|x| x.state == State::Failed).count();
+    let failed = subagents
+        .iter()
+        .filter(|x| x.state == State::Failed)
+        .count();
     let sent = match (
-        helpers.len(),
+        subagents.len(),
         failed,
-        helpers.iter().filter(|x| x.busy()).count(),
+        subagents.iter().filter(|x| x.busy()).count(),
     ) {
         (0, ..) => String::new(),
-        (n, 0, 0) => plural(n, "helper"),
-        (n, 0, busy) => format!("{busy} of {} working", plural(n, "helper")),
-        (n, failed, 0) => format!("{}, {failed} failed", plural(n, "helper")),
-        (n, failed, busy) => format!("{}, {failed} failed, {busy} working", plural(n, "helper")),
+        (n, 0, 0) => plural(n, "subagent"),
+        (n, 0, busy) => format!("{busy} of {} working", plural(n, "subagent")),
+        (n, failed, 0) => format!("{}, {failed} failed", plural(n, "subagent")),
+        (n, failed, busy) => format!("{}, {failed} failed, {busy} working", plural(n, "subagent")),
     };
     let name_s = if a.is_new() || needs {
         S::YarnBold(a.color)
@@ -1324,10 +1327,10 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
         );
     }
     let mut rows = if w < 60 {
-        if m.failed_helpers(a) > 0 {
+        if m.failed_subagents(a) > 0 {
             state.push(p(
                 S::Plain,
-                format!(" · {}", helpers_failed(m.failed_helpers(a))),
+                format!(" · {}", subagents_failed(m.failed_subagents(a))),
             ));
         }
         spread([&mark[..], &[p(name_s, a.name.clone())]].concat(), state, w)
@@ -1354,13 +1357,18 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
 /// A thread in a single row, with the user's message because it is more informative than the name. If
 /// selected, the answer is included.
 fn compact_row(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<Row> {
-    let (asks, failed) = (!m.asks_of(&a.who).is_empty(), m.failed_helpers(a));
+    let (asks, failed) = (!m.asks_of(&a.who).is_empty(), m.failed_subagents(a));
+    // In a narrow window, shorten the name rather than the report of a failure.
+    let name_w = match failed {
+        0 => name_w,
+        n => name_w.min(w.saturating_sub(width(&subagents_failed(n)) + 6)),
+    };
     let left = [
         p(S::Plain, "  "),
         if asks { p(S::Need, "?") } else { mark(a) },
         p(S::Plain, " "),
         // Many names in different colors would be distracting.
-        p(S::Dim, pad(&a.name, name_w)),
+        p(S::Dim, pad(&cut(&a.name, name_w), name_w)),
         p(S::Plain, "  "),
     ];
     let (mut row, mut title) = (left.to_vec(), one_line(&a.title));
@@ -1371,7 +1379,7 @@ fn compact_row(m: &Model, a: &Agent, name_w: usize, w: usize, at: bool) -> Vec<R
     }
     // In a narrow window, failures take precedence. The symbol already shows that the thread is working.
     if failed > 0 {
-        row.push(p(S::Plain, helpers_failed(failed)));
+        row.push(p(S::Plain, subagents_failed(failed)));
         // Add the message only if a meaningful part of it fits.
         if row_width(&row) + 20 < w {
             row.push(p(S::Plain, " · "));
@@ -1609,18 +1617,18 @@ fn desk_with(
     page
 }
 
-// ---- helpers ----
+// ---- subagents ----
 
-/// The helpers of a thread, with their tasks, activity, answers and cost. Each can be opened as a
+/// The subagents of a thread, with their tasks, activity, answers and cost. Each can be opened as a
 /// conversation.
-pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
-    let mut all = m.helpers(&a.who);
+pub fn subagents(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
+    let mut all = m.subagents(&a.who);
     // In the order in which they were started, so that the list is stable.
     let order: Vec<&str> = steps_of(a).map(|s| s.name.as_str()).collect();
     all.sort_by_key(|x| order.iter().position(|name| *name == x.short()));
     let mut page = Page::new();
     let title = vec![
-        p(S::Bold, "The helpers of "),
+        p(S::Bold, "The subagents of "),
         p(S::YarnBold(a.color), a.name.clone()),
     ];
     let mut sum = Spend::default();
@@ -1641,7 +1649,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
                 .collect(),
         );
     }
-    // A taller window shows more rows for each helper.
+    // A taller window shows more rows for each subagent.
     let of = |x: &Agent, most: usize| {
         let words = match x.ask {
             Some(_) => p(S::Need, "needs you"),
@@ -1663,7 +1671,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
                     false => last_answer_rows(m, x, w, most),
                 });
             }
-            // The file names used in its answer apply only to this helper.
+            // The file names used in its answer apply only to this subagent.
             let last = steps_of(a)
                 .filter(|s| s.name == x.short() && !x.busy())
                 .last();
@@ -1696,7 +1704,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
             );
         }
         let head = [&mark[..], &[name, p(S::Plain, "  "), words]].concat();
-        // If the details don't fit in one row, omit the model, which is displayed on the helper's own page.
+        // If the details don't fit in one row, omit the model, which is displayed on the subagent's own page.
         let facts = format!("{model} · {spent} · {when}");
         let fits = row_width(&head) + width(&facts) + 2 <= w;
         let facts = if fits {
@@ -1732,7 +1740,7 @@ pub fn helpers(m: &Model, a: &Agent, w: usize, h: usize) -> Page {
     page
 }
 
-/// All helpers that this thread has started.
+/// All subagents that this thread has started.
 fn steps_of(a: &Agent) -> impl Iterator<Item = &Sent> {
     a.entries
         .iter()
@@ -1751,7 +1759,7 @@ fn model_name(route: &str) -> &str {
     route.split([',', '·']).next().unwrap_or("").trim()
 }
 
-/// The results of the helpers started by a step, one per row.
+/// The results of the subagents started by a step, one per row.
 fn sent_rows(sent: &[Sent], yarn: u8, w: usize) -> Vec<Row> {
     let name_w = sent
         .iter()
@@ -1805,10 +1813,10 @@ fn sent_rows(sent: &[Sent], yarn: u8, w: usize) -> Vec<Row> {
     out
 }
 
-/// The helpers that are currently working, one per row, or their number if there isn't enough space.
+/// The subagents that are currently working, one per row, or their number if there isn't enough space.
 fn at_work(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     let sent = a.waits_for();
-    let all = m.helpers(&a.who);
+    let all = m.subagents(&a.who);
     let mut rows: Vec<(&str, Option<&Agent>)> = sent
         .iter()
         .map(|s| {
@@ -1828,7 +1836,10 @@ fn at_work(m: &Model, a: &Agent, w: usize, most: usize) -> Vec<Row> {
     if rows.len() > most {
         let known: Vec<&Agent> = rows.iter().filter_map(|r| r.1).collect();
         let row = [
-            vec![p(S::Plain, format!("  {}  ", plural(rows.len(), "helper")))],
+            vec![p(
+                S::Plain,
+                format!("  {}  ", plural(rows.len(), "subagent")),
+            )],
             state_counts(&known),
         ]
         .concat();
@@ -2679,12 +2690,12 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
             ),
         );
     }
-    let (mut theirs, sent) = (Spend::default(), m.helpers(&a.who));
+    let (mut theirs, sent) = (Spend::default(), m.subagents(&a.who));
     sent.iter().for_each(|x| theirs.add(&x.spend));
     if !sent.is_empty() {
         say(
-            "Helpers",
-            format!("{} of this. /helpers shows each one", cost(&theirs)),
+            "Subagents",
+            format!("{} of this. /subagents shows each one", cost(&theirs)),
         );
     }
     let some = |c: crate::model::Count| match (c.reported, c.missing) {
@@ -2736,11 +2747,11 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
     page
 }
 
-/// The resource usage of all commands of a thread and its helpers. Rejected commands aren't included.
+/// The resource usage of all commands of a thread and its subagents. Rejected commands aren't included.
 fn commands(m: &Model, a: &Agent) -> Option<String> {
     let (mut n, mut unknown, mut cpu, mut peak) = (0, 0, 0, None);
     for (_, e) in m
-        .helpers(&a.who)
+        .subagents(&a.who)
         .into_iter()
         .chain([a])
         .flat_map(|a| &a.entries)
@@ -2791,7 +2802,7 @@ pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
     (0..n).map(row).collect()
 }
 
-/// `steers`: whether messages can be sent while a thread is working, and helpers and questions are supported.
+/// `steers`: whether messages can be sent while a thread is working, and subagents and questions are supported.
 /// `here`: the keys and commands relevant to the current page, which are listed first.
 pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Page {
     // Keys and commands side by side, if there is enough space.
@@ -2807,7 +2818,7 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
     let talk: Keys = &[
         ("Enter", "the action described below the input line. Twice while a thread is working: stop the current step and read your message now", "the action described below the input line"),
         ("↑ ↓", "navigate the input history. Ctrl-R searches it", "="),
-        ("→", "on an empty line: select references in the last answer or, while helpers are working, a helper", "on an empty line: select references in the last answer"),
+        ("→", "on an empty line: select references in the last answer or, while subagents are working, a subagent", "on an empty line: select references in the last answer"),
         ("←", "on an empty line: go back, and finally to the list", "="),
         ("PageUp", "the whole thread, starting at its end. Ctrl-T lists its turns by your messages", "="),
         ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
@@ -2834,7 +2845,7 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
     let everywhere: Keys = &[
         (
             "Ctrl-F",
-            "search everything: messages, helpers, files, lines of the open file",
+            "search everything: messages, subagents, files, lines of the open file",
             "=",
         ),
         (
@@ -3244,7 +3255,7 @@ pub fn refs_in_app(a: &Agent, now: Ms, w: usize, pages: Option<&Pages>) -> Page 
     page
 }
 
-/// The web pages related to a conversation: those cited in its answers, and those on which its helpers rely.
+/// The web pages related to a conversation: those cited in its answers, and those on which its subagents rely.
 fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pages>) -> usize {
     let own = uses_web(a).then_some(a.who.as_str());
     let said: Vec<&String> = a
@@ -3312,7 +3323,7 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
         }
     }
     found.dedup_by(|a, b| a.2 == b.2);
-    // If helpers used the web, report addresses that none of them cited.
+    // If subagents used the web, report addresses that none of them cited.
     if steps_of(a).any(|s| !s.sources.is_empty() || !s.wrong.is_empty()) {
         for url in said
             .iter()
@@ -3321,7 +3332,7 @@ fn pages_read(page: &mut Page, a: &Agent, w: usize, all: bool, pages: Option<&Pa
             .filter(|x| read_there(a, x).is_none())
         {
             loose.push(format!(
-                "{}: not cited by any helper as a page it read.",
+                "{}: not cited by any subagent as a page it read.",
                 url.trim_end_matches(CLOSING)
             ));
         }
@@ -3625,7 +3636,7 @@ pub fn answer_citing_page(a: &Agent, turn: Option<usize>, who: &str, file: &str)
     })
 }
 
-/// The pages cited in the answers of a thread, as helper and file name.
+/// The pages cited in the answers of a thread, as subagent and file name.
 pub fn cited_pages(a: &Agent) -> Vec<(String, String)> {
     let own = uses_web(a).then_some(a.who.as_str());
     let said = a.entries.iter().filter_map(|(_, e)| {
@@ -3817,7 +3828,7 @@ pub fn opens_page(file: &str, line: usize) -> String {
     }
 }
 
-/// Whether this is a file name that a helper uses for a page or search: `7.txt`, `s2.txt`.
+/// Whether this is a file name that a subagent uses for a page or search: `7.txt`, `s2.txt`.
 fn is_page(file: &str) -> bool {
     let n = file
         .strip_suffix(".txt")
@@ -3850,7 +3861,7 @@ fn addresses(t: &str) -> Vec<Option<&str>> {
     out
 }
 
-/// The page for an address, if a helper of this thread read exactly this address, and the address without
+/// The page for an address, if a subagent of this thread read exactly this address, and the address without
 /// closing punctuation.
 fn read_there<'t>(a: &Agent, mut said: &'t str) -> Option<(Target, &'t str)> {
     let read: Vec<_> = steps_of(a)
@@ -4438,7 +4449,7 @@ pub fn one_turn(a: &Agent, from: usize, w: usize) -> Page {
             .row
             .iter()
             .position(|x| !x.1.trim().is_empty() && sent.iter().any(|s| s.name == x.1.trim()));
-        if let (Some(at), false) = (at, a.is_helper()) {
+        if let (Some(at), false) = (at, a.is_subagent()) {
             let to = Target::Talk(format!("{}/{}", a.who, line.row[at].1.trim()));
             line.links = vec![(at, Target::Link(i, Box::new(to)))];
             line.row[at].0 = S::Link(a.color);
@@ -4660,7 +4671,7 @@ pub fn jump(
         let open = file.is_none() && here == Some(a.who.as_str());
         if fits(&a.name) && !open {
             out.push((
-                1 + u32::from(a.is_helper()),
+                1 + u32::from(a.is_subagent()),
                 row(Some(a), &a.name, &a.title),
                 Target::Talk(a.who.clone()),
             ));
@@ -4740,17 +4751,17 @@ mod tests {
     }
 
     #[test]
-    fn failed_helper_is_shown_at_every_width() {
+    fn failed_subagent_is_shown_at_every_width() {
         let mut m = swarm("Yes.");
         for a in &mut m.agents {
-            a.state = if a.is_helper() {
+            a.state = if a.is_subagent() {
                 State::Failed
             } else {
                 State::Working
             };
             (a.last, a.name) = (
                 1000,
-                if a.is_helper() {
+                if a.is_subagent() {
                     a.name.clone()
                 } else {
                     "a-name-of-24-letters-here".into()
@@ -4763,7 +4774,7 @@ mod tests {
             let rows = compact_row(&m, a, 25, w, true);
             let row: String = rows[0].iter().map(|x| x.1.as_str()).collect();
             assert!(
-                row.contains("1 helper failed") && !row.trim_end().ends_with('·'),
+                row.contains("1 subagent failed") && !row.trim_end().ends_with('·'),
                 "{w}: {row:?}"
             );
             assert!(rows.len() == 1 && row_width(&rows[0]) <= w, "{w}: {rows:?}");
@@ -4774,7 +4785,7 @@ mod tests {
         }
     }
 
-    /// A thread with `kernel`, a helper that read a page.
+    /// A thread with `kernel`, a subagent that read a page.
     fn swarm(answer: &str) -> Model {
         let url = "https://docs.example/landlock.html";
         let open = |title: &str, lead| Ev::Open {
@@ -4798,11 +4809,15 @@ mod tests {
             ..Sent::default()
         };
         let mut all = vec![("t", open("Is it inherited?", false)), ("t", Ev::Turn)];
-        all.extend(step("sent", "1 helper", &[]).into_iter().map(|e| ("t", e)));
+        all.extend(
+            step("sent", "1 subagent", &[])
+                .into_iter()
+                .map(|e| ("t", e)),
+        );
         all.push((
             "t",
             Ev::Sent {
-                id: "sent 1 helper".into(),
+                id: "sent 1 subagent".into(),
                 all: vec![sent],
             },
         ));
@@ -4857,14 +4872,14 @@ mod tests {
             "Yes: \"a child inherits  them\" (https://docs.example/landlock.html). See https://other.example/x too.",
         );
         let (lead, kernel) = (m.get("t").unwrap(), m.get("t/kernel").unwrap());
-        // Linked by address if a helper read it. An address that was never read isn't linked.
+        // Linked by address if a subagent read it. An address that was never read isn't linked.
         let page = one_turn(lead, lead.turns()[0], 100);
         let to = Target::Page("t/kernel".into(), "1.txt".into(), 0, 0);
         assert_eq!(
             pages(&page),
             [("https://docs.example/landlock.html".to_string(), &to)]
         );
-        // Linked by the file name that the helper uses.
+        // Linked by the file name that the subagent uses.
         let page = one_turn(kernel, kernel.turns()[0], 100);
         let to = Target::Page("t/kernel".into(), "1.txt".into(), 5, 5);
         assert_eq!(pages(&page), [("1.txt:5".to_string(), &to)]);
@@ -5137,7 +5152,7 @@ mod tests {
     fn cited_page_that_was_never_read_is_reported() {
         let m = swarm("Yes.");
         let lead = m.get("t").unwrap();
-        let rows = all_of(&helpers(&m, lead, 100, 40));
+        let rows = all_of(&subagents(&m, lead, 100, 40));
         assert!(
             rows.contains("1.txt  docs.example/landlock.html")
                 && rows.contains("7.txt: there is no such page"),
@@ -5168,7 +5183,7 @@ mod tests {
         let rows = all_of(&refs_page(m.get("t").unwrap(), 1000, 100, true).0);
         assert!(
             rows.contains(
-                "https://docs.example/never-read: not cited by any helper as a page it read."
+                "https://docs.example/never-read: not cited by any subagent as a page it read."
             ),
             "{rows}"
         );

@@ -72,7 +72,7 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
             json!({"name": one_line(name), "about": ok.map(|r| one_line(&r.summary(&config, &here))), "trouble": role.as_ref().err().map(|e| one_line(plain(e))),
                 "project": ok.is_some_and(|r| r.from == From::Project), "for": ok.and_then(purpose),
                 "stuck": ok.and_then(|r| r.blocked_reason(&config, &here)).map(|e| one_line(&e).to_string()), "usual": name == usual,
-                "reach": ok.map(|r| one_line(&brief_reach(r))), "files": ok.map(Files::of), "web": ok.is_some_and(Role::helpers_can_go_online)})
+                "reach": ok.map(|r| one_line(&brief_reach(r))), "files": ok.map(Files::of), "web": ok.is_some_and(Role::subagents_can_go_online)})
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
         return say(&format!("{}\n", json!({"skein_role": 1, "roles": rows})))
@@ -191,10 +191,10 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         "a turn",
         format!("{turn} or {} minutes", limits.max_wall_seconds.div_ceil(60)),
     ));
-    if role.can_start_helpers() {
-        // The helpers available with the default route. With another route, that route is available as well.
+    if role.can_start_subagents() {
+        // The subagents available with the default route. With another route, that route is available as well.
         let of_first = role::settings(config, name, None, here)
-            .map(|(c, _)| c.helpers)
+            .map(|(c, _)| c.subagents)
             .unwrap_or_default();
         let on = of_first
             .iter()
@@ -202,12 +202,12 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             .collect::<Vec<_>>()
             .join(", ");
         out.push((
-            "helpers",
-            match on.is_empty() || limits.max_helper_requests == 0 {
+            "subagents",
+            match on.is_empty() || limits.max_subagent_requests == 0 {
                 true => "none".into(),
                 false => format!(
                     "on {on}, {} requests per turn in total",
-                    limits.max_helper_requests
+                    limits.max_subagent_requests
                 ),
             },
         ));
@@ -215,7 +215,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     out.push((
         "the web",
         match cfg.web {
-            true => "helpers can read public pages, starting from addresses in your messages, and have no access to your files".into(),
+            true => "subagents can read public pages, starting from addresses in your messages, and have no access to your files".into(),
             false => "no access".into(),
         },
     ));
@@ -223,7 +223,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         "search",
         match &cfg.search {
             Some(s) => format!(
-                "helpers can search with {}, up to {} per turn in total. The service receives their queries, which \
+                "subagents can search with {}, up to {} per turn in total. The service receives their queries, which \
                  are based on your messages and public information; it {}. Price: ${} per search according to your \
                  settings of {}; the service doesn't report one",
                 s.recipient(),
@@ -309,7 +309,7 @@ fn brief_reach(r: &Role) -> String {
         Files::ChangeElsewhere => "changes some files",
         Files::Read => "reads files",
     };
-    let out = if r.helpers_can_go_online() {
+    let out = if r.subagents_can_go_online() {
         ", the web"
     } else {
         ""
@@ -326,7 +326,7 @@ fn services(config: &Path) -> Vec<String> {
 /// available choices. `skein role -s KEY=VALUE` accepts the same values. `many` marks settings that accept
 /// several values, which are toggled individually.
 fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
-    let (view, limits, stop, helpers) = role.parts();
+    let (view, limits, stop, subagents) = role.parts();
     let mut out = Vec::new();
     let mut row = |group: &str,
                    key: &str,
@@ -364,7 +364,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             ),
         ],
     );
-    let yes = "helpers can read public pages, without access to your files";
+    let yes = "subagents can read public pages, without access to your files";
     row(
         "Permissions",
         "web",
@@ -383,14 +383,14 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             let who = role::search_file(config, &n).map_or(n.clone(), |x| x.recipient());
             (
                 n,
-                format!("helpers can search with {who}, which receives their queries"),
+                format!("subagents can search with {who}, which receives their queries"),
                 on,
             )
         }));
         let is = role
             .search
             .as_ref()
-            .map_or("none".into(), |n| format!("helpers can search with {n}"));
+            .map_or("none".into(), |n| format!("subagents can search with {n}"));
         row("Permissions", "search", "search", is, all);
     }
     // All configured routes, starting with those of the role in their order.
@@ -450,29 +450,29 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             }),
         efforts,
     );
-    if role.can_start_helpers() {
+    if role.can_start_subagents() {
         let auto = "the thread's model, plus all subscription and local models of this role";
         let mut all = vec![
-            (s("auto"), s(auto), helpers.is_none()),
+            (s("auto"), s(auto), subagents.is_none()),
             (
                 s("none"),
-                s("the model can't start helpers"),
-                helpers.is_some_and(<[String]>::is_empty),
+                s("the model can't start subagents"),
+                subagents.is_some_and(<[String]>::is_empty),
             ),
         ];
         all.extend(role.routes.iter().map(|n| {
             (
                 n.clone(),
                 format!("only {}", words(n)),
-                helpers == Some(std::slice::from_ref(n)),
+                subagents == Some(std::slice::from_ref(n)),
             )
         }));
-        let is = match helpers {
+        let is = match subagents {
             None => s(auto),
             Some([]) => s("none"),
             Some(some) => format!("only {}", some.join(", ")),
         };
-        row("Models", "helpers", "helpers", is, all);
+        row("Models", "subagents", "subagents", is, all);
     }
     // The current value is always included.
     let numbers = |of: &[u64], now: u64, unit: &str| -> Vec<(String, String, bool)> {
@@ -641,7 +641,7 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         out.push(format!("commands can change {}", writes.join(", ")));
     }
     if new.web && !old.web {
-        out.push("helpers can read public pages, without access to your files".into());
+        out.push("subagents can read public pages, without access to your files".into());
     }
     if let Some(n) = new
         .search
@@ -650,7 +650,7 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     {
         let who = role::search_file(config, n).map_or(n.clone(), |x| x.recipient());
         out.push(format!(
-            "helpers can search with {who}, which receives their queries"
+            "subagents can search with {who}, which receives their queries"
         ));
     }
     let words = |n: &String| {
@@ -673,9 +673,9 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     }
     let mut helps: Vec<String> = Vec::new();
     for own in new.routes.iter().filter(|n| old.routes.contains(n)) {
-        let before = old.paid_helpers(config, own);
+        let before = old.paid_subagents(config, own);
         helps.extend(
-            new.paid_helpers(config, own)
+            new.paid_subagents(config, own)
                 .into_iter()
                 .filter(|n| !before.contains(n)),
         );
@@ -684,7 +684,7 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     helps.dedup();
     if !helps.is_empty() {
         out.push(format!(
-            "helpers can use {}, which is metered",
+            "subagents can use {}, which is metered",
             helps.join(", ")
         ));
     }
@@ -903,8 +903,8 @@ fn with_setting(
         "effort" if value == "default" => ("effort".into(), Value::Null),
         "effort" if EFFORTS.contains(&value) => ("effort".into(), json!(value)),
         "effort" => return Err(format!("effort must be default, {}, not {value:?}", EFFORTS.join(", "))),
-        "helpers" => (
-            "helpers".into(),
+        "subagents" => (
+            "subagents".into(),
             match value {
                 "auto" => Value::Null,
                 "none" => json!([]),
@@ -926,7 +926,7 @@ fn with_setting(
         "about" => ("about".into(), json!(value)),
         _ => {
             return Err(format!(
-                "unknown setting {key:?}; valid settings are files, web, search, routes, default, effort, helpers, minutes, \
+                "unknown setting {key:?}; valid settings are files, web, search, routes, default, effort, subagents, minutes, \
                  requests, commands, warn, stop and about"
             ))
         }

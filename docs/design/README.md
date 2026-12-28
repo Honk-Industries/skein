@@ -4,7 +4,7 @@ These documents explain why Skein is built the way it is: the problems, the alte
 
 | Document | Contents |
 |---|---|
-| [Architecture](architecture.md) | Processes, the journal, the lifecycle of a turn, roles, helpers |
+| [Architecture](architecture.md) | Processes, the journal, the lifecycle of a turn, roles, subagents |
 | [Security](security.md) | Threat model, the sandbox, detached processes, known gaps |
 | [Providers](providers.md) | Routes, subscriptions, Claude Code as a transport, OpenRouter |
 | [Costs](costs.md) | Why a cost is reported, zero for a reason, not metered or unknown |

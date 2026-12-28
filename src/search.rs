@@ -1,12 +1,12 @@
-//! Web search, for helpers that were given permission to use it.
+//! Web search, for subagents that were given permission to use it.
 //!
 //! A search query, written by a model, is sent to a company. Search is therefore a separate permission from
 //! reading pages, and the restriction depends on what the author of the query has seen, not on how the text
-//! looks. A search helper has access only to its task, search results and pages it opened. Its task is either
+//! looks. A search subagent has access only to its task, search results and pages it opened. Its task is either
 //! written by a lead that hasn't seen any of the user's files, or consists of the user's own words
 //! (`words::private_source`).
 //!
-//! Each call sends one request, or none if a helper already sent the same query in this turn. The exact
+//! Each call sends one request, or none if a subagent already sent the same query in this turn. The exact
 //! queries are recorded before they are sent, and never repeated automatically. The service reports a usage
 //! count but no price, so no cost is recorded; the price in the settings is used only for the spending
 //! threshold.
@@ -39,7 +39,7 @@ const MAX_CHARS_PER_PAGE: usize = 500;
 const MAX_CHARS_SHOWN: usize = 6000;
 const MAX_PAGES: usize = 10;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-/// The time limit for a search, including waiting for another helper with the same query.
+/// The time limit for a search, including waiting for another subagent with the same query.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_RESPONSE_BYTES: usize = 2 << 20;
 /// How long a query or the service stays blocked if it must not be used again in this turn, in seconds. Longer
@@ -185,7 +185,7 @@ pub struct Ended {
 
 // ---- tool interface ----
 
-/// `opens`: whether the helper can also open pages.
+/// `opens`: whether the subagent can also open pages.
 pub fn tool_schema(s: &Service, opens: bool) -> Value {
     let most = s.wordings();
     let then = if opens {
@@ -205,7 +205,7 @@ pub fn tool_schema(s: &Service, opens: bool) -> Value {
             "description": format!(
                 "Search the web. What you write here goes to {}. You get up to ten pages with a few passages of each, \
                  kept whole in sN.txt in your folder; {then}. What was asked before in this turn, by you or by another \
-                 helper, is not asked again and costs no search. The number of searches is limited, and each result \
+                 subagent, is not asked again and costs no search. The number of searches is limited, and each result \
                  says how many are left.",
                 s.recipient()
             ),
@@ -256,7 +256,7 @@ fn parse_question(arguments: &str, s: &Service) -> Result<Question, String> {
 }
 
 /// The key that identifies equivalent searches, regardless of spelling and the order of wordings. The goal is
-/// ignored, because every helper phrases it differently.
+/// ignored, because every subagent phrases it differently.
 fn search_key(s: &Service, q: &Question) -> String {
     let plain = |t: &String| {
         t.to_lowercase()
@@ -272,7 +272,7 @@ fn search_key(s: &Service, q: &Question) -> String {
 
 // ---- sending ----
 
-/// The results of a search that are shared by all helpers of a turn.
+/// The results of a search that are shared by all subagents of a turn.
 #[derive(Serialize, Deserialize)]
 struct SharedResults {
     at: u64,
@@ -281,7 +281,7 @@ struct SharedResults {
 
 enum Claim {
     Finished(SharedResults),
-    /// While this lock is held, no other helper sends the same search.
+    /// While this lock is held, no other subagent sends the same search.
     Acquired(ExclusiveLock),
 }
 
@@ -331,7 +331,7 @@ fn claim(
     }
 }
 
-/// Send one request. Also returns the results to be shared with other helpers.
+/// Send one request. Also returns the results to be shared with other subagents.
 fn ask(
     page_cache: &PageCache,
     s: &Service,
@@ -357,7 +357,7 @@ fn ask(
     let header = match s.service {
         Kind::Parallel => parallel::KEY,
     };
-    // Recorded before sending, so that other helpers don't repeat the search if this process dies before
+    // Recorded before sending, so that other subagents don't repeat the search if this process dies before
     // recording a result.
     not(
         "it was sent already, and what came of it is not known",
@@ -426,7 +426,7 @@ fn ask(
                 at: now_ms(),
                 reply,
             };
-            // If this fails, the next helper sends the search again. Nothing else is affected.
+            // If this fails, the next subagent sends the search again. Nothing else is affected.
             let _ = page_cache.keep(
                 &format!("search-{key}"),
                 &serde_json::to_vec(&kept).unwrap_or_default(),
@@ -436,10 +436,10 @@ fn ask(
     }
 }
 
-/// The remaining limits of a helper in this turn.
+/// The remaining limits of a subagent in this turn.
 pub(crate) struct SearchContext<'a> {
     pub service: &'a Service,
-    /// The helper can also open pages.
+    /// The subagent can also open pages.
     pub opens: bool,
     pub page_cache: &'a Arc<PageCache>,
     pub left: Duration,
@@ -598,7 +598,7 @@ pub(crate) fn run(
         number,
         by: s.name.clone(),
         queries: q.queries,
-        // The request contained the goal of the first helper, not of this one.
+        // The request contained the goal of the first subagent, not of this one.
         goal: q.goal.filter(|_| !shared),
         asked_at: kept.at,
         shared,
@@ -703,7 +703,7 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
     out
 }
 
-/// The queries that were sent, for the lead. Taken from the journal, not from the helper's own report.
+/// The queries that were sent, for the lead. Taken from the journal, not from the subagent's own report.
 pub(crate) fn sent_queries(records: &[Record]) -> Vec<String> {
     let one = |r: &Record| match r {
         Record::Search {

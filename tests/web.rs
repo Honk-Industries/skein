@@ -1,4 +1,4 @@
-//! Helpers with web access: the real program, a mock model that follows its task, and a mock web, all on
+//! Subagents with web access: the real program, a mock model that follows its task, and a mock web, all on
 //! this computer. No test accesses the network.
 #![cfg(target_os = "macos")]
 
@@ -18,17 +18,17 @@ use std::time::{Duration, Instant};
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
-/// The helpers that a lead starts, by the keyword it receives.
+/// The subagents that a lead starts, by the keyword it receives.
 static ORDERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// The user's message, after which a lead starts these helpers.
-fn go(own: &str, helpers: Value) -> String {
+/// The user's message, after which a lead starts these subagents.
+fn go(own: &str, subagents: Value) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let word = format!("GO{:06}", N.fetch_add(1, Ordering::SeqCst));
     ORDERS
         .lock()
         .unwrap()
-        .insert(word.clone(), json!({"helpers": helpers}).to_string());
+        .insert(word.clone(), json!({"subagents": subagents}).to_string());
     format!("{word} {own}")
 }
 
@@ -47,8 +47,8 @@ fn request(s: &TcpStream) -> (Vec<String>, String) {
     (head, String::from_utf8(body).unwrap())
 }
 
-/// A lead that receives `GO` starts the helpers defined by the test. They aren't part of the user's message,
-/// because that would make their addresses the user's. A helper follows the steps of its task, one per
+/// A lead that receives `GO` starts the subagents defined by the test. They aren't part of the user's message,
+/// because that would make their addresses the user's. A subagent follows the steps of its task, one per
 /// response: `open N`, `run COMMAND`, and finally `say WORDS`.
 fn models() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -207,7 +207,7 @@ impl Home {
     }
     fn role(&self, more: Value) {
         let mut role = json!({"routes": ["m"], "system_prompt": "Work for Honk.", "view": {"read": ["."]},
-            "limits": {"max_helper_requests": 200}});
+            "limits": {"max_subagent_requests": 200}});
         for (k, v) in more.as_object().unwrap() {
             role[k] = v.clone();
         }
@@ -230,12 +230,12 @@ impl Home {
     fn skein(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
-    /// Let a lead called `t` start a helper called `w`, after this message from the user.
+    /// Let a lead called `t` start a subagent called `w`, after this message from the user.
     fn send(&self, own: &str, task: &str) -> Value {
         self.send_all(own, json!([{"name": "w", "task": task, "web": true}]))
     }
-    fn send_all(&self, own: &str, helpers: Value) -> Value {
-        let words = go(own, helpers);
+    fn send_all(&self, own: &str, subagents: Value) -> Value {
+        let words = go(own, subagents);
         let begun = self.dir("t").exists();
         let o = self.skein(&if begun {
             ["reply", "t", &words].to_vec()
@@ -260,7 +260,7 @@ impl Home {
     fn records(&self, name: &str) -> Vec<Record> {
         journal::read(&self.dir(name)).unwrap().0.records
     }
-    /// The result of each call of a helper.
+    /// The result of each call of a subagent.
     fn results(&self, name: &str) -> Vec<Value> {
         let all = self.records(name).into_iter().filter_map(|r| match r {
             Record::Receipt {
@@ -291,7 +291,7 @@ fn text(v: &Value) -> &str {
 }
 
 #[test]
-fn web_helper_opens_user_addresses_and_follows_links() {
+fn web_subagent_opens_user_addresses_and_follows_links() {
     let (url, seen) = models();
     let (at, web) = sites(|_, path| {
         match path {
@@ -315,7 +315,7 @@ fn web_helper_opens_user_addresses_and_follows_links() {
         .replace("*.txt; cat", "*.txt || cat")
         .replace("a.txt; curl", "a.txt || curl");
     let back = home.send(own, &task);
-    let w = &back["helpers"][0];
+    let w = &back["subagents"][0];
     assert_eq!(w["state"], "finished", "{back}");
     let sources: Vec<&str> = w["sources"].as_array().unwrap().iter().map(text).collect();
     assert!(
@@ -404,7 +404,7 @@ fn web_helper_opens_user_addresses_and_follows_links() {
 }
 
 #[test]
-fn web_helper_commands_see_only_fetched_pages() {
+fn web_subagent_commands_see_only_fetched_pages() {
     let (url, _) = models();
     let (at, _) = sites(|_, _| page("<p>forty-two"));
     let home = Home::new(&url, &at, json!({}));
@@ -427,7 +427,7 @@ fn web_helper_commands_see_only_fetched_pages() {
     );
     // The lead can name the directory only if the user has.
     let back = home.send(&format!("https://a.example {work} {state} {at}"), &task);
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     let r = home.results("t/w");
     assert!(text(&r[1]["output"]).starts_with("forty-two\n"), "{}", r[1]);
     assert!(text(&r[1]["output"]).ends_with("\n1.txt\n"), "{}", r[1]);
@@ -631,7 +631,7 @@ fn redirect_to_another_site_is_not_followed() {
 
     // A host name isn't resolved a second time, because the result could differ.
     let back = home.send("https://turns.example/", "open 14; say done");
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     assert!(text(&home.results("t/w")[14]["output"]).contains("somewhere else"));
     let numbers: Vec<String> = web
         .lock()
@@ -741,7 +741,7 @@ fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
 }
 
 #[test]
-fn helpers_share_fetched_pages_and_respect_busy_sites() {
+fn subagents_share_fetched_pages_and_respect_busy_sites() {
     let (url, _) = models();
     let now = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
     let count = Arc::clone(&now);
@@ -767,7 +767,7 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
         .collect();
     let back = home.send_all(own, json!(all));
     assert!(
-        back["helpers"]
+        back["subagents"]
             .as_array()
             .unwrap()
             .iter()
@@ -785,7 +785,7 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
     assert_eq!(
         asked(&web),
         all,
-        "eight helpers must request each page once"
+        "eight subagents must request each page once"
     );
     assert!(
         now.1.load(Ordering::SeqCst) <= 2,
@@ -809,7 +809,7 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
             "{}",
             r[5]
         );
-        // Recorded but not reported to the model, because each helper has to judge independently.
+        // Recorded but not reported to the model, because each subagent has to judge independently.
         let pages = home.records(&format!("t/w{n}"));
         shared += pages
             .iter()
@@ -829,7 +829,7 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
 }
 
 #[test]
-fn killed_helper_blocks_no_other_and_its_files_are_removed() {
+fn killed_subagent_blocks_no_other_and_its_files_are_removed() {
     let (url, _) = models();
     let slow = Arc::new(AtomicUsize::new(0));
     let n = Arc::clone(&slow);
@@ -841,8 +841,8 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
         page("<p>here it is")
     });
     let home = Home::new(&url, &at, json!({}));
-    let begin = |own: &str, name: &str, helpers: Value| {
-        let words = go(own, helpers);
+    let begin = |own: &str, name: &str, subagents: Value| {
+        let words = go(own, subagents);
         home.command(&["ask", "-n", name, &words])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -873,7 +873,7 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
         self::journal::read(&home.dir(n)).is_ok_and(|(t, _)| t.records.iter().any(is))
     };
     until("both want it", &|| opening("t/w0") && opening("t/w1"));
-    // The helper that fetches a page holds its lock. If it is killed, the other one gets the lock.
+    // The subagent that fetches a page holds its lock. If it is killed, the other one gets the lock.
     let pid = |n: &str| {
         skein::durability::holder(&home.dir(n).join("live"))
             .unwrap()
@@ -909,7 +909,7 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
     assert_eq!(
         home.left(),
         (0, false),
-        "the directory of a killed helper must be deleted as well"
+        "the directory of a killed subagent must be deleted as well"
     );
 
     // All of them simultaneously, as in a system shutdown: the next turn deletes the files.
@@ -942,7 +942,7 @@ fn truncated_shared_page_is_fetched_again() {
     let its = Arc::clone(&shelf);
     let whole = format!("<p>{} the last word", "many words ".repeat(250));
     let (at, web) = sites(move |_, path| {
-        // Before the other helper receives its first page, the one shared by the first helper is truncated.
+        // Before the other subagent receives its first page, the one shared by the first subagent is truncated.
         let began = Instant::now();
         while path == "/other" && began.elapsed().as_secs() < 10 {
             let files = std::fs::read_dir(&*its.lock().unwrap())
@@ -988,7 +988,7 @@ fn truncated_shared_page_is_fetched_again() {
 }
 
 #[test]
-fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
+fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
     let (url, _) = models();
     let (at, web) = sites(|_, _| page("<p>The Quuxolator 9000 does it."));
     let home = Home::new(&url, &at, json!({}));
@@ -1027,7 +1027,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     );
     assert!(
         of(&named).contains("stands only in files"),
-        "the helper's name must not reveal the private text: {named}"
+        "the subagent's name must not reveal the private text: {named}"
     );
     let folder = home
         .0
@@ -1048,13 +1048,13 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     assert_eq!(asked(&web), [""; 0], "no request may have been sent");
     // Public knowledge can be sent, and so can the user's own words and the content of web pages.
     let back = home.send(own, "open 1; say The Quuxolator 9000 (1.txt:1)");
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     let plain =
         "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
     let back = home.send(own, plain);
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     let back = home.send("Ask about Zanzibarium.", "say Zanzibarium and Quuxolator");
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
 
     // Other ways of passing on private data.
     let one = |more: Value| {
@@ -1072,9 +1072,9 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     let e = of(&home.send_all("", one(json!({"give": ["reader"]}))));
     assert!(e.contains("read files, so its answer does not go"), "{e}");
     assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("change no files"));
-    // Continuing a web helper doesn't require the option again, and private data still can't be sent.
+    // Continuing a web subagent doesn't require the option again, and private data still can't be sent.
     let back = home.send_all("", json!([{"name": "w", "task": "say x"}]));
-    assert_eq!(back["helpers"][0]["answer"], "x", "{back}");
+    assert_eq!(back["subagents"][0]["answer"], "x", "{back}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "say x", "web": false}])));
     assert!(e.contains("reads the web, and sees no files"), "{e}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "look for 734512"}])));
@@ -1105,7 +1105,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     assert!(child.wait().unwrap().success());
     let last = home.results("t").pop().unwrap();
     assert!(of(&last).contains("piped in does not go"), "{last}");
-    // The user can't pass piped input to a web helper either.
+    // The user can't pass piped input to a web subagent either.
     let mut c = home.command(&["reply", "t/w", "say x"]);
     let mut child = c
         .stdin(Stdio::piped())
@@ -1122,7 +1122,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     );
 }
 
-/// In a real run, a lead omitted the second mention, and eight helpers tried to use a network that they
+/// In a real run, a lead omitted the second mention, and eight subagents tried to use a network that they
 /// couldn't access.
 #[test]
 fn address_requires_the_web_permission() {
@@ -1136,14 +1136,14 @@ fn address_requires_the_web_permission() {
     );
     assert!(text(&back["error"]).contains("\"web\": true"), "{back}");
     assert!(!home.dir("t/w").exists() && asked(&web).is_empty());
-    // The address can also be what the helper should search for in the files.
+    // The address can also be what the subagent should search for in the files.
     let back = home.send_all(
         "",
         json!([{"name": "w", "task": "say https://a.example/", "web": false}]),
     );
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     let tool = seen.lock().unwrap()[0]["tools"][1]["function"].clone();
-    let needed = &tool["parameters"]["properties"]["helpers"]["items"]["required"];
+    let needed = &tool["parameters"]["properties"]["subagents"]["items"]["required"];
     assert!(needed.as_array().unwrap().contains(&json!("web")), "{tool}");
 }
 
@@ -1187,7 +1187,7 @@ fn only_user_roles_can_allow_web_access() {
     seen.lock().unwrap().clear();
     let back = home.send("https://a.example/", "open 1; say done");
     assert!(
-        text(&back["error"]).contains("sends no helpers to the web"),
+        text(&back["error"]).contains("sends no subagents to the web"),
         "{back}"
     );
     assert!(!offer(&seen.lock().unwrap()[0]));
@@ -1206,7 +1206,7 @@ fn only_user_roles_can_allow_web_access() {
 }
 
 #[test]
-fn talk_can_use_web_helpers_without_files_or_commands() {
+fn talk_can_use_web_subagents_without_files_or_commands() {
     let (url, seen) = models();
     let (at, web) = sites(|_, _| page("<p>here it is <a href=/more>more</a>"));
     let home = Home::new(&url, &at, json!({}));
@@ -1252,9 +1252,9 @@ fn talk_can_use_web_helpers_without_files_or_commands() {
         json!([{"name": "w", "task": task, "web": true}]),
     ));
     let back = results("t").remove(0);
-    assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     assert!(
-        text(&back["helpers"][0]["sources"][0]).contains("https://a.example/"),
+        text(&back["subagents"][0]["sources"][0]).contains("https://a.example/"),
         "{back}"
     );
     let its = results("t/w");
@@ -1264,7 +1264,7 @@ fn talk_can_use_web_helpers_without_files_or_commands() {
         "{its:?}"
     );
     assert_eq!(asked(&web), ["a.example/"]);
-    // A helper that reads files would have none to read, so it isn't started.
+    // A subagent that reads files would have none to read, so it isn't started.
     ask(&go(
         "",
         json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}]),
@@ -1293,7 +1293,7 @@ fn talk_can_use_web_helpers_without_files_or_commands() {
             "{told}"
         );
     }
-    // A fork in a project, with a role defined only there, contains the helper and its cost.
+    // A fork in a project, with a role defined only there, contains the subagent and its cost.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     home.role(json!({"web": true}));
     fs::write(
@@ -1330,9 +1330,11 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     });
     let home = Home::new(&url, &at, json!({}));
     home.send("https://a.example/", "say ready");
-    // One second is reserved for the answer. The user continues the helper directly, because a lead doesn't start
+    // One second is reserved for the answer. The user continues the subagent directly, because a lead doesn't start
     // one if so little time is left.
-    home.role(json!({"web": true, "limits": {"max_helper_requests": 200, "max_wall_seconds": 5}}));
+    home.role(
+        json!({"web": true, "limits": {"max_subagent_requests": 200, "max_wall_seconds": 5}}),
+    );
     home.skein(&["reply", "t/w", "open 1; say done"]);
     let page = &home.results("t/w")[0];
     assert!(

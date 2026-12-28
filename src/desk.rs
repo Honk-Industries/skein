@@ -17,13 +17,13 @@ use skein::context::Context;
 use skein::events::{self, Event, EventBuilder, Line};
 use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
-use skein::helpers;
 use skein::http_client::ReplyStatus;
 use skein::journal::{self, Outcome, Record, Thread};
 use skein::notes;
 use skein::picture::Picture;
 use skein::role::{check_name, context_limit, route_in};
 use skein::spend::Spend;
+use skein::subagents;
 use skein::v1;
 use std::collections::HashMap;
 use std::fs;
@@ -64,7 +64,7 @@ pub struct Place {
 impl Place {
     /// The name to display. Threads in different roles can have the same name.
     fn called_among(&self, all: &[Place]) -> String {
-        // Helpers whose leads have the same name are distinguished in the same way.
+        // Subagents whose leads have the same name are distinguished in the same way.
         let top = self.name.split('/').next().unwrap_or("");
         match all.iter().filter(|o| o.name == top).count() {
             0 | 1 => self.name.clone(),
@@ -91,7 +91,7 @@ impl Place {
     }
 }
 
-/// All stored threads, each followed by its helpers, which are named `lead/helper`. Directories without a
+/// All stored threads, each followed by its subagents, which are named `lead/subagent`. Directories without a
 /// journal are skipped.
 pub fn places() -> Result<Vec<Place>, String> {
     let root = state_folder()?.join("threads");
@@ -112,12 +112,12 @@ pub fn places() -> Result<Vec<Place>, String> {
         for name in inside(&root.join(&role))? {
             let dir = root.join(&role).join(&name);
             if dir.join(journal::FILE).is_file() {
-                let its = helpers::helper_dirs(&dir)
+                let its = subagents::subagent_dirs(&dir)
                     .into_iter()
                     .filter(|d| d.join(journal::FILE).is_file());
                 let its = its.map(|d| Place {
                     role: role.clone(),
-                    name: helpers::qualified_name(&d),
+                    name: subagents::qualified_name(&d),
                     dir: d,
                     path: None,
                 });
@@ -143,11 +143,11 @@ pub fn find(name: &str) -> Result<Place, Fail> {
     let (role, bare) = name
         .split_once(':')
         .map_or((None, name), |(r, n)| (Some(r), n));
-    // The name of a helper contains a slash, like a path.
-    let is_helper = |p: &Place| {
+    // The name of a subagent contains a slash, like a path.
+    let is_subagent = |p: &Place| {
         role.is_none_or(|r| p.role == r) && p.name.contains('/') && p.name.starts_with(bare)
     };
-    if name.contains('/') && !fits.iter().any(is_helper) {
+    if name.contains('/') && !fits.iter().any(is_subagent) {
         let dir = fs::canonicalize(name).map_err(|_| none())?;
         if let Some(i) = fits
             .iter()
@@ -388,11 +388,11 @@ pub fn rm(g: &Given) -> Result<i32, Fail> {
     if let Some((lead, _)) = place
         .typed()
         .rsplit_once('/')
-        .filter(|_| helpers::lead(&place.dir).is_some())
+        .filter(|_| subagents::lead(&place.dir).is_some())
     {
-        // The cost of a helper counts towards the threshold of its lead.
+        // The cost of a subagent counts towards the threshold of its lead.
         let hint = format!("skein rm {lead}");
-        return Err(Fail::from("a helper can only be deleted together with its lead").hint(hint));
+        return Err(Fail::from("a subagent can only be deleted together with its lead").hint(hint));
     }
     if ![&place.name, &format!("{}:{}", place.role, place.name)].contains(&&g.operands[0]) {
         // A prefix is sufficient to view a thread, but not to delete it.
@@ -407,13 +407,13 @@ pub fn rm(g: &Given) -> Result<i32, Fail> {
 
 fn delete(place: &Place) -> Result<(), Fail> {
     let mut all = vec![place.clone()];
-    for dir in helpers::helper_dirs(&place.dir)
+    for dir in subagents::subagent_dirs(&place.dir)
         .into_iter()
         .filter(|d| d.join(journal::FILE).is_file())
     {
         all.push(Place {
             role: place.role.clone(),
-            name: helpers::qualified_name(&dir),
+            name: subagents::qualified_name(&dir),
             dir,
             path: None,
         });
@@ -499,7 +499,7 @@ fn all() -> Result<Vec<Value>, String> {
             .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .collect()
     });
-    // List helpers after their lead.
+    // List subagents after their lead.
     let began: HashMap<String, Option<u64>> = rows
         .iter()
         .map(|r| (r["name"].to_string(), r["began_unix_ms"].as_u64()))
@@ -538,7 +538,7 @@ pub fn when(unix_ms: u64) -> String {
 
 pub fn list(g: &Given) -> Result<i32, Fail> {
     let mut rows = all()?;
-    // With a name, list that thread and all its helpers. Without one, helpers are listed only while they are
+    // With a name, list that thread and all its subagents. Without one, subagents are listed only while they are
     // working.
     let one = g
         .operands
@@ -779,9 +779,9 @@ fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// A helper can be requested as soon as it is announced, before its thread exists.
-fn await_helper(name: &str) {
-    let Some((lead, helper)) = name
+/// A subagent can be requested as soon as it is announced, before its thread exists.
+fn await_subagent(name: &str) {
+    let Some((lead, subagent)) = name
         .rsplit_once('/')
         .filter(|n| check_name("name", n.1).is_ok())
     else {
@@ -789,7 +789,7 @@ fn await_helper(name: &str) {
     };
     let Ok(lead) = find(lead) else { return };
     for _ in 0..200 {
-        if !helpers::is_starting(&lead.dir, helper) {
+        if !subagents::is_starting(&lead.dir, subagent) {
             return;
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -798,7 +798,7 @@ fn await_helper(name: &str) {
 
 pub fn show(g: &Given) -> Result<i32, Fail> {
     if g.has("-f") {
-        await_helper(&g.operands[0]);
+        await_subagent(&g.operands[0]);
     }
     let place = find(&g.operands[0])?;
     let (on, data) = (g.has("-f"), g.has("-j"));
@@ -980,12 +980,12 @@ pub fn shorten(g: &Given) -> Result<i32, Fail> {
 
 // ---- skein stop ----
 
-/// `skein stop`: stop the work and wait until it has ended. Helpers that a lead is waiting for stop with it.
-/// Helpers that the user started separately may still be working afterwards and are stopped as well.
+/// `skein stop`: stop the work and wait until it has ended. Subagents that a lead is waiting for stop with it.
+/// Subagents that the user started separately may still be working afterwards and are stopped as well.
 pub fn stop(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let mut any = false;
-    for dir in std::iter::once(place.dir.clone()).chain(helpers::helper_dirs(&place.dir)) {
+    for dir in std::iter::once(place.dir.clone()).chain(subagents::subagent_dirs(&place.dir)) {
         let Some(end) = follow::ask_to_stop(&dir).map_err(Fail::failed)? else {
             continue;
         };

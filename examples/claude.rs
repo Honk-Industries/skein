@@ -63,7 +63,7 @@ fn main() {
     let at = home.join(".claude/at");
     let next = || std::fs::read_to_string(&at).map_or(0, |n| n.parse().unwrap());
     let from: usize = next();
-    // A helper's steps occur between two steps of the lead.
+    // A subagent's steps occur between two steps of the lead.
     while let Some((n, step)) = script["steps"].get(next()).map(|s| (next(), s)) {
         std::fs::write(&at, (n + 1).to_string()).unwrap();
         let event = |e: Value| say(json!({"type": "stream_event", "event": e}));
@@ -144,7 +144,7 @@ fn main() {
         }
         let knows = |c: &Value| match c["name"].as_str() {
             Some("mcp__skein__exec") => c["input"]["command"].is_string(),
-            Some(name) => given.contains(&name) && c["input"]["helpers"].is_array(),
+            Some(name) => given.contains(&name) && c["input"]["subagents"].is_array(),
             None => false,
         };
         if !calls.iter().all(knows) {

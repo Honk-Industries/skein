@@ -337,7 +337,7 @@ pub fn flourish(now: Ms, until: Ms, yarn: u8) -> Look {
 
 pub const SIT_AFTER: Ms = 10_000;
 
-/// A skein of geese: one bird for each helper that is at work, in formation. They land when they
+/// A skein of geese: one bird for each subagent that is at work, in formation. They land when they
 /// are done. Wings move when something arrives.
 pub fn flock(birds: usize, pulse: u32, yarn: u8, w: usize) -> Vec<Row> {
     const H: usize = 5;

@@ -32,14 +32,14 @@ pub enum Place {
     Code(String, String),
     /// Lines of a file as the model received them, and the entry that refers to them.
     Saw(String, String, usize, usize, usize),
-    /// A web page as read by a helper: its file name and the cited lines.
+    /// A web page as read by a subagent: its file name and the cited lines.
     Page(String, String, usize, usize),
     Turns(String),
     /// The turns in which a line of a file was mentioned.
     Lines(String, String, usize),
     Turn(String, usize),
     Talk(String),
-    Helpers(String),
+    Subagents(String),
     /// A single open question, displayed from its beginning.
     Question(String),
     All(String),
@@ -60,7 +60,7 @@ impl Place {
     fn who(&self) -> Option<&str> {
         match self {
             Self::Talk(w)
-            | Self::Helpers(w)
+            | Self::Subagents(w)
             | Self::Question(w)
             | Self::All(w)
             | Self::Detail(w, _)
@@ -82,7 +82,7 @@ impl Place {
     fn rename(&mut self, old: &str, new: &str) {
         match self {
             Self::Talk(w)
-            | Self::Helpers(w)
+            | Self::Subagents(w)
             | Self::Question(w)
             | Self::All(w)
             | Self::Detail(w, _)
@@ -655,7 +655,7 @@ impl App {
                 s.sel = Some(Target::Talk(new.to_string()));
             }
         }
-        // The data of its helpers is stored under their own names and is loaded again when one is opened.
+        // The data of its subagents is stored under their own names and is loaded again when one is opened.
         let theirs = format!("{old}/");
         self.drafts.retain(|w, _| !w.starts_with(&theirs));
         self.saved_drafts.retain(|w, _| !w.starts_with(&theirs));
@@ -855,7 +855,7 @@ impl App {
                 }
             }
             Place::Talk(w)
-            | Place::Helpers(w)
+            | Place::Subagents(w)
             | Place::All(w)
             | Place::Turns(w)
             | Place::Cost(w) => self.update_state(Some(w)),
@@ -922,7 +922,7 @@ impl App {
         if let Some(i) = self.stack.iter().position(|s| s.place == place) {
             self.stack.truncate(i + 1);
         } else {
-            // From a helper, it is possible to go back to its lead.
+            // From a subagent, it is possible to go back to its lead.
             if matches!(&place, Place::Start)
                 || matches!(&place, Place::Talk(w) if !w.contains('/'))
             {
@@ -1229,7 +1229,7 @@ impl App {
                 &self.unfolded,
                 self.stack.last().and_then(|s| s.sel.as_ref()),
             ),
-            Place::Helpers(a) => view::helpers(&self.m, agent(a)?, w, self.term.h),
+            Place::Subagents(a) => view::subagents(&self.m, agent(a)?, w, self.term.h),
             Place::Question(a) => view::question(agent(a)?, w),
             Place::All(a) => view::all(&self.m, agent(a)?, w),
             Place::Detail(a, i) => view::detail_page(agent(a)?, *i, w),
@@ -1328,7 +1328,7 @@ impl App {
                 "e",
                 "│ ┊",
             ],
-            Place::Turns(_) | Place::Lines(..) | Place::Helpers(_) => {
+            Place::Turns(_) | Place::Lines(..) | Place::Subagents(_) => {
                 vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
             }
             Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "e", "role"],
@@ -1660,11 +1660,11 @@ impl App {
             Place::Talk(w)
                 if self
                     .m
-                    .helpers(w)
+                    .subagents(w)
                     .iter()
                     .any(|h| h.busy() || h.ask.is_some()) =>
             {
-                t.push((OPEN, "→ helpers".into()));
+                t.push((OPEN, "→ subagents".into()));
                 t.push((MORE, "Ctrl-C stop".into()));
             }
             Place::Talk(w) if self.m.is_busy(w) => t.push((OPEN, "Ctrl-C stop".into())),
@@ -1908,7 +1908,7 @@ impl App {
         }
         // The names of these commands in similar programs.
         const ELSEWHERE: &[(&str, &str)] = &[
-            ("agents", "helpers"),
+            ("agents", "subagents"),
             ("clear", "new"),
             ("compact", "omit-output"),
             ("context", "cost"),
@@ -2040,17 +2040,17 @@ impl App {
                     format!("Enter opens {}", a.name),
                 )
             }
-            "helpers" => {
+            "subagents" => {
                 let a = which!();
                 let top = a.who.split('/').next().unwrap_or("").to_string();
-                if self.m.helpers(&top).is_empty() {
-                    return (EnterAction::Nothing, format!("{top} has no helpers."));
+                if self.m.subagents(&top).is_empty() {
+                    return (EnterAction::Nothing, format!("{top} has no subagents."));
                 }
                 (
-                    EnterAction::Show(Place::Helpers(top)),
+                    EnterAction::Show(Place::Subagents(top)),
                     format!(
                         "Enter shows them: {}",
-                        view::plural(self.m.helpers(&a.who).len().max(1), "helper")
+                        view::plural(self.m.subagents(&a.who).len().max(1), "subagent")
                     ),
                 )
             }
@@ -2142,12 +2142,12 @@ impl App {
                 }
                 let n = self
                     .m
-                    .helpers(&a.who)
+                    .subagents(&a.who)
                     .iter()
                     .filter(|w| w.busy() || w.ask.is_some())
                     .count();
                 let with = if n > 0 {
-                    format!(" and {}", view::plural(n, "helper"))
+                    format!(" and {}", view::plural(n, "subagent"))
                 } else {
                     String::new()
                 };
@@ -2305,8 +2305,8 @@ impl App {
                 )
             }
             "rename" => match here {
-                Some(a) if a.is_helper() => {
-                    no("A helper can't be renamed, because its lead refers to it by name.")
+                Some(a) if a.is_subagent() => {
+                    no("A subagent can't be renamed, because its lead refers to it by name.")
                 }
                 _ if args.is_empty() => no("Add the new name: /rename ..."),
                 Some(a) => {
@@ -2354,10 +2354,10 @@ impl App {
             }
             "archive" => {
                 let a = which!();
-                if a.is_helper() {
+                if a.is_subagent() {
                     return (
                         EnterAction::Nothing,
-                        "A helper can't be archived separately from its lead.".into(),
+                        "A subagent can't be archived separately from its lead.".into(),
                     );
                 }
                 if self.m.is_busy(&a.who) || !self.m.asks_of(&a.who).is_empty() {
@@ -2694,11 +2694,11 @@ impl App {
             (Place::Talk(w), _)
                 if self
                     .m
-                    .helpers(&w)
+                    .subagents(&w)
                     .iter()
                     .any(|h| h.busy() || h.ask.is_some()) =>
             {
-                self.go(Place::Helpers(w))
+                self.go(Place::Subagents(w))
             }
             (Place::Talk(w), _) => {
                 if let Some(i) = self.m.get(&w).and_then(|a| a.turns().last().copied()) {

@@ -13,7 +13,6 @@ use crate::credential::read_key;
 use crate::durability::{sha256_hex, trigger_sigkill};
 use crate::exec::{plain_path, End, PrivateFolder, View};
 use crate::follow::{attend, Live};
-use crate::helpers;
 use crate::http_client::{
     dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER,
 };
@@ -27,6 +26,7 @@ use crate::picture::Picture;
 use crate::plan;
 use crate::search;
 use crate::spend::Spend;
+use crate::subagents;
 use crate::terms::Terms;
 use crate::web::{self, PageCache};
 use serde::{Deserialize, Serialize};
@@ -263,8 +263,8 @@ fn call_model(
     } = *call;
     let api = Api::of(&cfg.route);
     let mut params = api.params(&cfg.route, tools);
-    if cfg.helper && api == Api::ClaudeCode {
-        // Helpers are short-lived, and the one-hour cache uses more of the subscription's allowance.
+    if cfg.subagent && api == Api::ClaudeCode {
+        // Subagents are short-lived, and the one-hour cache uses more of the subscription's allowance.
         params["cache"] = json!("5m");
     }
     if last {
@@ -600,10 +600,10 @@ pub struct Extras<'a> {
     pub pictures: Vec<Picture>,
     /// The number of records when the request was made, used to detect duplicates.
     pub after: Option<u64>,
-    /// Helpers requested by the user together with `Go::Say`. They run before the model is asked, so the
+    /// Subagents requested by the user together with `Go::Say`. They run before the model is asked, so the
     /// model can't skip them.
     pub with: Vec<String>,
-    /// For web helpers: the addresses from the user's messages in the lead's thread.
+    /// For web subagents: the addresses from the user's messages in the lead's thread.
     pub offers: Vec<String>,
     /// Allow other processes to follow and stop this run, and don't wait for a response after a stop. The
     /// lock is stored here, so that it is held across turns.
@@ -633,14 +633,14 @@ pub fn execute(
         (Some(_), None) => return Err("a stored thread requires an anchor directory".to_string()),
         (None, _) => None,
     };
-    // Web helpers use a directory with their downloaded pages instead of the user's files. Variables are
+    // Web subagents use a directory with their downloaded pages instead of the user's files. Variables are
     // dropped in reverse order of declaration, so this one must be declared here.
     let mut page_cache = None;
     let mut folder = None;
     if cfg.pages.is_some() {
         let dir = thread_dir.ok_or("web access requires a stored thread")?;
         let (all, own) = (
-            Arc::new(PageCache::open(helpers::lead(dir).unwrap_or(dir))?),
+            Arc::new(PageCache::open(subagents::lead(dir).unwrap_or(dir))?),
             PrivateFolder::new()?,
         );
         all.register(&own)?;
@@ -677,7 +677,7 @@ pub fn execute(
         tools.extend(cfg.search.as_ref().map(|s| search::tool_schema(s, cfg.web)));
         tools.extend(cfg.web.then(web::tool_schema));
     }
-    tools.extend(helpers::tool_schema(cfg).filter(|_| place.is_some()));
+    tools.extend(subagents::tool_schema(cfg).filter(|_| place.is_some()));
     let with_tools = !tools.is_empty();
     let (max_requests, max_wall) = if with_tools {
         (
@@ -831,13 +831,13 @@ pub fn execute(
         // The number of consecutive busy responses.
         let mut busy = 0;
         let mut tool_calls: u32 = 0;
-        let mut of_helpers: u32 = 0;
-        // Searches made by this thread and its helpers.
+        let mut of_subagents: u32 = 0;
+        // Searches made by this thread and its subagents.
         let mut searches: u32 = 0;
         let mut before = None;
         let mut settled = Some(PicoUsd::ZERO);
         let mut last: Option<Step> = None;
-        // Time reserved for the answer. Commands and helpers must end before that.
+        // Time reserved for the answer. Commands and subagents must end before that.
         let reserve = (max_wall / 5).min(MAX_ANSWER_TIME);
         let mut answer_now = false;
         // Whether the model requested a command after being told to answer. One request is reserved for
@@ -847,14 +847,14 @@ pub fn execute(
         let send = thread_dir
             .filter(|_| with_tools)
             .map_or_else(Vec::new, |d| {
-                helpers::requested_by_user(&j.thread().records, d)
+                subagents::requested_by_user(&j.thread().records, d)
             });
         let mut by_user = (!send.is_empty()).then(|| ToolCall {
             id: "by-user".to_string(),
             kind: "function".to_string(),
             function: ToolCallFunction {
-                name: helpers::NAME.into(),
-                arguments: json!({"helpers": send}).to_string(),
+                name: subagents::NAME.into(),
+                arguments: json!({"subagents": send}).to_string(),
             },
         });
         loop {
@@ -1087,16 +1087,16 @@ pub fn execute(
                                 j.append(page)?;
                             }
                             done
-                        } else if let (Some(dir), helpers::NAME, false) = (
+                        } else if let (Some(dir), subagents::NAME, false) = (
                             thread_dir,
                             call.function.name.as_str(),
-                            cfg.helpers.is_empty() && !is_by_user,
+                            cfg.subagents.is_empty() && !is_by_user,
                         ) {
-                            let lead = helpers::Lead {
+                            let lead = subagents::Lead {
                                 cfg,
                                 thread: j.thread(),
                                 dir,
-                                requests: limits.max_helper_requests.saturating_sub(of_helpers),
+                                requests: limits.max_subagent_requests.saturating_sub(of_subagents),
                                 searches: limits.max_searches.saturating_sub(searches),
                                 left: wall,
                                 accept_unknown_cost,
@@ -1108,19 +1108,19 @@ pub fn execute(
                                     if page_cache.is_none()
                                         && jobs.iter().any(|e| e.web || e.search)
                                     {
-                                        // Kept until the end of the turn, so that later helpers can reuse the
+                                        // Kept until the end of the turn, so that later subagents can reuse the
                                         // pages.
                                         page_cache = Some(Arc::new(PageCache::open(dir)?));
                                     }
                                     let mut run = || {
                                         let began = Instant::now();
-                                        let (done, requests, sent) = helpers::send(&jobs);
+                                        let (done, requests, sent) = subagents::send(&jobs);
                                         took = began.elapsed();
-                                        of_helpers += requests;
+                                        of_subagents += requests;
                                         searches += sent;
                                         (done, None)
                                     };
-                                    // Changes made by a helper are recorded here as well, like those of a
+                                    // Changes made by a subagent are recorded here as well, like those of a
                                     // command.
                                     let done = match view
                                         .as_ref()
@@ -1161,7 +1161,7 @@ pub fn execute(
                             outcome: Outcome::Tool(result),
                         })?;
                         if let Some(error) = unsent {
-                            // The user asked for the answers of these helpers, so the model is not asked
+                            // The user asked for the answers of these subagents, so the model is not asked
                             // without them.
                             let why = if attended && is_cancelled() {
                                 Why::Stopped
@@ -1232,13 +1232,13 @@ fn is_untranslated_call(text: &str) -> bool {
 }
 
 /// Whether older command output should be omitted now, and which output to keep. For the user's threads, only
-/// if the route is configured for it; helpers always do it, because no user is present to free up context.
+/// if the route is configured for it; subagents always do it, because no user is present to free up context.
 /// Done in few large steps, because each one invalidates part of the provider's cache.
 fn output_to_omit(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
     let own = || {
         cfg.route
             .context_tokens
-            .filter(|_| cfg.helper)
+            .filter(|_| cfg.subagent)
             .map(|all| all / 100 * WARN)
     };
     let at = cfg.route.shorten_at.or_else(own)?;

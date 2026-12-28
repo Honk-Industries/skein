@@ -1,8 +1,8 @@
-//! Reading public web pages, for helpers that were given permission to do so.
+//! Reading public web pages, for subagents that were given permission to do so.
 //!
 //! Requesting an address discloses it to the site, so a model never supplies one. It selects a number, which
 //! only the thread's journal can resolve to an address. Addresses are added to the journal from the user's
-//! own messages and from pages that were read. A web helper has none of the user's data except its task, and
+//! own messages and from pages that were read. A web subagent has none of the user's data except its task, and
 //! the origin of the text in the task is checked before it is sent (`words`).
 //!
 //! Each page is requested once, without cookies, credentials or identifying information. Its content is
@@ -35,9 +35,9 @@ pub const NAME: &str = "open";
 const MAX_PAGE_BYTES: u64 = 4 << 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 4;
-/// The time limit for fetching a page, including redirects and waiting for other helpers.
+/// The time limit for fetching a page, including redirects and waiting for other subagents.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
-/// The maximum number of concurrent requests to one site, across all helpers of a thread.
+/// The maximum number of concurrent requests to one site, across all subagents of a thread.
 const MAX_REQUESTS_PER_SITE: u32 = 2;
 /// The maximum delay requested by a site that is honored, in seconds.
 const MAX_SITE_DELAY: u64 = 3600;
@@ -279,7 +279,7 @@ pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a s
     known.get(n.checked_sub(1)?).copied()
 }
 
-/// The addresses in a message that a web helper may open, if the user wrote them in this thread or in that of
+/// The addresses in a message that a web subagent may open, if the user wrote them in this thread or in that of
 /// its lead. Only new addresses are returned.
 pub(crate) fn new_user_addresses(
     t: &Thread,
@@ -319,7 +319,7 @@ pub(crate) fn user_addresses(t: &Thread) -> Vec<String> {
     out.split_off(out.len().saturating_sub(MAX_USER_ADDRESSES))
 }
 
-/// The text that informs a helper of these addresses. `before`: the number of addresses already numbered.
+/// The text that informs a subagent of these addresses. `before`: the number of addresses already numbered.
 pub(crate) fn describe_addresses(offers: &[String], before: usize) -> String {
     let [a, b] = page::MARKS;
     let all = offers
@@ -625,7 +625,7 @@ pub(crate) fn post(
 
 // ---- shared pages ----
 
-/// The directory in which the helpers of one lead share fetched pages, so that no page is requested twice. It
+/// The directory in which the subagents of one lead share fetched pages, so that no page is requested twice. It
 /// is stored with the lead's thread and lasts for one turn. No process manages it: access is coordinated by
 /// file locks, which the operating system releases when their holder exits.
 pub struct PageCache {
@@ -677,7 +677,7 @@ impl PageCache {
         self.dir.join(name)
     }
 
-    /// Write a file atomically for all helpers that share the directory.
+    /// Write a file atomically for all subagents that share the directory.
     pub(crate) fn keep(&self, name: &str, what: &[u8]) -> io::Result<()> {
         let new = self.file(&format!("{name}.new"));
         fs::write(&new, what)?;
@@ -691,7 +691,7 @@ impl PageCache {
         symlink(&folder.0, self.dir.join(name)).map_err(|e| format!("the folder for pages: {e}"))
     }
 
-    /// Get a page, either from this directory (`true`) or from its site. If another helper is already
+    /// Get a page, either from this directory (`true`) or from its site. If another subagent is already
     /// requesting it, wait for the result.
     fn get(&self, address: &Address, until: Instant) -> Result<(FetchedPage, bool), String> {
         let name = &sha256_hex(address.0.as_bytes())[..32];
@@ -706,10 +706,10 @@ impl PageCache {
         }
         let got = self.fetch(address, until);
         match &got {
-            // If neither can be written, the next helper requests the page again. Nothing else is affected.
+            // If neither can be written, the next subagent requests the page again. Nothing else is affected.
             Ok(got) => drop(write(&file, got)),
-            // Report the failure to helpers that waited for this page, unless it was only caused by this
-            // helper's deadline.
+            // Report the failure to subagents that waited for this page, unless it was only caused by this
+            // subagent's deadline.
             Err(why) if Instant::now() < until && blocked_until(&self.until(address)).is_none() => {
                 block_until(&not, now_ms() / 1000 + FAILURE_DELAY, why)
             }
@@ -722,7 +722,7 @@ impl PageCache {
         let mut at = address.clone();
         let mut way = Vec::new();
         while way.len() <= MAX_REDIRECTS {
-            // Another helper may have reached this address through a different redirect.
+            // Another subagent may have reached this address through a different redirect.
             let here = self.dir.join(&sha256_hex(at.0.as_bytes())[..32]);
             if let Some(got) = read(&here).filter(|_| !way.is_empty()) {
                 way.extend(got.way);
@@ -847,7 +847,7 @@ impl PageCache {
     }
 }
 
-/// Record a condition that applies until the given time to all helpers sharing these pages.
+/// Record a condition that applies until the given time to all subagents sharing these pages.
 pub(crate) fn block_until(file: &Path, until: u64, what: &str) {
     let _ = fs::write(file, format!("{until} {what}"));
 }
@@ -1162,7 +1162,7 @@ fn read_it(
     Ok((text, links, shown, headings))
 }
 
-/// The most recent task of this helper.
+/// The most recent task of this subagent.
 fn task(t: &Thread) -> &str {
     let last = t.records.iter().rev().find_map(|r| match r {
         Record::Say { text, .. } => Some(text.as_str()),
@@ -1261,7 +1261,7 @@ pub(crate) fn utc(unix_ms: u64) -> String {
 
 // ---- page files, for commands and for the lead ----
 
-/// Write a page to the directory in which the helper's commands can read it.
+/// Write a page to the directory in which the subagent's commands can read it.
 pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
     match page {
         Record::Page { number, text, .. } if !text.is_empty() => {
@@ -1276,8 +1276,8 @@ pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
     }
 }
 
-/// The title and text of a page or a search result by the file name that the helper uses (`7.txt`, `s2.txt`).
-/// The line numbers are those the helper saw.
+/// The title and text of a page or a search result by the file name that the subagent uses (`7.txt`, `s2.txt`).
+/// The line numbers are those the subagent saw.
 pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a str)> {
     records.iter().rev().find_map(|r| match r {
         Record::Page {
@@ -1320,10 +1320,10 @@ pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a 
     })
 }
 
-/// A reference in the answer of a helper.
+/// A reference in the answer of a subagent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Cited {
-    /// The file name used in the answer, such as `7.txt`, if the helper had that file.
+    /// The file name used in the answer, such as `7.txt`, if the subagent had that file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// The address of the page. Not set for a search result.

@@ -43,7 +43,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "ask",
-        usage: "[-d] [-e effort] [-m route] [-n name] [-p picture] [-r role] [-w helper] question",
+        usage: "[-d] [-e effort] [-m route] [-n name] [-p picture] [-r role] [-w subagent] question",
         options: &["-d", "-e:", "-m:", "-n:", "-p+", "-r:", "-w+", "--after:", "--typed"],
         takes: &["a question"],
         optional_operands: 0,
@@ -104,7 +104,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "refresh", usage: "[route]", options: &[], takes: &["a route"], optional_operands: 1, run: add::refresh },
     Command {
         name: "reply",
-        usage: "[-d] [--later] [-C dir] [-e effort] [-m route] [-p picture] [-w helper] [--accept-unknown-cost] thread question",
+        usage: "[-d] [--later] [-C dir] [-e effort] [-m route] [-p picture] [-w subagent] [--accept-unknown-cost] thread question",
         options: &[
             "-d",
             "--later",
@@ -274,7 +274,9 @@ fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
 /// Suggest a command for a typing error or for a name used by other programs or the shell.
 fn suggested_command(word: &str) -> Option<&'static str> {
     let name = match word {
-        "agents" | "helpers" | "ls" | "ps" | "resume" | "sessions" | "status" | "threads" => "list",
+        "agents" | "subagents" | "ls" | "ps" | "resume" | "sessions" | "status" | "threads" => {
+            "list"
+        }
         "cat" => "show",
         "clear" | "new" => "ask",
         "compact" => "shorten",
@@ -321,8 +323,9 @@ fn main() {
         Some("-V" | "--version") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n"))
             .map(|()| 0)
             .map_err(Into::into),
-        // Used by Skein to start a helper. The job is read from standard input.
-        Some("--helper") => ask::help(),
+        // Used by Skein to start a subagent. The job is read from standard input.
+        // Leads that were started before an upgrade still use the earlier name.
+        Some("--subagent" | "--helper") => ask::help(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),
             None if word.starts_with('-') => {

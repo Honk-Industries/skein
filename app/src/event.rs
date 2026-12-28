@@ -63,17 +63,17 @@ pub struct Ask {
     pub waits: String,
 }
 
-/// A helper, as described by the events of its lead. While it is working, only its name, its task and
+/// A subagent, as described by the events of its lead. While it is working, only its name, its task and
 /// possibly the requested model are known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sent {
     /// The pages cited in its answer: the name used and the address, which is empty for a search result.
     pub sources: Vec<(String, String)>,
-    /// Cited pages that the helper never read.
+    /// Cited pages that the subagent never read.
     pub wrong: Vec<String>,
     pub name: String,
     pub task: String,
-    /// The state as reported by Skein. Empty while the helper is working.
+    /// The state as reported by Skein. Empty while the subagent is working.
     pub state: String,
     pub why: Option<String>,
     pub model: String,
@@ -157,7 +157,7 @@ pub enum Ev {
         id: String,
         all: Vec<String>,
     },
-    /// The helpers started in this step or, once it has ended, their results.
+    /// The subagents started in this step or, once it has ended, their results.
     Sent {
         id: String,
         all: Vec<Sent>,
@@ -217,7 +217,7 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// `with`: the models that first work on the question as helpers.
+    /// `with`: the models that first work on the question as subagents.
     Start {
         name: String,
         text: String,
@@ -549,7 +549,7 @@ pub trait World {
     fn blind(&self) -> Option<bool> {
         None
     }
-    /// The title and text of a web page as read by a helper, or `None` if there is no such page.
+    /// The title and text of a web page as read by a subagent, or `None` if there is no such page.
     fn page(&self, _who: &str, _file: &str) -> Result<Option<(String, String)>, String> {
         Err("Pages are not available here.".into())
     }
