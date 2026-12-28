@@ -478,9 +478,17 @@ pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
 
 /// Retrieve public JSON without a key. `None` if it doesn't exist.
 pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
-    let asked = agent(Duration::from_secs(20))
+    get_json(url, None)
+}
+
+/// Request a JSON document, with an access token if one is given. `None`: it doesn't exist.
+pub(crate) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, String> {
+    let mut asked = agent(Duration::from_secs(20))
         .get(url)
         .set("Accept", "application/json");
+    if let Some(token) = token {
+        asked = asked.set("Authorization", &format!("Bearer {token}"));
+    }
     let reply = match asked
         .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")))
         .call()

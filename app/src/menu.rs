@@ -101,7 +101,8 @@ impl Menu {
             let all = || format!("{name} {} {}", i.cols.join(" "), i.group).to_lowercase();
             match () {
                 _ if name == text => Some(0),
-                _ if i.opens_menu => Some(4),
+                _ if i.opens_menu && name.contains(&text) => Some(4),
+                _ if i.opens_menu => Some(5),
                 _ if name.starts_with(&text) => Some(1),
                 _ if name.contains(&text) => Some(2),
                 _ => text

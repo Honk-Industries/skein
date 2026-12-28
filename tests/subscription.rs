@@ -1112,3 +1112,39 @@ fn subscription_route_receives_images_in_its_format() {
     );
     assert_rebuilt(&thread, &seen);
 }
+
+#[test]
+fn chatgpt_models_are_read_from_the_account_list() {
+    let model = |slug: &str, visibility: &str| {
+        json!({"slug": slug, "visibility": visibility, "description": "Fast.", "context_window": 272_000,
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}], "base_instructions": "Do."})
+    };
+    let list = json!({"models": [model("gpt-9-sol", "list"), model("internal", "hide"), model("claude-x", "list")]});
+    let (url, seen) = serve(vec![
+        (200, list.to_string()),
+        (302, String::new()),
+        (200, "{}".into()),
+    ]);
+    let dir = Dir::new();
+    let sign_in = dir.sign_in();
+    let request = || skein::responses::offered_models(&url, sign_in.to_str().unwrap());
+    let all = request().unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let m = &all[0];
+    assert_eq!(
+        (m.model.as_str(), m.context_tokens),
+        ("gpt-9-sol", Some(272_000))
+    );
+    assert_eq!(m.efforts, ["low"]);
+    let head = seen.lock().unwrap()[0].to_lowercase();
+    assert!(head.starts_with("get /v1/models http"), "{head}");
+    assert!(
+        head.contains(&format!("authorization: bearer {TOKEN}").to_lowercase()),
+        "{head}"
+    );
+
+    // The access token is not sent to the target of a redirect.
+    assert!(request().is_err());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(request().unwrap_err().contains("no models"));
+}

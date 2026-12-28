@@ -2538,6 +2538,49 @@ def extending(url):
     shutil.rmtree(h.dir)
 
 
+def refreshing(url):
+    """The models of a subscription are requested from the model menu, and a new one is added only after confirmation."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    os.makedirs(h.dir + "/.claude")
+    # If the test opens the wrong entry, the request must not reach OpenRouter.
+    json.dump({"base_url": url, "model": "other", "billing": "metered", "credential_file": conf + "openrouter.key", "provider_only": ["acme"]}, open(conf + "routes/other.json", "w"))
+    open(conf + "openrouter.key", "w").write("sk-planted")
+    offered = {"value": "next", "resolvedModel": "claude-next-7", "description": "For the next test.", "supportedEffortLevels": ["low", "high"]}
+    script = {"account": {"subscriptionType": "Claude Max", "apiProvider": "firstParty"}, "models": [offered], "steps": []}
+    json.dump(script, open(h.dir + "/.claude/script", "w"))
+    program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/debug/examples/claude")
+    json.dump({"base_url": "https://api.anthropic.com", "model": "claude-mock", "billing": "subscription", "claude_code": os.path.realpath(program), "credits_blocked_on": "2026-12-24", "efforts": ["low"], "timeout_seconds": 20}, open(conf + "routes/claude.json", "w"))
+    files = lambda: {f: open(f).read() for d in ("routes", "roles") for f in sorted(os.path.join(conf, d, n) for n in os.listdir(conf + d))}
+    before = files()
+    t = Window(h, 100, 40, desk=False)
+    t.type("/model claude", wait=0.4)
+    ok("the menu lists built-in models with their source", "sonnet" in t.screen() and "claude-next-7" not in t.screen(), t.screen())
+    t.key("C-u")
+    t.type("refresh", wait=0.3)
+    ok("the entry says what is requested", "No message is sent to a model" in t.flat(), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("the result is reported in the open menu", t.until("are up to date") and "Model for" in t.flat(), t.screen())
+    t.key("C-u")
+    t.type("next", wait=0.4)
+    ok("the menu shows the new model with its description and source", "claude-next-7" in t.screen() and re.search(r"For the next test · from your account, 20\d\d-", t.flat()), t.screen())
+    ok("refreshing changes no route or role", files() == before)
+    json.dump({**script, "models": []}, open(h.dir + "/.claude/script", "w"))
+    t.key("C-u")
+    t.type("refresh", wait=0.3)
+    t.key("Enter", wait=0.3)
+    ok("a failed refresh is reported", t.until("returned no models"), t.screen())
+    t.key("C-u")
+    t.type("next", wait=0.4)
+    ok("a failed refresh keeps the previous list", "claude-next-7" in t.screen(), t.screen())
+    t.key("Enter", wait=0.8)
+    ok("a new model has to be confirmed", "Allow it?" in t.flat() and files() == before, t.screen())
+    t.key("Enter", wait=1)
+    ok("after confirmation, the model is added to the role", "claude-next-7" in json.load(open(conf + "roles/look.json"))["routes"], t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def main(parts):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2548,7 +2591,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["records", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

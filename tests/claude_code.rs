@@ -694,3 +694,124 @@ fn image_is_passed_to_claude_code_as_an_image() {
         )
     );
 }
+
+/// A refresh asks only for the list of models. It changes neither routes nor roles, and a failure keeps the
+/// previous list.
+#[test]
+fn refreshing_models_updates_only_the_saved_list() {
+    let home = Home::new(json!([]));
+    let model = |value: &str, name: &str, efforts: Value| {
+        json!({"value": value, "resolvedModel": name, "description": "For \u{1b}[31mtests.",
+            "supportedEffortLevels": efforts, "overflow": value == name})
+    };
+    home.script(
+        "models",
+        json!([
+            model("default", "claude-opus-5-6", json!(["low"])),
+            model("claude-old-1", "claude-old-1", json!([])),
+            model("next", "claude-next-7", json!(["low", "max", "ultra"])),
+            model("bad", "claude-../../x", json!([])),
+            model("other", "gpt-9", json!([])),
+        ]),
+    );
+    let config = || {
+        let mut all = Vec::new();
+        for folder in ["routes", "roles"] {
+            for f in fs::read_dir(home.0.join(".config/skein").join(folder)).unwrap() {
+                let f = f.unwrap().path();
+                all.push((f.clone(), fs::read(f).unwrap()));
+            }
+        }
+        all.sort();
+        all
+    };
+    let before = config();
+    let (ok, out, err) = home.skein(&["refresh", "--models"]);
+    assert!(ok, "{err}");
+    assert!(
+        config() == before,
+        "a refresh must not change the configuration"
+    );
+    assert!(
+        home.handed().is_empty(),
+        "no message may be sent to a model"
+    );
+    assert!(out.contains("skein add claude-next-7"), "{out}");
+    assert!(
+        out.find("claude-next-7") < out.find("claude-old-1"),
+        "older models come last: {out}"
+    );
+    assert!(
+        !out.contains('\u{1b}') && !out.contains("../") && !out.contains("gpt-9"),
+        "{out}"
+    );
+
+    // The model menu lists the new model with its own efforts and its source.
+    let rows = || -> Vec<Value> {
+        let (_, out, _) = home.skein(&["model", "-aj"]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["routes"].as_array().unwrap().clone()
+    };
+    let find = |name: &str| rows().into_iter().find(|r| r["name"] == name).unwrap();
+    let next = find("claude-next-7");
+    let efforts: Vec<&str> = next["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["level"].as_str())
+        .collect();
+    assert!(
+        efforts.contains(&"max") && !efforts.contains(&"ultra") && !efforts.contains(&"high"),
+        "{next}"
+    );
+    assert!(
+        next["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("from your account, 20"),
+        "{next}"
+    );
+    let claude = find("claude");
+    assert!(
+        claude["source"]
+            .as_str()
+            .unwrap()
+            .contains("not in the list of your account"),
+        "{claude}"
+    );
+
+    // Adding it is a separate step. Its context size is unknown, so none is stored.
+    let (ok, _, err) = home.skein(&["add", "claude-next-7:high"]);
+    assert!(
+        !ok && err.contains("supports the efforts low, max, not"),
+        "{err}"
+    );
+    let (ok, _, err) = home.skein(&["add", "claude-next-7"]);
+    assert!(ok, "{err}");
+    let route = fs::read_to_string(home.0.join(".config/skein/routes/claude-next-7.json")).unwrap();
+    let route: Value = serde_json::from_str(&route).unwrap();
+    assert_eq!(
+        (&route["model"], &route["context_tokens"]),
+        (&json!("claude-next-7"), &Value::Null)
+    );
+    assert_eq!(route["efforts"], json!(["low", "max"]));
+
+    let saved = || fs::read(home.0.join(".local/state/skein/models.json")).unwrap();
+    let kept = saved();
+    home.script("models", json!([]));
+    let (ok, _, err) = home.skein(&["refresh", "--models"]);
+    assert!(
+        !ok && err.contains("Claude returned no models") && err.contains("is still used"),
+        "{err}"
+    );
+    assert_eq!(saved(), kept);
+
+    // Nothing is requested if the account can't be used.
+    home.script(
+        "account",
+        json!({"subscriptionType": null, "apiProvider": "firstParty"}),
+    );
+    let (ok, _, _) = home.skein(&["refresh", "--models"]);
+    assert!(!ok);
+    assert_eq!(saved(), kept);
+}

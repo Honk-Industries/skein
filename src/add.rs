@@ -3,7 +3,7 @@
 //! Model information comes from OpenRouter's public list. The API key isn't sent, no model is contacted, and
 //! a role can use a new route only if the user allows it.
 
-use crate::ask::{home, Fail};
+use crate::ask::{home, state_folder, Fail};
 use crate::desk::when;
 use crate::setup::{names, plan_route, private_folder, read_route, save, write_new};
 use crate::voice::{one_line, say};
@@ -13,12 +13,16 @@ use serde_json::{json, Value};
 use skein::claude_code;
 use skein::config::{day, Billing, PriceConfig, RouteConfig, SkeinConfig, EFFORTS};
 use skein::http_client::get_public_json;
-use skein::models::SUBSCRIPTION_MODELS;
+use skein::models::{
+    plan_models, saved_models, AccountModels, OfferedModel, SavedModels, Service, Source,
+};
 use skein::price::{per_request, picos, ConditionalPrice};
+use skein::responses;
 use skein::role::{self, check_name, plain, short};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
@@ -376,33 +380,34 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         // The name of an existing route.
         model.to_string()
     } else if !model.contains('/') {
-        let Some((short_name, model, context, _)) = SUBSCRIPTION_MODELS
-            .iter()
-            .find(|m| m.0 == model || m.1 == model)
-        else {
-            let all: Vec<&str> = SUBSCRIPTION_MODELS.iter().map(|m| m.0).collect();
-            return Err(format!(
-                "{model:?} is neither a route nor a model of a plan, which are {}; one at OpenRouter is named as in \
-                 google/gemini-helium",
+        let known = plan_models(&saved_lists());
+        let Some(found) = known.iter().find(|m| m.name == model || m.model == model) else {
+            let all: Vec<&str> = known.iter().map(|m| m.name.as_str()).collect();
+            return Err(Fail::from(format!(
+                "{model:?} is neither a route nor a known model of a subscription, which are {}; a model at OpenRouter \
+                 is named as in google/gemini-helium",
                 all.join(", ")
-            )
-            .into());
+            ))
+            .hint("skein refresh --models"));
         };
+        let model = found.model.as_str();
         if tag.is_some() {
             return Err("the provider of a subscription can't be selected".into());
         }
-        let known = claude_code::EFFORTS.map(String::from);
+        let mut known = claude_code::EFFORTS.map(String::from).to_vec();
+        known.retain(|e| found.efforts.as_ref().is_none_or(|all| all.contains(e)));
         if let Some(e) = effort.filter(|e| !known.iter().any(|k| k == e)) {
             return Err(lacks(&known, e));
         }
         match equivalent_route(&routes, "", model, None, None, effort).filter(|_| name.is_none()) {
             Some(existing) => existing,
             None => {
-                let mut route = plan_route(&config, model, *context, true)?;
+                let mut route =
+                    plan_route(&config, model, found.context_tokens, Some(&known), true)?;
                 if let Some(e) = effort {
                     route["reasoning_effort"] = json!(e);
                 }
-                create(&config, name.unwrap_or(short_name), &route)?
+                create(&config, name.unwrap_or(&found.name), &route)?
             }
         }
     } else {
@@ -596,10 +601,97 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// `skein refresh`: update the prices and context sizes of OpenRouter routes. Nothing else is changed, even
-/// if the selected provider or effort is no longer available.
+/// The model lists of the user's subscriptions, as saved by the last refresh.
+pub fn saved_lists() -> SavedModels {
+    lists_file().map_or_else(|_| SavedModels::new(), |file| saved_models(&file))
+}
+
+fn lists_file() -> Result<PathBuf, String> {
+    Ok(state_folder()?.join("models.json"))
+}
+
+/// Request the models offered with the user's subscriptions and save the lists. This happens only when the
+/// user asks for it. No message is sent to a model, and no route or role is changed.
+fn refresh_models(config: &Path) -> Result<i32, Fail> {
+    let routes = config.join("routes");
+    let existing: Vec<RouteConfig> = names(&routes)
+        .iter()
+        .filter_map(|n| load(&fs::read_to_string(routes.join(format!("{n}.json"))).ok()?).ok())
+        .filter(|r| r.billing == Billing::Subscription)
+        .collect();
+    if existing.is_empty() {
+        say("No route uses a subscription, so there are no models to request.\n")?;
+        return Ok(0);
+    }
+    let (mut saved, mut code, mut updated) = (saved_lists(), 0, Vec::new());
+    for service in [Service::Claude, Service::ChatGpt] {
+        let Some(route) = existing.iter().find(|r| Service::of(&r.model) == service) else {
+            continue;
+        };
+        match request_models(route) {
+            Ok(models) => {
+                let checked_on = today();
+                saved.insert(service, AccountModels { checked_on, models });
+                updated.push(service);
+            }
+            // The other service may still be available.
+            Err(e) => {
+                code = 1;
+                let kept = saved.get(&service).map_or(String::new(), |old| {
+                    format!("; the list from {} is still used", old.checked_on)
+                });
+                eprintln!("skein: {}: {}{kept}", service.name(), one_line(&e));
+            }
+        }
+    }
+    if !updated.is_empty() {
+        let file = lists_file()?;
+        let text = serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?;
+        private_folder(&state_folder()?)?;
+        let before = fs::read_to_string(&file).ok();
+        save(&file, &text, before.as_deref())?;
+    }
+    let known = plan_models(&saved);
+    for service in updated {
+        say(&format!("{}, from your account:\n", service.name()))?;
+        let known = known.iter().filter(|m| Service::of(&m.model) == service);
+        for m in known.filter(|m| matches!(m.source, Source::Account(_))) {
+            let command = match existing.iter().any(|r| r.model == m.model) {
+                true => "already added".to_string(),
+                false => format!("skein add {}", m.name),
+            };
+            say(&format!(
+                "  {:26} {command:36} {}\n",
+                m.model,
+                one_line(&m.about)
+            ))?;
+        }
+    }
+    Ok(code)
+}
+
+fn request_models(route: &RouteConfig) -> Result<Vec<OfferedModel>, String> {
+    match (&route.claude_code, &route.credential_file) {
+        (Some(program), _) => claude_code::offered_models(program, Duration::from_secs(30)),
+        (None, Some(sign_in)) => responses::offered_models(&route.base_url, sign_in),
+        (None, None) => Err("the route has no sign-in".into()),
+    }
+}
+
+/// `skein refresh`: update the prices and context sizes of OpenRouter routes, or with `--models` the lists of
+/// subscription models. Nothing else is changed, even if the selected provider or effort is no longer
+/// available.
 pub fn refresh(g: &Given) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
+    if g.has("--models") {
+        if !g.operands.is_empty() {
+            return Err(
+                Fail::from("--models applies to all subscriptions, not to a single route")
+                    .hint("skein refresh -h"),
+            );
+        }
+        return refresh_models(&config);
+    }
     let (routes, (base, _)) = (config.join("routes"), account(&config));
     // Report routes that can't be read instead of skipping them.
     let through = |n: &String| {

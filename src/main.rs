@@ -102,7 +102,7 @@ const COMMANDS: &[Command] = &[
         run: ask::name,
     },
     Command { name: "put-away", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::put_away },
-    Command { name: "refresh", usage: "[route]", options: &[], takes: &["a route"], optional_operands: 1, run: add::refresh },
+    Command { name: "refresh", usage: "[--models] [route]", options: &["--models"], takes: &["a route"], optional_operands: 1, run: add::refresh },
     Command {
         name: "reply",
         usage: "[-d] [--later] [-C dir] [-e effort] [-m route] [-p picture] [-w subagent] [--accept-unknown-cost] thread question",

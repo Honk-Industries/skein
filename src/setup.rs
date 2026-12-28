@@ -208,7 +208,8 @@ fn route_order(route: &Value) -> usize {
 pub fn plan_route(
     config: &Path,
     model: &str,
-    context: u64,
+    context: Option<u64>,
+    efforts: Option<&[String]>,
     reuse_settings: bool,
 ) -> Result<Value, Fail> {
     let (routes, is_claude) = (config.join("routes"), model.starts_with("claude-"));
@@ -241,8 +242,17 @@ pub fn plan_route(
             "stream": true, "credential_file": config.join("chatgpt.json"), "credits_blocked_on": DATE})
         }
     };
-    route["efforts"] = json!(claude_code::EFFORTS);
-    route["context_tokens"] = json!(context);
+    // Skein offers the same efforts for both services.
+    let usable = claude_code::EFFORTS
+        .into_iter()
+        .filter(|e| efforts.is_none_or(|all| all.iter().any(|a| a == e)));
+    route["efforts"] = json!(usable.collect::<Vec<_>>());
+    if let Some(all) = route.as_object_mut() {
+        match context {
+            Some(tokens) => all.insert("context_tokens".into(), json!(tokens)),
+            None => all.remove("context_tokens"),
+        };
+    }
     Ok(route)
 }
 
@@ -366,7 +376,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
                 write_new(
                     &config,
                     &format!("routes/{name}.json"),
-                    &plan_route(&config, model, *context, false)?,
+                    &plan_route(&config, model, Some(*context), None, false)?,
                 )?;
             }
         }

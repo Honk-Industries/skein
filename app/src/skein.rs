@@ -233,6 +233,8 @@ fn models(
             metered: r["metered"].as_bool()?,
             add: some(&r["add"]),
             only_effort: r["only_effort"] == true,
+            source: some(&r["source"]).unwrap_or_default(),
+            description: some(&r["description"]).unwrap_or_default(),
             ..Choice::default()
         })
     };
@@ -1866,6 +1868,12 @@ impl World for Skein {
 
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
         named(&self.program, &["add", "-jl", ""], "models")
+    }
+
+    fn refresh_models(&self) -> Result<(), String> {
+        self.run_with_input(&["refresh", "--models"], "")
+            .map(|_| ())
+            .map_err(String::from)
     }
 
     fn providers(&self, model: &str) -> Result<Vec<(String, String)>, String> {

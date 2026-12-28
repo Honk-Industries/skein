@@ -7,6 +7,8 @@ use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
 const MORE: &str = "…more";
+/// The entry that requests the current models of the subscriptions.
+const REFRESH: &str = "…refresh";
 const NEW: &str = "…new";
 /// The default base for a new role.
 const PLAIN: &str = "look";
@@ -286,6 +288,11 @@ impl App {
                     "It doesn't support the pinned effort, so the pin will be removed.".into(),
                 ));
             }
+            let origin = [c.description, c.source].map(|s| s.trim_end_matches('.').to_string());
+            let origin: Vec<String> = origin.into_iter().filter(|s| !s.is_empty()).collect();
+            if !origin.is_empty() {
+                about.push((S::Dim, origin.join(" · ")));
+            }
             about.extend(
                 c.new_provider
                     .as_deref()
@@ -343,7 +350,37 @@ impl App {
             opens_menu: true,
             ..Item::default()
         });
+        out.push(Item {
+            id: REFRESH.into(),
+            name: "Refresh models".into(),
+            cols: vec!["current models of your subscriptions".into(), String::new()],
+            about: vec![(
+                S::Plain,
+                "Enter asks Claude Code and ChatGPT which models your subscriptions include. No message is sent to a \
+                 model, and your routes and roles are not changed."
+                    .into(),
+            )],
+            opens_menu: true,
+            ..Item::default()
+        });
         out
+    }
+
+    /// Request the models of the user's subscriptions and update the open menu.
+    fn refresh_models(&mut self, who: &str) -> Result<(), String> {
+        self.show_progress("Requesting the models of your subscriptions…");
+        let done = self.world.refresh_models();
+        // If only one of the services failed, the list of the other one is new.
+        (self.disallowed_models, self.granting_role) = self.world.others(who)?;
+        let items = self.models();
+        if let Some(m) = self.menus.last_mut() {
+            m.items = items;
+        }
+        self.note = Some(match done {
+            Ok(()) => "The models of your subscriptions are up to date.".into(),
+            Err(e) => e,
+        });
+        Ok(())
     }
 
     fn role_items(&self, text: &str) -> Vec<Item> {
@@ -649,7 +686,7 @@ impl App {
         }
         // Check before asking for confirmation or adding a route. The thread may have started working since
         // the menu was opened. The menu displays the reason.
-        if closed.is_some() && i.id != MORE {
+        if closed.is_some() && ![MORE, REFRESH].contains(&i.id.as_str()) {
             m.confirmation = None;
             return Ok(false);
         }
@@ -678,6 +715,7 @@ impl App {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         match what {
             MenuKind::Model if i.id == MORE => self.choose(MenuKind::Catalogue, ""),
+            MenuKind::Model if i.id == REFRESH => self.refresh_models(&who)?,
             MenuKind::Model => {
                 let own = self.routes("").into_iter().find(|c| c.name == i.id);
                 let was = own

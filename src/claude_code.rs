@@ -13,6 +13,7 @@ use crate::follow::Live;
 use crate::http_client::{parse_tool_calls_value, ModelReply, ReplyStatus};
 use crate::interrupt::{is_cancelled, sleep, wake};
 use crate::journal::Turn;
+use crate::models::{claude_models, OfferedModel};
 use crate::money::BillingOutcome;
 use crate::subagents;
 use crate::{search, web};
@@ -403,7 +404,8 @@ impl Session {
     }
 
     /// Before anything is sent, verify that Claude Code would use a subscription.
-    fn check_account(&self, tools: &Value, deadline: Instant) -> Result<(), String> {
+    /// Return the reply, which also contains the models of the account.
+    fn check_account(&self, tools: &Value, deadline: Instant) -> Result<Value, String> {
         let servers = if tools.is_array() {
             json!(["skein"])
         } else {
@@ -436,7 +438,7 @@ impl Session {
                 PLANS.join(", ")
             ));
         }
-        Ok(())
+        Ok(reply["response"]["response"].clone())
     }
 
     /// Answer requests about the tools, except for actual tool calls.
@@ -459,6 +461,15 @@ impl Session {
             json!({"mcp_response": {"jsonrpc": "2.0", "id": id, "result": result}}),
         );
     }
+}
+
+/// The models that Claude Code offers for the user's subscription. No message is sent to a model.
+pub fn offered_models(program: &str, timeout: Duration) -> Result<Vec<OfferedModel>, String> {
+    check_lockout()?;
+    let request = json!({"model": "sonnet"});
+    let session = Session::start(program, &request)?;
+    let reply = session.check_account(&request["tools"], Instant::now() + timeout)?;
+    claude_models(&reply)
 }
 
 /// Perform one step: send the conversation or, within a turn, the pending tool results, and receive one
@@ -486,7 +497,7 @@ pub fn step(
         Some(session) => session,
         None => {
             let started = Session::start(program, &request)
-                .and_then(|s| s.check_account(tools, deadline).map(|()| s))
+                .and_then(|s| s.check_account(tools, deadline).map(|_| s))
                 .map_err(ModelReply::not_sent);
             let session = match started {
                 Ok(session) => session,

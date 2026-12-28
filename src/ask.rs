@@ -18,7 +18,7 @@ use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
 use skein::interrupt::{install_signal_handlers, is_cancelled};
 use skein::journal::{self, Effect, Journal, Next, Outcome, Record, Speaker, Thread, Watch, Why};
-use skein::models::SUBSCRIPTION_MODELS;
+use skein::models::{plan_models, SavedModels, Service, Source};
 use skein::money::BillingOutcome;
 use skein::name::slug;
 use skein::notes::{self, Note};
@@ -1636,6 +1636,7 @@ fn choices(
         .unwrap_or_else(|| role::default_role(&config, &here));
     missing_role_error(&config, role, &here)?;
     let names = role::routes(&config, role, &here)?;
+    let saved = crate::add::saved_lists();
     let one = |(i, name): (usize, String)| {
         let read = role::settings(&config, role, Some(&name), &here)
             .and_then(|s| setup::find_files(&s.0).map(|()| s))
@@ -1654,8 +1655,11 @@ fn choices(
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": goes_by,
             "levels": effort_choices(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null,
             "trouble_kind": null, "model": null, "payer": null, "metered": false, "add": null,
-            "only_effort": false});
+            "only_effort": false, "source": "added by you", "description": null});
         if let Ok((cfg, _)) = &read {
+            if let Some(source) = missing_from_account(&cfg.route, &saved) {
+                out["source"] = json!(source);
+            }
             out["model"] = json!(one_line(&cfg.route.model));
             out["payer"] = json!(billing_summary(&cfg.route));
             out["metered"] = json!(cfg.route.billing == Billing::Metered);
@@ -1725,16 +1729,32 @@ fn billing_summary(r: &RouteConfig) -> String {
     }
 }
 
+/// The source of a subscription model that the service no longer listed for the user's account.
+fn missing_from_account(r: &RouteConfig, saved: &SavedModels) -> Option<String> {
+    let account = saved
+        .get(&Service::of(&r.model))
+        .filter(|_| r.billing == Billing::Subscription)?;
+    let is_listed = account.models.iter().any(|m| m.model == r.model);
+    (!is_listed).then(|| {
+        let source = Source::NotOffered(account.checked_on.clone());
+        format!("added by you, {}", source.describe())
+    })
+}
+
 /// Routes that exist but aren't allowed by the role, and subscription models without a route. Listing them
 /// doesn't allow their use.
 fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
-    let folder = config.join("routes");
+    let (folder, saved) = (config.join("routes"), crate::add::saved_lists());
     let row = |name: &str, add: &str, r: Result<RouteConfig, String>| {
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "goes_by": false,
             "levels": [], "new_provider": null, "changed": null, "trouble": null, "trouble_kind": null,
-            "model": null, "payer": null, "metered": false, "add": add, "only_effort": false});
+            "model": null, "payer": null, "metered": false, "add": add, "only_effort": false,
+            "source": "added by you", "description": null});
         match r {
             Ok(r) => {
+                if let Some(source) = missing_from_account(&r, &saved) {
+                    out["source"] = json!(source);
+                }
                 let route = Route::of(name.to_string(), &r);
                 let price = (r.billing == Billing::Metered).then(|| {
                     r.price
@@ -1780,18 +1800,24 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
         .iter()
         .map(|n| setup::read_route(&folder, n))
         .collect();
-    let has = |claude: bool| {
+    let has = |service: Service| {
+        let claude = service == Service::Claude;
         on_plans
             .iter()
             .any(|r| r["billing"] == "subscription" && r["claude_code"].is_string() == claude)
     };
-    for (short, model, context, _) in SUBSCRIPTION_MODELS {
+    for m in plan_models(&saved) {
         let there = on_plans
             .iter()
-            .any(|r| r["billing"] == "subscription" && r["model"] == model);
-        if !there && has(model.starts_with("claude-")) && !existing.iter().any(|n| n == short) {
-            let made = setup::plan_route(config, model, context, true).map_err(|e| e.error);
-            all.push(row(short, short, made.and_then(|r| usable(&r))));
+            .any(|r| r["billing"] == "subscription" && r["model"] == json!(m.model));
+        if !there && has(Service::of(&m.model)) && !existing.contains(&m.name) {
+            let (context, efforts) = (m.context_tokens, m.efforts.as_deref());
+            let made = setup::plan_route(config, &m.model, context, efforts, true);
+            let made = made.map_err(|e| e.error).and_then(|r| usable(&r));
+            let mut row = row(&m.name, &m.name, made);
+            row["source"] = json!(m.source.describe());
+            row["description"] = json!(one_line(&m.about));
+            all.push(row);
         }
     }
     all

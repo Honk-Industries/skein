@@ -98,6 +98,7 @@ Then, in the directory you want to ask about:
 skein ask "Where are timeouts handled?"
 skein add opus                  # another model included in your subscription
 skein add google/gemini-helium  # lists its providers at OpenRouter, with prices
+skein refresh --models          # lists the current models of your subscriptions
 ```
 
 To let the model change files, use the `edit` role:

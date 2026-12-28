@@ -3,14 +3,31 @@
 
 use crate::config::RouteConfig;
 use crate::http_client::{
-    keep_first, optional_str, parse_tool_calls_value, reply_object, Api, ModelReply, ReplyStatus,
+    get_json, keep_first, optional_str, parse_tool_calls_value, reply_object, Api, ModelReply,
+    ReplyStatus,
 };
 use crate::journal::Turn;
+use crate::models::{chatgpt_models, OfferedModel};
 use crate::money::BillingOutcome;
+use crate::plan;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 /// With a subscription, this API accepts function tools only within a namespace.
 const NAMESPACE: &str = "skein";
+
+/// The models that ChatGPT offers for the user's subscription. No message is sent to a model. An expired sign-in
+/// is renewed first.
+pub fn offered_models(base_url: &str, sign_in: &str) -> Result<Vec<OfferedModel>, String> {
+    let needed_for = Duration::from_secs(60);
+    let token = match plan::read_token(sign_in, needed_for)? {
+        Some(token) => token,
+        None => plan::renew(sign_in, &plan::token_url(base_url), needed_for).token?,
+    };
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let reply = get_json(&url, Some(&token))?.ok_or(format!("{url} was not found"))?;
+    chatgpt_models(&reply)
+}
 
 /// The request body without its input. `tools` uses the chat completions format.
 pub fn params(route: &RouteConfig, tools: &[Value]) -> Value {

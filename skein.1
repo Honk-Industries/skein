@@ -73,6 +73,7 @@
 .Op Ar role
 .Nm
 .Cm refresh
+.Op Fl -models
 .Op Ar route
 .Nm
 .Cm reply
@@ -292,6 +293,18 @@ or of all OpenRouter routes.
 Changes are printed, and nothing else in the file is modified.
 If the selected provider or effort is no longer available, this is reported and
 the file is left unchanged.
+.Pp
+With
+.Fl -models ,
+ask Claude Code and ChatGPT which models your subscriptions include, print them
+and save the lists, which
+.Cm add
+and
+.Ic /model
+then use.
+No message is sent to a model, and no route or role is changed.
+If a service can't be reached, its previous list is kept.
+This is never done automatically.
 .It Cm reply
 Continue a thread in the directory in which it was started.
 Standard input is handled as in
@@ -783,6 +796,9 @@ Created when Claude Code reports extra usage.
 Nothing is sent through Claude Code until you delete this file.
 .It Pa ~/.local/state/skein/drafts
 Unsent messages from the application.
+.It Pa ~/.local/state/skein/models.json
+The models of your subscriptions, as of the last
+.Cm refresh Fl -models .
 .It Pa ~/.local/state/skein/spent
 The costs of deleted threads.
 .It Pa ~/.local/state/skein/threads

@@ -377,6 +377,9 @@ pub struct Choice {
     pub add: Option<String>,
     /// Whether it can be used after removing the pinned effort.
     pub only_effort: bool,
+    /// Where the information about the model comes from, and the description by its service.
+    pub source: String,
+    pub description: String,
     /// For a role: its purpose and permissions for files.
     pub purpose: String,
     pub reach: String,
@@ -669,6 +672,10 @@ pub trait World {
     /// All models at OpenRouter with their prices, from the public list.
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
         Err("This information is not available here.".into())
+    }
+    /// Request the current models of the user's subscriptions. No route or role is changed.
+    fn refresh_models(&self) -> Result<(), String> {
+        Err("This is not supported here.".into())
     }
     /// The providers of a model with their prices.
     fn providers(&self, _model: &str) -> Result<Vec<(String, String)>, String> {

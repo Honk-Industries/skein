@@ -149,7 +149,7 @@ fn add_requires_a_provider_and_changes_no_role() {
         ),
         ("acme/none@acme", "doesn't offer a model"),
         ("acme/../x@acme", "is not a valid OpenRouter model name"),
-        ("swift", "is neither a route nor a model of a plan"),
+        ("swift", "is neither a route nor a known model of a subscription"),
     ] {
         let (code, said) = home.skein(&["add", wrong]);
         assert!(

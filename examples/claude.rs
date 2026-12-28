@@ -33,7 +33,7 @@ fn main() {
     let id = read()["request_id"].clone();
     say(
         json!({"type": "control_response", "response": {"request_id": id, "subtype": "success",
-        "response": {"account": script["account"]}}}),
+        "response": {"account": script["account"], "models": script["models"]}}}),
     );
     let message = read();
     // On a subscription, Claude Code caches its own part of the prompt for an hour unless configured
