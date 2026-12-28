@@ -3891,8 +3891,8 @@ impl App {
             heads.iter().find(move |(_, t)| matches!(t, Target::Link(_, l) if matches!(**l, Target::Code(.., by) if by.is_some() || !line) || matches!(**l, Target::Page(..))))
         };
         let file = code(true).or_else(|| code(false));
-        // Command output is displayed from the beginning, not from the first reference in it.
-        if matches!(s.place, Place::Detail(..)) {
+        // Command output and statistics are displayed from the beginning, not from the first reference in them.
+        if matches!(s.place, Place::Detail(..) | Place::Stats) {
             s.sel = heads
                 .iter()
                 .find(|(i, _)| (s.scroll..s.scroll + h).contains(i))

@@ -1034,7 +1034,7 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     let unknown = json!({"status": "unknown", "reason": "the service reports no price"});
     let old = json!({
         "d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true},
-        // The same request as above, without its token counts.
+        // Request b was also recorded by an older version, without its token counts.
         "b": {"day": "2026-12-01", "model": "m", "through": "p", "billing": unknown, "on_a_plan": false},
         "s": {"day": "2026-12-01", "model": "web search", "through": "p", "billing": unknown, "on_a_plan": false},
     });
