@@ -25,7 +25,9 @@ const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 /// Replace or add one value in the text of a settings file, leaving everything else unchanged.
 pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
-    let words = serde_json::to_string_pretty(new).ok()?.replace('\n', "\n  ");
+    let words = serde_json::to_string_pretty(new)
+        .ok()?
+        .replace('\n', "\n  ");
     let changed = match all.get(name) {
         Some(old) => {
             let at = old.get().as_ptr() as usize - text.as_ptr() as usize;
@@ -43,11 +45,17 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
 fn per_million(one: &Value) -> Option<String> {
     let millionths = picos(one.as_str()?)?;
     let part = format!("{:06}", millionths % 1_000_000);
-    Some(format!("{}.{:0<2}", millionths / 1_000_000, part.trim_end_matches('0')))
+    Some(format!(
+        "{}.{:0<2}",
+        millionths / 1_000_000,
+        part.trim_end_matches('0')
+    ))
 }
 
 pub fn today() -> String {
-    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64);
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_millis() as u64);
     when(now)[..10].to_string()
 }
 
@@ -60,8 +68,13 @@ struct Listed {
 impl Listed {
     fn find(base: &str, model: &str) -> Result<Self, String> {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._:/".contains(&b);
-        if !model.bytes().all(plain) || model.split('/').count() != 2 || model.split('/').any(|p| p.starts_with('.')) {
-            return Err(format!("{model:?} is not a valid OpenRouter model name, such as google/gemini-helium"));
+        if !model.bytes().all(plain)
+            || model.split('/').count() != 2
+            || model.split('/').any(|p| p.starts_with('.'))
+        {
+            return Err(format!(
+                "{model:?} is not a valid OpenRouter model name, such as google/gemini-helium"
+            ));
         }
         let get = |what: String| {
             get_public_json(&format!("{base}/{what}"))?
@@ -69,13 +82,23 @@ impl Listed {
         };
         let about = get(format!("model/{model}"))?;
         let who = get(format!("models/{model}/endpoints"))?;
-        let all = who["data"]["endpoints"].as_array().filter(|a| !a.is_empty());
+        let all = who["data"]["endpoints"]
+            .as_array()
+            .filter(|a| !a.is_empty());
         let takes = |e: &str| {
-            about["data"]["reasoning"]["supported_efforts"].as_array().is_some_and(|a| a.iter().any(|v| v == e))
+            about["data"]["reasoning"]["supported_efforts"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == e))
         };
         Ok(Self {
-            all: all.ok_or_else(|| format!("{model} currently has no provider at OpenRouter"))?.clone(),
-            efforts: EFFORTS.iter().filter(|e| takes(e)).map(|e| e.to_string()).collect(),
+            all: all
+                .ok_or_else(|| format!("{model} currently has no provider at OpenRouter"))?
+                .clone(),
+            efforts: EFFORTS
+                .iter()
+                .filter(|e| takes(e))
+                .map(|e| e.to_string())
+                .collect(),
         })
     }
 
@@ -87,11 +110,23 @@ impl Listed {
 /// The models at OpenRouter whose names contain all of these words, newest first. The entire public list is
 /// requested, so the search terms are not sent.
 fn find_models(base: &str, words: &str) -> Result<Vec<Value>, String> {
-    let all = get_public_json(&format!("{base}/models"))?.ok_or("OpenRouter returned no model list")?;
-    let all = all["data"].as_array().ok_or("can't read OpenRouter's model list")?;
-    let words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let all =
+        get_public_json(&format!("{base}/models"))?.ok_or("OpenRouter returned no model list")?;
+    let all = all["data"]
+        .as_array()
+        .ok_or("can't read OpenRouter's model list")?;
+    let words: Vec<String> = words
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
     let fits = |m: &&Value| {
-        let text = format!("{} {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")).to_lowercase();
+        let text = format!(
+            "{} {}",
+            m["id"].as_str().unwrap_or(""),
+            m["name"].as_str().unwrap_or("")
+        )
+        .to_lowercase();
         words.iter().all(|w| text.contains(w))
     };
     let mut found: Vec<&Value> = all.iter().filter(fits).collect();
@@ -99,8 +134,14 @@ fn find_models(base: &str, words: &str) -> Result<Vec<Value>, String> {
     let one = |m: &Value| {
         let name = one_line(m["id"].as_str()?).to_string();
         let price = price(m).map(|p| p.brief()).ok();
-        let takes = m["context_length"].as_u64().map(|n| format!("takes {}k tokens", n / 1000));
-        let about = [price, takes].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let takes = m["context_length"]
+            .as_u64()
+            .map(|n| format!("takes {}k tokens", n / 1000));
+        let about = [price, takes]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         Some(json!({"name": name, "about": one_line(&about)}))
     };
     Ok(found.into_iter().filter_map(one).collect())
@@ -120,14 +161,31 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
     };
     // The list contains an entry for every hour of the week. Keep only prices that differ, and each price once.
     for other in all["overrides"].as_array().into_iter().flatten() {
-        let is_usual = |name: &str| per_million(&other[name]).is_none_or(|usd| per_million(&all[name]) == Some(usd));
-        let names = ["prompt", "input_cache_write", "input_cache_read", "completion"];
-        if names.iter().any(|name| per_million(&other[*name]).is_some()) && names.into_iter().all(is_usual) {
+        let is_usual = |name: &str| {
+            per_million(&other[name]).is_none_or(|usd| per_million(&all[name]) == Some(usd))
+        };
+        let names = [
+            "prompt",
+            "input_cache_write",
+            "input_cache_read",
+            "completion",
+        ];
+        if names
+            .iter()
+            .any(|name| per_million(&other[*name]).is_some())
+            && names.into_iter().all(is_usual)
+        {
             continue;
         }
         let hour = |v: &Value| v.as_u64().map(|n| format!("{:02}:{:02}", n / 100, n % 100));
-        let hours = hour(&other["utc_start"]).zip(hour(&other["utc_end"])).map(|(from, to)| [from, to]);
-        let days = other["utc_days"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let hours = hour(&other["utc_start"])
+            .zip(hour(&other["utc_end"]))
+            .map(|(from, to)| [from, to]);
+        let days = other["utc_days"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
         let new = ConditionalPrice {
             above_tokens: other["min_prompt_tokens"].as_u64(),
             days: days.map(str::to_string).collect(),
@@ -138,18 +196,29 @@ fn price(served: &Value) -> Result<PriceConfig, String> {
             output_usd: per_million(&other["completion"]),
         };
         let same = |c: &&mut ConditionalPrice| {
-            hours.is_some() && !c.hours.is_empty() && ConditionalPrice { hours: Vec::new(), ..(**c).clone() } == new
+            hours.is_some()
+                && !c.hours.is_empty()
+                && ConditionalPrice {
+                    hours: Vec::new(),
+                    ..(**c).clone()
+                } == new
         };
         match price.conditional.iter_mut().find(same) {
             Some(c) => c.hours.extend(hours),
-            None => price.conditional.push(ConditionalPrice { hours: hours.into_iter().collect(), ..new }),
+            None => price.conditional.push(ConditionalPrice {
+                hours: hours.into_iter().collect(),
+                ..new
+            }),
         }
     }
     Ok(price)
 }
 
 fn context_size(served: &Value) -> Option<u64> {
-    let (all, sent) = (served["context_length"].as_u64(), served["max_prompt_tokens"].as_u64());
+    let (all, sent) = (
+        served["context_length"].as_u64(),
+        served["max_prompt_tokens"].as_u64(),
+    );
     all.into_iter().chain(sent).filter(|n| *n > 0).min()
 }
 
@@ -195,9 +264,15 @@ fn account(config: &Path) -> (String, Value) {
     let existing = names(&routes)
         .iter()
         .map(|r| read_route(&routes, r))
-        .find(|r| r["billing"] == "metered" && (r["credential_file"] == key || r["base_url"] == OPENROUTER));
+        .find(|r| {
+            r["billing"] == "metered"
+                && (r["credential_file"] == key || r["base_url"] == OPENROUTER)
+        });
     existing.map_or((OPENROUTER.to_string(), key), |r| {
-        (r["base_url"].as_str().unwrap_or(OPENROUTER).to_string(), r["credential_file"].clone())
+        (
+            r["base_url"].as_str().unwrap_or(OPENROUTER).to_string(),
+            r["credential_file"].clone(),
+        )
     })
 }
 
@@ -224,7 +299,10 @@ fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
         }
         change(&file, &text, new, &format!("add {route:?} to \"routes\""))?;
     }
-    say(&format!("{role} can now use it: skein ask -r {role} -m {route}\n")).map_err(Fail::from)
+    say(&format!(
+        "{role} can now use it: skein ask -r {role} -m {route}\n"
+    ))
+    .map_err(Fail::from)
 }
 
 pub fn add(g: &Given) -> Result<i32, Fail> {
@@ -245,12 +323,22 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
     if g.has("-l") {
         let found = find_models(&account(&config).0, wanted)?;
         if g.has("-j") {
-            return say(&format!("{}\n", json!({"skein_add": 1, "models": found}))).map(|()| 0).map_err(Fail::from);
+            return say(&format!("{}\n", json!({"skein_add": 1, "models": found})))
+                .map(|()| 0)
+                .map_err(Fail::from);
         }
         let text = |m: &Value, k: &str| m[k].as_str().unwrap_or("").to_string();
-        let wide = found.iter().map(|m| text(m, "name").len()).max().unwrap_or(0);
+        let wide = found
+            .iter()
+            .map(|m| text(m, "name").len())
+            .max()
+            .unwrap_or(0);
         for m in &found {
-            say(&format!("{:wide$}  {}\n", text(m, "name"), text(m, "about")))?;
+            say(&format!(
+                "{:wide$}  {}\n",
+                text(m, "name"),
+                text(m, "about")
+            ))?;
         }
         if found.is_empty() {
             say(&format!("No model at OpenRouter matches {wanted:?}.\n"))?;
@@ -268,21 +356,29 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         Some((rest, e)) if EFFORTS.contains(&e) => (rest, Some(e)),
         _ => (wanted, None),
     };
-    let (model, tag) = rest.split_once('@').map_or((rest, None), |(m, t)| (m, Some(t)));
+    let (model, tag) = rest
+        .split_once('@')
+        .map_or((rest, None), |(m, t)| (m, Some(t)));
     let lacks = |efforts: &[String], e: &str| match efforts.join(", ") {
-        all if all.is_empty() => Fail::from(format!("{model} doesn't support efforts, so {e:?} can't be used")),
+        all if all.is_empty() => Fail::from(format!(
+            "{model} doesn't support efforts, so {e:?} can't be used"
+        )),
         all => Fail::from(format!("{model} supports the efforts {all}, not {e:?}")),
     };
 
     if tier.is_some() && tag.is_none() {
-        return Err("-t requires an OpenRouter model with a provider: -t flex model@provider".into());
+        return Err(
+            "-t requires an OpenRouter model with a provider: -t flex model@provider".into(),
+        );
     }
     let is_route = tag.is_none() && effort.is_none() && check_name("route", model).is_ok();
     let made = if is_route && name.is_none() && routes.join(format!("{model}.json")).is_file() {
         // The name of an existing route.
         model.to_string()
     } else if !model.contains('/') {
-        let Some((short_name, model, context, _)) = SUBSCRIPTION_MODELS.iter().find(|m| m.0 == model || m.1 == model)
+        let Some((short_name, model, context, _)) = SUBSCRIPTION_MODELS
+            .iter()
+            .find(|m| m.0 == model || m.1 == model)
         else {
             let all: Vec<&str> = SUBSCRIPTION_MODELS.iter().map(|m| m.0).collect();
             return Err(format!(
@@ -311,15 +407,19 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         }
     } else {
         let (base, key) = account(&config);
-        if let Some(existing) =
-            tag.and_then(|t| equivalent_route(&routes, &base, model, Some(t), tier, effort)).filter(|_| name.is_none())
+        if let Some(existing) = tag
+            .and_then(|t| equivalent_route(&routes, &base, model, Some(t), tier, effort))
+            .filter(|_| name.is_none())
         {
             existing
         } else {
             let listed = Listed::find(&base, model)?;
-            let Some(tag) = tag else { return providers(model, &listed, g.has("-j")) };
+            let Some(tag) = tag else {
+                return providers(model, &listed, g.has("-j"));
+            };
             let served = listed.by(tag).ok_or_else(|| {
-                Fail::from(format!("{tag:?} is not a provider of {model}")).hint(format!("skein add {model}"))
+                Fail::from(format!("{tag:?} is not a provider of {model}"))
+                    .hint(format!("skein add {model}"))
             })?;
             if let Some(e) = effort.filter(|e| !listed.efforts.iter().any(|k| k == e)) {
                 return Err(lacks(&listed.efforts, e));
@@ -347,26 +447,45 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
                 route["prompt_cache"] = json!(true);
             }
             SkeinConfig::parse_strict_json(&json!({"route": route}).to_string())?;
-            let last = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
-            let mut usual: String = last.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let last = model
+                .rsplit('/')
+                .next()
+                .unwrap_or(model)
+                .to_ascii_lowercase();
+            let mut usual: String = last
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
             usual.truncate(40);
             let made = create(&config, name.unwrap_or(&usual), &route)?;
-            if !served["supported_parameters"].as_array().is_some_and(|a| a.iter().any(|p| p == "tools")) {
+            if !served["supported_parameters"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|p| p == "tools"))
+            {
                 say("It doesn't support tools, so it can be used only in roles without file access and helpers.\n")?;
             }
             made
         }
     };
-    say(&format!("{made}: {}\n", one_line(&describe_route(&routes, &made))))?;
+    say(&format!(
+        "{made}: {}\n",
+        one_line(&describe_route(&routes, &made))
+    ))?;
     match role {
         Some(role) => allow(&config, role, &made)?,
         None => {
             let may = |r: &String| {
-                let text = fs::read_to_string(config.join(format!("roles/{r}.json"))).unwrap_or_default();
+                let text =
+                    fs::read_to_string(config.join(format!("roles/{r}.json"))).unwrap_or_default();
                 let role: Value = serde_json::from_str(&text).unwrap_or_default();
-                role["routes"].as_array().is_some_and(|a| a.iter().any(|x| x == &made))
+                role["routes"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == &made))
             };
-            let roles: Vec<String> = names(&config.join("roles")).into_iter().filter(may).collect();
+            let roles: Vec<String> = names(&config.join("roles"))
+                .into_iter()
+                .filter(may)
+                .collect();
             say(&match roles.join(", ") {
                 all if all.is_empty() => {
                     format!("No role allows it yet. To add it to look: skein add -r look {made}\n")
@@ -401,14 +520,29 @@ fn describe_route(routes: &Path, name: &str) -> String {
     let who = match (&r["provider_only"][0], r["billing"].as_str()) {
         (Value::String(tag), _) => format!("{tag} at OpenRouter, metered"),
         (_, Some("subscription")) => {
-            format!("on your {} subscription", if r["claude_code"].is_string() { "Claude" } else { "ChatGPT" })
+            format!(
+                "on your {} subscription",
+                if r["claude_code"].is_string() {
+                    "Claude"
+                } else {
+                    "ChatGPT"
+                }
+            )
         }
         _ => word(&r["base_url"]),
     };
-    let effort = r["reasoning_effort"].as_str().map(|e| format!(" · effort {e}")).unwrap_or_default();
+    let effort = r["reasoning_effort"]
+        .as_str()
+        .map(|e| format!(" · effort {e}"))
+        .unwrap_or_default();
     let price = serde_json::from_value::<PriceConfig>(r["price"].clone());
-    let price = price.map(|p| format!(" · {}", p.amounts())).unwrap_or_default();
-    let tier = r["service_tier"].as_str().map(|t| format!(" · tier {t}")).unwrap_or_default();
+    let price = price
+        .map(|p| format!(" · {}", p.amounts()))
+        .unwrap_or_default();
+    let tier = r["service_tier"]
+        .as_str()
+        .map(|t| format!(" · tier {t}"))
+        .unwrap_or_default();
     format!("{} · {who}{tier}{effort}{price}", word(&r["model"]))
 }
 
@@ -419,11 +553,14 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     if json {
         let one = |e: &Value| {
             let price = price(e).map_or_else(|e| e, |p| p.brief());
-            let takes = context_size(e).map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
+            let takes = context_size(e)
+                .map(|n| format!(" · takes {}k tokens", n / 1000))
+                .unwrap_or_default();
             json!({"name": tag(e), "about": one_line(&(price + &takes))})
         };
         let all: Vec<Value> = listed.all.iter().map(one).collect();
-        let page = json!({"skein_add": 1, "model": model, "efforts": listed.efforts, "providers": all});
+        let page =
+            json!({"skein_add": 1, "model": model, "efforts": listed.efforts, "providers": all});
         return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
     }
     // State the most common context size once instead of repeating it for each provider.
@@ -431,19 +568,31 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     for e in &listed.all {
         let price = price(e).map_or_else(|e| e, |p| p.brief());
         let less = context_size(e).filter(|n| Some(*n) != most);
-        let less = less.map(|n| format!(" · takes {}k tokens", n / 1000)).unwrap_or_default();
+        let less = less
+            .map(|n| format!(" · takes {}k tokens", n / 1000))
+            .unwrap_or_default();
         say(&format!("{:wide$}  {}{less}\n", tag(e), one_line(&price)))?;
     }
-    let most =
-        most.map(|n| format!(" The context size is {}k tokens unless stated otherwise.", n / 1000)).unwrap_or_default();
+    let most = most
+        .map(|n| {
+            format!(
+                " The context size is {}k tokens unless stated otherwise.",
+                n / 1000
+            )
+        })
+        .unwrap_or_default();
     say(&format!("Prices are per million tokens.{most}\n"))?;
     if !listed.efforts.is_empty() {
         say(&format!("efforts: {}\n", listed.efforts.join(", ")))?;
     }
     // The first entry is the cheapest, which is a poor example, because it is often an unfamiliar provider.
     let maker = model.split('/').next().filter(|m| listed.by(m).is_some());
-    let (who, such) = maker.map_or((tag(&listed.all[0]), ""), |m| (m.to_string(), ", such as its maker"));
-    say(&format!("Nothing was added. Specify a provider{such}: skein add {model}@{who}\n"))?;
+    let (who, such) = maker.map_or((tag(&listed.all[0]), ""), |m| {
+        (m.to_string(), ", such as its maker")
+    });
+    say(&format!(
+        "Nothing was added. Specify a provider{such}: skein add {model}@{who}\n"
+    ))?;
     Ok(0)
 }
 
@@ -466,9 +615,12 @@ pub fn refresh(g: &Given) -> Result<i32, Fail> {
             if !file.is_file() {
                 return Err(Fail::from(format!("route {one:?} not found")).hint("skein config"));
             }
-            load(&fs::read_to_string(&file).unwrap_or_default()).map_err(|e| format!("{}: {e}", short(&file)))?;
+            load(&fs::read_to_string(&file).unwrap_or_default())
+                .map_err(|e| format!("{}: {e}", short(&file)))?;
             if !through(one) {
-                return Err(format!("{one} doesn't use OpenRouter, so there is nothing to update").into());
+                return Err(
+                    format!("{one} doesn't use OpenRouter, so there is nothing to update").into(),
+                );
             }
             vec![one.clone()]
         }
@@ -499,13 +651,23 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
         return Err(format!("the model list doesn't contain a price for tier {tier}").into());
     }
     let listed = Listed::find(old.base_url.trim_end_matches('/'), &old.model)?;
-    let served = listed.by(tag).ok_or_else(|| format!("{tag} no longer offers {}", old.model))?;
-    if let Some(e) = old.reasoning_effort.as_ref().filter(|e| !listed.efforts.contains(e)) {
+    let served = listed
+        .by(tag)
+        .ok_or_else(|| format!("{tag} no longer offers {}", old.model))?;
+    if let Some(e) = old
+        .reasoning_effort
+        .as_ref()
+        .filter(|e| !listed.efforts.contains(e))
+    {
         return Err(format!("{} no longer supports effort {e}", old.model).into());
     }
     let (mut new, tokens) = (price(served)?, context_size(served));
     let is_legacy = old.price.as_ref().is_some_and(PriceConfig::is_legacy);
-    new.also = old.price.as_ref().filter(|_| !is_legacy).and_then(|p| p.also.clone());
+    new.also = old
+        .price
+        .as_ref()
+        .filter(|_| !is_legacy)
+        .and_then(|p| p.also.clone());
     let mut said = Vec::new();
     match &old.price {
         Some(p) if p.costs_the_same(&new) => {}
@@ -514,17 +676,27 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
     }
     let mut after = with_value(&text, "price", &json!(new));
     if let Some(n) = tokens.filter(|n| old.context_tokens != Some(*n)) {
-        let before = old.context_tokens.map_or(String::new(), |b| format!(" instead of {b}"));
+        let before = old
+            .context_tokens
+            .map_or(String::new(), |b| format!(" instead of {b}"));
         said.push(format!("takes {n} tokens{before}"));
         after = after.and_then(|t| with_value(&t, "context_tokens", &json!(n)));
     }
-    let checked = old.price.as_ref().is_some_and(|p| day(&p.checked_on).is_some() && p.checked_on == new.checked_on);
+    let checked = old
+        .price
+        .as_ref()
+        .is_some_and(|p| day(&p.checked_on).is_some() && p.checked_on == new.checked_on);
     if !(said.is_empty() && checked) || is_legacy {
-        let now: Value = serde_json::from_str(after.as_deref().unwrap_or(&text)).map_err(|e| e.to_string())?;
+        let now: Value =
+            serde_json::from_str(after.as_deref().unwrap_or(&text)).map_err(|e| e.to_string())?;
         SkeinConfig::parse_strict_json(&json!({"route": now}).to_string())?;
         change(&file, &text, after, "write the price")?;
     }
-    Ok(if said.is_empty() { "price unchanged".to_string() } else { said.join(" · ") })
+    Ok(if said.is_empty() {
+        "price unchanged".to_string()
+    } else {
+        said.join(" · ")
+    })
 }
 
 #[cfg(test)]
@@ -545,8 +717,15 @@ mod tests {
         ] {
             assert_eq!(per_million(&json!(one)).as_deref(), Some(million), "{one}");
         }
-        for bad in [json!("-1"), json!("1e-7"), json!(""), json!("."), json!(0.1), json!("99999999999999"), Value::Null]
-        {
+        for bad in [
+            json!("-1"),
+            json!("1e-7"),
+            json!(""),
+            json!("."),
+            json!(0.1),
+            json!("99999999999999"),
+            Value::Null,
+        ] {
             assert_eq!(per_million(&bad), None, "{bad}");
         }
         for (listed, stored) in [
@@ -563,12 +742,19 @@ mod tests {
 
     #[test]
     fn replacing_a_value_preserves_other_formatting() {
-        let existing = "{ \"model\":\"m\",\n\t\"price\" : {\"a\": \"price\"} , \"routes\":[\"x\"]\n}\n\n";
+        let existing =
+            "{ \"model\":\"m\",\n\t\"price\" : {\"a\": \"price\"} , \"routes\":[\"x\"]\n}\n\n";
         let new = with_value(existing, "price", &json!("p")).unwrap();
         assert_eq!(new, existing.replace("{\"a\": \"price\"}", "\"p\""));
         assert!(with_value(existing, "context_tokens", &json!(5))
             .unwrap()
             .starts_with("{\n  \"context_tokens\": 5, \"model\""));
-        assert_eq!((with_value("{}", "a", &json!(1)), with_value("[", "a", &json!(1))), (None, None));
+        assert_eq!(
+            (
+                with_value("{}", "a", &json!(1)),
+                with_value("[", "a", &json!(1))
+            ),
+            (None, None)
+        );
     }
 }

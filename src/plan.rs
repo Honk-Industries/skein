@@ -30,16 +30,24 @@ pub fn token_url(base_url: &str) -> String {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn load(path: &str) -> Result<Map<String, Value>, String> {
-    let record: Map<String, Value> =
-        serde_json::from_str(&read_private(path)?).map_err(|_| bad(path, "not a saved ChatGPT sign-in"))?;
-    if !record.get("access_token").and_then(Value::as_str).is_some_and(is_plain)
+    let record: Map<String, Value> = serde_json::from_str(&read_private(path)?)
+        .map_err(|_| bad(path, "not a saved ChatGPT sign-in"))?;
+    if !record
+        .get("access_token")
+        .and_then(Value::as_str)
+        .is_some_and(is_plain)
         || !record.get("expires_at").is_some_and(Value::is_u64)
     {
-        return Err(bad(path, "contains no usable ChatGPT sign-in; sign in again with: skein login chatgpt"));
+        return Err(bad(
+            path,
+            "contains no usable ChatGPT sign-in; sign in again with: skein login chatgpt",
+        ));
     }
     Ok(record)
 }
@@ -47,7 +55,9 @@ fn load(path: &str) -> Result<Map<String, Value>, String> {
 /// The access token, if it remains valid for the required time.
 fn valid_token(record: &Map<String, Value>, needed_for: Duration) -> Option<String> {
     let lasts = record["expires_at"].as_u64()? > now() + needed_for.as_secs();
-    lasts.then(|| record["access_token"].as_str().map(str::to_string)).flatten()
+    lasts
+        .then(|| record["access_token"].as_str().map(str::to_string))
+        .flatten()
 }
 
 /// The access token, or `None` if it has to be renewed first. An incomplete renewal is irrelevant as long as
@@ -65,7 +75,11 @@ fn save(path: &str, record: &Map<String, Value>) -> Result<(), String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
         f.write_all(&serde_json::to_vec_pretty(record)?)?;
         durable_sync_file(&f)?;
         fs::rename(&temporary, path)?;
@@ -103,7 +117,10 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
     }
     let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_string);
     let (Some(refresh_token), Some(client_id)) = (text("refresh_token"), text("client_id")) else {
-        return Err(bad(path, "the ChatGPT sign-in has expired; sign in again with: skein login chatgpt"));
+        return Err(bad(
+            path,
+            "the ChatGPT sign-in has expired; sign in again with: skein login chatgpt",
+        ));
     };
     record.insert(STARTED.to_string(), json!(now()));
     save(path, &record)?;
@@ -115,10 +132,14 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
         ("refresh_token", &refresh_token),
         ("resource", RESOURCE),
     ];
-    let answer =
-        agent(TIMEOUT).post(url).set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION"))).send_form(&form);
+    let answer = agent(TIMEOUT)
+        .post(url)
+        .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")))
+        .send_form(&form);
     let (status, body) = match answer {
-        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().map_err(|_| unknown(path))?),
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            (r.status(), r.into_string().map_err(|_| unknown(path))?)
+        }
         Err(ureq::Error::Transport(t)) => {
             use ureq::ErrorKind::{ConnectionFailed, Dns};
             if !matches!(t.kind(), ConnectionFailed | Dns) {
@@ -127,7 +148,9 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
             *sent = false;
             record.remove(STARTED);
             save(path, &record)?;
-            return Err("could not reach OpenAI to renew the sign-in; nothing was sent".to_string());
+            return Err(
+                "could not reach OpenAI to renew the sign-in; nothing was sent".to_string(),
+            );
         }
     };
     if !(200..300).contains(&status) {
@@ -153,9 +176,11 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
 
     let new = reply_object(&body).map_err(|_| unknown(path))?;
     let plain = |key: &str| new[key].as_str().filter(|t| is_plain(t));
-    let (Some(access), Some(refresh), Some(lifetime)) =
-        (plain("access_token"), plain("refresh_token"), new["expires_in"].as_u64())
-    else {
+    let (Some(access), Some(refresh), Some(lifetime)) = (
+        plain("access_token"),
+        plain("refresh_token"),
+        new["expires_in"].as_u64(),
+    ) else {
         return Err(unknown(path));
     };
     record.insert("access_token".into(), json!(access));
@@ -175,7 +200,11 @@ fn unknown(path: &str) -> String {
 /// contain a token.
 fn error_code(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let code = v["error"]["code"].as_str().or(v["error"].as_str()).unwrap_or("");
-    let like_a_code = (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    let code = v["error"]["code"]
+        .as_str()
+        .or(v["error"].as_str())
+        .unwrap_or("");
+    let like_a_code =
+        (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     if like_a_code { code } else { "no error code" }.to_string()
 }

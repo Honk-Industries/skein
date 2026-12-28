@@ -69,8 +69,18 @@ impl Sum {
     }
 
     fn cells(&self) -> [String; 3] {
-        let some = |n: u64| if n == 0 { "-".to_string() } else { n.to_string() };
-        [self.settled.map_or("-".to_string(), |s| s.to_string()), some(self.unknown), some(self.plan)]
+        let some = |n: u64| {
+            if n == 0 {
+                "-".to_string()
+            } else {
+                n.to_string()
+            }
+        };
+        [
+            self.settled.map_or("-".to_string(), |s| s.to_string()),
+            some(self.unknown),
+            some(self.plan),
+        ]
     }
 }
 
@@ -82,25 +92,59 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
     let day = |at: &Option<u64>| at.map_or(UNDATED.to_string(), |at| when(at)[..10].to_string());
     for (r, at) in records.iter().zip(times) {
         match r {
-            Record::Intent { id, effect: Effect::Model(m) } => {
+            Record::Intent {
+                id,
+                effect: Effect::Model(m),
+            } => {
                 // Older records have no time.
                 open.insert(id, (m, day(at)));
             }
-            Record::Receipt { id, outcome: Outcome::Model(reply), .. } => {
+            Record::Receipt {
+                id,
+                outcome: Outcome::Model(reply),
+                ..
+            } => {
                 if let Some((m, day)) = open.remove(id.as_str()) {
                     let sent = reply.status != ReplyStatus::NotSent;
-                    count(all, id.clone(), sent.then(|| call(m, day, Some(reply.billing.clone()))));
+                    count(
+                        all,
+                        id.clone(),
+                        sent.then(|| call(m, day, Some(reply.billing.clone()))),
+                    );
                 }
             }
-            Record::Intent { id, effect: Effect::Search(s) } => {
-                let through = one_line(&format!("{} at {}", s.by, s.url.split('/').nth(2).unwrap_or(&s.url)));
+            Record::Intent {
+                id,
+                effect: Effect::Search(s),
+            } => {
+                let through = one_line(&format!(
+                    "{} at {}",
+                    s.by,
+                    s.url.split('/').nth(2).unwrap_or(&s.url)
+                ));
                 let (day, model) = (day(at), "web search".to_string());
-                searches.insert(id, Call { day, model, through, billing: None, on_a_plan: false });
+                searches.insert(
+                    id,
+                    Call {
+                        day,
+                        model,
+                        through,
+                        billing: None,
+                        on_a_plan: false,
+                    },
+                );
             }
-            Record::Receipt { id, outcome: Outcome::Search(end), .. } => {
+            Record::Receipt {
+                id,
+                outcome: Outcome::Search(end),
+                ..
+            } => {
                 if let Some(mut c) = searches.remove(id.as_str()) {
                     let reason = "the service reports no price".to_string();
-                    c.billing = Some(BillingOutcome::Unknown { reason, reported_cost_picos: None });
+                    c.billing = Some(BillingOutcome::Unknown {
+                        reason,
+                        reported_cost_picos: None,
+                    });
                     count(all, id.clone(), end.sent.then_some(c));
                 }
             }
@@ -110,7 +154,9 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
     for (id, (m, day)) in open {
         count(all, id.to_string(), Some(call(m, day, None)));
     }
-    searches.into_iter().for_each(|(id, c)| count(all, id.to_string(), Some(c)));
+    searches
+        .into_iter()
+        .for_each(|(id, c)| count(all, id.to_string(), Some(c)));
 }
 
 fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call {
@@ -118,7 +164,11 @@ fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call 
     let host = m.base_url.split('/').nth(2).unwrap_or(&m.base_url);
     // Only the providers named in the request can answer it, so they also identify the recipient if the
     // response was lost.
-    let named = m.params["provider"]["only"].as_array().into_iter().flatten().filter_map(|p| p.as_str());
+    let named = m.params["provider"]["only"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str());
     let named = named.collect::<Vec<_>>().join(", ");
     let through = match m.api {
         Api::Responses => "ChatGPT plan".to_string(),
@@ -127,7 +177,13 @@ fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call 
         Api::Chat if named.is_empty() => one_line(host).to_string(),
         Api::Chat => one_line(&format!("{named} at {host}")).to_string(),
     };
-    Call { day, model, through, billing, on_a_plan: !m.may_cost() }
+    Call {
+        day,
+        model,
+        through,
+        billing,
+        on_a_plan: !m.may_cost(),
+    }
 }
 
 /// The file for requests of deleted threads. It contains the date, model and cost of each, but no text.
@@ -156,19 +212,46 @@ pub fn keep(t: &Thread) -> Result<(), String> {
     let dir = spent()?;
     let file = dir.join(format!("{}.json", t.id()));
     let bad = |e: std::io::Error| format!("failed to save its cost: {}: {e}", file.display());
-    let mut all = if file.exists() { read_spent(&file)? } else { Calls::new() };
+    let mut all = if file.exists() {
+        read_spent(&file)?
+    } else {
+        Calls::new()
+    };
     calls(&t.records, &t.times, &mut all);
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(bad)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(bad)?;
     let part = file.with_extension("part");
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&part).map_err(bad)?;
-    f.write_all(serde_json::to_string(&all).map_err(|e| e.to_string())?.as_bytes()).map_err(bad)?;
-    f.sync_all().and_then(|()| fs::rename(&part, &file)).map_err(bad)?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&part)
+        .map_err(bad)?;
+    f.write_all(
+        serde_json::to_string(&all)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    )
+    .map_err(bad)?;
+    f.sync_all()
+        .and_then(|()| fs::rename(&part, &file))
+        .map_err(bad)?;
     durable_sync_dir(&dir).map(|_| ()).map_err(bad)
 }
 
 /// Add the requests of deleted threads. Returns a description of anything that couldn't be read.
 fn deleted(all: &mut Calls) -> Vec<String> {
-    let files = spent().map(|dir| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
+    let files = spent().map(|dir| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+    });
     let files = match files {
         Ok(files) => files.filter(|p| p.extension().is_some_and(|e| e == "json")),
         Err(e) => return vec![e],
@@ -198,15 +281,24 @@ pub fn cost(g: &Given) -> Result<i32, Fail> {
             Err(e) => Some(e),
         };
         if let Some(why) = trouble {
-            missing.push(format!("{} is not completely included: {}", p.typed(), plain(&why)));
+            missing.push(format!(
+                "{} is not completely included: {}",
+                p.typed(),
+                plain(&why)
+            ));
         }
     }
     for why in deleted(&mut all) {
-        missing.push(format!("deleted threads are not completely included: {}", plain(&why)));
+        missing.push(format!(
+            "deleted threads are not completely included: {}",
+            plain(&why)
+        ));
     }
     let (mut rows, mut total) = (BTreeMap::<(&str, &str, &str), Sum>::new(), Sum::default());
     for c in all.values().flatten() {
-        rows.entry((&c.day, &c.model, &c.through)).or_default().add(c)?;
+        rows.entry((&c.day, &c.model, &c.through))
+            .or_default()
+            .add(c)?;
         total.add(c)?;
     }
     // Entries without a date are older than all others.
@@ -215,19 +307,36 @@ pub fn cost(g: &Given) -> Result<i32, Fail> {
     if g.has("-j") {
         let row = |((day, model, through), sum): (&(&str, &str, &str), &Sum)| json!({"day": Some(day).filter(|d| **d != UNDATED), "model": model, "through": through, "sum": sum.fields()});
         let rows: Vec<Value> = rows.map(row).collect();
-        let all = json!({"skein_cost": 1, "rows": rows, "total": total.fields(), "missing": missing});
+        let all =
+            json!({"skein_cost": 1, "rows": rows, "total": total.fields(), "missing": missing});
         say(&format!("{all}\n"))?;
         return Ok(i32::from(!missing.is_empty()));
     }
-    missing.iter().for_each(|what| eprintln!("{}", Fail::from(what.as_str())));
-    let mut table = vec![["DAY", "MODEL", "THROUGH", "SETTLED", "UNKNOWN", "PLAN"].map(str::to_string)];
+    missing
+        .iter()
+        .for_each(|what| eprintln!("{}", Fail::from(what.as_str())));
+    let mut table =
+        vec![["DAY", "MODEL", "THROUGH", "SETTLED", "UNKNOWN", "PLAN"].map(str::to_string)];
     let line = |day: &str, model: &str, through: &str, sum: &Sum| {
         let [settled, unknown, plan] = sum.cells();
-        [day.to_string(), model.to_string(), through.to_string(), settled, unknown, plan]
+        [
+            day.to_string(),
+            model.to_string(),
+            through.to_string(),
+            settled,
+            unknown,
+            plan,
+        ]
     };
     table.extend(rows.map(|((day, model, through), sum)| line(day, model, through, sum)));
     table.push(line("total", "", "", &total));
-    let wide = |i: usize| table.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let wide = |i: usize| {
+        table
+            .iter()
+            .map(|r| r[i].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
     let (m, t, s) = (wide(1), wide(2), wide(3));
     let text: String = table
         .iter()

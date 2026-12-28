@@ -149,9 +149,17 @@ fn draw(art: Art, yarn: u8) -> Vec<Row> {
     let color = |b: u8| shade(b, yarn);
     art.chunks(2)
         .map(|two| {
-            let (top, bottom) = (two[0].as_bytes(), two.get(1).map_or(&[][..], |l| l.as_bytes()));
+            let (top, bottom) = (
+                two[0].as_bytes(),
+                two.get(1).map_or(&[][..], |l| l.as_bytes()),
+            );
             (0..top.len())
-                .map(|i| (S::Pixel(color(top[i]), bottom.get(i).map_or(0, |b| color(*b))), " ".to_string()))
+                .map(|i| {
+                    (
+                        S::Pixel(color(top[i]), bottom.get(i).map_or(0, |b| color(*b))),
+                        " ".to_string(),
+                    )
+                })
                 .collect()
         })
         .collect()
@@ -198,16 +206,29 @@ pub fn greeting(now: Ms, opened: Ms, key: Ms, honk: Ms, letter: bool, yarn: u8) 
     let t = now.saturating_sub(opened);
     if t < WALK_IN {
         let step = t / 120;
-        let art = if step.is_multiple_of(2) { STEP_1 } else { STEP_2 };
-        return Look { rows: shifted(draw(art, yarn), step as isize - 8), next: Some(opened + (step + 1) * 120) };
+        let art = if step.is_multiple_of(2) {
+            STEP_1
+        } else {
+            STEP_2
+        };
+        return Look {
+            rows: shifted(draw(art, yarn), step as isize - 8),
+            next: Some(opened + (step + 1) * 120),
+        };
     }
     if now < honk {
-        return Look { rows: draw(HONK, yarn), next: Some(honk) };
+        return Look {
+            rows: draw(HONK, yarn),
+            next: Some(honk),
+        };
     }
     let quiet = now.saturating_sub(key.max(opened));
     if quiet >= AWAKE {
         let company = key.max(opened) + COMPANY;
-        return Look { rows: draw(SLEEP, yarn), next: (now < company).then_some(company) };
+        return Look {
+            rows: draw(SLEEP, yarn),
+            next: (now < company).then_some(company),
+        };
     }
     let rest = if letter {
         LETTER
@@ -229,13 +250,22 @@ pub fn greeting(now: Ms, opened: Ms, key: Ms, honk: Ms, letter: bool, yarn: u8) 
     let since = key.max(opened);
     for (at, long, art) in LIFE {
         if quiet < at {
-            return Look { rows: draw(rest, yarn), next: Some(since + at) };
+            return Look {
+                rows: draw(rest, yarn),
+                next: Some(since + at),
+            };
         }
         if quiet < at + long && !(letter && std::ptr::eq(art, LOOK_BACK)) {
-            return Look { rows: draw(art, yarn), next: Some(since + at + long) };
+            return Look {
+                rows: draw(art, yarn),
+                next: Some(since + at + long),
+            };
         }
     }
-    Look { rows: draw(rest, yarn), next: Some(since + AWAKE) }
+    Look {
+        rows: draw(rest, yarn),
+        next: Some(since + AWAKE),
+    }
 }
 
 /// On the way out, once and still.
@@ -254,28 +284,55 @@ pub fn asleep(yarn: u8) -> Vec<Row> {
 /// the number of events. `flows`: whether text is being received.
 pub fn at_work(now: Ms, last: Ms, pulse: u32, flows: bool, honk: Ms, yarn: u8) -> Look {
     if now < honk {
-        return Look { rows: draw(MINI_HONK, yarn), next: Some(honk) };
+        return Look {
+            rows: draw(MINI_HONK, yarn),
+            next: Some(honk),
+        };
     }
     if flows && now < last + 1_500 {
         // One step for each arrival. Her legs tell how fast it comes.
         let art = [MINI_1, MINI_2, MINI_3, MINI_2][pulse as usize % 4];
-        return Look { rows: draw(art, yarn), next: Some(last + 1_500) };
+        return Look {
+            rows: draw(art, yarn),
+            next: Some(last + 1_500),
+        };
     }
     let quiet = now.saturating_sub(last);
     let (art, beat) = match quiet {
-        0..=9_999 => ([MINI_1, MINI_WIND, MINI_WIND, MINI_1][(quiet / 380) as usize % 4], 380),
-        10_000..=29_999 => ([MINI_1, MINI_LOOK, MINI_1, MINI_1][(quiet / 1_200) as usize % 4], 1_200),
+        0..=9_999 => (
+            [MINI_1, MINI_WIND, MINI_WIND, MINI_1][(quiet / 380) as usize % 4],
+            380,
+        ),
+        10_000..=29_999 => (
+            [MINI_1, MINI_LOOK, MINI_1, MINI_1][(quiet / 1_200) as usize % 4],
+            1_200,
+        ),
         // She sits down. Nothing to see until something comes.
-        _ => return Look { rows: draw(MINI_SIT, yarn), next: None },
+        _ => {
+            return Look {
+                rows: draw(MINI_SIT, yarn),
+                next: None,
+            }
+        }
     };
-    Look { rows: draw(art, yarn), next: Some(last + (quiet / beat + 1) * beat) }
+    Look {
+        rows: draw(art, yarn),
+        next: Some(last + (quiet / beat + 1) * beat),
+    }
 }
 
 /// The end of something long: she spreads her wings, once.
 pub fn flourish(now: Ms, until: Ms, yarn: u8) -> Look {
     let left = until.saturating_sub(now);
-    let art = if (left / 180).is_multiple_of(2) { MINI_1 } else { MINI_FLAP };
-    Look { rows: draw(art, yarn), next: Some(now + left % 180 + 1) }
+    let art = if (left / 180).is_multiple_of(2) {
+        MINI_1
+    } else {
+        MINI_FLAP
+    };
+    Look {
+        rows: draw(art, yarn),
+        next: Some(now + left % 180 + 1),
+    }
 }
 
 pub const SIT_AFTER: Ms = 10_000;
@@ -293,12 +350,27 @@ pub fn flock(birds: usize, pulse: u32, yarn: u8, w: usize) -> Vec<Row> {
         let (v, place) = (i / H, i % H);
         // The tip first, then alternately above and below it.
         let off = place.div_ceil(2);
-        let row = if place % 2 == 1 { H / 2 - off } else { H / 2 + off };
+        let row = if place % 2 == 1 {
+            H / 2 - off
+        } else {
+            H / 2 + off
+        };
         let x = (deep - 1 - v) * 6 + (H / 2 - off) * 2;
-        grid[row][x] = if (i as u32 * 7 + pulse / 2) % 5 < 2 { '^' } else { 'v' };
+        grid[row][x] = if (i as u32 * 7 + pulse / 2) % 5 < 2 {
+            '^'
+        } else {
+            'v'
+        };
     }
     grid.retain(|r| r.iter().any(|c| *c != ' '));
-    grid.into_iter().map(|r| vec![(S::Yarn(yarn), r.into_iter().collect::<String>().trim_end().to_string())]).collect()
+    grid.into_iter()
+        .map(|r| {
+            vec![(
+                S::Yarn(yarn),
+                r.into_iter().collect::<String>().trim_end().to_string(),
+            )]
+        })
+        .collect()
 }
 
 /// The file that records that she was sent away, in Skein's state directory. It is separate from all other
@@ -316,10 +388,20 @@ pub fn keep(here: bool) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let f = mark().ok_or("HOME is not set")?;
     let done = if here {
-        std::fs::remove_file(&f).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        std::fs::remove_file(&f).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })
     } else {
         let dir = f.parent().unwrap_or(&f);
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).and_then(|()| std::fs::write(&f, ""))
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .and_then(|()| std::fs::write(&f, ""))
     };
     done.map_err(|e| format!("{}: {e}", f.display()))
 }

@@ -45,28 +45,42 @@ impl Spend {
         let mut s = Self::default();
         for r in records {
             match r {
-                Record::Receipt { outcome: Outcome::Model(m), .. } if m.status != ReplyStatus::NotSent => {
-                    match m.billing {
-                        BillingOutcome::Settled { cost_picos } => {
-                            s.settled = s.settled.checked_add(cost_picos)?;
-                            s.largest = s.largest.max(cost_picos);
-                        }
-                        BillingOutcome::Unknown { reported_cost_picos, .. } => {
-                            s.unknown += 1;
-                            s.largest = s.largest.max(reported_cost_picos.unwrap_or_default());
-                        }
-                        BillingOutcome::VerifiedZero { .. } | BillingOutcome::NotMetered => {}
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } if m.status != ReplyStatus::NotSent => match m.billing {
+                    BillingOutcome::Settled { cost_picos } => {
+                        s.settled = s.settled.checked_add(cost_picos)?;
+                        s.largest = s.largest.max(cost_picos);
                     }
-                }
-                Record::Intent { id, effect: Effect::Search(sent) } => {
-                    let of_it = |r: &&Record| matches!(r, Record::Receipt { id: of, .. } if of == id);
+                    BillingOutcome::Unknown {
+                        reported_cost_picos,
+                        ..
+                    } => {
+                        s.unknown += 1;
+                        s.largest = s.largest.max(reported_cost_picos.unwrap_or_default());
+                    }
+                    BillingOutcome::VerifiedZero { .. } | BillingOutcome::NotMetered => {}
+                },
+                Record::Intent {
+                    id,
+                    effect: Effect::Search(sent),
+                } => {
+                    let of_it =
+                        |r: &&Record| matches!(r, Record::Receipt { id: of, .. } if of == id);
                     let end = records.iter().find(of_it);
-                    if !matches!(end, Some(Record::Receipt { outcome: Outcome::Search(e), .. }) if !e.sent) {
+                    if !matches!(end, Some(Record::Receipt { outcome: Outcome::Search(e), .. }) if !e.sent)
+                    {
                         s.searches += 1;
-                        s.searched = s.searched.checked_add(PicoUsd::parse_decimal_str(&sent.price_usd, false)?)?;
+                        s.searched = s
+                            .searched
+                            .checked_add(PicoUsd::parse_decimal_str(&sent.price_usd, false)?)?;
                     }
                 }
-                Record::Intent { id, effect: Effect::Model(m) } if m.may_cost() && thread.is_open(id) => s.unknown += 1,
+                Record::Intent {
+                    id,
+                    effect: Effect::Model(m),
+                } if m.may_cost() && thread.is_open(id) => s.unknown += 1,
                 _ => {}
             }
         }
@@ -78,7 +92,12 @@ impl Spend {
     pub fn of_all(thread: &Thread, dir: &Path) -> Result<Self, String> {
         let mut all = Self::of(thread)?;
         for other in helpers::lead_and_helpers(dir).iter().filter(|d| *d != dir) {
-            let bad = |e: String| format!("can't read the cost of {}: {e}", helpers::qualified_name(other));
+            let bad = |e: String| {
+                format!(
+                    "can't read the cost of {}: {e}",
+                    helpers::qualified_name(other)
+                )
+            };
             let busy = follow::at_work(other).map_err(bad)?;
             // A helper that has just been started has no journal yet.
             if !other.join(journal::FILE).is_file() {
@@ -108,12 +127,21 @@ impl Spend {
         let (mut local, mut free) = (false, false);
         for r in &thread.records {
             match r {
-                Record::Intent { effect: Effect::Model(m), .. } => local = m.billing == Some(Billing::Local),
-                Record::Receipt { outcome: Outcome::Model(m), .. } if local => {
+                Record::Intent {
+                    effect: Effect::Model(m),
+                    ..
+                } => local = m.billing == Some(Billing::Local),
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } if local => {
                     let answered = m.status == ReplyStatus::Completed;
                     match &m.billing {
                         BillingOutcome::VerifiedZero { .. } => free |= answered,
-                        BillingOutcome::Unknown { reported_cost_picos: None, .. } if !answered => {}
+                        BillingOutcome::Unknown {
+                            reported_cost_picos: None,
+                            ..
+                        } if !answered => {}
                         _ => return false,
                     }
                 }
@@ -134,7 +162,10 @@ impl Spend {
             .as_picos()
             .checked_mul(i128::from(self.unknown) + i128::from(self.under_way))
             .ok_or("the estimated cost is too large to calculate")?;
-        self.settled.checked_add(PicoUsd::from_picos(placeholders)?)?.checked_add(self.searched).map(Some)
+        self.settled
+            .checked_add(PicoUsd::from_picos(placeholders)?)?
+            .checked_add(self.searched)
+            .map(Some)
     }
 
     /// The searches, formatted for display next to a cost.
@@ -197,25 +228,39 @@ impl Context {
                 if *self == Self::default() {
                     self.add(t.system.as_ref().map_or(0, String::len));
                 }
-                self.estimated = self.estimated.saturating_add(self.measured.take().unwrap_or(0));
+                self.estimated = self
+                    .estimated
+                    .saturating_add(self.measured.take().unwrap_or(0));
             }
-            Record::Say { text, piped, pictures, .. } => {
+            Record::Say {
+                text,
+                piped,
+                pictures,
+                ..
+            } => {
                 self.add(text.len() + piped.as_ref().map_or(0, String::len));
                 let shown = pictures.len() as u64 * TOKENS;
                 self.estimated = self.estimated.saturating_add(shown);
                 self.outputs = self.outputs.saturating_add(shown);
             }
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => {
                 self.add(t.content.len());
-                let saved =
-                    shortened(&t.content, true).map_or(0, |s| t.content.len().saturating_sub(s.len())) as u64 / 4;
+                let saved = shortened(&t.content, true)
+                    .map_or(0, |s| t.content.len().saturating_sub(s.len()))
+                    as u64
+                    / 4;
                 self.outputs = self.outputs.saturating_add(saved);
                 self.rest = self.rest.saturating_sub(saved);
             }
             // The measured count can be higher than an estimate based on length, but the result is never
             // lower than the estimate of what remains.
             Record::Shortened { kept } => {
-                let all = self.estimated.saturating_add(self.measured.take().unwrap_or(0));
+                let all = self
+                    .estimated
+                    .saturating_add(self.measured.take().unwrap_or(0));
                 let kept = kept.map_or(0, |k| k.tokens);
                 let gone = std::mem::replace(&mut self.outputs, kept).saturating_sub(kept);
                 self.estimated = all.saturating_sub(gone).max(self.rest.saturating_add(kept));
@@ -224,13 +269,23 @@ impl Context {
             Record::Undone { files, asked, .. } => {
                 self.add(130 + asked.len() + files.iter().map(|f| f.len() + 2).sum::<usize>())
             }
-            Record::Receipt { outcome: Outcome::Model(m), .. } if m.status == ReplyStatus::Completed => {
-                let calls = m.tool_calls.iter().map(|c| c.function.arguments.len()).sum::<usize>();
+            Record::Receipt {
+                outcome: Outcome::Model(m),
+                ..
+            } if m.status == ReplyStatus::Completed => {
+                let calls = m
+                    .tool_calls
+                    .iter()
+                    .map(|c| c.function.arguments.len())
+                    .sum::<usize>();
                 self.add(m.text.len() + calls);
                 if let Some(sent) = m.prompt_tokens {
                     self.measured = Some(sent.saturating_add(m.completion_tokens.unwrap_or(0)));
-                    self.estimated =
-                        if m.completion_tokens.is_some() { 0 } else { (m.text.len() + calls).div_ceil(4) as u64 };
+                    self.estimated = if m.completion_tokens.is_some() {
+                        0
+                    } else {
+                        (m.text.len() + calls).div_ceil(4) as u64
+                    };
                 }
             }
             _ => {}

@@ -59,11 +59,17 @@ impl TextStyle {
     pub fn detect(tty: bool) -> Self {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let dumb = var("TERM").is_none_or(|t| t == "dumb");
-        let locale = var("LC_ALL").or_else(|| var("LC_CTYPE")).or_else(|| var("LANG"));
+        let locale = var("LC_ALL")
+            .or_else(|| var("LC_CTYPE"))
+            .or_else(|| var("LANG"));
         let utf8 = locale.is_none_or(|l| l.to_lowercase().replace('-', "").contains("utf8"));
         let color = tty && !dumb && var("NO_COLOR").is_none();
         TINTED.store(color, Ordering::Relaxed);
-        Self { color, attrs: tty && !dumb, ascii: var("SKEIN_ASCII").is_some() || !utf8 }
+        Self {
+            color,
+            attrs: tty && !dumb,
+            ascii: var("SKEIN_ASCII").is_some() || !utf8,
+        }
     }
 
     fn pixel(&self, top: u8, bottom: u8) -> String {
@@ -98,7 +104,11 @@ impl TextStyle {
                 continue;
             }
             // A final check, so that no text can control the terminal or start a new line.
-            let text = if text.chars().any(is_unsafe) { one_line(text) } else { text.clone() };
+            let text = if text.chars().any(is_unsafe) {
+                one_line(text)
+            } else {
+                text.clone()
+            };
             let text = if self.ascii { ascii(&text) } else { text };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
             let code = match s {
@@ -222,7 +232,9 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
             d[i][j] = if i == 0 || j == 0 {
                 i + j
             } else {
-                (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1])).min(d[i - 1][j] + 1).min(d[i][j - 1] + 1)
+                (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                    .min(d[i - 1][j] + 1)
+                    .min(d[i][j - 1] + 1)
             };
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
@@ -261,7 +273,9 @@ pub fn cut_front(text: &str, max: usize) -> String {
         return text.to_string();
     }
     let mut from = text.char_indices().map(|(i, _)| i).skip(1);
-    let rest = from.find(|&i| width(&text[i..]) < max).map_or("", |i| &text[i..]);
+    let rest = from
+        .find(|&i| width(&text[i..]) < max)
+        .map_or("", |i| &text[i..]);
     format!("…{rest}")
 }
 
@@ -340,8 +354,10 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
                 out.push(std::mem::take(&mut line));
                 w = 0;
             }
-            let all: Vec<(S, &str, usize)> =
-                word.iter().flat_map(|(s, t)| clusters(t).map(|(g, gw)| (*s, g, gw))).collect();
+            let all: Vec<(S, &str, usize)> = word
+                .iter()
+                .flat_map(|(s, t)| clusters(t).map(|(g, gw)| (*s, g, gw)))
+                .collect();
             let mut rest = all.as_slice();
             while !rest.is_empty() {
                 let mut room = max - w;
@@ -357,7 +373,11 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
                 // Prefer to split after a punctuation mark in the last third rather than within a name.
                 let mark = |c: &(S, &str, usize)| "/.,:;(=&?|".contains(c.1);
                 let at = rest[..fits].iter().rposition(mark).map_or(0, |i| i + 1);
-                let take = if fits < rest.len() && at > fits * 2 / 3 { at } else { fits.max(usize::from(w == 0)) };
+                let take = if fits < rest.len() && at > fits * 2 / 3 {
+                    at
+                } else {
+                    fits.max(usize::from(w == 0))
+                };
                 rest[..take].iter().for_each(|(s, g, gw)| {
                     add(&mut line, *s, g);
                     w += gw;
@@ -393,7 +413,9 @@ pub fn inline(text: &str, base: S) -> Row {
             // A link: its text, followed by the address unless the text already contains it.
             let link = rest[i + 1..].split_once("](").and_then(|(words, on)| {
                 let (to, on) = on.split_once(')')?;
-                let whole = !words.is_empty() && !words.contains(['[', ']', '\n']) && !to.contains(char::is_whitespace);
+                let whole = !words.is_empty()
+                    && !words.contains(['[', ']', '\n'])
+                    && !to.contains(char::is_whitespace);
                 (whole && to.contains(['/', '.', '#'])).then_some((words, to, on))
             });
             let Some((words, to, on)) = link else {
@@ -427,7 +449,9 @@ pub fn inline(text: &str, base: S) -> Row {
         let end = if mark.is_empty() {
             None
         } else {
-            inner.find(mark).filter(|&e| e > 0 && (mark != "*" || !inner[..e].ends_with(' ')))
+            inner
+                .find(mark)
+                .filter(|&e| e > 0 && (mark != "*" || !inner[..e].ends_with(' ')))
         };
         match end {
             Some(e) => {
@@ -435,15 +459,26 @@ pub fn inline(text: &str, base: S) -> Row {
                 if mark == "`" && TINTED.load(Ordering::Relaxed) {
                     out.push((S::Code, inner[..e].to_string()));
                 } else if mark == "`" {
-                    out.extend([(S::Dim, "`".to_string()), (base, inner[..e].to_string()), (S::Dim, "`".to_string())]);
+                    out.extend([
+                        (S::Dim, "`".to_string()),
+                        (base, inner[..e].to_string()),
+                        (S::Dim, "`".to_string()),
+                    ]);
                 } else {
                     // Code within bold text keeps its backticks.
-                    out.extend(inline(&inner[..e], if mark == "*" { S::Italic } else { S::Bold }));
+                    out.extend(inline(
+                        &inner[..e],
+                        if mark == "*" { S::Italic } else { S::Bold },
+                    ));
                 }
                 rest = &inner[e + mark.len()..];
             }
             None => {
-                let next = i + rest[i..].chars().take(mark.len().max(1)).map(char::len_utf8).sum::<usize>();
+                let next = i + rest[i..]
+                    .chars()
+                    .take(mark.len().max(1))
+                    .map(char::len_utf8)
+                    .sum::<usize>();
                 out.push((base, rest[..next].to_string()));
                 rest = &rest[next..];
             }
@@ -480,8 +515,11 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
             code = !code;
             diff = lang.starts_with("diff");
             let word = lang.trim();
-            hash = ["sh", "bash", "zsh", "python", "py", "toml", "yaml", "yml", "ruby", "rb", "make", "perl"]
-                .contains(&word);
+            hash = [
+                "sh", "bash", "zsh", "python", "py", "toml", "yaml", "yml", "ruby", "rb", "make",
+                "perl",
+            ]
+            .contains(&word);
             continue;
         }
         let lead = raw.len() - trimmed.len();
@@ -498,7 +536,10 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
             let hang = if lead + width(trimmed) > room { 2 } else { 0 };
             let whole = vec![(style, trimmed.to_string())];
             for (i, r) in wrap_row(&whole, room - lead - hang).into_iter().enumerate() {
-                let mut line = vec![(S::Plain, " ".repeat(indent + 2 + lead + if i > 0 { hang } else { 0 }))];
+                let mut line = vec![(
+                    S::Plain,
+                    " ".repeat(indent + 2 + lead + if i > 0 { hang } else { 0 }),
+                )];
                 line.extend(r);
                 out.push(line);
             }
@@ -506,16 +547,32 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
         }
         if let Some(quoted) = trimmed.strip_prefix('>') {
             for r in wrap_row(&inline(quoted.trim_start(), base), room.saturating_sub(2)) {
-                out.push([vec![(S::Plain, " ".repeat(indent)), (S::Dim, "│ ".into())], r].concat());
+                out.push(
+                    [
+                        vec![(S::Plain, " ".repeat(indent)), (S::Dim, "│ ".into())],
+                        r,
+                    ]
+                    .concat(),
+                );
             }
             continue;
         }
         let (hang, row) = if trimmed.is_empty() {
             (0, Row::new())
-        } else if trimmed.len() > 2 && ['-', '*', '_'].iter().any(|c| trimmed.trim_end().chars().all(|x| x == *c)) {
+        } else if trimmed.len() > 2
+            && ['-', '*', '_']
+                .iter()
+                .any(|c| trimmed.trim_end().chars().all(|x| x == *c))
+        {
             (0, vec![(S::Dim, "───".into())])
         } else if trimmed.starts_with('#') {
-            (0, vec![(S::Bold, trimmed.trim_start_matches('#').trim().replace("**", ""))])
+            (
+                0,
+                vec![(
+                    S::Bold,
+                    trimmed.trim_start_matches('#').trim().replace("**", ""),
+                )],
+            )
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
             let mut r = vec![(S::Plain, raw[..lead + 2].to_string())];
             r.extend(inline(&trimmed[2..], base));
@@ -523,9 +580,15 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
         } else {
             let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
             let listed = digits > 0 && trimmed[digits..].starts_with(". ");
-            (if listed { lead + digits + 2 } else { lead }, inline(raw, base))
+            (
+                if listed { lead + digits + 2 } else { lead },
+                inline(raw, base),
+            )
         };
-        for (i, r) in wrap_row(&row, room.saturating_sub(hang.min(room / 2))).into_iter().enumerate() {
+        for (i, r) in wrap_row(&row, room.saturating_sub(hang.min(room / 2)))
+            .into_iter()
+            .enumerate()
+        {
             let by = indent + if i > 0 { hang.min(room / 2) } else { 0 };
             let mut line = vec![(S::Plain, " ".repeat(by))];
             line.extend(r);
@@ -538,35 +601,65 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
 fn cells(line: &str) -> Vec<String> {
     let line = line.trim().trim_start_matches('|');
     let line = line.strip_suffix('|').unwrap_or(line);
-    line.replace("\\|", "\u{1}").split('|').map(|c| c.trim().replace('\u{1}', "|")).collect()
+    line.replace("\\|", "\u{1}")
+        .split('|')
+        .map(|c| c.trim().replace('\u{1}', "|"))
+        .collect()
 }
 
 /// Format a table in columns if it fits, wrapping the widest ones if necessary. Otherwise, format each row as
 /// a block, so that nothing is lost in a narrow terminal.
 fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
-    let rule = |r: &Vec<String>| r.iter().all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' ')));
+    let rule = |r: &Vec<String>| {
+        r.iter()
+            .all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' ')))
+    };
     let headed = t.len() > 1 && rule(&t[1]);
     t.retain(|r| !rule(r));
     let n = t.iter().map(Vec::len).max().unwrap_or(0);
     let seen = |c: &str| row_width(&inline(c, base));
-    let mut wide: Vec<usize> =
-        (0..n).map(|i| t.iter().filter_map(|r| r.get(i)).map(|c| seen(c)).max().unwrap_or(0)).collect();
+    let mut wide: Vec<usize> = (0..n)
+        .map(|i| {
+            t.iter()
+                .filter_map(|r| r.get(i))
+                .map(|c| seen(c))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     // The minimum column width, chosen so that common words aren't split and the text remains readable.
     let least = |i: usize| {
-        let word = |c: &String| inline(c, base).iter().flat_map(|x| x.1.split_whitespace()).map(width).max();
-        t.iter().filter_map(|r| r.get(i)).filter_map(word).max().unwrap_or(0).clamp(wide[i].min(14), wide[i].min(28))
+        let word = |c: &String| {
+            inline(c, base)
+                .iter()
+                .flat_map(|x| x.1.split_whitespace())
+                .map(width)
+                .max()
+        };
+        t.iter()
+            .filter_map(|r| r.get(i))
+            .filter_map(word)
+            .max()
+            .unwrap_or(0)
+            .clamp(wide[i].min(14), wide[i].min(28))
     };
     let least: Vec<usize> = (0..n).map(least).collect();
     let gaps = 2 * n.saturating_sub(1);
     while wide.iter().sum::<usize>() + gaps > room {
-        let Some(i) = (0..n).filter(|&i| wide[i] > least[i]).max_by_key(|&i| wide[i]) else { break };
+        let Some(i) = (0..n)
+            .filter(|&i| wide[i] > least[i])
+            .max_by_key(|&i| wide[i])
+        else {
+            break;
+        };
         wide[i] -= 1;
     }
     let mut out: Vec<Row> = Vec::new();
     if n > 0 && wide.iter().sum::<usize>() + gaps <= room {
         for (i, r) in t.iter().enumerate() {
             let s = if headed && i == 0 { S::Bold } else { base };
-            let cell = |j: usize| wrap_row(&inline(r.get(j).map_or("", String::as_str), s), wide[j]);
+            let cell =
+                |j: usize| wrap_row(&inline(r.get(j).map_or("", String::as_str), s), wide[j]);
             let cells: Vec<Vec<Row>> = (0..n).map(cell).collect();
             for k in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
                 let (mut row, mut gap) = (Row::new(), 0);
@@ -587,10 +680,17 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
         return out;
     }
     // A table can consist only of separator rows.
-    let head = if headed && !t.is_empty() { t.remove(0) } else { Vec::new() };
+    let head = if headed && !t.is_empty() {
+        t.remove(0)
+    } else {
+        Vec::new()
+    };
     for r in &t {
         for (j, c) in r.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
-            let label = head.get(j).filter(|h| j > 0 && !h.is_empty() && n > 2).map(|h| format!("{h}: "));
+            let label = head
+                .get(j)
+                .filter(|h| j > 0 && !h.is_empty() && n > 2)
+                .map(|h| format!("{h}: "));
             let mut row = vec![(S::Dim, label.unwrap_or_default())];
             row.extend(inline(c, if j == 0 { S::Bold } else { base }));
             let by = if j == 0 { 0 } else { 2 };
@@ -610,7 +710,9 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
 pub fn settled(t: &str) -> &str {
     let last = |end: usize| t[..end].rfind('\n').map_or(0, |i| i + 1);
     let mut end = t.rfind('\n').unwrap_or(0);
-    while end > 0 && (t[last(end)..end].trim_start().starts_with('|') || t[last(end)..end].trim().is_empty()) {
+    while end > 0
+        && (t[last(end)..end].trim_start().starts_with('|') || t[last(end)..end].trim().is_empty())
+    {
         end = last(end).saturating_sub(1);
     }
     &t[..end]
@@ -641,11 +743,23 @@ mod tests {
     #[test]
     fn every_thread_state_has_its_own_symbol() {
         use crate::model::State::*;
-        let all = [Working, Silent, NeedsYou, Stopped, Failed, Damaged, Unknown, Finished];
+        let all = [
+            Working, Silent, NeedsYou, Stopped, Failed, Damaged, Unknown, Finished,
+        ];
         for ascii_only in [false, true] {
-            let mark = |s: &crate::model::State| if ascii_only { ascii(s.mark()) } else { s.mark().to_string() };
+            let mark = |s: &crate::model::State| {
+                if ascii_only {
+                    ascii(s.mark())
+                } else {
+                    s.mark().to_string()
+                }
+            };
             let distinct: std::collections::BTreeSet<String> = all.iter().map(mark).collect();
-            assert_eq!(distinct.len(), all.len(), "ASCII only: {ascii_only}: {distinct:?}");
+            assert_eq!(
+                distinct.len(),
+                all.len(),
+                "ASCII only: {ascii_only}: {distinct:?}"
+            );
         }
     }
 
@@ -667,12 +781,20 @@ mod tests {
 
     #[test]
     fn table_keeps_its_columns_with_unbreakable_text() {
-        for long in ["这".repeat(75), format!("https://example.com/{}", "a".repeat(90))] {
+        for long in [
+            "这".repeat(75),
+            format!("https://example.com/{}", "a".repeat(90)),
+        ] {
             let text = format!("| What | Where |\n|---|---|\n| one | {long} |\n");
-            let rows: Vec<String> =
-                prose(&text, S::Plain, 2, 80).iter().map(|r| r.iter().map(|x| x.1.as_str()).collect()).collect();
+            let rows: Vec<String> = prose(&text, S::Plain, 2, 80)
+                .iter()
+                .map(|r| r.iter().map(|x| x.1.as_str()).collect())
+                .collect();
             assert!(rows[0].starts_with("  What  Where"), "{rows:?}");
-            assert!(rows.len() > 2 && rows.iter().all(|r| width(r) <= 80), "{rows:?}");
+            assert!(
+                rows.len() > 2 && rows.iter().all(|r| width(r) <= 80),
+                "{rows:?}"
+            );
         }
     }
 }

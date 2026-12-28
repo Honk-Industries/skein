@@ -35,21 +35,32 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// never opened or duplicated again.
 pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
     let open = || {
-        let f = own_file(&dir.join(LIVE), OpenOptions::new().read(true).append(true).create(true).mode(0o600))?;
+        let f = own_file(
+            &dir.join(LIVE),
+            OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .mode(0o600),
+        )?;
         hold(&f)?;
         f.set_len(0)?;
         Ok(f)
     };
-    open().map(Arc::new).map_err(|e: std::io::Error| match e.raw_os_error() {
-        Some(libc::EAGAIN | libc::EACCES) => journal::OTHER_WRITER.to_string(),
-        _ => format!("live_not_writable: {LIVE}: {e}"),
-    })
+    open()
+        .map(Arc::new)
+        .map_err(|e: std::io::Error| match e.raw_os_error() {
+            Some(libc::EAGAIN | libc::EACCES) => journal::OTHER_WRITER.to_string(),
+            _ => format!("live_not_writable: {LIVE}: {e}"),
+        })
 }
 
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
     let f = attend(dir)?;
-    (&*f).write_all(BRIEFLY).map_err(|e| format!("live_not_writable: {LIVE}: {e}"))?;
+    (&*f)
+        .write_all(BRIEFLY)
+        .map_err(|e| format!("live_not_writable: {LIVE}: {e}"))?;
     Ok(f)
 }
 
@@ -69,7 +80,8 @@ pub fn at_work(dir: &Path) -> Result<bool, String> {
 
 /// The process that is working on a thread and can be stopped.
 pub fn worker(dir: &Path) -> Result<Option<libc::pid_t>, String> {
-    holder(&dir.join(LIVE)).map_err(|e| format!("can't determine which process is working on the thread: {LIVE}: {e}"))
+    holder(&dir.join(LIVE))
+        .map_err(|e| format!("can't determine which process is working on the thread: {LIVE}: {e}"))
 }
 
 /// Receives a response while it is streamed. Failing to write it to the file doesn't affect the work.
@@ -87,8 +99,20 @@ pub struct Live {
 impl Live {
     /// `file` is `None` if the work can't be followed by other processes.
     pub fn begin(file: Option<&Arc<File>>, effect: &str, key: Option<&str>, api: Api) -> Self {
-        let file = file.filter(|f| f.set_len(0).and_then(|()| writeln!(&***f, "{effect}")).is_ok()).cloned();
-        Self { file, text: Arc::default(), key: key.filter(|k| !k.is_empty()).map(str::to_string), written: 0, api }
+        let file = file
+            .filter(|f| {
+                f.set_len(0)
+                    .and_then(|()| writeln!(&***f, "{effect}"))
+                    .is_ok()
+            })
+            .cloned();
+        Self {
+            file,
+            text: Arc::default(),
+            key: key.filter(|k| !k.is_empty()).map(str::to_string),
+            written: 0,
+            api,
+        }
     }
 
     pub fn text(&self) -> Arc<Mutex<String>> {
@@ -96,25 +120,44 @@ impl Live {
     }
 
     pub fn process_line(&mut self, line: &[u8]) {
-        let Some(data) = std::str::from_utf8(line).ok().and_then(|l| l.trim().strip_prefix("data:")) else { return };
+        let Some(data) = std::str::from_utf8(line)
+            .ok()
+            .and_then(|l| l.trim().strip_prefix("data:"))
+        else {
+            return;
+        };
         let wanted = match self.api {
             Api::Chat => data.contains("\"content\""),
             Api::Responses => {
-                data.contains("response.output_text.delta") || data.contains("response.output_item.added")
+                data.contains("response.output_text.delta")
+                    || data.contains("response.output_item.added")
             }
             Api::ClaudeCode => data.contains("\"text\""),
         };
-        let Some(v) = wanted.then(|| serde_json::from_str::<Value>(data).ok()).flatten() else { return };
+        let Some(v) = wanted
+            .then(|| serde_json::from_str::<Value>(data).ok())
+            .flatten()
+        else {
+            return;
+        };
         let mut text = self.text.lock().unwrap_or_else(|e| e.into_inner());
         match self.api {
-            Api::Chat => text.push_str(v["choices"][0]["delta"]["content"].as_str().unwrap_or_default()),
+            Api::Chat => text.push_str(
+                v["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .unwrap_or_default(),
+            ),
             Api::Responses if v["type"] == "response.output_text.delta" => {
                 text.push_str(v["delta"].as_str().unwrap_or_default())
             }
             // Separate a second message, as in the recorded response.
-            Api::Responses if v["item"]["type"] == "message" && !text.is_empty() => text.push_str("\n\n"),
+            Api::Responses if v["item"]["type"] == "message" && !text.is_empty() => {
+                text.push_str("\n\n")
+            }
             Api::Responses => {}
-            Api::ClaudeCode if v["content_block"]["type"] == "text" && !text.is_empty() => text.push_str("\n\n"),
+            Api::ClaudeCode if v["content_block"]["type"] == "text" && !text.is_empty() => {
+                text.push_str("\n\n")
+            }
             Api::ClaudeCode => text.push_str(v["delta"]["text"].as_str().unwrap_or_default()),
         }
         let end = match &self.key {
@@ -127,8 +170,15 @@ impl Live {
         };
         // After a stop request, the rest is no longer needed, and the file may already belong to another
         // response.
-        if let Some(f) = self.file.as_ref().filter(|_| end > self.written && !is_cancelled()) {
-            if (&**f).write_all(&text.as_bytes()[self.written..end]).is_err() {
+        if let Some(f) = self
+            .file
+            .as_ref()
+            .filter(|_| end > self.written && !is_cancelled())
+        {
+            if (&**f)
+                .write_all(&text.as_bytes()[self.written..end])
+                .is_err()
+            {
                 self.file = None;
             }
             self.written = end;
@@ -158,14 +208,18 @@ impl Partial {
         let n = live.read_at(&mut raw, 0).ok()?;
         raw.truncate(n);
         let end = raw.iter().position(|&b| b == b'\n')?;
-        let effect = std::str::from_utf8(&raw[..end]).ok().filter(|id| open(id))?;
+        let effect = std::str::from_utf8(&raw[..end])
+            .ok()
+            .filter(|id| open(id))?;
         let text = &raw[end + 1..];
         // The last character may be incomplete.
         let whole = std::str::from_utf8(text).map_or_else(|e| e.valid_up_to(), str::len);
         if effect != self.effect {
             (self.effect, self.told) = (effect.to_string(), 0);
         }
-        let new = String::from_utf8(text.get(self.told..whole)?.to_vec()).ok().filter(|t| !t.is_empty())?;
+        let new = String::from_utf8(text.get(self.told..whole)?.to_vec())
+            .ok()
+            .filter(|t| !t.is_empty())?;
         self.told = whole;
         Some((&self.effect, new))
     }
@@ -177,11 +231,18 @@ impl Partial {
 pub enum News<'a> {
     /// `seq` is the record from which the event was derived. `None` if the event describes the current state
     /// and isn't recorded.
-    Event { seq: Option<u64>, at: Option<u64>, event: Event<'a> },
+    Event {
+        seq: Option<u64>,
+        at: Option<u64>,
+        event: Event<'a>,
+    },
     /// More text of the response to this request, which may never be recorded.
     Partial { id: &'a str, text: &'a str },
     /// All events so far have been reported. `working` is an error if this can't be determined.
-    State { working: Result<bool, String>, tail: Result<Tail, String> },
+    State {
+        working: Result<bool, String>,
+        tail: Result<Tail, String>,
+    },
 }
 
 pub trait Listener {
@@ -195,7 +256,11 @@ pub trait Listener {
 /// Report everything after record `after`. With `on`, continue until the thread is idle.
 pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> Result<(), String> {
     let mut waiter = if on { Some(Waiter::new(dir)?) } else { None };
-    let (mut reader, mut teller, mut partial) = (Reader::new(dir), EventBuilder::default(), Partial::default());
+    let (mut reader, mut teller, mut partial) = (
+        Reader::new(dir),
+        EventBuilder::default(),
+        Partial::default(),
+    );
     let (mut told, mut stated) = (0, false);
     loop {
         // The order ensures that nothing is missed: later changes wake the waiter, and if no process holds
@@ -210,7 +275,14 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
             let seq = i as u64 + 1;
             for event in teller.events_of(r) {
                 if seq > after {
-                    listener.receive(t, News::Event { seq: Some(seq), at: t.times[i], event })?;
+                    listener.receive(
+                        t,
+                        News::Event {
+                            seq: Some(seq),
+                            at: t.times[i],
+                            event,
+                        },
+                    )?;
                 }
             }
         }
@@ -221,17 +293,31 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
             continue;
         }
         let is_readable = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
-        let some = match waiter.as_ref().and_then(|w| w.live.as_ref()).filter(|_| working == Ok(true) && is_readable) {
+        let some = match waiter
+            .as_ref()
+            .and_then(|w| w.live.as_ref())
+            .filter(|_| working == Ok(true) && is_readable)
+        {
             Some(live) => partial.new_text(live, |id| teller.is_open(id)),
             None => None,
         };
         if let Some((id, text)) = &some {
             listener.receive(t, News::Partial { id, text })?;
         }
-        let Some(w) = waiter.as_mut().filter(|_| working == Ok(true) && is_readable) else {
+        let Some(w) = waiter
+            .as_mut()
+            .filter(|_| working == Ok(true) && is_readable)
+        else {
             if working == Ok(false) {
                 for event in teller.rest() {
-                    listener.receive(t, News::Event { seq: None, at: None, event })?;
+                    listener.receive(
+                        t,
+                        News::Event {
+                            seq: None,
+                            at: None,
+                            event,
+                        },
+                    )?;
                 }
             }
             return listener.receive(t, News::State { working, tail });
@@ -264,7 +350,11 @@ impl Ending {
         let until = Instant::now() + most;
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            if self.0.wait(Some(left))?.contains(&WakeReason::ProcessExited) {
+            if self
+                .0
+                .wait(Some(left))?
+                .contains(&WakeReason::ProcessExited)
+            {
                 return Ok(true);
             }
             if left.is_zero() {
@@ -280,7 +370,9 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     let Some(pid) = worker(dir)? else {
         // The writer can't be identified, unless it has just started.
         return match journal::in_use(dir)? && worker(dir)?.is_none() {
-            true => Err("the thread is in use by a process that can't be stopped from here".to_string()),
+            true => {
+                Err("the thread is in use by a process that can't be stopped from here".to_string())
+            }
             false => Ok(None),
         };
     };
@@ -293,7 +385,10 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     }
     match unsafe { libc::kill(pid, libc::SIGTERM) } {
         0 => Ok(Some(Ending(queue))),
-        _ => Err(format!("failed to stop the process: {}", std::io::Error::last_os_error())),
+        _ => Err(format!(
+            "failed to stop the process: {}",
+            std::io::Error::last_os_error()
+        )),
     }
 }
 
@@ -313,7 +408,10 @@ pub fn end_with(parent: u32) -> Result<(), String> {
         return Err("the lead of this helper is no longer running".into());
     }
     std::thread::spawn(move || {
-        while !queue.wait(None).is_ok_and(|got| got.contains(&WakeReason::ProcessExited)) {}
+        while !queue
+            .wait(None)
+            .is_ok_and(|got| got.contains(&WakeReason::ProcessExited))
+        {}
         LEAD_EXITED.store(true, Ordering::SeqCst);
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
@@ -346,7 +444,12 @@ impl Waiter {
         if pipe {
             queue.output()?;
         }
-        Ok(Self { queue, _journal: journal, live: None, worker: None })
+        Ok(Self {
+            queue,
+            _journal: journal,
+            live: None,
+            worker: None,
+        })
     }
 
     /// Watch files and processes that appeared since the last call.

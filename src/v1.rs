@@ -22,17 +22,24 @@ fn name(t: &str, _partial: bool) -> bool {
     !t.is_empty()
 }
 fn kind(t: &str, partial: bool) -> bool {
-    KINDS.iter().any(|k| if partial { k.starts_with(t) } else { *k == t })
+    KINDS
+        .iter()
+        .any(|k| if partial { k.starts_with(t) } else { *k == t })
 }
 fn blob(t: &str, partial: bool) -> bool {
-    t == "-" || (t.bytes().all(|b| b.is_ascii_hexdigit()) && (t.len() == 64 || (partial && t.len() < 64)))
+    t == "-"
+        || (t.bytes().all(|b| b.is_ascii_hexdigit())
+            && (t.len() == 64 || (partial && t.len() < 64)))
 }
 fn number(t: &str, _partial: bool) -> bool {
     !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Metadata fields: operation ID, type, intent ID, blob hash and blob length.
-const LAYOUT: Layout = Layout { magic: "HLOG1", meta: &[name, kind, name, blob, number] };
+const LAYOUT: Layout = Layout {
+    magic: "HLOG1",
+    meta: &[name, kind, name, blob, number],
+};
 
 pub fn exists(dir: &Path) -> bool {
     dir.join(FILE).exists()
@@ -47,7 +54,9 @@ pub fn read(dir: &Path) -> Result<(Vec<Value>, Tail), String> {
         let bytes = if f.meta[3] == "-" {
             f.payload.to_vec()
         } else {
-            let len = f.meta[4].parse().map_err(|_| "bad blob length".to_string())?;
+            let len = f.meta[4]
+                .parse()
+                .map_err(|_| "bad blob length".to_string())?;
             verify_blob_readonly(dir, f.meta[3], len)
                 .map_err(|e| format!("refused_dangling_blob (seq={}): {e}", f.seq))?
         };

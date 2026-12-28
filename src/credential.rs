@@ -36,7 +36,9 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
         return Err(bad("accessible to other users; run chmod 600"));
     }
     let mut text = String::new();
-    file.take(MAX_BYTES + 1).read_to_string(&mut text).map_err(|e| bad(&e.to_string()))?;
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| bad(&e.to_string()))?;
     if text.len() as u64 > MAX_BYTES {
         return Err(bad("too large"));
     }
@@ -46,25 +48,37 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
 /// Whether a key is long enough and contains no characters that JSON would escape. Otherwise, the check that
 /// a response doesn't contain the key would be unreliable.
 pub(crate) fn is_plain(key: &str) -> bool {
-    key.len() >= 8 && key.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    key.len() >= 8
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
 /// The length of the suffix of a text that could be the beginning of the key. Matches of up to three
 /// characters are ignored.
 pub(crate) fn begun(text: &str, key: &str) -> usize {
-    (4..key.len()).rev().find(|&n| text.as_bytes().ends_with(&key.as_bytes()[..n])).unwrap_or(0)
+    (4..key.len())
+        .rev()
+        .find(|&n| text.as_bytes().ends_with(&key.as_bytes()[..n]))
+        .unwrap_or(0)
 }
 
 /// Save a key in the file to which a route refers, replacing an existing one. It is on disk when this returns.
 pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     use std::io::Write;
     if !is_plain(key) {
-        return Err("not a valid key: expected at least 8 characters without spaces or quotes".to_string());
+        return Err(
+            "not a valid key: expected at least 8 characters without spaces or quotes".to_string(),
+        );
     }
     let new = format!("{path}.new");
     let write = || {
         let _ = std::fs::remove_file(&new);
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)?;
         writeln!(file, "{key}")?;
         durable_sync_file(&file)?;
         std::fs::rename(&new, path)?;
@@ -78,7 +92,10 @@ pub fn read_key(path: &str) -> Result<String, String> {
     let text = read_private(path)?;
     let key = text.trim();
     if !is_plain(key) {
-        return Err(bad(path, "must contain a single key of at least 8 characters and nothing else"));
+        return Err(bad(
+            path,
+            "must contain a single key of at least 8 characters and nothing else",
+        ));
     }
     Ok(key.to_string())
 }

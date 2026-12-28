@@ -36,7 +36,9 @@ fn applies_to(target: &str, who: &str) -> bool {
 
 impl<'a> AgentScript<'a> {
     fn new(w: &'a Pretend, who: &str, t: Ms) -> Self {
-        let rng = who.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) | 1;
+        let rng = who.bytes().fold(0xcbf29ce484222325, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        }) | 1;
         Self {
             w,
             who: who.to_string(),
@@ -60,21 +62,29 @@ impl<'a> AgentScript<'a> {
     }
 
     fn stop_at(&self) -> Option<Ms> {
-        let hit =
-            |d: &&PerformedAct| d.at > self.turn && matches!(&d.act, Act::Stop { who } if applies_to(who, &self.who));
+        let hit = |d: &&PerformedAct| {
+            d.at > self.turn && matches!(&d.act, Act::Stop { who } if applies_to(who, &self.who))
+        };
         self.w.did.iter().find(hit).map(|d| d.at)
     }
 
     fn end_if_stopped(&mut self, until: Ms) {
         if let Some(at) = self.stop_at().filter(|&at| at <= until && !self.over) {
             self.t = at;
-            self.push(Ev::Stopped { by_user: true, why: "you stopped it".into() });
+            self.push(Ev::Stopped {
+                by_user: true,
+                why: "you stopped it".into(),
+            });
             self.over = true;
         }
     }
 
     fn push(&mut self, ev: Ev) {
-        self.out.push(Event { at: self.t, who: self.who.clone(), ev });
+        self.out.push(Event {
+            at: self.t,
+            who: self.who.clone(),
+            ev,
+        });
     }
 
     fn put(&mut self, ev: Ev) {
@@ -90,7 +100,9 @@ impl<'a> AgentScript<'a> {
         }
         if !self.over {
             let hurry = |d: &&PerformedAct| {
-                d.at > self.t && d.at <= self.t + ms && matches!(&d.act, Act::Hurry { who } if *who == self.who)
+                d.at > self.t
+                    && d.at <= self.t + ms
+                    && matches!(&d.act, Act::Hurry { who } if *who == self.who)
             };
             match self.w.did.iter().find(hurry).map(|d| d.at) {
                 Some(at) => {
@@ -107,22 +119,36 @@ impl<'a> AgentScript<'a> {
         if self.over && !idle {
             return Vec::new();
         }
-        let gone = |id: &str| self.w.did.iter().any(|d| matches!(&d.act, Act::Untell { id: x } if x == id));
+        let gone = |id: &str| {
+            self.w
+                .did
+                .iter()
+                .any(|d| matches!(&d.act, Act::Untell { id: x } if x == id))
+        };
         let due: Vec<(String, String)> = self
             .w
             .did
             .iter()
             .filter(|d| d.at <= self.t && !gone(&d.id))
             .filter_map(|d| match &d.act {
-                Act::Tell { who, text, after, .. } if *who == self.who && (idle || !after) => {
-                    Some((d.id.clone(), text.clone()))
-                }
+                Act::Tell {
+                    who, text, after, ..
+                } if *who == self.who && (idle || !after) => Some((d.id.clone(), text.clone())),
                 _ => None,
             })
-            .filter(|(id, _)| !self.out.iter().any(|e| matches!(&e.ev, Ev::Heard { id: x, .. } if x == id)))
+            .filter(|(id, _)| {
+                !self
+                    .out
+                    .iter()
+                    .any(|e| matches!(&e.ev, Ev::Heard { id: x, .. } if x == id))
+            })
             .collect();
         for (id, text) in &due {
-            self.push(Ev::Heard { id: id.clone(), text: text.clone(), lead: false });
+            self.push(Ev::Heard {
+                id: id.clone(),
+                text: text.clone(),
+                lead: false,
+            });
         }
         if !due.is_empty() {
             self.heard = self.t;
@@ -137,7 +163,14 @@ impl<'a> AgentScript<'a> {
         let id = self.request(!matches!(cost, Cost::NotMetered));
         let ms = self.rand(1500, 4200);
         self.wait(ms);
-        self.put(Ev::Reply { id, cost, tin: Some(tin), cached: Some(cached), written: None, tout: Some(tout) });
+        self.put(Ev::Reply {
+            id,
+            cost,
+            tin: Some(tin),
+            cached: Some(cached),
+            written: None,
+            tout: Some(tout),
+        });
     }
 
     fn cost(&mut self) -> Cost {
@@ -154,17 +187,31 @@ impl<'a> AgentScript<'a> {
         let id = self.request(self.paid);
         let ms = self.rand(900, 2600);
         self.wait(ms);
-        self.put(Ev::Reply { id, cost, tin: Some(21_000), cached: Some(19_500), written: None, tout: Some(120) });
+        self.put(Ev::Reply {
+            id,
+            cost,
+            tin: Some(21_000),
+            cached: Some(19_500),
+            written: None,
+            tout: Some(120),
+        });
     }
 
     /// The directory is still being read for the first time. The next events are known afterwards.
     fn reading(&mut self) {
-        self.put(Ev::Tool { id: format!("{}#folder", self.who), verb: "reading".into(), arg: "this folder".into() });
+        self.put(Ev::Tool {
+            id: format!("{}#folder", self.who),
+            verb: "reading".into(),
+            arg: "this folder".into(),
+        });
     }
 
     fn request(&mut self, owed: bool) -> String {
         let id = format!("{}#{}", self.who, self.out.len());
-        self.put(Ev::Request { id: id.clone(), owed });
+        self.put(Ev::Request {
+            id: id.clone(),
+            owed,
+        });
         id
     }
 
@@ -183,8 +230,19 @@ impl<'a> AgentScript<'a> {
             text_so_far += &chunk.concat();
             if self.cut {
                 // Interrupted: the cost is unknown unless the route is free.
-                let cost = if cost == Cost::NotMetered { cost } else { Cost::Unknown };
-                self.put(Ev::Reply { id, cost, tin: Some(0), cached: Some(0), written: None, tout: Some(0) });
+                let cost = if cost == Cost::NotMetered {
+                    cost
+                } else {
+                    Cost::Unknown
+                };
+                self.put(Ev::Reply {
+                    id,
+                    cost,
+                    tin: Some(0),
+                    cached: Some(0),
+                    written: None,
+                    tout: Some(0),
+                });
                 return;
             }
             self.put(Ev::Partial(text_so_far.clone()));
@@ -203,7 +261,14 @@ impl<'a> AgentScript<'a> {
 
     fn look(&mut self, found: &talk::Found) {
         if !found.command.is_empty() {
-            self.tool("ran", &found.command, 900, (&found.result, true), &found.output, 0);
+            self.tool(
+                "ran",
+                &found.command,
+                900,
+                (&found.result, true),
+                &found.output,
+                0,
+            );
         }
         for (place, text) in &found.reads {
             let result = if found.command.is_empty() {
@@ -211,15 +276,34 @@ impl<'a> AgentScript<'a> {
             } else {
                 view::plural(text.lines().count(), "line")
             };
-            self.tool("read", place, if found.command.is_empty() { 300 } else { 40 }, (&result, true), text, 0);
+            self.tool(
+                "read",
+                place,
+                if found.command.is_empty() { 300 } else { 40 },
+                (&result, true),
+                text,
+                0,
+            );
         }
     }
 
     /// `end`: how it ended, and whether it succeeded.
-    fn tool(&mut self, verb: &str, arg: &str, ms: Ms, (end, ok): (&str, bool), out: &str, cut: u64) {
+    fn tool(
+        &mut self,
+        verb: &str,
+        arg: &str,
+        ms: Ms,
+        (end, ok): (&str, bool),
+        out: &str,
+        cut: u64,
+    ) {
         self.n += 1;
         let id = format!("{}#{}", self.who, self.n);
-        self.put(Ev::Tool { id: id.clone(), verb: verb.into(), arg: arg.into() });
+        self.put(Ev::Tool {
+            id: id.clone(),
+            verb: verb.into(),
+            arg: arg.into(),
+        });
         self.cut = false;
         let began = self.t;
         self.wait(ms);
@@ -235,13 +319,25 @@ impl<'a> AgentScript<'a> {
                 ms,
             });
         }
-        let out = if out.is_empty() { Vec::new() } else { out.lines().map(str::to_string).collect() };
+        let out = if out.is_empty() {
+            Vec::new()
+        } else {
+            out.lines().map(str::to_string).collect()
+        };
         let how = match ok {
             true if end == "exit 0" => How::Success,
             true => How::Done,
             false => How::Failed,
         };
-        self.put(Ev::ToolEnd { id, end: end.into(), how, out, cut, ms, used: None });
+        self.put(Ev::ToolEnd {
+            id,
+            end: end.into(),
+            how,
+            out,
+            cut,
+            ms,
+            used: None,
+        });
     }
 
     /// `None` until the user has decided. Messages are delivered but don't close the question, unless a
@@ -253,7 +349,9 @@ impl<'a> AgentScript<'a> {
         }
         let (w, asked) = (self.w, self.t);
         for d in w.did.iter().filter(|d| d.at >= asked) {
-            let Act::Answer { id, pick, words } = &d.act else { continue };
+            let Act::Answer { id, pick, words } = &d.act else {
+                continue;
+            };
             if *id != ask.id {
                 continue;
             }
@@ -265,16 +363,28 @@ impl<'a> AgentScript<'a> {
                 Some(p) => {
                     let (name, effect) = &ask.choices[p];
                     let granted = (ask.kind == Kind::Reach && p == 0).then(|| effect.clone());
-                    self.put(Ev::Answered { id: ask.id.clone(), text: name.clone(), granted });
+                    self.put(Ev::Answered {
+                        id: ask.id.clone(),
+                        text: name.clone(),
+                        granted,
+                    });
                     return Some(p);
                 }
                 None => {
-                    self.push(Ev::Heard { id: d.id.clone(), text: words.clone(), lead: false });
+                    self.push(Ev::Heard {
+                        id: d.id.clone(),
+                        text: words.clone(),
+                        lead: false,
+                    });
                     if ask.kind != Kind::Choice {
                         self.wait(900);
                         self.say("Noted, and I will keep it in mind. It does not decide the question: that takes one of the numbers.");
                     } else {
-                        self.put(Ev::Answered { id: ask.id.clone(), text: "in your own words".into(), granted: None });
+                        self.put(Ev::Answered {
+                            id: ask.id.clone(),
+                            text: "in your own words".into(),
+                            granted: None,
+                        });
                         return Some(usize::MAX);
                     }
                 }
@@ -292,8 +402,15 @@ impl<'a> AgentScript<'a> {
     fn next_word(&self) -> Option<Ms> {
         let told = self.w.did.iter().filter(|d| match &d.act {
             Act::Tell { who, .. } => {
-                let gone = self.w.did.iter().any(|x| matches!(&x.act, Act::Untell { id } if *id == d.id));
-                let heard = self.out.iter().any(|e| matches!(&e.ev, Ev::Heard { id, .. } if *id == d.id));
+                let gone = self
+                    .w
+                    .did
+                    .iter()
+                    .any(|x| matches!(&x.act, Act::Untell { id } if *id == d.id));
+                let heard = self
+                    .out
+                    .iter()
+                    .any(|e| matches!(&e.ev, Ev::Heard { id, .. } if *id == d.id));
                 *who == self.who && !gone && !heard
             }
             Act::Again { who } => applies_to(who, &self.who) && d.at > self.t,
@@ -311,8 +428,12 @@ impl<'a> AgentScript<'a> {
             self.push(Ev::Turn);
             let words = self.listen(true).join(" ");
             let who = self.who.clone();
-            let mine = |d: &&PerformedAct| d.at <= self.t && matches!(&d.act, Act::Route { who: w, .. } if *w == who);
-            if let Some(Act::Route { route, .. }) = self.w.did.iter().rev().find(mine).map(|d| &d.act) {
+            let mine = |d: &&PerformedAct| {
+                d.at <= self.t && matches!(&d.act, Act::Route { who: w, .. } if *w == who)
+            };
+            if let Some(Act::Route { route, .. }) =
+                self.w.did.iter().rev().find(mine).map(|d| &d.act)
+            {
                 self.paid = route.contains("paid");
             }
             if words.is_empty() {
@@ -341,10 +462,22 @@ impl<'a> AgentScript<'a> {
 /// written, which `tests/check.py` extracts from Git. This keeps the references valid when the code changes.
 fn as_written(place: &str) -> String {
     let (path, lines) = place.split_once(':').unwrap_or((place, ""));
-    let folder = std::env::var_os("SKEIN_PRETEND_FILES").map(std::path::PathBuf::from).unwrap_or_default();
-    let Ok(text) = std::fs::read_to_string(folder.join(path)) else { return String::new() };
-    match lines.split_once('-').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))) {
-        Some((a, b)) => text.lines().take(b).skip(a - 1).collect::<Vec<_>>().join("\n"),
+    let folder = std::env::var_os("SKEIN_PRETEND_FILES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let Ok(text) = std::fs::read_to_string(folder.join(path)) else {
+        return String::new();
+    };
+    match lines
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))
+    {
+        Some((a, b)) => text
+            .lines()
+            .take(b)
+            .skip(a - 1)
+            .collect::<Vec<_>>()
+            .join("\n"),
         None => text.to_string(),
     }
 }
@@ -362,7 +495,9 @@ fn open(title: &str, role: &str, route: &str, reach: &str) -> Ev {
 }
 
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
-    v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
 }
 
 pub fn play(w: &Pretend) -> Vec<Event> {
@@ -379,11 +514,26 @@ pub fn play(w: &Pretend) -> Vec<Event> {
             out.extend(fresh(w, name, text, d.at));
         }
         if let Act::Route { who, route, .. } = &d.act {
-            out.push(Event { at: d.at, who: who.clone(), ev: Ev::Route(route.clone()) });
+            out.push(Event {
+                at: d.at,
+                who: who.clone(),
+                ev: Ev::Route(route.clone()),
+            });
         }
-        if let Act::Tell { who, text, after, .. } = &d.act {
-            let ev = Ev::Queued { id: d.id.clone(), text: text.clone(), after: *after };
-            out.push(Event { at: d.at, who: who.clone(), ev });
+        if let Act::Tell {
+            who, text, after, ..
+        } = &d.act
+        {
+            let ev = Ev::Queued {
+                id: d.id.clone(),
+                text: text.clone(),
+                after: *after,
+            };
+            out.push(Event {
+                at: d.at,
+                who: who.clone(),
+                ev,
+            });
         }
     }
     out
@@ -416,13 +566,22 @@ pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
             t.t = t.t.max(begin + turn.minute * M);
         }
         if i == 0 {
-            t.put(open(&turn.words, "look", PAID, "~/Code/skein, read only · no network"));
+            t.put(open(
+                &turn.words,
+                "look",
+                PAID,
+                "~/Code/skein, read only · no network",
+            ));
             t.put(Ev::Turn);
         } else {
             type_out(&mut t, &turn.words);
             t.turn = t.t;
             t.put(Ev::Turn);
-            t.put(Ev::Heard { id: format!("said-{i}"), text: turn.words.clone(), lead: false });
+            t.put(Ev::Heard {
+                id: format!("said-{i}"),
+                text: turn.words.clone(),
+                lead: false,
+            });
         }
         let mut held = false;
         for step in &turn.steps {
@@ -442,12 +601,20 @@ pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
                 Step::Steer(words) => {
                     t.step_cost();
                     type_out(&mut t, words);
-                    t.put(Ev::Heard { id: format!("steer-{i}"), text: words.clone(), lead: false });
+                    t.put(Ev::Heard {
+                        id: format!("steer-{i}"),
+                        text: words.clone(),
+                        lead: false,
+                    });
                 }
                 Step::Stop(words) => {
                     t.n += 1;
                     let id = format!("exec-limit#{}", t.n);
-                    t.put(Ev::Tool { id: id.clone(), verb: "ran".into(), arg: "rg -n 'limit' src tests bench".into() });
+                    t.put(Ev::Tool {
+                        id: id.clone(),
+                        verb: "ran".into(),
+                        arg: "rg -n 'limit' src tests bench".into(),
+                    });
                     type_out(&mut t, words);
                     t.wait(400);
                     t.put(Ev::ToolEnd {
@@ -459,7 +626,11 @@ pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
                         cut: 0,
                         ms: 1400,
                     });
-                    t.put(Ev::Heard { id: format!("stop-{i}"), text: words.clone(), lead: false });
+                    t.put(Ev::Heard {
+                        id: format!("stop-{i}"),
+                        text: words.clone(),
+                        lead: false,
+                    });
                     held = false;
                 }
                 Step::Route(route) => {
@@ -492,7 +663,14 @@ fn mock_flake(w: &Pretend) -> Vec<Event> {
     t.think(Cost::NotMetered, 3_100, 0, 88);
     t.tool("ran", "cargo test --test b3_b5_invariants", 48_200, ("exit 101", false), "running 22 tests\ntest test_b3_concurrent_cap ... FAILED\n\nfailures:\n    mock server: read: Resource temporarily unavailable (os error 35)\n\ntest result: FAILED. 21 passed; 1 failed", 0);
     t.think(Cost::NotMetered, 5_900, 3_000, 140);
-    t.tool("read", "tests/b3_b5_invariants.rs", 20, ("ok, 2,628 lines", true), "", 61_300);
+    t.tool(
+        "read",
+        "tests/b3_b5_invariants.rs",
+        20,
+        ("ok, 2,628 lines", true),
+        "",
+        61_300,
+    );
     t.say("Accepted sockets **inherit** the listener's non-blocking mode on macOS, so a read that arrives before the request fails with error 35. The Phase 2A copy of this mock already sets it back; this one never did.");
     t.tool("edited", "tests/b3_b5_invariants.rs", 15, ("+1 \u{2212}0", true), "@@ fn serve(listener: TcpListener)\n     let (mut s, _) = listener.accept()?;\n+    s.set_nonblocking(false)?;\n     let mut buf = [0u8; 4096];", 0);
     t.think(Cost::NotMetered, 7_300, 5_800, 61);
@@ -621,9 +799,23 @@ fn index_notes(w: &Pretend) -> Vec<Event> {
     ));
     t.put(Ev::Turn);
     t.think(Cost::NotMetered, 2_000, 0, 60);
-    t.tool("ran", "fd -e md . raw", 130, ("exit 0", true), "212 files", 0);
+    t.tool(
+        "ran",
+        "fd -e md . raw",
+        130,
+        ("exit 0", true),
+        "212 files",
+        0,
+    );
     for i in 0..9 {
-        t.tool("read", &format!("raw/notes-{:03}.md and 11 more", i * 12 + 1), 300, ("ok", true), "", 0);
+        t.tool(
+            "read",
+            &format!("raw/notes-{:03}.md and 11 more", i * 12 + 1),
+            300,
+            ("ok", true),
+            "",
+            0,
+        );
         t.think(Cost::NotMetered, 9_000 + i * 6_000, 8_000 + i * 6_000, 410);
         t.wait(65 * S);
     }
@@ -645,7 +837,14 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
     ));
     t.put(Ev::Turn);
     t.think(Cost::NotMetered, 2_700, 0, 45);
-    t.tool("ran", "git log --oneline v0.1..HEAD", 60, ("exit 0", true), "41 commits", 0);
+    t.tool(
+        "ran",
+        "git log --oneline v0.1..HEAD",
+        60,
+        ("exit 0", true),
+        "41 commits",
+        0,
+    );
     t.think(Cost::NotMetered, 6_100, 2_600, 940);
     t.tool(
         "edited",
@@ -674,7 +873,14 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
     });
     match picked {
         Some(0) => {
-            t.tool("ran", "git push origin v0.2", 1_900, ("exit 0", true), " * [new tag]  v0.2 -> v0.2", 0);
+            t.tool(
+                "ran",
+                "git push origin v0.2",
+                1_900,
+                ("exit 0", true),
+                " * [new tag]  v0.2 -> v0.2",
+                0,
+            );
             t.tool(
                 "ran",
                 "gh release create v0.2 --notes-file notes/0.2.md dist/*",
@@ -690,7 +896,10 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
             t.put(Ev::Done);
         }
         Some(_) => {
-            t.stream(Cost::NotMetered, "Not published. The notes are in `notes/0.2.md`.");
+            t.stream(
+                Cost::NotMetered,
+                "Not published. The notes are in `notes/0.2.md`.",
+            );
             t.put(Ev::Done);
         }
         None => {}
@@ -785,11 +994,24 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
             _ => Cost::Settled(t.rand(700_000, 3_900_000)),
         };
         let tout = t.rand(60, 400);
-        t.think(cost, 2_400 + i * 3_800, if i == 0 { 0 } else { 2_200 + (i - 1) * 3_800 }, tout);
+        t.think(
+            cost,
+            2_400 + i * 3_800,
+            if i == 0 { 0 } else { 2_200 + (i - 1) * 3_800 },
+            tout,
+        );
         if i == 2 && fate == Outcome::Fails {
-            t.tool("fetched", source, 3_000, ("refused, 403", false), "This page is only for members.", 0);
+            t.tool(
+                "fetched",
+                source,
+                3_000,
+                ("refused, 403", false),
+                "This page is only for members.",
+                0,
+            );
             t.put(Ev::Failed {
-                why: "The only source it was given needs a membership. It found no other copy.".into(),
+                why: "The only source it was given needs a membership. It found no other copy."
+                    .into(),
                 way: String::new(),
             });
             t.over = true;
@@ -828,7 +1050,10 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
                 }
             }
         }
-        let (wait, cut) = (t.rand(4, 38) * S, if i % 3 == 2 { t.rand(2, 60) * 1000 } else { 0 });
+        let (wait, cut) = (
+            t.rand(4, 38) * S,
+            if i % 3 == 2 { t.rand(2, 60) * 1000 } else { 0 },
+        );
         t.tool("fetched", source, wait, ("ok", true), "", cut);
         let gap = t.rand(1, 14) * S;
         t.wait(gap);
@@ -843,7 +1068,10 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
         _ => "stopped",
     };
     let settled = t.out.iter().filter_map(|e| match e.ev {
-        Ev::Reply { cost: Cost::Settled(n), .. } => Some(n * 1000),
+        Ev::Reply {
+            cost: Cost::Settled(n),
+            ..
+        } => Some(n * 1000),
         _ => None,
     });
     let sent = Sent {
@@ -853,11 +1081,24 @@ fn helper(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Optio
         task: task.into(),
         state: state.into(),
         why: (state != "finished").then(|| {
-            if fate == Outcome::Fails { "its source needs a membership" } else { "the user stopped it" }.into()
+            if fate == Outcome::Fails {
+                "its source needs a membership"
+            } else {
+                "the user stopped it"
+            }
+            .into()
         }),
         model: route.split(',').next().unwrap_or("").into(),
-        requests: t.out.iter().filter(|e| matches!(e.ev, Ev::Request { .. })).count() as u64,
-        cost: if paid { view::money(settled.sum()) } else { "on a plan".into() },
+        requests: t
+            .out
+            .iter()
+            .filter(|e| matches!(e.ev, Ev::Request { .. }))
+            .count() as u64,
+        cost: if paid {
+            view::money(settled.sum())
+        } else {
+            "on a plan".into()
+        },
     };
     let end = (!open).then_some(t.t);
     (t.converse(), sent, end)
@@ -871,10 +1112,23 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     lead.think(Cost::Settled(4_100_000), 1_800, 0, 1_350);
     lead.say("Seven parts of this can be looked up apart from each other, so I send a helper for each and compare what they bring.");
     let (id, began) = ("heat-pumps#helpers".to_string(), lead.t);
-    let mut all: Vec<Sent> =
-        HOUSE_HELPERS.iter().map(|h| Sent { name: h.0.into(), task: h.1.into(), ..Sent::default() }).collect();
-    lead.put(Ev::Tool { id: id.clone(), verb: "sent".into(), arg: view::plural(all.len(), "helper") });
-    lead.put(Ev::Sent { id: id.clone(), all: all.clone() });
+    let mut all: Vec<Sent> = HOUSE_HELPERS
+        .iter()
+        .map(|h| Sent {
+            name: h.0.into(),
+            task: h.1.into(),
+            ..Sent::default()
+        })
+        .collect();
+    lead.put(Ev::Tool {
+        id: id.clone(),
+        verb: "sent".into(),
+        arg: view::plural(all.len(), "helper"),
+    });
+    lead.put(Ev::Sent {
+        id: id.clone(),
+        all: all.clone(),
+    });
     let (mut out, mut last) = (Vec::new(), Some(lead.t));
     for (i, one) in all.iter_mut().enumerate() {
         let (ev, sent, end) = helper(w, &lead, i);
@@ -890,17 +1144,32 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
     };
     lead.wait(last.saturating_sub(lead.t));
     let good = all.iter().filter(|s| s.state == "finished").count();
-    let text = HOUSE_HELPERS
-        .iter()
-        .zip(&all)
-        .flat_map(|(h, s)| [format!("{}, {}", s.name, s.state), h.3.to_string(), String::new()]);
+    let text = HOUSE_HELPERS.iter().zip(&all).flat_map(|(h, s)| {
+        [
+            format!("{}, {}", s.name, s.state),
+            h.3.to_string(),
+            String::new(),
+        ]
+    });
     let ms = lead.t - began;
     let end = match all.len() - good {
         0 => format!("{good} finished"),
         n => format!("{good} finished, {n} failed"),
     };
-    let how = if good == all.len() { How::Done } else { How::Failed };
-    lead.put(Ev::ToolEnd { id: id.clone(), end, how, out: text.collect(), cut: 0, ms, used: None });
+    let how = if good == all.len() {
+        How::Done
+    } else {
+        How::Failed
+    };
+    lead.put(Ev::ToolEnd {
+        id: id.clone(),
+        end,
+        how,
+        out: text.collect(),
+        cut: 0,
+        ms,
+        used: None,
+    });
     lead.put(Ev::Sent { id, all });
     lead.think(Cost::Settled(9_700_000), 41_000, 1_700, 700);
     lead.stream(Cost::Settled(7_200_000), "**Expect to pay $16,000 to $19,000 after the state rebate, and buy a cold-climate model.**\n\n\
@@ -917,7 +1186,12 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
 /// A process started by the user.
 fn fresh(w: &Pretend, name: &str, text: &str, at: Ms) -> Vec<Event> {
     let mut t = AgentScript::new(w, name, at);
-    t.put(open(text, "look", PLAN, "this folder, read only · no network"));
+    t.put(open(
+        text,
+        "look",
+        PLAN,
+        "this folder, read only · no network",
+    ));
     t.put(Ev::Turn);
     let Some(found) = talk::look(text) else {
         t.reading();

@@ -40,8 +40,15 @@ pub(crate) fn plain(c: char) -> Option<char> {
         | '\u{17b4}'
         | '\u{17b5}'
         | '\u{180b}'..='\u{180f}' => None,
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' => None,
-        '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}' => None,
+        '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{feff}' => None,
+        '\u{fe00}'..='\u{fe0f}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}' => None,
         c if c.is_control() => None,
         c => Some(c),
     }
@@ -101,13 +108,18 @@ impl Out {
         if self.tables.last().is_some_and(|t| t.col > 0) {
             self.repeat_cells_from_above();
         }
-        self.tables.last_mut().into_iter().for_each(|t| (t.in_cell, t.col) = (false, 0));
+        self.tables
+            .last_mut()
+            .into_iter()
+            .for_each(|t| (t.in_cell, t.col) = (false, 0));
         self.front.clear();
         self.separate(Gap::Line);
     }
 
     fn next_cell(&mut self) {
-        let Some(t) = self.tables.last_mut() else { return };
+        let Some(t) = self.tables.last_mut() else {
+            return;
+        };
         let first = !std::mem::replace(&mut t.in_cell, true);
         self.gap = self.gap.max(if first { Gap::Line } else { Gap::Space });
         self.front.push_str("| ");
@@ -126,11 +138,19 @@ impl Out {
 
     fn repeat_cells_from_above(&mut self) {
         while self.repeated_bytes < MAX_REPEATED_BYTES {
-            let Some(t) = self.tables.last_mut() else { return };
-            let Some(at) = t.down.iter().position(|d| d.0 == t.col) else { return };
+            let Some(t) = self.tables.last_mut() else {
+                return;
+            };
+            let Some(at) = t.down.iter().position(|d| d.0 == t.col) else {
+                return;
+            };
             t.col += 1;
             t.down[at].1 -= 1;
-            let words = if t.down[at].1 == 0 { t.down.swap_remove(at).2 } else { t.down[at].2.clone() };
+            let words = if t.down[at].1 == 0 {
+                t.down.swap_remove(at).2
+            } else {
+                t.down[at].2.clone()
+            };
             self.repeat_cell(&words);
         }
     }
@@ -140,22 +160,39 @@ impl Out {
         self.repeat_cells_from_above();
         self.next_cell();
         let at = self.text.len();
-        self.tables.last_mut().into_iter().for_each(|t| t.cell = Some((at, rows.clamp(1, 200), cols.clamp(1, 20))));
+        self.tables
+            .last_mut()
+            .into_iter()
+            .for_each(|t| t.cell = Some((at, rows.clamp(1, 200), cols.clamp(1, 20))));
     }
 
     fn end_cell(&mut self) {
-        let Some(t) = self.tables.last_mut() else { return };
-        let Some((from, rows, cols)) = t.cell.take() else { return };
+        let Some(t) = self.tables.last_mut() else {
+            return;
+        };
+        let Some((from, rows, cols)) = t.cell.take() else {
+            return;
+        };
         let col = t.col;
         t.col += cols;
         if rows == 1 && cols == 1 {
             return;
         }
-        let said = self.text.get(from..).unwrap_or("").trim().trim_start_matches("| ");
+        let said = self
+            .text
+            .get(from..)
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("| ");
         // Long text is not repeated but replaced by a ditto mark.
-        let said = if said.len() > 80 || said.contains('\n') { "″".to_string() } else { said.to_string() };
+        let said = if said.len() > 80 || said.contains('\n') {
+            "″".to_string()
+        } else {
+            said.to_string()
+        };
         if rows > 1 && t.down.len() + cols <= 40 {
-            t.down.extend((col..col + cols).map(|c| (c, rows - 1, said.clone())));
+            t.down
+                .extend((col..col + cols).map(|c| (c, rows - 1, said.clone())));
         }
         // In the first column, a cell that spans columns is a heading for the row.
         for _ in 1..if col == 0 { 1 } else { cols } {
@@ -202,7 +239,11 @@ impl Out {
                 if let Some(mark) = self.script_mark.take() {
                     let last = self.text.chars().next_back();
                     let is_part = c.is_alphanumeric() || mark == '^' && "+-−".contains(c);
-                    if is_part && last.is_some_and(|l| l.is_ascii_digit() || mark == '^' && l.is_alphanumeric()) {
+                    if is_part
+                        && last.is_some_and(|l| {
+                            l.is_ascii_digit() || mark == '^' && l.is_alphanumeric()
+                        })
+                    {
                         self.text.push(mark);
                         self.marked = true;
                     }
@@ -216,28 +257,46 @@ impl Out {
 /// Whether an element is hidden by its own attributes. Style sheets are not evaluated.
 fn is_hidden(name: &str, attr: &dyn Fn(&str) -> Option<String>) -> bool {
     let styled = |s: String| {
-        s.to_ascii_lowercase().split(';').filter_map(|p| p.split_once(':')).any(|(k, v)| {
-            let v = v.trim().trim_end_matches("!important").trim();
-            let digits = v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
-            match k.trim() {
-                "display" => v == "none",
-                "visibility" => v == "hidden" || v == "collapse",
-                "opacity" | "font-size" => digits.parse::<f32>().is_ok_and(|n| n == 0.0),
-                _ => false,
-            }
-        })
+        s.to_ascii_lowercase()
+            .split(';')
+            .filter_map(|p| p.split_once(':'))
+            .any(|(k, v)| {
+                let v = v.trim().trim_end_matches("!important").trim();
+                let digits = v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+                match k.trim() {
+                    "display" => v == "none",
+                    "visibility" => v == "hidden" || v == "collapse",
+                    "opacity" | "font-size" => digits.parse::<f32>().is_ok_and(|n| n == 0.0),
+                    _ => false,
+                }
+            })
     };
-    attr("hidden").is_some() || attr("style").is_some_and(styled) || (name == "dialog" && attr("open").is_none())
+    attr("hidden").is_some()
+        || attr("style").is_some_and(styled)
+        || (name == "dialog" && attr("open").is_none())
 }
 
 /// Elements of a formula whose structure affects its meaning. As plain text, they would be misread: one half
 /// would become twelve.
-const MATH: [&str; 11] =
-    ["mfrac", "mover", "mroot", "msqrt", "msub", "msubsup", "msup", "munder", "munderover", "mmultiscripts", "mtable"];
+const MATH: [&str; 11] = [
+    "mfrac",
+    "mover",
+    "mroot",
+    "msqrt",
+    "msub",
+    "msubsup",
+    "msup",
+    "munder",
+    "munderover",
+    "mmultiscripts",
+    "mtable",
+];
 
 /// Void elements, which have no content and no end tag.
-const EMPTY: [&str; 14] =
-    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const EMPTY: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 /// Elements without readable content.
 const SKIPPED: [&str; 20] = [
     "annotation",
@@ -262,7 +321,9 @@ const SKIPPED: [&str; 20] = [
     "plaintext",
 ];
 /// Elements that are closed implicitly by the next one of the same kind.
-const OPEN_ENDED: [&str; 10] = ["p", "li", "td", "th", "tr", "dt", "dd", "option", "tbody", "thead"];
+const OPEN_ENDED: [&str; 10] = [
+    "p", "li", "td", "th", "tr", "dt", "dd", "option", "tbody", "thead",
+];
 const BLOCKS: [&str; 32] = [
     "address",
     "article",
@@ -332,7 +393,10 @@ impl<'a> Render<'a> {
 
     fn push_text(&mut self, words: &str) {
         if self.in_title {
-            self.done.title.get_or_insert_default().extend(words.chars().filter_map(plain));
+            self.done
+                .title
+                .get_or_insert_default()
+                .extend(words.chars().filter_map(plain));
         } else if self.skipped.is_empty() {
             self.out.push_text(words);
         }
@@ -341,19 +405,27 @@ impl<'a> Render<'a> {
     /// Whether a tag is still part of the omitted element.
     fn is_skipped(&mut self, name: &str, closes: bool) -> bool {
         let open = &mut self.skipped;
-        let Some(first) = open.first() else { return false };
+        let Some(first) = open.first() else {
+            return false;
+        };
         if closes {
             let last = open.iter().rposition(|n| n == name);
             // An element without an end tag ends with its parent. An end tag without a start tag is ignored.
-            let around = BLOCKS.iter().position(|b| *b == name).is_some_and(|i| self.around[i] > 0);
-            let ends = last.is_none() && around && (name != "p" || !BLOCKS.contains(&first.as_str()));
+            let around = BLOCKS
+                .iter()
+                .position(|b| *b == name)
+                .is_some_and(|i| self.around[i] > 0);
+            let ends =
+                last.is_none() && around && (name != "p" || !BLOCKS.contains(&first.as_str()));
             open.truncate(if ends { 0 } else { last.unwrap_or(open.len()) });
             return !ends;
         }
         if EMPTY.contains(&name) {
             return true;
         }
-        let ends = |last: &String| OPEN_ENDED.contains(&name) && last == name || last == "p" && BLOCKS.contains(&name);
+        let ends = |last: &String| {
+            OPEN_ENDED.contains(&name) && last == name || last == "p" && BLOCKS.contains(&name)
+        };
         if open.last().is_some_and(ends) {
             open.pop();
             if open.is_empty() {
@@ -368,14 +440,27 @@ impl<'a> Render<'a> {
     }
 
     fn end_link(&mut self) {
-        let Some((href, from)) = self.link.take() else { return };
-        let label = self.out.text.get(from..).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some((href, from)) = self.link.take() else {
+            return;
+        };
+        let label = self
+            .out
+            .text
+            .get(from..)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if label.is_empty() {
             return;
         }
-        let Some(n) = self.links.number(&href) else { return };
+        let Some(n) = self.links.number(&href) else {
+            return;
+        };
         if self.out.pre == 0 {
-            self.out.text.push_str(&format!("{}{n}{}", MARKS[0], MARKS[1]));
+            self.out
+                .text
+                .push_str(&format!("{}{n}{}", MARKS[0], MARKS[1]));
         }
         self.done.labels.push((n, label));
     }
@@ -453,11 +538,16 @@ impl<'a> Render<'a> {
                 let alt = attr("alt").unwrap_or_default();
                 let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !alt.is_empty() {
-                    out.push_text(&format!("[picture: {}]", alt.chars().take(300).collect::<String>()));
+                    out.push_text(&format!(
+                        "[picture: {}]",
+                        alt.chars().take(300).collect::<String>()
+                    ));
                 }
             }
             "mn" | "mi" | "mo" | "mtext" if self.in_math => out.gap = out.gap.max(Gap::Space),
-            _ if self.in_math && MATH.contains(&name) => out.push_text(&format!(" {}(", &name[1..])),
+            _ if self.in_math && MATH.contains(&name) => {
+                out.push_text(&format!(" {}(", &name[1..]))
+            }
             "main" => {
                 out.separate(Gap::Paragraph);
                 self.main.0 = self.main.0.or(Some(out.text.len()));
@@ -525,7 +615,9 @@ impl<'a> Render<'a> {
 
     fn between(&mut self, name: &str) {
         match name {
-            "p" | "blockquote" | "dl" | "details" | "figure" | "hr" => self.out.separate(Gap::Paragraph),
+            "p" | "blockquote" | "dl" | "details" | "figure" | "hr" => {
+                self.out.separate(Gap::Paragraph)
+            }
             "br" => self.out.separate(Gap::Line),
             _ if BLOCKS.contains(&name) => self.out.separate(Gap::Line),
             _ => {}
@@ -535,17 +627,26 @@ impl<'a> Render<'a> {
     fn end(mut self) -> Text {
         self.end_link();
         let (whole, mut done) = (self.out.text, self.done);
-        let main = self.main.0.map(|from| from..self.main.1.unwrap_or(whole.len()).max(from));
+        let main = self
+            .main
+            .0
+            .map(|from| from..self.main.1.unwrap_or(whole.len()).max(from));
         // A main part with very little text is probably filled by a script.
-        let says = |part: &str| part.trim().len() > 200 || part.trim().len() * 2 > whole.trim().len();
+        let says =
+            |part: &str| part.trim().len() > 200 || part.trim().len() * 2 > whole.trim().len();
         match main.filter(|m| whole.get(m.clone()).is_some_and(says)) {
             Some(main) => {
-                done.rest = [whole[..main.start].trim(), whole[main.end..].trim()].join("\n\n").trim().to_string();
+                done.rest = [whole[..main.start].trim(), whole[main.end..].trim()]
+                    .join("\n\n")
+                    .trim()
+                    .to_string();
                 done.text = whole[main].trim().to_string();
             }
             None => done.text = whole.trim().to_string(),
         }
-        let title = done.title.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+        let title = done
+            .title
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
         done.title = title.filter(|t| !t.is_empty());
         done
     }
@@ -575,8 +676,13 @@ pub fn html(page: &str, links: &mut Links) -> Text {
                     "plaintext" => State::PlainText,
                     _ => State::Data,
                 });
-                let attr = |n: &str| tag.attributes.get(n.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned());
-                is_data = name == "script" && attr("type").is_some_and(|t| t.trim() == "application/json");
+                let attr = |n: &str| {
+                    tag.attributes
+                        .get(n.as_bytes())
+                        .map(|v| String::from_utf8_lossy(v).into_owned())
+                };
+                is_data = name == "script"
+                    && attr("type").is_some_and(|t| t.trim() == "application/json");
                 render.open(&name, &attr);
             }
             Token::EndTag(tag) => {
@@ -597,19 +703,34 @@ pub fn other(page: &str, links: &mut Links) -> Text {
     let mut labels = Vec::new();
     // A page could consist entirely of the beginnings of links, so the search for each is limited.
     let near = |from: usize, to: usize| {
-        let from = (from..=to).find(|i| text.is_char_boundary(*i)).unwrap_or(to);
-        let to = (from..=to).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(from);
+        let from = (from..=to)
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(to);
+        let to = (from..=to)
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(from);
         &text[from..to]
     };
     for (at, _) in text.match_indices("](").take(20_000) {
-        let to = near(at + 2, text.len().min(at + 2002)).split([')', ' ', '\n']).next().unwrap_or("");
-        let label = near(at.saturating_sub(200), at).rsplit(['[', '\n']).next().unwrap_or("");
+        let to = near(at + 2, text.len().min(at + 2002))
+            .split([')', ' ', '\n'])
+            .next()
+            .unwrap_or("");
+        let label = near(at.saturating_sub(200), at)
+            .rsplit(['[', '\n'])
+            .next()
+            .unwrap_or("");
         labels.extend(links.number(to).map(|n| (n, label.to_string())));
     }
     for address in crate::web::written(&text) {
         labels.extend(links.number(address.as_str()).map(|n| (n, String::new())));
     }
-    Text { text: text.trim_end().to_string(), labels, ..Text::default() }
+    Text {
+        text: text.trim_end().to_string(),
+        labels,
+        ..Text::default()
+    }
 }
 
 // ---- excerpts ----
@@ -626,9 +747,19 @@ pub fn outline(text: &str) -> String {
             all.push((i + 1, rank, line));
         }
     }
-    let rank = (1..=6).rev().find(|r| all.iter().filter(|h| h.1 <= *r).count() <= MAX_HEADINGS).unwrap_or(1);
-    let shown: Vec<_> = all.iter().filter(|h| h.1 <= rank).take(MAX_HEADINGS).collect();
-    let mut out: Vec<String> = shown.iter().map(|(n, _, line)| format!("{n}: {}", cut(line, 120))).collect();
+    let rank = (1..=6)
+        .rev()
+        .find(|r| all.iter().filter(|h| h.1 <= *r).count() <= MAX_HEADINGS)
+        .unwrap_or(1);
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|h| h.1 <= rank)
+        .take(MAX_HEADINGS)
+        .collect();
+    let mut out: Vec<String> = shown
+        .iter()
+        .map(|(n, _, line)| format!("{n}: {}", cut(line, 120)))
+        .collect();
     if shown.len() < all.len() {
         out.push(format!("({} more: grep -n '^#')", all.len() - shown.len()));
     }
@@ -644,19 +775,27 @@ fn cut(s: &str, most: usize) -> String {
 
 fn words(s: &str) -> impl Iterator<Item = String> + '_ {
     const COMMON: [&str; 30] = [
-        "the", "an", "of", "to", "is", "in", "on", "for", "and", "or", "what", "which", "how", "does", "do", "by",
-        "when", "it", "be", "at", "with", "from", "not", "are", "that", "this", "as", "find", "page", "all",
+        "the", "an", "of", "to", "is", "in", "on", "for", "and", "or", "what", "which", "how",
+        "does", "do", "by", "when", "it", "be", "at", "with", "from", "not", "are", "that", "this",
+        "as", "find", "page", "all",
     ];
     // Chinese, Japanese and Thai are written without spaces, so each pair of characters is treated as a word.
     let is_dense = |c: char| matches!(c, '\u{e00}'..='\u{eff}' | '\u{2e80}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}');
-    let all = s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(str::to_lowercase);
-    all.filter(|w| !COMMON.contains(&w.as_str())).flat_map(move |w| match w.chars().any(is_dense) {
-        true => {
-            let signs: Vec<char> = w.chars().collect();
-            signs.windows(2.min(signs.len())).map(|two| two.iter().collect()).collect()
-        }
-        false => vec![w],
-    })
+    let all = s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 1)
+        .map(str::to_lowercase);
+    all.filter(|w| !COMMON.contains(&w.as_str()))
+        .flat_map(move |w| match w.chars().any(is_dense) {
+            true => {
+                let signs: Vec<char> = w.chars().collect();
+                signs
+                    .windows(2.min(signs.len()))
+                    .map(|two| two.iter().collect())
+                    .collect()
+            }
+            false => vec![w],
+        })
 }
 
 /// The excerpts most relevant to these words, in their original order and with line numbers, like the output
@@ -683,14 +822,20 @@ pub fn passages(text: &str, wanted: &str, room: usize) -> String {
         size += piece.1.len() + 1;
         parts.last_mut().into_iter().for_each(|p| p.push(piece));
     }
-    let shown = |p: &[(usize, &str)]| p.iter().map(|(n, l)| format!("{n}: {l}\n")).collect::<String>();
+    let shown = |p: &[(usize, &str)]| {
+        p.iter()
+            .map(|(n, l)| format!("{n}: {l}\n"))
+            .collect::<String>()
+    };
     let whole: String = parts.iter().map(|p| shown(p)).collect();
     if whole.len() <= room {
         return whole.trim_end().to_string();
     }
     let counts = |p: &Vec<(usize, &str)>| {
         let mut c: HashMap<String, f64> = HashMap::new();
-        p.iter().flat_map(|l| words(l.1)).for_each(|w| *c.entry(w).or_default() += 1.0);
+        p.iter()
+            .flat_map(|l| words(l.1))
+            .for_each(|w| *c.entry(w).or_default() += 1.0);
         c
     };
     let counted: Vec<_> = parts.iter().map(counts).collect();
@@ -708,9 +853,17 @@ pub fn passages(text: &str, wanted: &str, room: usize) -> String {
         .collect();
     let score = |c: &HashMap<String, f64>| -> f64 {
         let long = 1.2 * (0.25 + 0.75 * c.values().sum::<f64>() / mean.max(1.0));
-        weights.iter().filter_map(|(w, weight)| c.get(w).map(|n| weight * n * 2.2 / (n + long))).sum()
+        weights
+            .iter()
+            .filter_map(|(w, weight)| c.get(w).map(|n| weight * n * 2.2 / (n + long)))
+            .sum()
     };
-    let mut order: Vec<(usize, f64)> = counted.iter().map(score).enumerate().filter(|s| s.1 > 0.0).collect();
+    let mut order: Vec<(usize, f64)> = counted
+        .iter()
+        .map(score)
+        .enumerate()
+        .filter(|s| s.1 > 0.0)
+        .collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
     if order.is_empty() {
         // If nothing matches, show the beginning.

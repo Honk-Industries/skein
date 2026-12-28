@@ -91,10 +91,13 @@ pub struct Output {
 impl Output {
     pub(crate) fn push(&mut self, bytes: &[u8], max: usize) {
         self.total += bytes.len() as u64;
-        let (first, rest) = bytes.split_at(bytes.len().min((max / 2).saturating_sub(self.head.len())));
+        let (first, rest) =
+            bytes.split_at(bytes.len().min((max / 2).saturating_sub(self.head.len())));
         self.head.extend_from_slice(first);
-        self.tail.extend(&rest[rest.len().saturating_sub(max - max / 2)..]);
-        self.tail.drain(..self.tail.len().saturating_sub(max - max / 2));
+        self.tail
+            .extend(&rest[rest.len().saturating_sub(max - max / 2)..]);
+        self.tail
+            .drain(..self.tail.len().saturating_sub(max - max / 2));
     }
 
     pub fn omitted(&self) -> u64 {
@@ -114,7 +117,8 @@ impl Output {
 /// Skein's own directories, which commands can never access.
 fn own_places(homes: &[PathBuf]) -> Result<Vec<String>, String> {
     let all = homes.iter().flat_map(|h| SKEIN_FOLDERS.map(|o| h.join(o)));
-    all.map(|o| plain_path(&o.canonicalize().unwrap_or(o))).collect()
+    all.map(|o| plain_path(&o.canonicalize().unwrap_or(o)))
+        .collect()
 }
 
 /// Why this directory can't be part of any view, regardless of the role.
@@ -122,13 +126,17 @@ fn exclusion_reason(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'
     if homes.iter().any(|h| h.starts_with(real)) {
         return Some("would expose the entire home directory");
     }
-    own.iter().any(|o| real.starts_with(o)).then_some("contains Skein's keys and threads")
+    own.iter()
+        .any(|o| real.starts_with(o))
+        .then_some("contains Skein's keys and threads")
 }
 
 pub fn is_excluded(folder: &Path) -> bool {
     let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
     let own = own_places(&homes).unwrap_or_default();
-    folder.canonicalize().is_ok_and(|real| exclusion_reason(&real, &homes, &own).is_some())
+    folder
+        .canonicalize()
+        .is_ok_and(|real| exclusion_reason(&real, &homes, &own).is_some())
 }
 
 impl View {
@@ -167,15 +175,25 @@ impl View {
         for folder in &cfg.write {
             let real = real_path("view directory", folder)?;
             if !real.is_dir() || !folders.iter().any(|f| real.starts_with(f)) {
-                return Err(format!("view.write: {folder:?} is not inside a directory listed in view.read"));
+                return Err(format!(
+                    "view.write: {folder:?} is not inside a directory listed in view.read"
+                ));
             }
             if cfg.resolved && plain_path(&real)? != *folder {
-                return Err(format!("view directory {folder:?} was redirected in the meantime; nothing was run"));
+                return Err(format!(
+                    "view directory {folder:?} was redirected in the meantime; nothing was run"
+                ));
             }
             // If a parent directory of a protected path were writable, a command could rename it and access
             // the path under its new name.
-            if let Some(p) = own.iter().chain(&keys).find(|p| Path::new(p).starts_with(&real)) {
-                return Err(format!("view.write: {folder:?} contains {p}, which commands must not access"));
+            if let Some(p) = own
+                .iter()
+                .chain(&keys)
+                .find(|p| Path::new(p).starts_with(&real))
+            {
+                return Err(format!(
+                    "view.write: {folder:?} contains {p}, which commands must not access"
+                ));
             }
             writes.push(plain_path(&real)?);
         }
@@ -269,22 +287,31 @@ impl View {
     /// is denied. Cloning a single file is checked like reading it and is allowed, because many programs copy
     /// files this way.
     fn profile(&self) -> String {
-        let params = |f: &dyn Fn(usize) -> String| -> String { (0..self.folders.len()).map(f).collect() };
+        let params =
+            |f: &dyn Fn(usize) -> String| -> String { (0..self.folders.len()).map(f).collect() };
         let folders = params(&|i| format!(" (subpath (param \"FOLDER{i}\"))"));
         let parents = params(&|i| format!(" (path-ancestors (param \"FOLDER{i}\"))"));
         let changes = match self.writes.len() {
             0 => String::new(),
             n => {
-                let all: String = (0..n).map(|i| format!(" (subpath (param \"WRITE{i}\"))")).collect();
+                let all: String = (0..n)
+                    .map(|i| format!(" (subpath (param \"WRITE{i}\"))"))
+                    .collect();
                 // The directory itself can't be moved or deleted, which also protects the paths denied inside
                 // it.
                 let itself = all.replace("(subpath ", "(literal ");
-                format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{PROTECTED_FILES}")
+                format!(
+                    "(allow file-write*{all})\n(deny file-write-unlink{itself})\n{PROTECTED_FILES}"
+                )
             }
         };
-        let own: String = (0..self.own.len()).map(|i| format!(" (subpath (param \"OWN{i}\"))")).collect();
+        let own: String = (0..self.own.len())
+            .map(|i| format!(" (subpath (param \"OWN{i}\"))"))
+            .collect();
         let (git_config, secrets) = (git_config_rule(), secret_rules());
-        let keys: String = (0..self.keys.len()).map(|i| format!(" (prefix (param \"KEY{i}\"))")).collect();
+        let keys: String = (0..self.keys.len())
+            .map(|i| format!(" (prefix (param \"KEY{i}\"))"))
+            .collect();
         format!(
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
@@ -299,7 +326,11 @@ impl View {
 (deny file-read* file-test-existence file-write*{own}{keys})
 {}
 "#,
-            if self.pages { for_pages() } else { String::new() }
+            if self.pages {
+                for_pages()
+            } else {
+                String::new()
+            }
         )
     }
 }
@@ -308,15 +339,22 @@ impl View {
 /// can be set by anyone, so it must not replace the first.
 pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
     let own = passwd()?.1;
-    let named = named.filter(|h| !h.is_empty()).map_or_else(|| own.clone(), PathBuf::from);
+    let named = named
+        .filter(|h| !h.is_empty())
+        .map_or_else(|| own.clone(), PathBuf::from);
     let real = |what: &str, home: PathBuf| {
-        let has_parent_component = home.components().any(|c| c == std::path::Component::ParentDir);
+        let has_parent_component = home
+            .components()
+            .any(|c| c == std::path::Component::ParentDir);
         if !home.is_absolute() || has_parent_component || plain_path(&home).is_err() {
             return Err(format!("{what} is not a valid path: {home:?}"));
         }
         Ok(home.canonicalize().unwrap_or(home))
     };
-    Ok([real("the home directory in the user database", own)?, real("HOME", named)?])
+    Ok([
+        real("the home directory in the user database", own)?,
+        real("HOME", named)?,
+    ])
 }
 
 /// The name and the home directory of the user, from the user database.
@@ -325,17 +363,33 @@ fn passwd() -> Result<(String, PathBuf), String> {
     loop {
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut found: *mut libc::passwd = std::ptr::null_mut();
-        let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut found) };
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut found,
+            )
+        };
         match rc {
             0 if !found.is_null() && !pwd.pw_dir.is_null() && !pwd.pw_name.is_null() => {
                 let text = |p| unsafe { std::ffi::CStr::from_ptr(p) };
                 let name = text(pwd.pw_name).to_string_lossy().into_owned();
-                return Ok((name, PathBuf::from(OsStr::from_bytes(text(pwd.pw_dir).to_bytes()))));
+                return Ok((
+                    name,
+                    PathBuf::from(OsStr::from_bytes(text(pwd.pw_dir).to_bytes())),
+                ));
             }
             0 => return Err("the user database has no home directory for this user".to_string()),
             libc::EINTR => {}
             libc::ERANGE if buf.len() < 1_048_576 => buf.resize(buf.len() * 2, 0),
-            _ => return Err(format!("home directory in the user database: {}", std::io::Error::from_raw_os_error(rc))),
+            _ => {
+                return Err(format!(
+                    "home directory in the user database: {}",
+                    std::io::Error::from_raw_os_error(rc)
+                ))
+            }
         }
     }
 }
@@ -395,15 +449,21 @@ const BASE: &str = r#"(version 1)
 /// The programs that commands of a web helper can run. Interpreters are excluded because they could
 /// make arbitrary system calls.
 const PAGE_PROGRAMS: [&str; 20] = [
-    "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls", "nl", "paste", "sed",
-    "sort", "tail", "tr", "uniq", "wc",
+    "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls",
+    "nl", "paste", "sed", "sort", "tail", "tr", "uniq", "wc",
 ];
 
 /// The sandbox profile for web helpers, whose behavior may be influenced by an untrusted page. They can't
 /// determine the user's name, the computer's name or the installed software.
 fn for_pages() -> String {
-    let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"].map(String::from).into_iter();
-    let all = mine.chain(PAGE_PROGRAMS.iter().flat_map(|r| [format!("/bin/{r}"), format!("/usr/bin/{r}")]));
+    let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"]
+        .map(String::from)
+        .into_iter();
+    let all = mine.chain(
+        PAGE_PROGRAMS
+            .iter()
+            .flat_map(|r| [format!("/bin/{r}"), format!("/usr/bin/{r}")]),
+    );
     let all: String = all.map(|p| format!(" (literal \"{p}\")")).collect();
     format!(
         r#"(deny process-exec)
@@ -460,8 +520,16 @@ fn is_protected(name: &str) -> bool {
 /// is probably a copy or a variant, such as `.env.local`, `.env~` or `id_rsa_work`. These lists determine both
 /// the rules for the sandbox and `is_hidden`. They are described in the README. Shared beginnings are not
 /// repeated, because this makes the sandbox noticeably faster.
-const SECRET_FILES: [&str; 8] =
-    ["env", "envrc", "netrc", "npmrc", "pypirc", "pgpass", "git-credentials", "credentials.json"];
+const SECRET_FILES: [&str; 8] = [
+    "env",
+    "envrc",
+    "netrc",
+    "npmrc",
+    "pypirc",
+    "pgpass",
+    "git-credentials",
+    "credentials.json",
+];
 /// The same for private SSH keys, without `id_`. The public keys, which end in `.pub`, can be read.
 const SECRET_KEYS: [&str; 4] = ["rsa", "dsa", "ecdsa", "ed25519"];
 /// Directories and extensions that indicate secrets, without the period. Many harmless names begin with these,
@@ -472,8 +540,8 @@ const SECRET_EXTENSIONS: [&str; 4] = ["pem", "key", "p12", "pfx"];
 /// How people and programs mark a copy, after a separator: `server.key.bak`, `.ssh-old`, `server.pem copy`.
 /// A digit, `~` and `#` count as well.
 const COPY_MARKS: [&str; 15] = [
-    "bak", "backup", "old", "orig", "original", "copy", "save", "saved", "prev", "previous", "tmp", "temp", "swp",
-    "swo", "swn",
+    "bak", "backup", "old", "orig", "original", "copy", "save", "saved", "prev", "previous", "tmp",
+    "temp", "swp", "swo", "swn",
 ];
 
 /// A regular expression that matches these texts in upper and lower case. The sandbox has no option for this.
@@ -492,7 +560,10 @@ fn any_case(texts: &[&str]) -> String {
 
 /// The end of a name that is complete or marked as a copy, as a regular expression. See `is_copy`.
 fn copy_pattern() -> String {
-    format!("(([-._ ]?[~#]|[-._ ]({}|[0-9]))([^a-zA-Z/][^/]*)?)?", any_case(&COPY_MARKS))
+    format!(
+        "(([-._ ]?[~#]|[-._ ]({}|[0-9]))([^a-zA-Z/][^/]*)?)?",
+        any_case(&COPY_MARKS)
+    )
 }
 
 /// Whether the rest of a name, after a name that indicates a secret, is empty or marks a copy.
@@ -500,7 +571,10 @@ fn is_copy(rest: &str) -> bool {
     let marked = rest.strip_prefix(['-', '.', '_', ' ']);
     let after = marked.unwrap_or(rest).strip_prefix(['~', '#']).or_else(|| {
         let marked = marked?;
-        let word = COPY_MARKS.iter().filter_map(|mark| marked.strip_prefix(mark)).find(|rest| begins_no_word(rest));
+        let word = COPY_MARKS
+            .iter()
+            .filter_map(|mark| marked.strip_prefix(mark))
+            .find(|rest| begins_no_word(rest));
         word.or_else(|| marked.strip_prefix(|c: char| c.is_ascii_digit()))
     });
     rest.is_empty() || after.is_some_and(begins_no_word)
@@ -516,7 +590,11 @@ const EDITOR_PREFIXES: [char; 2] = ['.', '#'];
 fn is_secret_key(name: &str) -> bool {
     let name = name.to_lowercase();
     let key = name.trim_start_matches(EDITOR_PREFIXES).strip_prefix("id_");
-    key.is_some_and(|key| SECRET_KEYS.iter().any(|k| key.strip_prefix(k).is_some_and(begins_no_word)))
+    key.is_some_and(|key| {
+        SECRET_KEYS
+            .iter()
+            .any(|k| key.strip_prefix(k).is_some_and(begins_no_word))
+    })
 }
 
 fn is_public_key(name: &str) -> bool {
@@ -528,7 +606,9 @@ fn is_public_key(name: &str) -> bool {
 fn is_secret(name: &str) -> bool {
     let name = name.to_lowercase();
     let begins_with = |names: &[&str], ends: fn(&str) -> bool, text: &str| {
-        names.iter().any(|name| text.strip_prefix(name).is_some_and(ends))
+        names
+            .iter()
+            .any(|name| text.strip_prefix(name).is_some_and(ends))
     };
     let bare = name.trim_start_matches(EDITOR_PREFIXES);
     let has_period = name[..name.len() - bare.len()].ends_with('.');
@@ -537,17 +617,25 @@ fn is_secret(name: &str) -> bool {
         || (has_period && begins_with(&SECRET_FILES, begins_no_word, bare))
         || folder.is_some_and(|folder| begins_with(&SECRET_FOLDERS, is_copy, folder))
         || begins_with(&["keychains"], is_copy, &name)
-        || name.match_indices('.').any(|(at, _)| begins_with(&SECRET_EXTENSIONS, is_copy, &name[at + 1..]))
+        || name
+            .match_indices('.')
+            .any(|(at, _)| begins_with(&SECRET_EXTENSIONS, is_copy, &name[at + 1..]))
         || (is_secret_key(&name) && !is_public_key(&name))
 }
 
 /// Whether Skein must not copy, store or name this file, because its name or that of a parent directory
 /// indicates a secret. This includes every file that `secret_rules` hides from commands.
 pub fn is_hidden(path: &Path) -> bool {
-    let names: Vec<String> = path.iter().map(|n| n.to_string_lossy().to_lowercase()).collect();
+    let names: Vec<String> = path
+        .iter()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .collect();
     let of_cargo = |pair: &[String]| {
         let is_credentials = |file: &str| pair[1].strip_prefix(file).is_some_and(is_copy);
-        pair[0] == ".cargo" && ["credentials", "credentials.toml"].into_iter().any(is_credentials)
+        pair[0] == ".cargo"
+            && ["credentials", "credentials.toml"]
+                .into_iter()
+                .any(is_credentials)
     };
     let folders = &names[..names.len().saturating_sub(1)];
     names.iter().any(|name| is_secret(name))
@@ -573,17 +661,34 @@ fn contains_protected(folder: &Path) -> bool {
 /// The names of branches in a Git repository, which are also file names: `.git/refs/heads/fix/id_rsa-support`. If
 /// one were hidden, Git would report a wrong state. Commands can't write to `.git`, and so can't move files there.
 fn git_refs() -> String {
-    let (git, modules, refs) = (any_case(&["git"]), any_case(&["modules"]), any_case(&["refs", "logs"]));
+    let (git, modules, refs) = (
+        any_case(&["git"]),
+        any_case(&["modules"]),
+        any_case(&["refs", "logs"]),
+    );
     format!(r##"(regex #"/\.{git}/({modules}/.*/)?{refs}/")"##)
 }
 
 /// Deny access to files with secrets. The exemption for public keys doesn't apply to directories, or the content
 /// of one could be read after renaming it.
 fn secret_rules() -> String {
-    let (files, keys, copy, refs) = (any_case(&SECRET_FILES), any_case(&SECRET_KEYS), copy_pattern(), git_refs());
+    let (files, keys, copy, refs) = (
+        any_case(&SECRET_FILES),
+        any_case(&SECRET_KEYS),
+        copy_pattern(),
+        git_refs(),
+    );
     let (folders, extensions) = (any_case(&SECRET_FOLDERS), any_case(&SECRET_EXTENSIONS));
-    let (id, public, keychains) = (any_case(&["id_"]), any_case(&["pub"]), any_case(&["keychains"]));
-    let others = any_case(&["docker/config.json", "cargo/credentials", "cargo/credentials.toml"]);
+    let (id, public, keychains) = (
+        any_case(&["id_"]),
+        any_case(&["pub"]),
+        any_case(&["keychains"]),
+    );
+    let others = any_case(&[
+        "docker/config.json",
+        "cargo/credentials",
+        "cargo/credentials.toml",
+    ]);
     format!(
         r##"(deny file-read* file-test-existence file-write*
   (subpath "/Library/Keychains")
@@ -602,7 +707,11 @@ fn secret_rules() -> String {
 /// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
 /// exempt.
 fn git_config_rule() -> String {
-    let (git, modules, config) = (any_case(&["git"]), any_case(&["modules"]), any_case(&["config"]));
+    let (git, modules, config) = (
+        any_case(&["git"]),
+        any_case(&["modules"]),
+        any_case(&["config"]),
+    );
     let (others, copy, refs) = (any_case(&["lock", "worktree"]), copy_pattern(), git_refs());
     format!(
         r##"(deny (with errno ENOENT) file-read* file-test-existence
@@ -616,9 +725,13 @@ pub(crate) struct PrivateFolder(pub(crate) PathBuf);
 impl PrivateFolder {
     pub(crate) fn new() -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
-        let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("temporary directory: {e}"))?;
+        let base = fs::canonicalize(std::env::temp_dir())
+            .map_err(|e| format!("temporary directory: {e}"))?;
         let path = base.join(format!("skein-{}", crate::durability::random_hex()?));
-        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("create temporary directory: {e}"))?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| format!("create temporary directory: {e}"))?;
         Ok(Self(path))
     }
 }
@@ -663,7 +776,8 @@ fn unlock(folder: &Path) {
 const START: &str = "s='HUP INT QUIT ABRT PIPE ALRM TERM XCPU VTALRM PROF USR1 USR2'; trap '' $s; \
                      { read -r _; kill -9 0; } <&0 >&- 2>&- & trap - $s; ulimit -c 0 -f 131072 -t \"$1\" && exec /bin/zsh --emulate sh -o no_rcs -c \"trap : EXIT; $2\" </dev/null";
 
-pub const PATH: &str = "/opt/homebrew/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+pub const PATH: &str =
+    "/opt/homebrew/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// Where Apple's compiler and `make` look for tools. They would otherwise query a service that is not
 /// accessible.
 #[cfg(target_os = "macos")]
@@ -677,19 +791,31 @@ impl View {
         let real = std::env::split_paths(&path)
             .filter(|p| p.is_absolute())
             .filter_map(|p| plain_path(&p.canonicalize().ok()?).ok());
-        real.filter(|p| !p.contains(':') && self.folders.iter().any(|f| Path::new(p).starts_with(f)))
-            .map(|p| p + ":")
-            .collect()
+        real.filter(|p| {
+            !p.contains(':') && self.folders.iter().any(|f| Path::new(p).starts_with(f))
+        })
+        .map(|p| p + ":")
+        .collect()
     }
 
     /// Run one command until it exits, reaches its timeout or is cancelled with Ctrl-C. On return, all
     /// processes it started have been terminated, unless `left` explains why not.
-    pub fn run(&self, command: &str, limit: Duration, cancelled: fn() -> bool) -> Result<Finished, String> {
+    pub fn run(
+        &self,
+        command: &str,
+        limit: Duration,
+        cancelled: fn() -> bool,
+    ) -> Result<Finished, String> {
         let tmp = PrivateFolder::new()?;
         let tmp_path = plain_path(&tmp.0)?;
         let limit = limit.min(self.timeout);
-        let mut argv = vec!["/usr/bin/sandbox-exec".to_string(), "-p".into(), self.profile()];
-        let mut define = |name: String, value: &str| argv.extend(["-D".into(), format!("{name}={value}")]);
+        let mut argv = vec![
+            "/usr/bin/sandbox-exec".to_string(),
+            "-p".into(),
+            self.profile(),
+        ];
+        let mut define =
+            |name: String, value: &str| argv.extend(["-D".into(), format!("{name}={value}")]);
         for (i, folder) in self.folders.iter().enumerate() {
             define(format!("FOLDER{i}"), folder);
         }
@@ -701,15 +827,25 @@ impl View {
         }
         define("TMP".into(), &tmp_path);
         let mark = Mark::new()?;
-        define("MARK".into(), mark.name.to_str().map_err(|e| e.to_string())?);
+        define(
+            "MARK".into(),
+            mark.name.to_str().map_err(|e| e.to_string())?,
+        );
         for (i, file) in self.keys.iter().enumerate() {
             define(format!("KEY{i}"), file);
         }
         argv.extend(["--", "/bin/sh", "-c", START, "sh"].map(String::from));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
-        argv.extend([(limit.as_secs().max(1) * cores).to_string(), command.to_string()]);
+        argv.extend([
+            (limit.as_secs().max(1) * cores).to_string(),
+            command.to_string(),
+        ]);
         let mut env = vec![
-            if self.pages { "PATH=/usr/bin:/bin".into() } else { format!("PATH={}{PATH}", self.programs()) },
+            if self.pages {
+                "PATH=/usr/bin:/bin".into()
+            } else {
+                format!("PATH={}{PATH}", self.programs())
+            },
             format!("HOME={tmp_path}"),
             format!("TMPDIR={tmp_path}"),
             format!("TMPPREFIX={tmp_path}/zsh"),
@@ -725,14 +861,31 @@ impl View {
         }
         if Path::new(SDK).is_dir() {
             env.push(format!("SDKROOT={SDK}"));
-            env.extend(SDK.split_once("/SDKs/").map(|(tools, _)| format!("DEVELOPER_DIR={tools}")));
+            env.extend(
+                SDK.split_once("/SDKs/")
+                    .map(|(tools, _)| format!("DEVELOPER_DIR={tools}")),
+            );
         }
         // Use the actual location, or everything would be rebuilt for each command.
-        if let Some(home) = self.folders.iter().find_map(|f| Path::new(f).ancestors().find(|a| a.ends_with(".cargo"))) {
-            env.extend([format!("CARGO_HOME={}", home.display()), "CARGO_NET_OFFLINE=true".into()]);
+        if let Some(home) = self
+            .folders
+            .iter()
+            .find_map(|f| Path::new(f).ancestors().find(|a| a.ends_with(".cargo")))
+        {
+            env.extend([
+                format!("CARGO_HOME={}", home.display()),
+                "CARGO_NET_OFFLINE=true".into(),
+            ]);
         }
-        let mut done =
-            crate::spawn::run_group(&argv, &env, &self.folders[0], limit, self.max_output, cancelled, &mark)?;
+        let mut done = crate::spawn::run_group(
+            &argv,
+            &env,
+            &self.folders[0],
+            limit,
+            self.max_output,
+            cancelled,
+            &mark,
+        )?;
         // A command moved one of the user's protected files here. It would be deleted together with this
         // directory.
         if !self.writes.is_empty() && contains_protected(&tmp.0) {

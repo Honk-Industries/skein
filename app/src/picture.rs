@@ -14,8 +14,16 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     while at < text.len() {
         // Split only at these characters, because macOS uses a narrow no-break space in the names of
         // screenshots.
-        let Some(start) = text[at..].find(|c| !matches!(c, ' ' | '\n' | '\t')).map(|i| at + i) else { break };
-        let quote = text[start..].chars().next().filter(|c| matches!(c, '\'' | '"'));
+        let Some(start) = text[at..]
+            .find(|c| !matches!(c, ' ' | '\n' | '\t'))
+            .map(|i| at + i)
+        else {
+            break;
+        };
+        let quote = text[start..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"'));
         let from = start + quote.map_or(0, char::len_utf8);
         let (mut path, mut end, mut bare) = (String::new(), text.len(), false);
         for (i, c) in text[from..].char_indices() {
@@ -32,14 +40,22 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
         at = end.max(start + 1);
         if quote.is_none() {
             // Punctuation at the end of a sentence isn't part of the name.
-            let kept = path.trim_end_matches([',', '.', ';', ':', '!', '?', ')']).len();
+            let kept = path
+                .trim_end_matches([',', '.', ';', ':', '!', '?', ')'])
+                .len();
             end -= path.len() - kept;
             path.truncate(kept);
         }
         let is_whole = path.starts_with('/') || path.starts_with("~/");
-        let ending = Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase());
-        if is_whole && ending.is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp"].contains(&e.as_str())) {
-            let home = path.strip_prefix("~/").and_then(|p| Some(Path::new(&std::env::var_os("HOME")?).join(p)));
+        let ending = Path::new(&path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase());
+        if is_whole
+            && ending.is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp"].contains(&e.as_str()))
+        {
+            let home = path
+                .strip_prefix("~/")
+                .and_then(|p| Some(Path::new(&std::env::var_os("HOME")?).join(p)));
             out.push((start..end, home.unwrap_or(path.into())));
         }
     }
@@ -51,9 +67,11 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
 fn is_picture(path: &Path) -> bool {
     let mut raw = Vec::new();
     // Opening a named pipe would block until another process writes to it.
-    let read = path.is_file() && File::open(path).is_ok_and(|f| f.take(12).read_to_end(&mut raw).is_ok());
+    let read =
+        path.is_file() && File::open(path).is_ok_and(|f| f.take(12).read_to_end(&mut raw).is_ok());
     let starts = |with: &[&[u8]]| with.iter().any(|w| raw.starts_with(w));
-    read && (starts(&[b"\x89PNG", b"\xff\xd8\xff", b"GIF8"]) || (starts(&[b"RIFF"]) && raw.ends_with(b"WEBP")))
+    read && (starts(&[b"\x89PNG", b"\xff\xd8\xff", b"GIF8"])
+        || (starts(&[b"RIFF"]) && raw.ends_with(b"WEBP")))
 }
 
 /// The images that will be attached.
@@ -75,7 +93,8 @@ pub fn is_command(line: &str) -> bool {
 }
 
 pub fn name(path: &Path) -> String {
-    path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
+    path.file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Replace each path that refers to one of these images.
@@ -110,7 +129,11 @@ pub fn aside(text: &str, sent: &[&str], gap: &str) -> String {
 
 /// The image names from an event.
 pub fn names(v: &Value) -> Vec<&str> {
-    v.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["name"].as_str())
+        .collect()
 }
 
 /// The text without the paths of images.
@@ -125,9 +148,15 @@ mod tests {
     #[test]
     fn dragged_image_path_is_recognized_among_other_text() {
         for (text, short) in [
-            ("/a/Screen\\ Shot.png what is wrong?", "[Screen Shot.png] what is wrong?"),
+            (
+                "/a/Screen\\ Shot.png what is wrong?",
+                "[Screen Shot.png] what is wrong?",
+            ),
             ("see '/a/b c.JPG', please", "see [b c.JPG], please"),
-            ("compare /a/1.png and ~/2.webp.", "compare [1.png] and [2.webp]."),
+            (
+                "compare /a/1.png and ~/2.webp.",
+                "compare [1.png] and [2.webp].",
+            ),
             ("/a/at 3.15\u{202f}PM.png", "/a/at 3.15\u{202f}PM.png"),
             ("/a/at\\ 3.15\u{202f}PM.png", "[at 3.15\u{202f}PM.png]"),
             ("why is logo.png blurry", "why is logo.png blurry"),
@@ -142,8 +171,14 @@ mod tests {
         }
         assert_eq!(without("/a/1.png Why?").trim(), "Why?");
         assert!(named("/nowhere/1.png").is_empty());
-        assert_eq!(brief("write to /a/out.png", &[]), "write to /a/out.png", "the image was not sent");
+        assert_eq!(
+            brief("write to /a/out.png", &[]),
+            "write to /a/out.png",
+            "the image was not sent"
+        );
         assert_eq!(brief("Why?", &["1.png"]), "Why?\n\n[with 1.png]");
-        assert!(is_command("/show /a/1.png") && is_command("/stop") && !is_command("/a/1.png why?"));
+        assert!(
+            is_command("/show /a/1.png") && is_command("/stop") && !is_command("/a/1.png why?")
+        );
     }
 }

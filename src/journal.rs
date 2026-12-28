@@ -11,8 +11,8 @@ use crate::changes::Change;
 use crate::claude_code;
 use crate::config::{host, Billing, PriceConfig};
 use crate::durability::{
-    durable_sync_dir, is_locked, plain_file, publish_blob, random_hex, sha256_hex, stage_blob, verify_blob_readonly,
-    ExclusiveLock,
+    durable_sync_dir, is_locked, plain_file, publish_blob, random_hex, sha256_hex, stage_blob,
+    verify_blob_readonly, ExclusiveLock,
 };
 use crate::frame::{self, Layout, Log, Tail};
 use crate::http_client::{
@@ -36,7 +36,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "journal.hlog";
 const LOCK: &str = "writer.lock";
-const LAYOUT: Layout = Layout { magic: "HJNL2", meta: &[] };
+const LAYOUT: Layout = Layout {
+    magic: "HJNL2",
+    meta: &[],
+};
 /// Must change whenever `render` would produce different messages from existing records.
 const RENDERER: u32 = 1;
 /// Records of at least this size are stored as a separate blob, with a reference in the log.
@@ -256,7 +259,9 @@ struct Stored {
 }
 
 pub(crate) fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// An action whose outcome Skein has to determine.
@@ -400,7 +405,9 @@ impl Thread {
     /// Add a record, if it is consistent with the preceding ones.
     fn add_checked(&mut self, r: Record) -> Result<(), String> {
         match &r {
-            Record::Open { renderer, thread, .. } if self.records.is_empty() => {
+            Record::Open {
+                renderer, thread, ..
+            } if self.records.is_empty() => {
                 // The ID is used as a file name outside the thread's directory, so only the format generated
                 // by Skein is accepted.
                 let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
@@ -421,7 +428,8 @@ impl Thread {
                 if self.effects.contains_key(id) {
                     return Err(format!("duplicate effect id rejected: {id}"));
                 }
-                self.effects.insert(id.clone(), (effect.fitting_outcome(), false));
+                self.effects
+                    .insert(id.clone(), (effect.fitting_outcome(), false));
             }
             Record::Receipt { id, outcome, .. } => match self.effects.get_mut(id) {
                 Some((fits, done)) if !*done && fits(outcome) => {
@@ -458,29 +466,47 @@ impl Thread {
 
     /// Whether images are still included in requests.
     pub fn shows_pictures(&self) -> bool {
-        let new = self.records.iter().skip(last_shortened(&self.records).map_or(0, |s| s.1));
-        new.into_iter().any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty()))
+        let new = self
+            .records
+            .iter()
+            .skip(last_shortened(&self.records).map_or(0, |s| s.1));
+        new.into_iter()
+            .any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty()))
     }
 
     /// Whether a request made when the thread had `after` records was already accepted: the next record is
     /// the same message with the same attachments or, for a request without a message, work resumed. Returns
     /// an error if something else happened. This way, a request is carried out only once, however often it is
     /// submitted.
-    pub fn has_taken(&self, after: u64, say: Option<(&str, Option<&str>, &[Picture])>) -> Result<bool, String> {
-        let new = usize::try_from(after).ok().and_then(|n| self.records.get(n..));
+    pub fn has_taken(
+        &self,
+        after: u64,
+        say: Option<(&str, Option<&str>, &[Picture])>,
+    ) -> Result<bool, String> {
+        let new = usize::try_from(after)
+            .ok()
+            .and_then(|n| self.records.get(n..));
         // Messages that were waiting during the previous turn are recorded before a new one.
-        let aside =
-            |r: &&Record| matches!(r, Record::Open { .. } | Record::Terms(_) | Record::Say { note: Some(_), .. });
+        let aside = |r: &&Record| {
+            matches!(
+                r,
+                Record::Open { .. } | Record::Terms(_) | Record::Say { note: Some(_), .. }
+            )
+        };
         let next = new.map(|new| new.iter().find(|r| !aside(r)));
         match (next, say) {
             // The thread has only been opened. Later on, changed terms alone also count as a change, because
             // the sender has not seen them.
             (Some(None), _) if after == 0 || new.is_some_and(<[Record]>::is_empty) => Ok(false),
-            (Some(Some(Record::Say { text, piped, pictures, .. })), Some(words))
-                if (text.as_str(), piped.as_deref(), pictures.as_slice()) == words =>
-            {
-                Ok(true)
-            }
+            (
+                Some(Some(Record::Say {
+                    text,
+                    piped,
+                    pictures,
+                    ..
+                })),
+                Some(words),
+            ) if (text.as_str(), piped.as_deref(), pictures.as_slice()) == words => Ok(true),
             (Some(Some(Record::Intent { .. })), None) => Ok(true),
             _ => Err("the thread has changed since it was displayed; nothing was sent".to_string()),
         }
@@ -496,7 +522,9 @@ impl Thread {
     }
 
     pub fn has_note(&self, id: &str) -> bool {
-        self.records.iter().any(|r| matches!(r, Record::Say { note: Some(n), .. } if n == id))
+        self.records
+            .iter()
+            .any(|r| matches!(r, Record::Say { note: Some(n), .. } if n == id))
     }
 
     pub fn is_open(&self, id: &str) -> bool {
@@ -509,7 +537,9 @@ impl Thread {
             Record::Intent { id, effect } => Some((id, effect)),
             _ => None,
         });
-        last.is_some_and(|(id, e)| matches!(e, Effect::Model(m) if m.may_cost()) && self.is_open(id))
+        last.is_some_and(|(id, e)| {
+            matches!(e, Effect::Model(m) if m.may_cost()) && self.is_open(id)
+        })
     }
 
     pub fn has_effect(&self, id: &str) -> bool {
@@ -529,18 +559,32 @@ impl Thread {
 
     /// The last command that was started and has no result, with its start time.
     pub fn open_command(&self) -> Option<(String, Option<u64>)> {
-        self.records.iter().zip(&self.times).rev().find_map(|(r, at)| match r {
-            Record::Intent { id, effect: Effect::Tool(_) } if self.is_open(id) => Some((id.clone(), *at)),
-            _ => None,
-        })
+        self.records
+            .iter()
+            .zip(&self.times)
+            .rev()
+            .find_map(|(r, at)| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Tool(_),
+                } if self.is_open(id) => Some((id.clone(), *at)),
+                _ => None,
+            })
     }
 
     /// The last tool call without a result, with its start time.
     pub fn open_call(&self) -> Option<(&ToolCallFunction, Option<u64>)> {
-        self.records.iter().zip(&self.times).rev().find_map(|(r, at)| match r {
-            Record::Intent { id, effect: Effect::Tool(call) } if self.is_open(id) => Some((&call.function, *at)),
-            _ => None,
-        })
+        self.records
+            .iter()
+            .zip(&self.times)
+            .rev()
+            .find_map(|(r, at)| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Tool(call),
+                } if self.is_open(id) => Some((&call.function, *at)),
+                _ => None,
+            })
     }
 
     /// The time of the last record, if known.
@@ -554,10 +598,14 @@ impl Thread {
         for r in self.records.iter().rev() {
             match r {
                 Record::Say { .. } => return false,
-                Record::Intent { effect: Effect::Model(_), .. } => return true,
-                Record::Receipt { outcome: Outcome::Model(m), .. } => {
-                    return !matches!(m.status, ReplyStatus::Completed | ReplyStatus::NotSent)
-                }
+                Record::Intent {
+                    effect: Effect::Model(_),
+                    ..
+                } => return true,
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } => return !matches!(m.status, ReplyStatus::Completed | ReplyStatus::NotSent),
                 _ => {}
             }
         }
@@ -565,11 +613,15 @@ impl Thread {
     }
 
     pub fn next(&self) -> Next {
-        let reach = |t: Option<&Terms>| t.map(|t| (t.folder.clone(), t.reads.clone(), t.writes.clone()));
+        let reach =
+            |t: Option<&Terms>| t.map(|t| (t.folder.clone(), t.reads.clone(), t.writes.clone()));
         for (i, r) in self.records.iter().enumerate().rev() {
             match r {
                 Record::Say { .. } => return Next::CallModel,
-                Record::Receipt { outcome: Outcome::Model(reply), .. } if reply.status == ReplyStatus::Completed => {
+                Record::Receipt {
+                    outcome: Outcome::Model(reply),
+                    ..
+                } if reply.status == ReplyStatus::Completed => {
                     if reply.tool_calls.is_empty() {
                         return Next::Wait;
                     }
@@ -588,7 +640,11 @@ impl Thread {
                         .filter(|c| tool_intent(&self.records[i + 1..], &c.id).is_none())
                         .cloned()
                         .collect();
-                    return if pending.is_empty() { Next::CallModel } else { Next::RunTools(pending) };
+                    return if pending.is_empty() {
+                        Next::CallModel
+                    } else {
+                        Next::RunTools(pending)
+                    };
                 }
                 _ => {}
             }
@@ -601,14 +657,20 @@ impl Thread {
 fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     after.iter().take_while(|r| match r {
         Record::Say { .. } => false,
-        Record::Receipt { outcome: Outcome::Model(m), .. } => m.status != ReplyStatus::Completed,
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } => m.status != ReplyStatus::Completed,
         _ => true,
     })
 }
 
 fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
     answers(after).find_map(|r| match r {
-        Record::Intent { id, effect: Effect::Tool(c) } if c.id == call_id => Some(id.as_str()),
+        Record::Intent {
+            id,
+            effect: Effect::Tool(c),
+        } if c.id == call_id => Some(id.as_str()),
         _ => None,
     })
 }
@@ -616,29 +678,44 @@ fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
 /// The result of a tool call, and its position in `after`.
 fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
     let Some(intent) = tool_intent(after, call_id) else {
-        return (None, json!({"error": "not_run: the run stopped before this call"}).to_string());
+        return (
+            None,
+            json!({"error": "not_run: the run stopped before this call"}).to_string(),
+        );
     };
     let result = answers(after).enumerate().find_map(|(at, r)| match r {
-        Record::Receipt { id, outcome: Outcome::Tool(t), .. } if id == intent => Some((Some(at), t.content.clone())),
+        Record::Receipt {
+            id,
+            outcome: Outcome::Tool(t),
+            ..
+        } if id == intent => Some((Some(at), t.content.clone())),
         _ => None,
     });
     result.unwrap_or_else(|| (None, unknown()))
 }
 
 fn unknown() -> String {
-    json!({"error": "outcome_unknown: the run stopped during this call; it was not repeated"}).to_string()
+    json!({"error": "outcome_unknown: the run stopped during this call; it was not repeated"})
+        .to_string()
 }
 
 /// The last group of helpers started for a question before the model responded, with their result, if known.
 pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolResult>)> {
     let (id, call) = answers(after)
         .filter_map(|r| match r {
-            Record::Intent { id, effect: Effect::Tool(c) } => Some((id, c)),
+            Record::Intent {
+                id,
+                effect: Effect::Tool(c),
+            } => Some((id, c)),
             _ => None,
         })
         .last()?;
     let result = answers(after).find_map(|r| match r {
-        Record::Receipt { id: of, outcome: Outcome::Tool(t), .. } if of == id => Some(t),
+        Record::Receipt {
+            id: of,
+            outcome: Outcome::Tool(t),
+            ..
+        } if of == id => Some(t),
         _ => None,
     });
     Some((call, result))
@@ -649,7 +726,9 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
 pub fn shortened(content: &str, by_user: bool) -> Option<String> {
     let mut v: Value = serde_json::from_str(content).ok()?;
     let output = v["output"].as_str().filter(|o| o.len() > 300)?;
-    let more = v["omitted_bytes"].as_u64().map_or(String::new(), |n| format!(", and {n} bytes you never saw"));
+    let more = v["omitted_bytes"]
+        .as_u64()
+        .map_or(String::new(), |n| format!(", and {n} bytes you never saw"));
     v["output"] = json!(format!(
         "[from Skein: {} lines, {} bytes{more}. {} left them out to make room. Read again what you need]",
         output.lines().count(),
@@ -675,7 +754,9 @@ pub enum Turn<'a> {
 fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
     records.iter().enumerate().rev().find_map(|(i, r)| match r {
         Record::Shortened { kept: None } => Some((i, i, true)),
-        Record::Shortened { kept: Some(k) } => Some((i, usize::try_from(k.after).map_or(i, |a| a.min(i)), false)),
+        Record::Shortened { kept: Some(k) } => {
+            Some((i, usize::try_from(k.after).map_or(i, |a| a.min(i)), false))
+        }
         _ => None,
     })
 }
@@ -685,19 +766,40 @@ fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
 pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     let before = last_shortened(records).map_or(0, |s| s.1);
     let saves = |r: &Record| match r {
-        Record::Receipt { outcome: Outcome::Tool(t), .. } => {
+        Record::Receipt {
+            outcome: Outcome::Tool(t),
+            ..
+        } => {
             shortened(&t.content, false).map(|s| t.content.len().saturating_sub(s.len()) as u64 / 4)
         }
         _ => None,
     };
-    let replied = |r: &Record| matches!(r, Record::Receipt { outcome: Outcome::Model(_), .. });
+    let replied = |r: &Record| {
+        matches!(
+            r,
+            Record::Receipt {
+                outcome: Outcome::Model(_),
+                ..
+            }
+        )
+    };
     let seen = records.iter().rposition(replied).unwrap_or(0);
     let mut kept: Option<Newest> = None;
     for (i, r) in records.iter().enumerate().skip(before).rev() {
         let Some(n) = saves(r) else { continue };
         match &mut kept {
-            None => kept = Some(Newest { after: i as u64, tokens: n }),
-            Some(k) if i > seen || k.tokens + n <= room => *k = Newest { after: i as u64, tokens: k.tokens + n },
+            None => {
+                kept = Some(Newest {
+                    after: i as u64,
+                    tokens: n,
+                })
+            }
+            Some(k) if i > seen || k.tokens + n <= room => {
+                *k = Newest {
+                    after: i as u64,
+                    tokens: k.tokens + n,
+                }
+            }
             Some(_) => return kept,
         }
     }
@@ -780,7 +882,8 @@ pub(crate) const LAST: &str = "last";
 
 /// The instruction to answer now. It isn't placed in command output, because that is data, and some models
 /// rightly ignore instructions found there.
-pub(crate) const ANSWER_NOW: &str = "[from Skein, not from the user: this turn is at its end, and nothing more is \
+pub(crate) const ANSWER_NOW: &str =
+    "[from Skein, not from the user: this turn is at its end, and nothing more is \
     run in it. Answer now: give the result as far as you have it, and say what is missing.]";
 
 /// The history as sent with these parameters.
@@ -812,34 +915,58 @@ pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
 /// Reasoning is returned to the model that produced it. Claude binds its reasoning to everything sent before
 /// it and rejects it if the prompt, the tools or an output have changed. It also doesn't accept gaps, so all
 /// reasoning from before such a change is omitted.
-pub fn render(base_url: &str, system: Option<&str>, params: &Value, records: &[Record]) -> Vec<ChatMessage> {
+pub fn render(
+    base_url: &str,
+    system: Option<&str>,
+    params: &Value,
+    records: &[Record],
+) -> Vec<ChatMessage> {
     let turns = sent(records, params);
     let of_model = |r: &ModelRequest| r.params["model"] == params["model"];
-    let fits = |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
-    let bound = params["model"].as_str().is_some_and(|m| m.contains("claude"));
+    let fits =
+        |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
+    let bound = params["model"]
+        .as_str()
+        .is_some_and(|m| m.contains("claude"));
     // The DeepSeek API rejects a history with tool calls if `reasoning_content` is missing from any response,
     // including responses from other models. An empty value is accepted.
     let requires_reasoning_field = host(base_url) == "api.deepseek.com";
-    let changed = turns.iter().rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
-    let short =
-        last_shortened(records).filter(|_| bound).and_then(|s| self::turns(&records[..s.0]).len().checked_sub(1));
+    let changed = turns
+        .iter()
+        .rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
+    let short = last_shortened(records)
+        .filter(|_| bound)
+        .and_then(|s| self::turns(&records[..s.0]).len().checked_sub(1));
     let changed = changed.max(short);
-    let system = system.filter(|s| !s.is_empty()).map(|s| ChatMessage::text("system", s));
+    let system = system
+        .filter(|s| !s.is_empty())
+        .map(|s| ChatMessage::text("system", s));
     let turns = turns.into_iter().enumerate().map(|(i, turn)| match turn {
         Turn::User(text, pictures) => ChatMessage::user(text.into_owned(), pictures),
         Turn::Reply(m, asked) => {
             let mut message = if m.tool_calls.is_empty() {
                 ChatMessage::text("assistant", &m.text)
             } else {
-                ChatMessage::assistant_tool_calls((!m.text.is_empty()).then(|| m.text.clone()), m.tool_calls.clone())
+                ChatMessage::assistant_tool_calls(
+                    (!m.text.is_empty()).then(|| m.text.clone()),
+                    m.tool_calls.clone(),
+                )
             };
             // Output items in the other API format aren't reasoning.
-            let kept = |v: &&Value| v["type"].as_str().is_some_and(|t| t.starts_with("reasoning."));
+            let kept = |v: &&Value| {
+                v["type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("reasoning."))
+            };
             if asked.is_some_and(of_model) && changed.is_none_or(|c| i > c) {
                 message.reasoning_details = m.items.iter().filter(kept).cloned().collect();
                 // Some providers send both formats. One is sufficient.
-                let thought = m.items.iter().find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
-                message.reasoning_content = thought.and_then(|v| v["text"].as_str()).map(Into::into);
+                let thought = m
+                    .items
+                    .iter()
+                    .find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
+                message.reasoning_content =
+                    thought.and_then(|v| v["text"].as_str()).map(Into::into);
             }
             if requires_reasoning_field {
                 message.reasoning_content.get_or_insert_default();
@@ -862,11 +989,19 @@ pub fn request(
     let mut wire = params.clone();
     wire.as_object_mut().map(|p| p.remove(LAST));
     match api {
-        Api::Chat => request_body(&wire, "messages", json!(render(base_url, system, params, records))),
+        Api::Chat => request_body(
+            &wire,
+            "messages",
+            json!(render(base_url, system, params, records)),
+        ),
         Api::ClaudeCode => {
             let mut conversation = wire;
             conversation["system"] = json!(system.unwrap_or_default());
-            request_body(&conversation, "content", claude_code::content(&sent(records, params), params))
+            request_body(
+                &conversation,
+                "content",
+                claude_code::content(&sent(records, params), params),
+            )
         }
         Api::Responses => {
             let input = responses::input(system, &params["model"], &sent(records, params));
@@ -878,9 +1013,16 @@ pub fn request(
 /// Rebuild the exact request body for the model intent at `index`.
 pub fn rebuild_request(records: &[Record], index: usize) -> Result<Vec<u8>, String> {
     match records.get(index) {
-        Some(Record::Intent { effect: Effect::Model(m), .. }) => {
-            request(m.api, &m.base_url, m.system.as_deref(), &m.params, &records[..index])
-        }
+        Some(Record::Intent {
+            effect: Effect::Model(m),
+            ..
+        }) => request(
+            m.api,
+            &m.base_url,
+            m.system.as_deref(),
+            &m.params,
+            &records[..index],
+        ),
         _ => Err(format!("record {index} is not a model intent")),
     }
 }
@@ -901,15 +1043,22 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(dir: &Path) -> Self {
-        Self { dir: dir.to_path_buf(), thread: Thread::default(), at: 0 }
+        Self {
+            dir: dir.to_path_buf(),
+            thread: Thread::default(),
+            at: 0,
+        }
     }
 
     /// Read new records. While another process is writing, an incomplete last record is normal.
     pub fn more(&mut self) -> Result<Tail, String> {
         let bad = |e: std::io::Error| format!("read {FILE}: {e}");
-        let mut file = plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(bad)?;
+        let mut file =
+            plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(bad)?;
         if file.metadata().map_err(bad)?.len() < self.at {
-            return Err(format!("refused_corruption: {FILE} became shorter while it was read"));
+            return Err(format!(
+                "refused_corruption: {FILE} became shorter while it was read"
+            ));
         }
         file.seek(SeekFrom::Start(self.at)).map_err(bad)?;
         let mut raw = Vec::new();
@@ -940,15 +1089,22 @@ impl Reader {
         self.at += taken as u64;
         Ok(match tail {
             Tail::Clean => Tail::Clean,
-            Tail::Torn { offset, detail } => Tail::Torn { offset: from + offset, detail },
-            Tail::Corrupt { offset, detail } => Tail::Corrupt { offset: from + offset, detail },
+            Tail::Torn { offset, detail } => Tail::Torn {
+                offset: from + offset,
+                detail,
+            },
+            Tail::Corrupt { offset, detail } => Tail::Corrupt {
+                offset: from + offset,
+                detail,
+            },
         })
     }
 }
 
 /// Whether a process is working on this thread. Doesn't acquire or create the lock.
 pub fn in_use(dir: &Path) -> Result<bool, String> {
-    is_locked(&dir.join(LOCK)).map_err(|e| format!("can't determine whether the thread is in use: {LOCK}: {e}"))
+    is_locked(&dir.join(LOCK))
+        .map_err(|e| format!("can't determine whether the thread is in use: {LOCK}: {e}"))
 }
 
 /// The thread was continued elsewhere. This copy can only be continued as a fork.
@@ -977,7 +1133,12 @@ pub type Watch = Box<dyn FnMut(&Record)>;
 impl Journal {
     /// Create a journal in memory, without any files.
     pub fn in_memory() -> Result<Self, String> {
-        let mut j = Self { thread: Thread::default(), store: None, anchor: None, watch: None };
+        let mut j = Self {
+            thread: Thread::default(),
+            store: None,
+            anchor: None,
+            watch: None,
+        };
         j.append(Record::Open {
             thread: String::new(),
             renderer: RENDERER,
@@ -999,7 +1160,11 @@ impl Journal {
         Self::open_or_begin(dir, role, None)
     }
 
-    fn open_or_begin(dir: &Path, role: Option<&str>, forked_from: Option<Origin>) -> Result<Self, String> {
+    fn open_or_begin(
+        dir: &Path,
+        role: Option<&str>,
+        forked_from: Option<Origin>,
+    ) -> Result<Self, String> {
         if v1::exists(dir) {
             return Err("this thread uses an old format that is read-only".to_string());
         }
@@ -1014,15 +1179,27 @@ impl Journal {
             let (t, tail) = read(dir)?;
             match tail {
                 Tail::Clean => t,
-                Tail::Torn { detail, .. } => return Err(format!("the last record is incomplete: {detail}")),
-                Tail::Corrupt { detail, .. } => return Err(format!("refused_corruption: {detail}")),
+                Tail::Torn { detail, .. } => {
+                    return Err(format!("the last record is incomplete: {detail}"))
+                }
+                Tail::Corrupt { detail, .. } => {
+                    return Err(format!("refused_corruption: {detail}"))
+                }
             }
         } else {
             Thread::default()
         };
-        let last = thread.shas.last().map(|s| (thread.shas.len() as u64, s.clone()));
+        let last = thread
+            .shas
+            .last()
+            .map(|s| (thread.shas.len() as u64, s.clone()));
         let log = Log::attach(&path, &LAYOUT, last)?;
-        let mut j = Self { thread, store: Some((dir.to_path_buf(), log, held)), anchor: None, watch: None };
+        let mut j = Self {
+            thread,
+            store: Some((dir.to_path_buf(), log, held)),
+            anchor: None,
+            watch: None,
+        };
         if j.thread.records.is_empty() {
             let version = Some(env!("CARGO_PKG_VERSION").to_string());
             let role = role.map(str::to_string);
@@ -1078,7 +1255,10 @@ impl Journal {
             return Err("only a stored thread can have an anchor".to_string());
         };
         let own = fs::canonicalize(dir).map_err(|e| format!("thread directory: {e}"))?;
-        let own = own.to_str().ok_or("the path of the thread directory is not valid UTF-8")?.to_string();
+        let own = own
+            .to_str()
+            .ok_or("the path of the thread directory is not valid UTF-8")?
+            .to_string();
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -1089,7 +1269,8 @@ impl Journal {
         // The first directory to register owns the thread, even before any action. Creating a hard link to a
         // complete file is atomic, so a crash can't leave an empty claim.
         let claim = file.with_extension(random_hex()?);
-        let linked = fs::write(&claim, format!("{last}\n{own}")).and_then(|()| fs::hard_link(&claim, &file));
+        let linked =
+            fs::write(&claim, format!("{last}\n{own}")).and_then(|()| fs::hard_link(&claim, &file));
         let _ = fs::remove_file(&claim);
         match linked {
             Ok(()) => {}
@@ -1118,12 +1299,16 @@ impl Journal {
             return Err(format!("{} already exists", to.display()));
         }
         let new = Path::new(own).with_file_name(to.file_name().ok_or("a thread requires a name")?);
-        let new = new.to_str().ok_or("the path of the thread directory is not valid UTF-8")?;
+        let new = new
+            .to_str()
+            .ok_or("the path of the thread directory is not valid UTF-8")?;
         let old = fs::read_to_string(anchor).map_err(|e| format!("read anchor: {e}"))?;
         let sha = old.lines().next().unwrap_or("");
         let claim = anchor.with_extension(random_hex()?);
         fs::write(&claim, format!("{sha}\n{new}")).map_err(|e| format!("write anchor: {e}"))?;
-        fs::rename(dir, to).map_err(bad).inspect_err(|_| drop(fs::remove_file(&claim)))?;
+        fs::rename(dir, to)
+            .map_err(bad)
+            .inspect_err(|_| drop(fs::remove_file(&claim)))?;
         fs::rename(&claim, anchor).map_err(|e| {
             let _ = fs::rename(to, dir);
             format!("write anchor: {e}")
@@ -1137,7 +1322,11 @@ impl Journal {
         };
         let bad = |e: std::io::Error| format!("write anchor: {e}");
         let claim = anchor.with_extension(random_hex()?);
-        fs::write(&claim, format!("{}\n{to}", self.thread.shas.last().map_or("", |s| s))).map_err(bad)?;
+        fs::write(
+            &claim,
+            format!("{}\n{to}", self.thread.shas.last().map_or("", |s| s)),
+        )
+        .map_err(bad)?;
         fs::rename(&claim, anchor).map_err(bad)
     }
 
@@ -1152,22 +1341,33 @@ impl Journal {
         if to.join(FILE).exists() {
             return Err("the new thread already exists".to_string());
         }
-        let origin = Origin { thread: t.id().to_string(), records: t.records.len() as u64 - 1 };
+        let origin = Origin {
+            thread: t.id().to_string(),
+            records: t.records.len() as u64 - 1,
+        };
         let own = t.role().map(str::to_string);
-        let (role, terms) = role.map_or((own.as_deref(), None), |(r, terms)| (Some(r), Some(terms)));
+        let (role, terms) =
+            role.map_or((own.as_deref(), None), |(r, terms)| (Some(r), Some(terms)));
         let mut new = Self::open_or_begin(to, role, Some(origin))?;
         for r in &t.records {
             // The files referenced by a change are stored in the thread.
-            let Record::Changed { files, .. } = r else { continue };
+            let Record::Changed { files, .. } = r else {
+                continue;
+            };
             for k in files.iter().flat_map(|f| [&f.before, &f.after]).flatten() {
                 if let Some(b) = &k.blob {
-                    stage_blob(to, &verify_blob_readonly(from, b, k.len)?).map_err(|e| format!("store blob: {e}"))?;
+                    stage_blob(to, &verify_blob_readonly(from, b, k.len)?)
+                        .map_err(|e| format!("store blob: {e}"))?;
                 }
             }
         }
         new.set_defer_sync(true);
         // Keep the original times, if known.
-        t.records.into_iter().zip(t.times).skip(1).try_for_each(|(r, at)| new.put(r, at))?;
+        t.records
+            .into_iter()
+            .zip(t.times)
+            .skip(1)
+            .try_for_each(|(r, at)| new.put(r, at))?;
         terms.map_or(Ok(()), |terms| new.append(Record::Terms(terms)))?;
         new.set_defer_sync(false);
         let blobs = to.join("blobs");
@@ -1189,7 +1389,8 @@ impl Journal {
     }
 
     fn put(&mut self, r: Record, at: Option<u64>) -> Result<(), String> {
-        let bytes = serde_json::to_vec(&Stamped { at, record: &r }).map_err(|e| format!("encode record: {e}"))?;
+        let bytes = serde_json::to_vec(&Stamped { at, record: &r })
+            .map_err(|e| format!("encode record: {e}"))?;
         self.thread.add_checked(r)?;
         self.thread.times.push(at);
         let Some((dir, log, _)) = &mut self.store else {
@@ -1198,21 +1399,31 @@ impl Journal {
             return Ok(());
         };
         let sha = if bytes.len() >= BLOB_THRESHOLD {
-            let store = if log.defer_sync { stage_blob } else { publish_blob };
+            let store = if log.defer_sync {
+                stage_blob
+            } else {
+                publish_blob
+            };
             let (blob, len) = store(dir, &bytes).map_err(|e| format!("store blob: {e}"))?;
-            let reference = serde_json::to_vec(&BlobRef { blob, len }).map_err(|e| e.to_string())?;
+            let reference =
+                serde_json::to_vec(&BlobRef { blob, len }).map_err(|e| e.to_string())?;
             log.append(&reference)?
         } else {
             log.append(&bytes)?
         };
         self.thread.shas.push(sha.to_string());
-        if let (Some((anchor, own)), Some(Record::Intent { .. })) = (&self.anchor, self.thread.records.last()) {
+        if let (Some((anchor, own)), Some(Record::Intent { .. })) =
+            (&self.anchor, self.thread.records.last())
+        {
             // Written before the action starts. Not synced, because losing it only weakens the detection of
             // copies.
             let new = anchor.with_extension(random_hex()?);
-            fs::write(&new, format!("{}\n{own}", self.thread.shas.last().map_or("", |s| s)))
-                .and_then(|()| fs::rename(&new, anchor))
-                .map_err(|e| format!("write anchor: {e}"))?;
+            fs::write(
+                &new,
+                format!("{}\n{own}", self.thread.shas.last().map_or("", |s| s)),
+            )
+            .and_then(|()| fs::rename(&new, anchor))
+            .map_err(|e| format!("write anchor: {e}"))?;
         }
         self.stored();
         Ok(())
@@ -1246,9 +1457,17 @@ pub fn export(dir: &Path) -> Result<Value, String> {
         (1, json!(events), tail)
     } else {
         let (t, tail) = read(dir)?;
-        let records: Vec<Stamped> =
-            t.records.iter().zip(&t.times).map(|(record, &at)| Stamped { at, record }).collect();
-        (2, serde_json::to_value(records).map_err(|e| e.to_string())?, tail)
+        let records: Vec<Stamped> = t
+            .records
+            .iter()
+            .zip(&t.times)
+            .map(|(record, &at)| Stamped { at, record })
+            .collect();
+        (
+            2,
+            serde_json::to_value(records).map_err(|e| e.to_string())?,
+            tail,
+        )
     };
     let tail = match tail {
         Tail::Clean => "clean".to_string(),

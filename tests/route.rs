@@ -28,7 +28,10 @@ fn execute_run(
     cancel: CancelBoundary,
 ) -> Result<RunOutcome, String> {
     let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras { anchors: anchors.as_deref(), ..Extras::default() };
+    let extras = Extras {
+        anchors: anchors.as_deref(),
+        ..Extras::default()
+    };
     execute(cfg, op_id, go, thread, crash, cancel, extras)
 }
 
@@ -60,8 +63,16 @@ fn serve(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<String>
     serve_status(200, replies)
 }
 
-fn serve_status(status: u16, replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
-    serve_each(replies.into_iter().map(|(kind, body)| (format!("{status} X\r\ncontent-type: {kind}"), body)).collect())
+fn serve_status(
+    status: u16,
+    replies: Vec<(&'static str, String)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_each(
+        replies
+            .into_iter()
+            .map(|(kind, body)| (format!("{status} X\r\ncontent-type: {kind}"), body))
+            .collect(),
+    )
 }
 
 /// Responses with a status and headers.
@@ -78,10 +89,18 @@ fn serve_each(replies: Vec<(String, String)>) -> (String, Arc<Mutex<Vec<String>>
                 let n = s.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&buf);
-                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
                 let len = head
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
                     .unwrap_or(0usize);
                 if body.len() >= len {
                     break;
@@ -90,7 +109,11 @@ fn serve_each(replies: Vec<(String, String)>) -> (String, Arc<Mutex<Vec<String>>
             let mut log = log.lock().unwrap();
             let (head, body) = replies.get(log.len()).or(replies.last()).unwrap();
             log.push(String::from_utf8(buf).unwrap());
-            let _ = write!(s, "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = write!(
+                s,
+                "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
         }
     });
     (url, seen)
@@ -130,13 +153,23 @@ fn with_view(mut cfg: Value, folder: &Path) -> Value {
 
 fn ask(cfg: &Value, op: &str, thread: &Path) -> Result<RunOutcome, String> {
     let cfg = SkeinConfig::parse_strict_json(&cfg.to_string())?;
-    execute_run(&cfg, op, Go::Say("hi"), Some(thread), CrashStep::None, CancelBoundary::None)
+    execute_run(
+        &cfg,
+        op,
+        Go::Say("hi"),
+        Some(thread),
+        CrashStep::None,
+        CancelBoundary::None,
+    )
 }
 
 fn last_reply(thread: &Path) -> skein::http_client::ModelReply {
     let (t, _) = journal::read(thread).unwrap();
     match t.records.last() {
-        Some(Record::Receipt { outcome: Outcome::Model(m), .. }) => *m.clone(),
+        Some(Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        }) => *m.clone(),
         other => panic!("not a model receipt: {other:?}"),
     }
 }
@@ -171,23 +204,50 @@ fn route_requires_an_address_and_billing_type() {
     let is = |url: &str, answered: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
-        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap().route.is_model(answered)
+        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string())
+            .unwrap()
+            .route
+            .is_model(answered)
     };
     let there = "https://openrouter.ai/api/v1";
     assert!(is(there, "m") && is(there, "m-20261221") && is("https://provider.example/v1", "m"));
     assert!(!is("https://provider.example/v1", "m-20261221"));
-    for other in ["", "m-", "m-mini", "m-2026122", "m-20261221-x", "m20261221", "n"] {
+    for other in [
+        "",
+        "m-",
+        "m-mini",
+        "m-2026122",
+        "m-20261221-x",
+        "m20261221",
+        "n",
+    ] {
         assert!(!is(there, other), "{other}");
     }
     let names = told(there);
     assert!(
-        names.contains(&("X-OpenRouter-Title", "Skein")) && names.contains(&("X-OpenRouter-App-Visibility", "hidden"))
+        names.contains(&("X-OpenRouter-Title", "Skein"))
+            && names.contains(&("X-OpenRouter-App-Visibility", "hidden"))
     );
-    assert!(told("https://provider.example/v1").is_empty() && told("https://openrouter.ai.example/v1").is_empty());
-    assert_eq!(change(&[other("https://provider.example/v1"), ("provider_only", Value::Null)]), Ok(()));
+    assert!(
+        told("https://provider.example/v1").is_empty()
+            && told("https://openrouter.ai.example/v1").is_empty()
+    );
+    assert_eq!(
+        change(&[
+            other("https://provider.example/v1"),
+            ("provider_only", Value::Null)
+        ]),
+        Ok(())
+    );
     let local = [other("http://127.0.0.1:9/v1"), ("billing", json!("local"))];
     assert_eq!(change(&local), Ok(()));
-    assert_eq!(change(&[("reasoning_effort", json!("low")), ("efforts", json!(["low"]))]), Ok(()));
+    assert_eq!(
+        change(&[
+            ("reasoning_effort", json!("low")),
+            ("efforts", json!(["low"]))
+        ]),
+        Ok(())
+    );
 
     for (pairs, why) in [
         (vec![("billing", Value::Null)], "missing field `billing`"),
@@ -208,18 +268,43 @@ fn route_requires_an_address_and_billing_type() {
             "requires route.efforts",
         ),
         (vec![("credential_file", Value::Null)], "credential_file"),
-        (vec![("credential_file", json!("keys/provider"))], "absolute"),
+        (
+            vec![("credential_file", json!("keys/provider"))],
+            "absolute",
+        ),
         (vec![("provider_only", Value::Null)], "provider_only"),
         (
-            vec![other("https://provider.example/v1"), ("provider_only", Value::Null), ("prompt_cache", json!(true))],
+            vec![
+                other("https://provider.example/v1"),
+                ("provider_only", Value::Null),
+                ("prompt_cache", json!(true)),
+            ],
             "prompt_cache",
         ),
-        (vec![("expected_response_provider", Value::Null)], "expected_response_provider"),
-        (vec![other("https://OpenRouter.ai:443/v1"), ("provider_only", Value::Null)], "provider_only"),
-        (vec![other("https://openrouter.ai./v1"), ("provider_only", Value::Null)], "provider_only"),
+        (
+            vec![("expected_response_provider", Value::Null)],
+            "expected_response_provider",
+        ),
+        (
+            vec![
+                other("https://OpenRouter.ai:443/v1"),
+                ("provider_only", Value::Null),
+            ],
+            "provider_only",
+        ),
+        (
+            vec![
+                other("https://openrouter.ai./v1"),
+                ("provider_only", Value::Null),
+            ],
+            "provider_only",
+        ),
         (vec![("api_key_env", json!("KEY"))], "unknown field"),
         (vec![("allow_fallbacks", json!(false))], "unknown field"),
-        (vec![("verified_free_or_local", json!(true))], "unknown field"),
+        (
+            vec![("verified_free_or_local", json!(true))],
+            "unknown field",
+        ),
     ] {
         let err = change(&pairs).expect_err(why);
         assert!(err.contains(why), "{pairs:?}: {err}");
@@ -258,7 +343,9 @@ fn key_file_must_be_private_and_contain_one_key() {
     dir.file("huge", 0o600, &"k".repeat(70_000));
     dir.file("short", 0o600, "sk-1234");
     dir.file("quoted", 0o600, "\"sk-secret\"");
-    for name in ["short", "quoted", "link", "pipe", "group", "world", "empty", "two", "huge", "missing", "."] {
+    for name in [
+        "short", "quoted", "link", "pipe", "group", "world", "empty", "two", "huge", "missing", ".",
+    ] {
         let err = read_key(dir.0.join(name).to_str().unwrap()).expect_err(name);
         assert!(!err.contains("sk-"), "{name}: {err}");
     }
@@ -272,16 +359,27 @@ fn key_is_sent_only_to_the_provider_and_never_stored() {
         {"id": "a", "type": "function", "function": {"name": "exec",
             "arguments": json!({"command": format!("cat {}", key.display())}).to_string()}}]}}],
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
-    let (url, seen) = serve(vec![("application/json", read_it.to_string()), reply("mock", "done")]);
+    let (url, seen) = serve(vec![
+        ("application/json", read_it.to_string()),
+        reply("mock", "done"),
+    ]);
     let route = json!({"route": {"base_url": url, "model": "mock", "billing": "metered",
         "credential_file": key}});
     let thread = dir.0.join("thread");
     // The model requests the key file itself, which is in a readable directory.
-    let cfg = if cfg!(target_os = "macos") { with_view(route, &dir.0) } else { route };
+    let cfg = if cfg!(target_os = "macos") {
+        with_view(route, &dir.0)
+    } else {
+        route
+    };
     let result = ask(&cfg, "a", &thread);
 
     let seen = seen.lock().unwrap();
-    assert!(seen[0].contains("Authorization: Bearer sk-secret\r\n"), "{}", seen[0]);
+    assert!(
+        seen[0].contains("Authorization: Bearer sk-secret\r\n"),
+        "{}",
+        seen[0]
+    );
     if cfg!(target_os = "macos") {
         assert_eq!(result.unwrap().assistant_text, "done");
         let second = body_of(&seen[1]).to_string();
@@ -299,7 +397,10 @@ fn response_containing_the_key_is_discarded_but_its_cost_is_kept() {
     let dir = Dir::new();
     let key = dir.file("key.txt", 0o600, "sk-secret");
     let split = |a: &str, b: &str| {
-        stream(&[delta(json!({"content": a}), Value::Null), delta(json!({"content": b}), json!("stop"))])
+        stream(&[
+            delta(json!({"content": a}), Value::Null),
+            delta(json!({"content": b}), json!("stop")),
+        ])
     };
     let escaped = |r: (&'static str, String)| (r.0, r.1.replace("sk-secret", "\\u0073k-secret"));
     for (n, (status, body)) in [
@@ -307,8 +408,20 @@ fn response_containing_the_key_is_discarded_but_its_cost_is_kept() {
         (200, escaped(reply("mock", "your key is sk-secret"))),
         (200, split("your key is sk-", "secret")),
         (200, reply("sk-secret", "x")),
-        (400, ("application/json", json!({"error": "bad key sk-secret"}).to_string())),
-        (400, escaped(("application/json", json!({"error": "bad key sk-secret"}).to_string()))),
+        (
+            400,
+            (
+                "application/json",
+                json!({"error": "bad key sk-secret"}).to_string(),
+            ),
+        ),
+        (
+            400,
+            escaped((
+                "application/json",
+                json!({"error": "bad key sk-secret"}).to_string(),
+            )),
+        ),
         (400, ("text/plain", "bad key sk-secret".to_string())),
     ]
     .into_iter()
@@ -326,7 +439,10 @@ fn response_containing_the_key_is_discarded_but_its_cost_is_kept() {
         assert_eq!((kept.raw.as_str(), kept.text.as_str()), ("", ""), "{n}");
         if status == 200 {
             assert_eq!(kept.status, ReplyStatus::Failed);
-            assert!(matches!(kept.billing, BillingOutcome::Settled { .. }), "{n}: {kept:?}");
+            assert!(
+                matches!(kept.billing, BillingOutcome::Settled { .. }),
+                "{n}: {kept:?}"
+            );
         } else {
             assert_eq!(kept.status, ReplyStatus::Refused);
         }
@@ -340,26 +456,43 @@ fn response_from_another_model_is_rejected_but_its_cost_is_kept() {
     let dir = Dir::new();
     let nameless = json!({"choices": [{"message": {"content": "x"}}],
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
-    for (n, bad) in [reply("mock-mini", "no"), reply("Mock", "no"), ("application/json", nameless.to_string())]
-        .into_iter()
-        .enumerate()
+    for (n, bad) in [
+        reply("mock-mini", "no"),
+        reply("Mock", "no"),
+        ("application/json", nameless.to_string()),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let (url, seen) = serve(vec![bad, reply("mock", "yes")]);
         let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}});
         let thread = dir.0.join(format!("t{n}"));
-        assert!(ask(&cfg, "a", &thread).unwrap_err().contains("model_mismatch"));
+        assert!(ask(&cfg, "a", &thread)
+            .unwrap_err()
+            .contains("model_mismatch"));
         let kept = last_reply(&thread);
         assert_eq!(kept.status, ReplyStatus::Failed);
-        assert!(matches!(kept.billing, BillingOutcome::Settled { .. }), "{:?}", kept.billing);
+        assert!(
+            matches!(kept.billing, BillingOutcome::Settled { .. }),
+            "{:?}",
+            kept.billing
+        );
         assert_eq!(ask(&cfg, "b", &thread).unwrap().assistant_text, "yes");
         let sent = body_of(&seen.lock().unwrap()[1])["messages"].clone();
-        assert_eq!(sent.as_array().unwrap().len(), 2, "the rejected reply must not be sent again");
+        assert_eq!(
+            sent.as_array().unwrap().len(),
+            2,
+            "the rejected reply must not be sent again"
+        );
     }
     // A provider that reports a longer name can be pinned to it.
     let (url, _) = serve(vec![reply("mock-2026-12", "yes")]);
     let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "metered",
         "expected_response_model": "mock-2026-12"}});
-    assert_eq!(ask(&cfg, "a", &dir.0.join("alias")).unwrap().assistant_text, "yes");
+    assert_eq!(
+        ask(&cfg, "a", &dir.0.join("alias")).unwrap().assistant_text,
+        "yes"
+    );
 }
 
 #[test]
@@ -398,22 +531,36 @@ fn streamed_tool_calls_are_assembled_completely() {
         piece(0, Value::Null, Value::Null, &one[9..]),
         delta(json!({}), json!("tool_calls")),
     ]);
-    let answer =
-        stream(&[delta(json!({"content": "do"}), Value::Null), delta(json!({"content": "ne"}), json!("stop"))]);
+    let answer = stream(&[
+        delta(json!({"content": "do"}), Value::Null),
+        delta(json!({"content": "ne"}), json!("stop")),
+    ]);
     let (url, seen) = serve(vec![calls, answer]);
-    let cfg =
-        with_view(json!({"route": {"base_url": url, "model": "mock", "billing": "metered", "stream": true}}), &dir.0);
+    let cfg = with_view(
+        json!({"route": {"base_url": url, "model": "mock", "billing": "metered", "stream": true}}),
+        &dir.0,
+    );
     let file = dir.file("cfg.json", 0o600, &cfg.to_string());
-    let out = std::process::Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"))
-        .args(["--no-store", "--prompt", "hi", "--config"])
-        .arg(file)
-        .output()
-        .unwrap();
+    let out = std::process::Command::new(
+        Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"),
+    )
+    .args(["--no-store", "--prompt", "hi", "--config"])
+    .arg(file)
+    .output()
+    .unwrap();
     let shown = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && shown.contains("done"), "{shown}{out:?}");
+    assert!(
+        out.status.success() && shown.contains("done"),
+        "{shown}{out:?}"
+    );
     let messages = body_of(&seen.lock().unwrap()[1])["messages"].clone();
     for (id, content) in [("a", "FIRST"), ("b", "SECOND")] {
-        let m = messages.as_array().unwrap().iter().find(|m| m["tool_call_id"] == id).unwrap();
+        let m = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .unwrap();
         assert!(m["content"].as_str().unwrap().contains(content), "{m}");
     }
 }
@@ -426,7 +573,9 @@ fn prompt_caching_is_requested_only_if_configured() {
     let (url, seen) = serve(vec![reply("mock", "one")]);
     let route = |more: Value| {
         let mut r = json!({"base_url": url, "model": "mock", "billing": "metered", "provider_only": ["anthropic"]});
-        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        r.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         json!({"route": r})
     };
     let thread = dir.0.join("t");
@@ -470,9 +619,19 @@ fn reasoning_is_returned_only_to_the_model_that_produced_it() {
         json!({"only": ["anthropic"], "allow_fallbacks": false, "require_parameters": true})
     );
     // Where it is enabled by default, it would remove the middle of a long conversation.
-    assert_eq!(bodies[0]["plugins"], json!([{"id": "context-compression", "enabled": false}]));
-    let answer =
-        |b: &Value| b["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap().clone();
+    assert_eq!(
+        bodies[0]["plugins"],
+        json!([{"id": "context-compression", "enabled": false}])
+    );
+    let answer = |b: &Value| {
+        b["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .unwrap()
+            .clone()
+    };
     assert_eq!(
         answer(&bodies[1])["reasoning_details"],
         json!([
@@ -480,12 +639,23 @@ fn reasoning_is_returned_only_to_the_model_that_produced_it() {
             {"type": "reasoning.encrypted", "index": 1, "data": "opaque"},
         ])
     );
-    assert_eq!(answer(&bodies[2]), json!({"role": "assistant", "content": "one"}));
+    assert_eq!(
+        answer(&bodies[2]),
+        json!({"role": "assistant", "content": "one"})
+    );
     // The requests can still be rebuilt from the journal.
     let (t, _) = journal::read(&thread).unwrap();
-    let sent = t.records.iter().enumerate().filter(|(_, r)| matches!(r, Record::Intent { .. }));
+    let sent = t
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, Record::Intent { .. }));
     for ((i, _), body) in sent.zip(&bodies) {
-        assert_eq!(&serde_json::from_slice::<Value>(&journal::rebuild_request(&t.records, i).unwrap()).unwrap(), body);
+        assert_eq!(
+            &serde_json::from_slice::<Value>(&journal::rebuild_request(&t.records, i).unwrap())
+                .unwrap(),
+            body
+        );
     }
 }
 
@@ -493,7 +663,12 @@ fn reasoning_is_returned_only_to_the_model_that_produced_it() {
 #[test]
 fn deepseek_receives_the_reasoning_of_every_response() {
     let dir = Dir::new();
-    let think = |t: &str| delta(json!({"content": null, "reasoning_content": t}), Value::Null);
+    let think = |t: &str| {
+        delta(
+            json!({"content": null, "reasoning_content": t}),
+            Value::Null,
+        )
+    };
     let said = |model: &str, message: Value| {
         let v = json!({"model": model, "choices": [{"message": message, "finish_reason": "stop"}]});
         ("application/json", v.to_string())
@@ -511,87 +686,177 @@ fn deepseek_receives_the_reasoning_of_every_response() {
     let (url, seen) = serve(vec![
         first,
         said("deepseek-flash", json!({"content": "two"})),
-        said("other", json!({"content": "three", "reasoning_content": "my own"})),
+        said(
+            "other",
+            json!({"content": "three", "reasoning_content": "my own"}),
+        ),
         said("other", both),
-        said("deepseek-flash", json!({"content": "five", "reasoning_content": "again"})),
+        said(
+            "deepseek-flash",
+            json!({"content": "five", "reasoning_content": "again"}),
+        ),
         said("other", json!({"content": "six"})),
     ]);
     let thread = dir.0.join("t");
-    let models = ["deepseek-flash", "deepseek-flash", "other", "other", "deepseek-flash", "other"];
+    let models = [
+        "deepseek-flash",
+        "deepseek-flash",
+        "other",
+        "other",
+        "deepseek-flash",
+        "other",
+    ];
     for (n, model) in models.into_iter().enumerate() {
         let route = json!({"route": {"base_url": url, "model": model, "billing": "local", "stream": n == 0,
             "efforts": ["low", "max"], "reasoning_effort": "max"}});
-        ask(&with_view(route, &dir.0), &format!("op{n}"), &thread).unwrap_or_else(|e| panic!("{n}: {e}"));
+        ask(&with_view(route, &dir.0), &format!("op{n}"), &thread)
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
     }
     let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|r| body_of(r)).collect();
     let back = |b: &Value| -> Vec<Value> {
-        let messages = b["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant");
+        let messages = b["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant");
         messages.map(|m| m["reasoning_content"].clone()).collect()
     };
     // Unchanged, only to its own model, and without invented content.
     assert_eq!(back(&bodies[1]), [json!(hello)]);
-    assert_eq!(back(&bodies[3]), [Value::Null, Value::Null, json!("my own")]);
-    assert_eq!(back(&bodies[4]), [json!(hello), Value::Null, Value::Null, Value::Null]);
+    assert_eq!(
+        back(&bodies[3]),
+        [Value::Null, Value::Null, json!("my own")]
+    );
+    assert_eq!(
+        back(&bodies[4]),
+        [json!(hello), Value::Null, Value::Null, Value::Null]
+    );
     // Reasoning received in both formats is returned in one.
     let last = &bodies[5]["messages"];
-    let fourth = last.as_array().unwrap().iter().find(|m| m["content"] == "four").unwrap();
-    assert!(fourth["reasoning_details"].is_array() && fourth.get("reasoning_content").is_none(), "{fourth}");
+    let fourth = last
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["content"] == "four")
+        .unwrap();
+    assert!(
+        fourth["reasoning_details"].is_array() && fourth.get("reasoning_content").is_none(),
+        "{fourth}"
+    );
     // Outside OpenRouter, the effort has this name.
     assert!(bodies[0]["reasoning_effort"] == "max" && bodies[0].get("reasoning").is_none());
     assert!(bodies[0].get("provider").is_none());
     let (t, _) = journal::read(&thread).unwrap();
-    let sent = t.records.iter().enumerate().filter(|(_, r)| matches!(r, Record::Intent { .. }));
+    let sent = t
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, Record::Intent { .. }));
     for ((i, _), body) in sent.zip(&bodies) {
-        assert_eq!(&serde_json::from_slice::<Value>(&journal::rebuild_request(&t.records, i).unwrap()).unwrap(), body);
+        assert_eq!(
+            &serde_json::from_slice::<Value>(&journal::rebuild_request(&t.records, i).unwrap())
+                .unwrap(),
+            body
+        );
     }
     // At DeepSeek's own address, a response without reasoning is marked as such, regardless of the model.
     let params = json!({"model": "deepseek-flash"});
-    let there = journal::request(Api::Chat, "https://api.deepseek.com/v1", None, &params, &t.records).unwrap();
+    let there = journal::request(
+        Api::Chat,
+        "https://api.deepseek.com/v1",
+        None,
+        &params,
+        &t.records,
+    )
+    .unwrap();
     let all = back(&serde_json::from_slice(&there).unwrap());
-    assert_eq!(all, [json!(hello), json!(""), json!(""), json!(""), json!("again"), json!("")]);
+    assert_eq!(
+        all,
+        [
+            json!(hello),
+            json!(""),
+            json!(""),
+            json!(""),
+            json!("again"),
+            json!("")
+        ]
+    );
 }
 
 /// Only an explicit overload response is retried, a few times, and only if this costs nothing.
 #[test]
 fn busy_provider_is_retried_but_a_lost_response_is_not() {
     let dir = Dir::new();
-    let no =
-        |status: u16, more: &str| (format!("{status} X{more}"), json!({"error": {"message": "slow down"}}).to_string());
+    let no = |status: u16, more: &str| {
+        (
+            format!("{status} X{more}"),
+            json!({"error": {"message": "slow down"}}).to_string(),
+        )
+    };
     let soon = "\r\nretry-after: 1";
-    let yes = || ("200 OK\r\ncontent-type: application/json".to_string(), reply("mock", "ok").1);
+    let yes = || {
+        (
+            "200 OK\r\ncontent-type: application/json".to_string(),
+            reply("mock", "ok").1,
+        )
+    };
     let run = |name: &str, billing: &str, replies: Vec<(String, String)>| {
         let (url, seen) = serve_each(replies);
         let route = json!({"route": {"base_url": url, "model": "mock", "billing": billing}});
         let thread = dir.0.join(name);
         let done = ask(&route, "a", &thread);
         let sent: Vec<Value> = seen.lock().unwrap().iter().map(|r| body_of(r)).collect();
-        assert!(sent.iter().all(|b| *b == sent[0]), "{name}: every attempt must send the same body");
+        assert!(
+            sent.iter().all(|b| *b == sent[0]),
+            "{name}: every attempt must send the same body"
+        );
         let waits: Vec<Option<u64>> = (journal::read(&thread).unwrap().0.records.iter())
             .filter_map(|r| match r {
-                Record::Receipt { outcome: Outcome::Model(m), .. } => Some(m.again_in),
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } => Some(m.again_in),
                 _ => None,
             })
             .collect();
-        assert_eq!(waits.len(), sent.len(), "{name}: every attempt must be recorded");
+        assert_eq!(
+            waits.len(),
+            sent.len(),
+            "{name}: every attempt must be recorded"
+        );
         (done.map(|d| d.assistant_text), waits)
     };
     // Even in a turn that is limited to one request.
     let (said, waits) = run("busy", "local", vec![no(503, soon), no(429, soon), yes()]);
-    assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(1), Some(1), None]));
+    assert_eq!(
+        (said.unwrap().as_str(), waits),
+        ("ok", vec![Some(1), Some(1), None])
+    );
     // It doesn't specify a time.
     let (said, waits) = run("mute", "local", vec![no(503, ""), yes()]);
     assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(2), None]));
     let (said, waits) = run("always", "local", vec![no(429, soon)]);
     assert!(said.unwrap_err().contains("HTTP 429: slow down"));
     assert_eq!(waits, [Some(1), Some(1), Some(1), None]);
-    let (said, waits) = run("long", "local", vec![no(429, "\r\nretry-after: 3600"), yes()]);
+    let (said, waits) = run(
+        "long",
+        "local",
+        vec![no(429, "\r\nretry-after: 3600"), yes()],
+    );
     let said = said.unwrap_err();
-    assert!(said.contains("slow down; the provider requested a retry after 3600 seconds"), "{said}");
+    assert!(
+        said.contains("slow down; the provider requested a retry after 3600 seconds"),
+        "{said}"
+    );
     assert_eq!(waits, [None]);
     for (name, billing, refusal) in [
         ("useless", "local", no(429, "\r\nx-should-retry: false")),
         ("broken", "local", no(500, soon)),
-        ("a date", "local", no(429, "\r\nretry-after: Wed, 01 Jan 2031 00:00:00 GMT")),
+        (
+            "a date",
+            "local",
+            no(429, "\r\nretry-after: Wed, 01 Jan 2031 00:00:00 GMT"),
+        ),
         // The cost of this response is unknown.
         ("paid", "metered", no(429, soon)),
     ] {
@@ -610,13 +875,26 @@ fn retries_respect_the_turn_limits() {
         let route = json!({"base_url": url, "model": "mock", "billing": "local", "timeout_seconds": timeout});
         let cfg = json!({"route": route, "view": {"read": [dir.0]}, "limits": limits});
         let error = ask(&cfg, "a", &dir.0.join(name)).unwrap_err();
-        assert!(error.contains("HTTP 503"), "the error must state the reason: {error}");
+        assert!(
+            error.contains("HTTP 503"),
+            "the error must state the reason: {error}"
+        );
         let n = seen.lock().unwrap().len();
         n
     };
-    assert_eq!(run("two", 90, json!({"max_requests": 2, "max_tool_calls": 4})), 2);
+    assert_eq!(
+        run("two", 90, json!({"max_requests": 2, "max_tool_calls": 4})),
+        2
+    );
     // There would be too little time left for an answer.
-    assert_eq!(run("late", 90, json!({"max_requests": 9, "max_tool_calls": 4, "max_wall_seconds": 20})), 1);
+    assert_eq!(
+        run(
+            "late",
+            90,
+            json!({"max_requests": 9, "max_tool_calls": 4, "max_wall_seconds": 20})
+        ),
+        1
+    );
 }
 
 /// The provider's message may contain no more than "User not found."
@@ -626,7 +904,10 @@ fn rejected_key_error_suggests_a_fix() {
     let folder = dir.0.join(".config/skein");
     fs::create_dir_all(&folder).unwrap();
     for (name, helps) in [
-        ("openrouter.key", "was rejected (User not found.); save a new one with: skein login openrouter"),
+        (
+            "openrouter.key",
+            "was rejected (User not found.); save a new one with: skein login openrouter",
+        ),
         ("own.key", "own.key was rejected (User not found.)"),
     ] {
         let key = dir.file(&format!(".config/skein/{name}"), 0o600, "sk-planted-key\n");
@@ -643,12 +924,19 @@ fn rejection_is_free_only_at_openrouter() {
     let route = |url: &str| {
         let r = json!({"base_url": url, "model": "m", "billing": "metered", "credential_file": "/keys/one",
             "provider_only": ["acme"], "expected_response_provider": "Acme"});
-        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap().route
+        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string())
+            .unwrap()
+            .route
     };
-    let (mut there, elsewhere) = (route("https://openrouter.ai/api/v1"), route("https://provider.example/v1"));
+    let (mut there, elsewhere) = (
+        route("https://openrouter.ai/api/v1"),
+        route("https://provider.example/v1"),
+    );
     let policy = "No endpoints found matching your data policy";
     assert_eq!(explain_restriction(&there, policy), "");
-    there.request.insert("provider".into(), json!({"data_collection": "deny"}));
+    there
+        .request
+        .insert("provider".into(), json!({"data_collection": "deny"}));
     assert!(
         explain_restriction(&there, policy).contains("data_collection in its file")
             && explain_restriction(&there, "busy").is_empty()
@@ -656,9 +944,18 @@ fn rejection_is_free_only_at_openrouter() {
     for status in [400, 401, 402, 403, 404, 408, 429, 500, 502, 503, 504] {
         // These may have started a response.
         let open = [408, 500, 502, 504].contains(&status);
-        let zero = matches!(refused_cost(&there, status), BillingOutcome::VerifiedZero { .. });
+        let zero = matches!(
+            refused_cost(&there, status),
+            BillingOutcome::VerifiedZero { .. }
+        );
         assert_eq!(zero, !open, "{status}");
-        assert!(matches!(refused_cost(&elsewhere, status), BillingOutcome::Unknown { .. }), "{status}");
+        assert!(
+            matches!(
+                refused_cost(&elsewhere, status),
+                BillingOutcome::Unknown { .. }
+            ),
+            "{status}"
+        );
     }
 }
 
@@ -670,12 +967,19 @@ fn response_with_only_reasoning_is_rejected() {
         delta(json!({"reasoning_content": "Hm."}), json!("stop")),
     ]);
     let (url, _) = serve(vec![first]);
-    let route = json!({"route": {"base_url": url, "model": "mock", "billing": "metered", "stream": true}});
+    let route =
+        json!({"route": {"base_url": url, "model": "mock", "billing": "metered", "stream": true}});
     let thread = dir.0.join("t");
-    assert!(ask(&route, "a", &thread).unwrap_err().contains("response was empty"));
+    assert!(ask(&route, "a", &thread)
+        .unwrap_err()
+        .contains("response was empty"));
     // It was still billed.
     let r = last_reply(&thread);
-    assert!(matches!(r.billing, BillingOutcome::Settled { .. }), "{:?}", r.billing);
+    assert!(
+        matches!(r.billing, BillingOutcome::Settled { .. }),
+        "{:?}",
+        r.billing
+    );
 }
 
 #[test]
@@ -693,16 +997,31 @@ fn truncated_or_malformed_response_is_rejected() {
         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": "0.0001"}});
     for (n, (bad, why)) in [
         (("application/json", cut.to_string()), "truncated: length"),
-        (stream(&[delta(json!({"content": "half"}), json!("length"))]), "truncated: length"),
-        (stream(&[call(json!(0), "a"), call(json!(0), "b")]), "id changed part way"),
-        (stream(&[call(json!(0), "a"), call(json!(1), "a")]), "used twice"),
+        (
+            stream(&[delta(json!({"content": "half"}), json!("length"))]),
+            "truncated: length",
+        ),
+        (
+            stream(&[call(json!(0), "a"), call(json!(0), "b")]),
+            "id changed part way",
+        ),
+        (
+            stream(&[call(json!(0), "a"), call(json!(1), "a")]),
+            "used twice",
+        ),
         (stream(&[call(Value::Null, "a")]), "missing index"),
         // A later valid ending or model name doesn't make a response valid.
         (
-            stream(&[delta(json!({"content": "half"}), json!("length")), delta(json!({}), json!("stop"))]),
+            stream(&[
+                delta(json!({"content": "half"}), json!("length")),
+                delta(json!({}), json!("stop")),
+            ]),
             "truncated: length",
         ),
-        (stream(&[json!({"model": "other", "choices": [{"delta": {"content": "x"}}]})]), "model changed part way"),
+        (
+            stream(&[json!({"model": "other", "choices": [{"delta": {"content": "x"}}]})]),
+            "model changed part way",
+        ),
         (
             stream(&[
                 json!({"model": "mock", "provider": "A", "choices": [{"delta": {"content": "x"}}]}),
@@ -710,12 +1029,21 @@ fn truncated_or_malformed_response_is_rejected() {
             ]),
             "provider changed part way",
         ),
-        (stream(&[delta(json!({"content": "x"}), json!("new_kind_of_failure"))]), "truncated"),
-        (stream(&[delta(json!({"tool_calls": {"index": 0}}), Value::Null)]), "expected array"),
+        (
+            stream(&[delta(json!({"content": "x"}), json!("new_kind_of_failure"))]),
+            "truncated",
+        ),
+        (
+            stream(&[delta(json!({"tool_calls": {"index": 0}}), Value::Null)]),
+            "expected array",
+        ),
         (
             stream(&[
                 call(json!(0), "a"),
-                delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}), Value::Null),
+                delta(
+                    json!({"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}),
+                    Value::Null,
+                ),
             ]),
             "arguments is not text",
         ),
@@ -727,7 +1055,13 @@ fn truncated_or_malformed_response_is_rejected() {
             )]),
             "type is not text",
         ),
-        (("application/json", cut.to_string().replace("\"length\"", "[\"stop\"]")), "finish_reason is not text"),
+        (
+            (
+                "application/json",
+                cut.to_string().replace("\"length\"", "[\"stop\"]"),
+            ),
+            "finish_reason is not text",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -758,27 +1092,45 @@ fn claude_thread_continues_after_a_tool_change() {
                 let n = s.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
                 let whole = String::from_utf8_lossy(&buf).into_owned();
-                if let Some(v) = whole.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str::<Value>(b).ok()) {
+                if let Some(v) = whole
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, b)| serde_json::from_str::<Value>(b).ok())
+                {
                     break v;
                 }
             };
             let mut log = log.lock().unwrap();
             // Its signature contains the tools and prompt with which it was created.
             let bound = json!([body["tools"], body["messages"][0]]).to_string();
-            let sent = body["messages"].as_array().unwrap().iter().flat_map(|m| m["reasoning_details"].as_array());
-            let sound = body["model"] != "claude" || sent.flatten().all(|r| r["signature"] == bound);
+            let sent = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|m| m["reasoning_details"].as_array());
+            let sound =
+                body["model"] != "claude" || sent.flatten().all(|r| r["signature"] == bound);
             let model = body["model"].clone();
             log.push(body);
             let (status, reply) = if sound {
                 let message = json!({"content": format!("a{n}"),
                     "reasoning_details": [{"type": "reasoning.text", "text": "hm", "signature": bound}]});
-                (200, json!({"model": model, "choices": [{"message": message, "finish_reason": "stop"}]}))
+                (
+                    200,
+                    json!({"model": model, "choices": [{"message": message, "finish_reason": "stop"}]}),
+                )
             } else {
-                (400, json!({"error": {"message": "thinking is bound to a different conversation"}}))
+                (
+                    400,
+                    json!({"error": {"message": "thinking is bound to a different conversation"}}),
+                )
             };
             let reply = reply.to_string();
             let head = "content-type: application/json\r\nconnection: close";
-            let _ = write!(s, "HTTP/1.1 {status} X\r\n{head}\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\n{head}\r\ncontent-length: {}\r\n\r\n{reply}",
+                reply.len()
+            );
         }
     });
     let dir = Dir::new();
@@ -799,8 +1151,14 @@ fn claude_thread_continues_after_a_tool_change() {
     }
     let seen = seen.lock().unwrap();
     let kept = |body: &Value| -> Vec<bool> {
-        let messages = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant");
-        messages.map(|m| m["reasoning_details"].is_array()).collect()
+        let messages = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant");
+        messages
+            .map(|m| m["reasoning_details"].is_array())
+            .collect()
     };
     assert_eq!(kept(&seen[1]), [true]);
     assert_eq!(kept(&seen[2]), [false, false]);

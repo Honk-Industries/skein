@@ -72,10 +72,16 @@ impl ChatMessage {
             return Self::text("user", text);
         }
         let words = |t: String| json!({"type": "text", "text": t});
-        let shown = pictures
-            .iter()
-            .flat_map(|p| [words(p.label()), json!({"type": "image_url", "image_url": {"url": p.url()}})]);
-        Self { content: Some(shown.chain([words(text)]).collect()), ..Self::text("user", "") }
+        let shown = pictures.iter().flat_map(|p| {
+            [
+                words(p.label()),
+                json!({"type": "image_url", "image_url": {"url": p.url()}}),
+            ]
+        });
+        Self {
+            content: Some(shown.chain([words(text)]).collect()),
+            ..Self::text("user", "")
+        }
     }
 
     pub fn assistant_tool_calls(content: Option<String>, calls: Vec<ToolCall>) -> Self {
@@ -90,7 +96,11 @@ impl ChatMessage {
         }
     }
 
-    pub fn tool_result(call_id: impl Into<String>, name: impl Into<String>, content: impl Into<String>) -> Self {
+    pub fn tool_result(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
         Self {
             role: "tool".to_string(),
             content: Some(Value::String(content.into())),
@@ -128,7 +138,9 @@ impl Api {
         match self {
             Self::Chat => request_params(route, tools),
             Self::Responses => responses::params(route, tools),
-            Self::ClaudeCode => claude_code::params(&route.model, route.reasoning_effort.as_deref(), tools),
+            Self::ClaudeCode => {
+                claude_code::params(&route.model, route.reasoning_effort.as_deref(), tools)
+            }
         }
     }
 }
@@ -216,7 +228,13 @@ impl ModelReply {
 
     /// A request that was never sent has no cost.
     pub fn not_sent(error: String) -> Self {
-        Self::without_reply(ReplyStatus::NotSent, BillingOutcome::VerifiedZero { reason: "not_sent".into() }, error)
+        Self::without_reply(
+            ReplyStatus::NotSent,
+            BillingOutcome::VerifiedZero {
+                reason: "not_sent".into(),
+            },
+            error,
+        )
     }
 
     pub fn is_2xx(&self) -> bool {
@@ -276,7 +294,10 @@ pub fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
 }
 
 pub fn request_body(params: &Value, key: &str, history: Value) -> Result<Vec<u8>, String> {
-    let mut body = params.as_object().ok_or("request parameters are not an object")?.clone();
+    let mut body = params
+        .as_object()
+        .ok_or("request parameters are not an object")?
+        .clone();
     body.insert(key.to_string(), history);
     serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("encode request: {e}"))
 }
@@ -286,38 +307,67 @@ pub fn parse_usage_and_billing(
     usage: Option<&Value>,
     local: bool,
     max_sane_picos: Option<PicoUsd>,
-) -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>, BillingOutcome) {
+) -> (
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    BillingOutcome,
+) {
     let Some(u) = usage.and_then(|v| v.as_object()) else {
         let billing = if local {
-            BillingOutcome::VerifiedZero { reason: "local_route_no_usage".to_string() }
+            BillingOutcome::VerifiedZero {
+                reason: "local_route_no_usage".to_string(),
+            }
         } else {
-            BillingOutcome::Unknown { reason: "missing_usage_object".to_string(), reported_cost_picos: None }
+            BillingOutcome::Unknown {
+                reason: "missing_usage_object".to_string(),
+                reported_cost_picos: None,
+            }
         };
         return (None, None, None, None, billing);
     };
 
     let prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64());
     let completion_tokens = u.get("completion_tokens").and_then(|v| v.as_u64());
-    let cached_tokens = u.get("prompt_tokens_details").and_then(|v| v.get("cached_tokens")).and_then(|v| v.as_u64());
-    let reasoning_tokens =
-        u.get("completion_tokens_details").and_then(|v| v.get("reasoning_tokens")).and_then(|v| v.as_u64());
+    let cached_tokens = u
+        .get("prompt_tokens_details")
+        .and_then(|v| v.get("cached_tokens"))
+        .and_then(|v| v.as_u64());
+    let reasoning_tokens = u
+        .get("completion_tokens_details")
+        .and_then(|v| v.get("reasoning_tokens"))
+        .and_then(|v| v.as_u64());
 
     // If the user's own provider key is used, OpenRouter charges a fee and the provider bills the rest.
-    let rest = u.get("cost_details").and_then(|d| d.get("upstream_inference_cost")).unwrap_or(&Value::Null);
+    let rest = u
+        .get("cost_details")
+        .and_then(|d| d.get("upstream_inference_cost"))
+        .unwrap_or(&Value::Null);
     let whole_cost = |fee: PicoUsd| match u.get("is_byok").unwrap_or(&Value::Null) {
         Value::Bool(true) => fee.checked_add(PicoUsd::from_json_value(rest, false)?),
         Value::Bool(false) => Ok(fee),
         // The response doesn't always state whose key was used. If it states an upstream cost, even one
         // that can't be read, the provider may bill it in addition.
-        Value::Null if rest.is_null() || PicoUsd::from_json_value(rest, false).is_ok_and(PicoUsd::is_zero) => Ok(fee),
+        Value::Null
+            if rest.is_null()
+                || PicoUsd::from_json_value(rest, false).is_ok_and(PicoUsd::is_zero) =>
+        {
+            Ok(fee)
+        }
         _ => Err("the response doesn't state whose key was used".to_string()),
     };
     let billing = match u.get("cost") {
         None | Some(Value::Null) => {
             if local {
-                BillingOutcome::VerifiedZero { reason: "local_route".to_string() }
+                BillingOutcome::VerifiedZero {
+                    reason: "local_route".to_string(),
+                }
             } else {
-                BillingOutcome::Unknown { reason: "missing_usage_cost".to_string(), reported_cost_picos: None }
+                BillingOutcome::Unknown {
+                    reason: "missing_usage_cost".to_string(),
+                    reported_cost_picos: None,
+                }
             }
         }
         Some(cost_val) => match PicoUsd::from_json_value(cost_val, false) {
@@ -328,8 +378,17 @@ pub fn parse_usage_and_billing(
             Ok(fee) => {
                 let Ok(picos) = whole_cost(fee) else {
                     let reason = "what_the_provider_charges_beside_it_is_not_clear".to_string();
-                    let billing = BillingOutcome::Unknown { reason, reported_cost_picos: None };
-                    return (prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, billing);
+                    let billing = BillingOutcome::Unknown {
+                        reason,
+                        reported_cost_picos: None,
+                    };
+                    return (
+                        prompt_tokens,
+                        cached_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                        billing,
+                    );
                 };
                 if let Some(ceiling) = max_sane_picos {
                     if picos > ceiling {
@@ -339,7 +398,10 @@ pub fn parse_usage_and_billing(
                             completion_tokens,
                             reasoning_tokens,
                             BillingOutcome::Unknown {
-                                reason: format!("excessive_usage_cost:{} > sanity_ceiling {}", picos, ceiling),
+                                reason: format!(
+                                    "excessive_usage_cost:{} > sanity_ceiling {}",
+                                    picos, ceiling
+                                ),
                                 reported_cost_picos: Some(picos),
                             },
                         );
@@ -347,7 +409,9 @@ pub fn parse_usage_and_billing(
                 }
                 if picos.is_zero() {
                     if local {
-                        BillingOutcome::VerifiedZero { reason: "local_route_zero_cost".to_string() }
+                        BillingOutcome::VerifiedZero {
+                            reason: "local_route_zero_cost".to_string(),
+                        }
                     } else {
                         // Absent optional breakdowns are allowed; malformed ones are not.
                         let valid_detail = |key: &str, field: &str| match u.get(key) {
@@ -369,12 +433,16 @@ pub fn parse_usage_and_billing(
                             && completion_tokens == Some(0)
                             && reasoning_tokens.unwrap_or(0) == 0
                         {
-                            BillingOutcome::VerifiedZero { reason: "zero_tokens_zero_cost".to_string() }
+                            BillingOutcome::VerifiedZero {
+                                reason: "zero_tokens_zero_cost".to_string(),
+                            }
                         } else if cached_tokens == prompt_tokens
                             && completion_tokens == Some(0)
                             && reasoning_tokens.unwrap_or(0) == 0
                         {
-                            BillingOutcome::VerifiedZero { reason: "verified_100pct_free_cache_hit".to_string() }
+                            BillingOutcome::VerifiedZero {
+                                reason: "verified_100pct_free_cache_hit".to_string(),
+                            }
                         } else {
                             BillingOutcome::Unknown {
                                 reason: "zero_cost_on_paid_route_with_nonzero_tokens".to_string(),
@@ -389,28 +457,51 @@ pub fn parse_usage_and_billing(
         },
     };
 
-    (prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, billing)
+    (
+        prompt_tokens,
+        cached_tokens,
+        completion_tokens,
+        reasoning_tokens,
+        billing,
+    )
 }
 
 /// The HTTP client for providers and price lists, without redirects, proxies or retries. Public web pages are
 /// requested separately (`web`).
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().redirects(0).try_proxy_from_env(false).timeout(timeout).build()
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .timeout(timeout)
+        .build()
 }
 
 /// Retrieve public JSON without a key. `None` if it doesn't exist.
 pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
-    let asked = agent(Duration::from_secs(20)).get(url).set("Accept", "application/json");
-    let reply = match asked.set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION"))).call() {
+    let asked = agent(Duration::from_secs(20))
+        .get(url)
+        .set("Accept", "application/json");
+    let reply = match asked
+        .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")))
+        .call()
+    {
         Ok(r) if (200..300).contains(&r.status()) => r,
         Err(ureq::Error::Status(404, _)) => return Ok(None),
-        Ok(r) | Err(ureq::Error::Status(_, r)) => return Err(format!("failed to retrieve {url}: HTTP {}", r.status())),
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            return Err(format!("failed to retrieve {url}: HTTP {}", r.status()))
+        }
         Err(ureq::Error::Transport(t)) => return Err(connection_error(url, &t)),
     };
     let mut raw = Vec::new();
     let most = 8 << 20;
-    reply.into_reader().take(most).read_to_end(&mut raw).map_err(|e| format!("failed to retrieve {url}: {e}"))?;
-    serde_json::from_slice(&raw).map(Some).map_err(|e| format!("failed to retrieve {url}: {e}"))
+    reply
+        .into_reader()
+        .take(most)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to retrieve {url}: {e}"))?;
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| format!("failed to retrieve {url}: {e}"))
 }
 
 /// Fields that OpenRouter adds to an error for its own purposes, in addition to the provider's message.
@@ -433,13 +524,19 @@ const OPENROUTER_ERROR_FIELDS: [&str; 11] = [
 fn provider_error(raw: &str) -> String {
     let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let only = |v: &Value, known: &[&str]| {
-        v.as_object().is_none_or(|o| o.iter().all(|(k, v)| v.is_null() || known.contains(&k.as_str())))
+        v.as_object().is_none_or(|o| {
+            o.iter()
+                .all(|(k, v)| v.is_null() || known.contains(&k.as_str()))
+        })
     };
     let error = &body["error"];
     let alone = only(&body, &["error", "user_id"])
         && only(error, &["message", "type", "code", "metadata"])
         && only(&error["metadata"], &OPENROUTER_ERROR_FIELDS);
-    let said = error["message"].as_str().or(error.as_str()).filter(|s| alone && !s.trim().is_empty());
+    let said = error["message"]
+        .as_str()
+        .or(error.as_str())
+        .filter(|s| alone && !s.trim().is_empty());
     match (said, &error["metadata"]["raw"]) {
         (Some(said), Value::Null) => said.to_string(),
         (Some(said), Value::String(more)) => format!("{said}: {more}"),
@@ -457,16 +554,25 @@ fn provider_error(raw: &str) -> String {
 
 /// OpenRouter's message refers to its account settings, but the restriction comes from the route.
 pub fn explain_restriction(route: &RouteConfig, said: &str) -> &'static str {
-    let deny = || route.request.get("provider").is_some_and(|p| p["data_collection"] == "deny");
+    let deny = || {
+        route
+            .request
+            .get("provider")
+            .is_some_and(|p| p["data_collection"] == "deny")
+    };
     match route.is_openrouter() && said.contains("data policy") && deny() {
-        true => " (this route excludes providers that collect data; see data_collection in its file)",
+        true => {
+            " (this route excludes providers that collect data; see data_collection in its file)"
+        }
         false => "",
     }
 }
 
 fn key_refused(file: &str, said: &str) -> String {
     match file.ends_with("/.config/skein/openrouter.key") {
-        true => format!("the key was rejected ({said}); save a new one with: skein login openrouter"),
+        true => {
+            format!("the key was rejected ({said}); save a new one with: skein login openrouter")
+        }
         false => format!("the key in {file} was rejected ({said})"),
     }
 }
@@ -474,7 +580,10 @@ fn key_refused(file: &str, said: &str) -> String {
 /// The cost of a request for which none was reported.
 pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
     match api {
-        Api::Chat => BillingOutcome::Unknown { reason: reason.to_string(), reported_cost_picos: None },
+        Api::Chat => BillingOutcome::Unknown {
+            reason: reason.to_string(),
+            reported_cost_picos: None,
+        },
         Api::Responses | Api::ClaudeCode => BillingOutcome::NotMetered,
     }
 }
@@ -484,7 +593,9 @@ pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
     let no_response_started = status == 503 || ((400..500).contains(&status) && status != 408);
     match route.is_openrouter() && no_response_started {
-        true => BillingOutcome::VerifiedZero { reason: format!("openrouter_charges_no_refusal: HTTP {status}") },
+        true => BillingOutcome::VerifiedZero {
+            reason: format!("openrouter_charges_no_refusal: HTTP {status}"),
+        },
         false => unknown_cost(Api::of(route), &format!("http_error_{status}")),
     }
 }
@@ -502,10 +613,17 @@ fn retry_delay(status: u16, resp: &ureq::Response) -> Option<u64> {
         Some(s) => Some(read(s)?.max(1.0)),
         None => None,
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
     // The first value is relative, the second is a Unix time in milliseconds.
-    let until = || Some(read(resp.header("x-ratelimit-reset")?)? / 1000.0 - now).filter(|s| *s > 0.0);
-    Some(after.or_else(until).map_or(0, |s| s.min(YEAR).ceil() as u64))
+    let until =
+        || Some(read(resp.header("x-ratelimit-reset")?)? / 1000.0 - now).filter(|s| *s > 0.0);
+    Some(
+        after
+            .or_else(until)
+            .map_or(0, |s| s.min(YEAR).ceil() as u64),
+    )
 }
 
 /// Identifies Skein's requests in the user's OpenRouter statistics. OpenRouter requires a URL for this, and
@@ -539,9 +657,17 @@ pub fn dispatch(
     let path = match api {
         Api::Chat => "chat/completions",
         Api::Responses => "responses",
-        Api::ClaudeCode => return ModelReply::not_sent("Skein does not call Anthropic itself on a plan".to_string()),
+        Api::ClaudeCode => {
+            return ModelReply::not_sent(
+                "Skein does not call Anthropic itself on a plan".to_string(),
+            )
+        }
     };
-    let accept = if route.stream { "text/event-stream" } else { "application/json" };
+    let accept = if route.stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     let mut req = agent(timeout)
         .post(&format!("{}/{path}", route.base_url.trim_end_matches('/')))
         .set("Content-Type", "application/json")
@@ -572,14 +698,27 @@ pub fn dispatch(
         Ok(resp) => {
             let status = resp.status();
             let id = request_id(&resp);
-            let sse = route.stream && resp.content_type().to_ascii_lowercase().contains("text/event-stream");
+            let sse = route.stream
+                && resp
+                    .content_type()
+                    .to_ascii_lowercase()
+                    .contains("text/event-stream");
             // Only chat streams end with [DONE]. A Responses API stream is read until the connection is
             // closed.
             let mut ignore = |_: &[u8]| {};
-            let (raw, cut) =
-                read_reply(resp.into_reader(), sse && api == Api::Chat, if sse { line } else { &mut ignore });
+            let (raw, cut) = read_reply(
+                resp.into_reader(),
+                sse && api == Api::Chat,
+                if sse { line } else { &mut ignore },
+            );
             let mut reply = match api {
-                Api::Chat => parse_reply(&raw, sse, cut, route.billing == Billing::Local, max_sane_picos),
+                Api::Chat => parse_reply(
+                    &raw,
+                    sse,
+                    cut,
+                    route.billing == Billing::Local,
+                    max_sane_picos,
+                ),
                 _ => responses::parse(&raw, cut),
             };
             reply.request_id = id;
@@ -602,7 +741,8 @@ pub fn dispatch(
                 }
                 _ => responses::explain_http(status, &raw),
             };
-            let mut reply = ModelReply::without_reply(ReplyStatus::Refused, refused_cost(route, status), error);
+            let mut reply =
+                ModelReply::without_reply(ReplyStatus::Refused, refused_cost(route, status), error);
             reply.again_in = again_in;
             reply.http_status = Some(status);
             reply.request_id = id;
@@ -613,7 +753,10 @@ pub fn dispatch(
             // If name resolution, the connection or the TLS handshake failed, the request had not been sent.
             // All other failures, including timeouts, may have occurred after it was sent.
             ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed => {
-                ModelReply::not_sent(format!("nothing was sent: {}", connection_error(&route.base_url, &t)))
+                ModelReply::not_sent(format!(
+                    "nothing was sent: {}",
+                    connection_error(&route.base_url, &t)
+                ))
             }
             _ => {
                 let error = format!("http_transport_error: {t}");
@@ -625,7 +768,11 @@ pub fn dispatch(
         Some(key) if reply_contains_key(&reply, key) => ModelReply {
             http_status: reply.http_status,
             ..ModelReply::without_reply(
-                if reply.is_2xx() { ReplyStatus::Failed } else { reply.status },
+                if reply.is_2xx() {
+                    ReplyStatus::Failed
+                } else {
+                    reply.status
+                },
                 reply.billing,
                 "the response contained the API key, so Skein discarded it".to_string(),
             )
@@ -661,21 +808,35 @@ fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
         }
     }
     let ends_in_it = || {
-        let mut events = reply.raw.lines().filter_map(|l| l.trim().strip_prefix("data:"));
-        cut(&reply.text) || cut(&reply.raw) || events.any(|e| serde_json::from_str(e).is_ok_and(|v| any(&v, &cut)))
+        let mut events = reply
+            .raw
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("data:"));
+        cut(&reply.text)
+            || cut(&reply.raw)
+            || events.any(|e| serde_json::from_str(e).is_ok_and(|v| any(&v, &cut)))
     };
     if reply.status != ReplyStatus::Completed && ends_in_it() {
         return true;
     }
     let holds = |v: serde_json::Result<String>| v.map_or(true, |s| s.contains(key));
-    let decoded_holds = |s: &str| serde_json::from_str::<Value>(s).is_ok_and(|v| holds(serde_json::to_string(&v)));
+    let decoded_holds =
+        |s: &str| serde_json::from_str::<Value>(s).is_ok_and(|v| holds(serde_json::to_string(&v)));
     holds(serde_json::to_string(reply))
         || decoded_holds(&reply.raw)
-        || reply.raw.lines().filter_map(|l| l.trim().strip_prefix("data:")).any(decoded_holds)
+        || reply
+            .raw
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("data:"))
+            .any(decoded_holds)
 }
 
 /// Read a response to its end, or a stream until `[DONE]`. Data received before an error is kept.
-fn read_reply(reader: impl Read, sse: bool, line: &mut dyn FnMut(&[u8])) -> (String, Option<String>) {
+fn read_reply(
+    reader: impl Read,
+    sse: bool,
+    line: &mut dyn FnMut(&[u8]),
+) -> (String, Option<String>) {
     let mut lines = BufReader::new(reader.take(MAX_REPLY_BYTES));
     let mut raw = Vec::new();
     let cut = loop {
@@ -687,7 +848,9 @@ fn read_reply(reader: impl Read, sse: bool, line: &mut dyn FnMut(&[u8])) -> (Str
             Err(e) => break Some(format!("the response was interrupted: {e}")),
         }
     };
-    let cut = cut.or_else(|| (raw.len() as u64 >= MAX_REPLY_BYTES).then(|| "the response exceeds 16 MiB".to_string()));
+    let cut = cut.or_else(|| {
+        (raw.len() as u64 >= MAX_REPLY_BYTES).then(|| "the response exceeds 16 MiB".to_string())
+    });
     (String::from_utf8_lossy(&raw).into_owned(), cut)
 }
 
@@ -698,11 +861,15 @@ pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<To
     if v.is_null() {
         return Ok(Vec::new());
     }
-    let arr = v.as_array().ok_or_else(|| "invalid tool_calls: expected array".to_string())?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| "invalid tool_calls: expected array".to_string())?;
     let mut out = Vec::with_capacity(arr.len());
     let mut ids = HashSet::new();
     for entry in arr {
-        let obj = entry.as_object().ok_or_else(|| "invalid tool_calls entry: expected object".to_string())?;
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| "invalid tool_calls entry: expected object".to_string())?;
         let id = obj
             .get("id")
             .and_then(|s| s.as_str())
@@ -716,7 +883,9 @@ pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<To
             .and_then(|s| s.as_str())
             .ok_or_else(|| "invalid tool_calls entry: missing type".to_string())?;
         if kind != "function" {
-            return Err(format!("unsupported tool_call type {kind:?}: only function tools are supported"));
+            return Err(format!(
+                "unsupported tool_call type {kind:?}: only function tools are supported"
+            ));
         }
         let func = obj
             .get("function")
@@ -730,11 +899,16 @@ pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<To
         let arguments = func
             .get("arguments")
             .and_then(|s| s.as_str())
-            .ok_or_else(|| "invalid tool_calls entry: missing string function.arguments".to_string())?;
+            .ok_or_else(|| {
+                "invalid tool_calls entry: missing string function.arguments".to_string()
+            })?;
         out.push(ToolCall {
             id: id.to_string(),
             kind: kind.to_string(),
-            function: ToolCallFunction { name: name.to_string(), arguments: arguments.to_string() },
+            function: ToolCallFunction {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+            },
         });
     }
     Ok(out)
@@ -753,14 +927,18 @@ pub(crate) fn reply_object(raw: &str) -> Result<Value, String> {
         #[serde(borrow)]
         cost: Option<&'a serde_json::value::RawValue>,
     }
-    crate::config::validate_no_duplicate_json_keys(raw).map_err(|e| format!("invalid provider JSON: {e}"))?;
+    crate::config::validate_no_duplicate_json_keys(raw)
+        .map_err(|e| format!("invalid provider JSON: {e}"))?;
     let mut val: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     if !val.is_object() {
         return Err("invalid provider JSON: not an object".into());
     }
     if val["usage"]["cost"].is_number() {
         let envelope: Envelope = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        let cost = envelope.usage.and_then(|u| u.cost).ok_or("missing numeric cost")?;
+        let cost = envelope
+            .usage
+            .and_then(|u| u.cost)
+            .ok_or("missing numeric cost")?;
         val["usage"]["cost"] = Value::String(cost.get().to_owned());
     }
     Ok(val)
@@ -816,14 +994,17 @@ struct CallPieces {
 impl CallPieces {
     fn add(&mut self, piece: &Value) -> Result<(), String> {
         let function = &piece["function"];
-        if !matches!(optional_str(&piece["type"], "tool call type")?, "" | "function")
-            || !(function.is_null() || function.is_object())
+        if !matches!(
+            optional_str(&piece["type"], "tool call type")?,
+            "" | "function"
+        ) || !(function.is_null() || function.is_object())
         {
             return Err("invalid tool_calls: not a function call".into());
         }
         keep_first(&mut self.id, &piece["id"], "tool call id")?;
         keep_first(&mut self.name, &function["name"], "tool call name")?;
-        self.arguments.push_str(optional_str(&function["arguments"], "tool call arguments")?);
+        self.arguments
+            .push_str(optional_str(&function["arguments"], "tool call arguments")?);
         Ok(())
     }
 }
@@ -836,7 +1017,9 @@ fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
         _ => return Err("invalid reasoning_details: expected array".into()),
     };
     for piece in pieces {
-        let new = piece.as_object().ok_or("invalid reasoning_details: not an object")?;
+        let new = piece
+            .as_object()
+            .ok_or("invalid reasoning_details: not an object")?;
         let same = |v: &&mut Value| v["index"] == piece["index"] && v["type"] == piece["type"];
         let Some(Value::Object(old)) = all.last_mut().filter(same) else {
             all.push(piece.clone());
@@ -844,7 +1027,9 @@ fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
         };
         for (k, v) in new.iter().filter(|(_, v)| !v.is_null()) {
             match (old.get_mut(k), v) {
-                (Some(Value::String(s)), Value::String(more)) if ["text", "summary", "data"].contains(&k.as_str()) => {
+                (Some(Value::String(s)), Value::String(more))
+                    if ["text", "summary", "data"].contains(&k.as_str()) =>
+                {
                     s.push_str(more)
                 }
                 _ => {
@@ -885,7 +1070,9 @@ impl Parts {
     fn read_json(&mut self, raw: &str) -> Result<(), String> {
         let val = reply_object(raw)?;
         self.absorb(&val)?;
-        let msg = val.pointer("/choices/0/message").ok_or("missing assistant message")?;
+        let msg = val
+            .pointer("/choices/0/message")
+            .ok_or("missing assistant message")?;
         let finish = optional_str(&val["choices"][0]["finish_reason"], "finish_reason")?;
         self.finish = (!finish.is_empty()).then(|| finish.to_string());
         self.tool_calls = parse_tool_calls_value(msg.get("tool_calls"))?;
@@ -903,7 +1090,9 @@ impl Parts {
     fn read_sse(&mut self, raw: &str) -> Result<bool, String> {
         let mut calls: BTreeMap<u64, CallPieces> = BTreeMap::new();
         for line in raw.lines() {
-            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
+            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
             if data == "[DONE]" {
                 let calls: Vec<Value> = calls
                     .into_values()
@@ -919,10 +1108,15 @@ impl Parts {
             self.absorb(&obj)?;
             let choice = &obj["choices"][0];
             add_reasoning(&mut self.reasoning, &choice["delta"]["reasoning_details"])?;
-            self.thought.push_str(optional_str(&choice["delta"]["reasoning_content"], "reasoning")?);
+            self.thought.push_str(optional_str(
+                &choice["delta"]["reasoning_content"],
+                "reasoning",
+            )?);
             let content = &choice["delta"]["content"];
             if !content.is_null() {
-                self.text.get_or_insert_default().push_str(optional_str(content, "content")?);
+                self.text
+                    .get_or_insert_default()
+                    .push_str(optional_str(content, "content")?);
             }
             let pieces = match &choice["delta"]["tool_calls"] {
                 Value::Null => &[],
@@ -930,7 +1124,9 @@ impl Parts {
                 _ => return Err("invalid tool_calls: expected array".into()),
             };
             for piece in pieces {
-                let index = piece["index"].as_u64().ok_or("invalid tool_calls: missing index")?;
+                let index = piece["index"]
+                    .as_u64()
+                    .ok_or("invalid tool_calls: missing index")?;
                 calls.entry(index).or_default().add(piece)?;
             }
             // Once a chunk has reported an error as the finish reason, a later one can't replace it.
@@ -949,27 +1145,46 @@ pub(crate) const THOUGHT: &str = "reasoning_content";
 /// The reason code for the unknown cost of a local response that isn't a usable answer.
 pub const NO_ANSWER: &str = "local_reply_is_no_answer";
 
-fn parse_reply(raw: &str, sse: bool, cut: Option<String>, local: bool, max_sane_picos: Option<PicoUsd>) -> ModelReply {
+fn parse_reply(
+    raw: &str,
+    sse: bool,
+    cut: Option<String>,
+    local: bool,
+    max_sane_picos: Option<PicoUsd>,
+) -> ModelReply {
     let mut p = Parts::default();
-    let read = if sse { p.read_sse(raw) } else { p.read_json(raw).map(|()| true) };
+    let read = if sse {
+        p.read_sse(raw)
+    } else {
+        p.read_json(raw).map(|()| true)
+    };
     // Accept a cost only from a response that was received completely.
     let whole = cut.is_none() && (matches!(read, Ok(true)) || (!sse && p.usage.is_some()));
     let (status, error) = match (cut, read) {
         (Some(e), _) => (ReplyStatus::Incomplete, Some(e)),
-        (None, Ok(false)) => (ReplyStatus::Incomplete, Some("the response ended prematurely".into())),
+        (None, Ok(false)) => (
+            ReplyStatus::Incomplete,
+            Some("the response ended prematurely".into()),
+        ),
         (None, Err(e)) => (ReplyStatus::Failed, Some(e)),
         // Truncated by a limit or a filter. The text is stored in the journal but isn't treated as an answer.
         (None, Ok(true)) if !ended_well(p.finish.as_deref()) => {
             let why = p.finish.as_deref().unwrap_or_default();
-            (ReplyStatus::Failed, Some(format!("the response was truncated: {why}")))
+            (
+                ReplyStatus::Failed,
+                Some(format!("the response was truncated: {why}")),
+            )
         }
-        (None, Ok(true)) if p.text.as_deref().is_none_or(|t| t.trim().is_empty()) && p.tool_calls.is_empty() => {
+        (None, Ok(true))
+            if p.text.as_deref().is_none_or(|t| t.trim().is_empty()) && p.tool_calls.is_empty() =>
+        {
             (ReplyStatus::Failed, Some("the response was empty".into()))
         }
         (None, Ok(true)) => (ReplyStatus::Completed, None),
     };
     if !p.thought.is_empty() {
-        p.reasoning.push(json!({"type": THOUGHT, "text": p.thought}));
+        p.reasoning
+            .push(json!({"type": THOUGHT, "text": p.thought}));
     }
     let (prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, mut billing) =
         parse_usage_and_billing(p.usage.as_ref(), local, max_sane_picos);
@@ -977,7 +1192,10 @@ fn parse_reply(raw: &str, sse: bool, cut: Option<String>, local: bool, max_sane_
     if local && !named && status != ReplyStatus::Completed {
         // No cost was reported and there is no usable answer. Whether the request was free is determined by
         // the thread.
-        billing = BillingOutcome::Unknown { reason: NO_ANSWER.into(), reported_cost_picos: None };
+        billing = BillingOutcome::Unknown {
+            reason: NO_ANSWER.into(),
+            reported_cost_picos: None,
+        };
     } else if !whole && billing.reported_cost_picos().is_some() {
         billing = BillingOutcome::Unknown {
             reason: "incomplete_reply".into(),
@@ -994,7 +1212,10 @@ fn parse_reply(raw: &str, sse: bool, cut: Option<String>, local: bool, max_sane_
         response_id: p.id,
         prompt_tokens,
         cached_tokens,
-        cache_write_tokens: p.usage.as_ref().and_then(|u| u["prompt_tokens_details"]["cache_write_tokens"].as_u64()),
+        cache_write_tokens: p
+            .usage
+            .as_ref()
+            .and_then(|u| u["prompt_tokens_details"]["cache_write_tokens"].as_u64()),
         completion_tokens,
         reasoning_tokens,
         billing,

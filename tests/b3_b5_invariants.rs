@@ -35,8 +35,14 @@ struct TestDir {
 impl TestDir {
     fn new(name: &str) -> Self {
         let n = DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("skein-inv-{name}-{}-{n}-{nanos}", std::process::id()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "skein-inv-{name}-{}-{n}-{nanos}",
+            std::process::id()
+        ));
         fs::create_dir_all(&path).unwrap();
         Self { path }
     }
@@ -68,11 +74,19 @@ struct MockResponse {
 
 impl MockResponse {
     fn json(status: u16, body: Value) -> Self {
-        Self { status, content_type: "application/json".to_string(), body: serde_json::to_vec(&body).unwrap() }
+        Self {
+            status,
+            content_type: "application/json".to_string(),
+            body: serde_json::to_vec(&body).unwrap(),
+        }
     }
 
     fn sse(raw: String) -> Self {
-        Self { status: 200, content_type: "text/event-stream".to_string(), body: raw.into_bytes() }
+        Self {
+            status: 200,
+            content_type: "text/event-stream".to_string(),
+            body: raw.into_bytes(),
+        }
     }
 }
 
@@ -106,8 +120,11 @@ fn read_http_request(stream: &mut TcpStream) -> Option<MockRequest> {
             headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
         }
     }
-    let content_length: usize =
-        headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let content_length: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
     let body_start = header_end + 4;
     while buf.len() < body_start + content_length {
         let n = stream.read(&mut tmp).ok()?;
@@ -118,7 +135,12 @@ fn read_http_request(stream: &mut TcpStream) -> Option<MockRequest> {
     }
     let body_end = (body_start + content_length).min(buf.len());
     let body = buf[body_start..body_end].to_vec();
-    Some(MockRequest { method, path, headers, body })
+    Some(MockRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 fn write_http_response(stream: &mut TcpStream, resp: &MockResponse) {
@@ -184,7 +206,12 @@ impl MockServer {
                 }
             }
         });
-        Self { addr, requests, stop, join: Some(join) }
+        Self {
+            addr,
+            requests,
+            stop,
+            join: Some(join),
+        }
     }
 
     fn base_url(&self) -> String {
@@ -238,14 +265,23 @@ struct CmdResult {
 /// The directory that contains the thread is used as the home directory, so that no test accesses the real
 /// one.
 fn home_of(args: &[&str]) -> PathBuf {
-    let thread = args.iter().position(|a| *a == "--thread").map(|i| Path::new(args[i + 1]));
-    thread.and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_path_buf)
+    let thread = args
+        .iter()
+        .position(|a| *a == "--thread")
+        .map(|i| Path::new(args[i + 1]));
+    thread
+        .and_then(Path::parent)
+        .map_or_else(std::env::temp_dir, Path::to_path_buf)
 }
 
 fn skein_cmd(args: &[&str]) -> Command {
     // The engine without the command-line interface (`examples/run.rs`).
-    let mut cmd = Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"));
-    cmd.args(args).env("HOME", home_of(args)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut cmd =
+        Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"));
+    cmd.args(args)
+        .env("HOME", home_of(args))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
 }
 
@@ -281,15 +317,39 @@ fn kind(r: &Record) -> &'static str {
         Record::Shortened { .. } => "shortened",
         Record::Page { .. } => "page",
         Record::Search { .. } => "search",
-        Record::Intent { effect: Effect::Search(_), .. } => "search_intent",
-        Record::Receipt { outcome: Outcome::Search(_), .. } => "search_receipt",
+        Record::Intent {
+            effect: Effect::Search(_),
+            ..
+        } => "search_intent",
+        Record::Receipt {
+            outcome: Outcome::Search(_),
+            ..
+        } => "search_receipt",
         Record::End { .. } => "end",
-        Record::Intent { effect: Effect::Model(_), .. } => "model_intent",
-        Record::Intent { effect: Effect::Tool(_), .. } => "tool_intent",
-        Record::Receipt { outcome: Outcome::Model(_), .. } => "model_receipt",
-        Record::Receipt { outcome: Outcome::Tool(_), .. } => "tool_receipt",
-        Record::Intent { effect: Effect::Renewal { .. }, .. } => "renewal_intent",
-        Record::Receipt { outcome: Outcome::Renewal { .. }, .. } => "renewal_receipt",
+        Record::Intent {
+            effect: Effect::Model(_),
+            ..
+        } => "model_intent",
+        Record::Intent {
+            effect: Effect::Tool(_),
+            ..
+        } => "tool_intent",
+        Record::Receipt {
+            outcome: Outcome::Model(_),
+            ..
+        } => "model_receipt",
+        Record::Receipt {
+            outcome: Outcome::Tool(_),
+            ..
+        } => "tool_receipt",
+        Record::Intent {
+            effect: Effect::Renewal { .. },
+            ..
+        } => "renewal_intent",
+        Record::Receipt {
+            outcome: Outcome::Renewal { .. },
+            ..
+        } => "renewal_receipt",
     }
 }
 
@@ -308,8 +368,19 @@ fn execute_run(
     crash: skein::engine::CrashStep,
 ) -> Result<RunOutcome, String> {
     let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras { anchors: anchors.as_deref(), ..Extras::default() };
-    execute(cfg, op_id, Go::Say(prompt), thread, crash, CancelBoundary::None, extras)
+    let extras = Extras {
+        anchors: anchors.as_deref(),
+        ..Extras::default()
+    };
+    execute(
+        cfg,
+        op_id,
+        Go::Say(prompt),
+        thread,
+        crash,
+        CancelBoundary::None,
+        extras,
+    )
 }
 
 fn copy_dir_tree(src: &Path, dst: &Path) {
@@ -356,7 +427,13 @@ fn zero_cost_requires_explicit_valid_token_counts() {
         json!({"cost":0,"prompt_tokens":0,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":1}}),
         json!({"cost":0,"prompt_tokens":0,"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":null}}),
     ] {
-        assert!(matches!(parse_usage_and_billing(Some(&u), false, None).4, BillingOutcome::Unknown { .. }), "{u}");
+        assert!(
+            matches!(
+                parse_usage_and_billing(Some(&u), false, None).4,
+                BillingOutcome::Unknown { .. }
+            ),
+            "{u}"
+        );
     }
 }
 
@@ -370,25 +447,43 @@ fn corrupt_length_cannot_erase_committed_frames() {
     drop(w);
     let path = dir.join("journal.hlog");
     let mut bytes = fs::read(&path).unwrap();
-    let pos = bytes.iter().enumerate().filter(|(_, b)| **b == b' ').nth(1).unwrap().0 + 1;
+    let pos = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b' ')
+        .nth(1)
+        .unwrap()
+        .0
+        + 1;
     bytes[pos] = if bytes[pos] == b'9' { b'8' } else { b'9' };
     fs::write(&path, &bytes).unwrap();
     assert!(journal::recover(&dir.path).is_err());
-    assert_eq!(bytes, fs::read(&path).unwrap(), "a damaged journal must not be truncated");
+    assert_eq!(
+        bytes,
+        fs::read(&path).unwrap(),
+        "a damaged journal must not be truncated"
+    );
 }
 
 /// A cost that can't be parsed exactly is unknown. A valid cost is kept, even for an unusable response.
 #[test]
 fn response_cost_is_recorded_or_unknown() {
     let chunk = r#"data: {"choices":[{"delta":{"content":"partial"}}],"usage":{"cost":0.0001}}"#;
-    let odd =
-        r#"{"model":"mock-model","choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.000100000000000000001}}"#;
+    let odd = r#"{"model":"mock-model","choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.000100000000000000001}}"#;
     for (stream, raw, known) in [
         (false, odd.to_string(), false),
         (true, chunk.to_string(), false),
-        (true, format!("{chunk}\n\ndata: invalid\n\ndata: [DONE]\n"), false),
+        (
+            true,
+            format!("{chunk}\n\ndata: invalid\n\ndata: [DONE]\n"),
+            false,
+        ),
         (true, format!("{chunk}\n\n{chunk}\n\ndata: [DONE]\n"), false),
-        (true, "data: {\"usage\":{\"cost\":1,\"cost\":0}}\n\ndata: [DONE]\n".to_string(), false),
+        (
+            true,
+            "data: {\"usage\":{\"cost\":1,\"cost\":0}}\n\ndata: [DONE]\n".to_string(),
+            false,
+        ),
         (true, "data: [DONE]\n".to_string(), false),
         (false, r#"{"usage":{"cost":0.0001}}"#.to_string(), true),
     ] {
@@ -396,16 +491,32 @@ fn response_cost_is_recorded_or_unknown() {
         let body = raw.clone();
         let mock = MockServer::start(move |_, _| MockResponse {
             status: 200,
-            content_type: if stream { "text/event-stream" } else { "application/json" }.into(),
+            content_type: if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }
+            .into(),
             body: body.clone().into_bytes(),
         });
-        let mut cfg = SkeinConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
+        let mut cfg =
+            SkeinConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
         cfg.route.stream = stream;
         let thread = dir.join("thread");
-        let done = execute_run(&cfg, "x", "hello", Some(&thread), skein::engine::CrashStep::None);
+        let done = execute_run(
+            &cfg,
+            "x",
+            "hello",
+            Some(&thread),
+            skein::engine::CrashStep::None,
+        );
         assert_eq!(done.is_ok(), raw == odd, "{raw}: {done:?}");
         let s = spend(&thread);
-        assert_eq!((s.settled.as_picos(), s.unknown), if known { (100_000_000, 0) } else { (0, 1) }, "{raw}");
+        assert_eq!(
+            (s.settled.as_picos(), s.unknown),
+            if known { (100_000_000, 0) } else { (0, 1) },
+            "{raw}"
+        );
         assert_eq!(mock.request_count(), 1);
     }
 }
@@ -414,7 +525,8 @@ fn response_cost_is_recorded_or_unknown() {
 fn interrupted_turn_continues_without_repeating_or_losing_history() {
     use skein::engine::CrashStep;
     let dir = TestDir::new("partial-turn");
-    let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
+    let mock =
+        MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
     let cfg = SkeinConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
     let thread = dir.join("thread");
     execute_run(&cfg, "one", "hello", Some(&thread), CrashStep::None).unwrap();
@@ -429,12 +541,23 @@ fn interrupted_turn_continues_without_repeating_or_losing_history() {
     // The receipt is missing: the result is unknown, and the thread can continue.
     let prefix = cut_before("HJNL2 4 ");
     execute_run(&cfg, "next", "continue", Some(&thread), CrashStep::None).unwrap();
-    assert!(fs::read(&path).unwrap().starts_with(&prefix), "the journal must only be appended to");
+    assert!(
+        fs::read(&path).unwrap().starts_with(&prefix),
+        "the journal must only be appended to"
+    );
     assert_eq!(mock.request_count(), 2);
     let (_, open, _) = inspect_thread_clean(&thread);
-    assert_eq!(open, ["one"], "the interrupted call must remain recorded as unknown");
+    assert_eq!(
+        open,
+        ["one"],
+        "the interrupted call must remain recorded as unknown"
+    );
     let sent: Value = serde_json::from_slice(&mock.requests()[1].body).unwrap();
-    assert_eq!(sent["messages"].as_array().unwrap().len(), 2, "both messages must be sent, without an invented reply");
+    assert_eq!(
+        sent["messages"].as_array().unwrap().len(),
+        2,
+        "both messages must be sent, without an invented reply"
+    );
 
     // The intent is missing too, so this is an outdated copy that must not send requests.
     let prefix = cut_before("HJNL2 3 ");
@@ -448,13 +571,22 @@ fn interrupted_turn_continues_without_repeating_or_losing_history() {
 fn restored_backup_cannot_send_after_an_uncertain_request() {
     use std::os::unix::process::ExitStatusExt;
     let dir = TestDir::new("restored-uncertain");
-    let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
+    let mock =
+        MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
     let cfg = write_config(&dir.join("config.json"), &metered(&mock.base_url()));
     let cfg_s = cfg.to_str().unwrap();
     let original = dir.join("thread");
     let backup = dir.join("backup");
-    let run0 =
-        run_skein(&["--config", cfg_s, "--prompt", "hello", "--op-id", "op0", "--thread", original.to_str().unwrap()]);
+    let run0 = run_skein(&[
+        "--config",
+        cfg_s,
+        "--prompt",
+        "hello",
+        "--op-id",
+        "op0",
+        "--thread",
+        original.to_str().unwrap(),
+    ]);
     assert!(run0.status.success(), "{}", run0.stderr);
     assert_eq!(mock.request_count(), 1);
     copy_dir_tree(&original, &backup);
@@ -473,16 +605,43 @@ fn restored_backup_cannot_send_after_an_uncertain_request() {
     ]);
     assert_eq!(killed.status.code(), None);
     assert_eq!(killed.status.signal(), Some(9));
-    assert_eq!(mock.request_count(), 2, "original dispatched once before SIGKILL");
+    assert_eq!(
+        mock.request_count(),
+        2,
+        "original dispatched once before SIGKILL"
+    );
 
     let restored = dir.join("restored");
     copy_dir_tree(&backup, &restored);
-    let stale =
-        run_skein(&["--config", cfg_s, "--prompt", "hi", "--op-id", "op2", "--thread", restored.to_str().unwrap()]);
-    assert!(!stale.status.success(), "stale restored copy must not dispatch");
-    assert!(stale.stderr.contains("copy of the thread"), "expected the anchor's refusal, got: {}", stale.stderr);
-    assert_eq!(mock.request_count(), 2, "restored copy must not create a third POST");
-    assert_eq!(spend(&original).unknown, 1, "the original must keep the request with an unknown outcome");
+    let stale = run_skein(&[
+        "--config",
+        cfg_s,
+        "--prompt",
+        "hi",
+        "--op-id",
+        "op2",
+        "--thread",
+        restored.to_str().unwrap(),
+    ]);
+    assert!(
+        !stale.status.success(),
+        "stale restored copy must not dispatch"
+    );
+    assert!(
+        stale.stderr.contains("copy of the thread"),
+        "expected the anchor's refusal, got: {}",
+        stale.stderr
+    );
+    assert_eq!(
+        mock.request_count(),
+        2,
+        "restored copy must not create a third POST"
+    );
+    assert_eq!(
+        spend(&original).unknown,
+        1,
+        "the original must keep the request with an unknown outcome"
+    );
 }
 
 fn entries_in(dir: &Path) -> usize {
@@ -513,7 +672,12 @@ fn pico_usd_amounts_are_exact_and_conserved() {
 
     // Ceil parse for sub-pico precision; strict parse rejects it.
     assert!(PicoUsd::parse_decimal_str("0.0000000000001", false).is_err());
-    assert_eq!(PicoUsd::parse_decimal_str("0.0000000000001", true).unwrap().as_picos(), 1);
+    assert_eq!(
+        PicoUsd::parse_decimal_str("0.0000000000001", true)
+            .unwrap()
+            .as_picos(),
+        1
+    );
     assert!(PicoUsd::parse_decimal_str("-0.01", false).is_err());
     assert!(PicoUsd::parse_decimal_str("NaN", false).is_err());
 
@@ -523,9 +687,19 @@ fn pico_usd_amounts_are_exact_and_conserved() {
         parse_usage_and_billing(Some(&usage), false, None).4
     };
     let whole = PicoUsd::parse_decimal_str("0.105", false).unwrap();
-    assert_eq!(own(json!({"upstream_inference_cost": 0.1})), BillingOutcome::Settled { cost_picos: whole });
-    for missing in [json!({"upstream_inference_cost": null}), json!({}), Value::Null] {
-        assert!(matches!(own(missing), BillingOutcome::Unknown { .. }), "the fee must not be reported as the cost");
+    assert_eq!(
+        own(json!({"upstream_inference_cost": 0.1})),
+        BillingOutcome::Settled { cost_picos: whole }
+    );
+    for missing in [
+        json!({"upstream_inference_cost": null}),
+        json!({}),
+        Value::Null,
+    ] {
+        assert!(
+            matches!(own(missing), BillingOutcome::Unknown { .. }),
+            "the fee must not be reported as the cost"
+        );
     }
     // The provider's charge is stated, but can't be read or attributed.
     for (is_byok, amount) in [
@@ -539,20 +713,36 @@ fn pico_usd_amounts_are_exact_and_conserved() {
         let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.0001, "is_byok": is_byok,
             "cost_details": {"upstream_inference_cost": amount}});
         let billing = parse_usage_and_billing(Some(&usage), false, None).4;
-        assert!(matches!(billing, BillingOutcome::Unknown { .. }), "{usage}: {billing:?}");
+        assert!(
+            matches!(billing, BillingOutcome::Unknown { .. }),
+            "{usage}: {billing:?}"
+        );
     }
-    for details in [Value::Null, json!({}), json!({"upstream_inference_cost": 0})] {
+    for details in [
+        Value::Null,
+        json!({}),
+        json!({"upstream_inference_cost": 0}),
+    ] {
         let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.0001, "cost_details": details});
         let billing = parse_usage_and_billing(Some(&usage), false, None).4;
-        assert!(matches!(billing, BillingOutcome::Settled { .. }), "{usage}: {billing:?}");
+        assert!(
+            matches!(billing, BillingOutcome::Settled { .. }),
+            "{usage}: {billing:?}"
+        );
     }
     // If the response doesn't specify whose key was used, the provider may charge separately. If it was
     // OpenRouter's key, the cost includes that charge.
     let mut usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.95,
         "cost_details": {"upstream_inference_cost": 19}});
-    assert!(matches!(parse_usage_and_billing(Some(&usage), false, None).4, BillingOutcome::Unknown { .. }));
+    assert!(matches!(
+        parse_usage_and_billing(Some(&usage), false, None).4,
+        BillingOutcome::Unknown { .. }
+    ));
     usage["is_byok"] = json!(false);
-    assert!(matches!(parse_usage_and_billing(Some(&usage), false, None).4, BillingOutcome::Settled { .. }));
+    assert!(matches!(
+        parse_usage_and_billing(Some(&usage), false, None).4,
+        BillingOutcome::Settled { .. }
+    ));
 
     // Billing classification matrix.
     // VerifiedZero: free/local route.
@@ -594,11 +784,15 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     }
 
     // Unknown: malformed string cost.
-    let usage_bad_cost = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": "not-a-number"});
+    let usage_bad_cost =
+        json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": "not-a-number"});
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_bad_cost), false, None);
     match billing {
         BillingOutcome::Unknown { reason, .. } => {
-            assert!(reason.contains("malformed_or_negative_usage_cost"), "reason={reason}");
+            assert!(
+                reason.contains("malformed_or_negative_usage_cost"),
+                "reason={reason}"
+            );
         }
         other => panic!("expected Unknown, got {other:?}"),
     }
@@ -608,7 +802,10 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_neg_cost), false, None);
     match billing {
         BillingOutcome::Unknown { reason, .. } => {
-            assert!(reason.contains("malformed_or_negative_usage_cost"), "reason={reason}");
+            assert!(
+                reason.contains("malformed_or_negative_usage_cost"),
+                "reason={reason}"
+            );
         }
         other => panic!("expected Unknown, got {other:?}"),
     }
@@ -625,7 +822,12 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     }
     let usage_at = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": "0.001"});
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_at), false, Some(ceiling));
-    assert_eq!(billing, BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(1_000_000_000).unwrap() });
+    assert_eq!(
+        billing,
+        BillingOutcome::Settled {
+            cost_picos: PicoUsd::from_picos(1_000_000_000).unwrap()
+        }
+    );
 
     // VerifiedZero: 100%-cached prompt with zero completion on a paid route.
     let usage_cache_hit = json!({
@@ -640,7 +842,10 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     assert_eq!(ct, Some(0));
     match billing {
         BillingOutcome::VerifiedZero { reason } => {
-            assert!(reason.contains("verified_100pct_free_cache_hit"), "reason={reason}");
+            assert!(
+                reason.contains("verified_100pct_free_cache_hit"),
+                "reason={reason}"
+            );
         }
         other => panic!("expected VerifiedZero(cache hit), got {other:?}"),
     }
@@ -655,7 +860,10 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_uncached), false, None);
     match billing {
         BillingOutcome::Unknown { reason, .. } => {
-            assert!(reason.contains("zero_cost_on_paid_route_with_nonzero_tokens"), "reason={reason}");
+            assert!(
+                reason.contains("zero_cost_on_paid_route_with_nonzero_tokens"),
+                "reason={reason}"
+            );
         }
         other => panic!("expected Unknown(zero cost paid), got {other:?}"),
     }
@@ -670,7 +878,10 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_completion), false, None);
     match billing {
         BillingOutcome::Unknown { reason, .. } => {
-            assert!(reason.contains("zero_cost_on_paid_route_with_nonzero_tokens"), "reason={reason}");
+            assert!(
+                reason.contains("zero_cost_on_paid_route_with_nonzero_tokens"),
+                "reason={reason}"
+            );
         }
         other => panic!("expected Unknown(completion), got {other:?}"),
     }
@@ -702,10 +913,20 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     // Settled: positive exact usage.cost (string and JSON number).
     let usage_settled = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": "0.000007725"});
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_settled), false, None);
-    assert_eq!(billing, BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(7_725_000).unwrap() });
+    assert_eq!(
+        billing,
+        BillingOutcome::Settled {
+            cost_picos: PicoUsd::from_picos(7_725_000).unwrap()
+        }
+    );
     let usage_settled_num = json!({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.25});
     let (_, _, _, _, billing) = parse_usage_and_billing(Some(&usage_settled_num), false, None);
-    assert_eq!(billing, BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(250_000_000_000).unwrap() });
+    assert_eq!(
+        billing,
+        BillingOutcome::Settled {
+            cost_picos: PicoUsd::from_picos(250_000_000_000).unwrap()
+        }
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -719,7 +940,16 @@ fn sigkill_at_every_step_is_recoverable() {
     use std::os::unix::process::ExitStatusExt;
     let run = |cfg: &Path, thread: &Path, op: &str, more: &[&str]| {
         let all = [
-            &["--config", cfg.to_str().unwrap(), "--prompt", "hi", "--op-id", op, "--thread", thread.to_str().unwrap()],
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "--prompt",
+                "hi",
+                "--op-id",
+                op,
+                "--thread",
+                thread.to_str().unwrap(),
+            ],
             more,
         ]
         .concat();
@@ -729,11 +959,35 @@ fn sigkill_at_every_step_is_recoverable() {
     let one = ["open", "say", "model_intent"];
     let two = [&one[..], &["model_receipt", "tool_intent"]].concat();
     for (step, commands, sent, doubt, known) in [
-        ("after_intent_before_dispatch", false, 0, Some("op"), &one[..]),
-        ("after_dispatch_before_receipt", false, 1, Some("op"), &one[..]),
+        (
+            "after_intent_before_dispatch",
+            false,
+            0,
+            Some("op"),
+            &one[..],
+        ),
+        (
+            "after_dispatch_before_receipt",
+            false,
+            1,
+            Some("op"),
+            &one[..],
+        ),
         ("after_receipt", false, 1, None, &two[..4]),
-        ("after_tool_intent_before_exec", true, 1, Some("op-t1"), &two[..]),
-        ("after_tool_exec_before_receipt", true, 1, Some("op-t1"), &two[..]),
+        (
+            "after_tool_intent_before_exec",
+            true,
+            1,
+            Some("op-t1"),
+            &two[..],
+        ),
+        (
+            "after_tool_exec_before_receipt",
+            true,
+            1,
+            Some("op-t1"),
+            &two[..],
+        ),
     ] {
         if commands && !cfg!(target_os = "macos") {
             continue;
@@ -744,25 +998,54 @@ fn sigkill_at_every_step_is_recoverable() {
         let mock = MockServer::start(move |_, n| {
             MockResponse::json(
                 200,
-                if commands && n == 0 { asks_for("echo ran") } else { chat_json("MockProv", "ok", "0.0001") },
+                if commands && n == 0 {
+                    asks_for("echo ran")
+                } else {
+                    chat_json("MockProv", "ok", "0.0001")
+                },
             )
         });
-        let cfg = if commands { with_commands(&mock.base_url(), &folder) } else { metered(&mock.base_url()) };
+        let cfg = if commands {
+            with_commands(&mock.base_url(), &folder)
+        } else {
+            metered(&mock.base_url())
+        };
         let cfg = write_config(&root.join("config.json"), &cfg);
 
         let killed = run(&cfg, &thread, "op", &["--crash-step", step]);
-        assert_eq!((killed.status.code(), killed.status.signal()), (None, Some(9)), "{step}: {}", killed.stderr);
+        assert_eq!(
+            (killed.status.code(), killed.status.signal()),
+            (None, Some(9)),
+            "{step}: {}",
+            killed.stderr
+        );
         assert_eq!(mock.request_count(), sent, "{step}");
         let (_, open, kinds) = inspect_thread_clean(&thread);
-        assert_eq!((open.first().map(String::as_str), kinds.as_slice()), (doubt, known), "{step}");
+        assert_eq!(
+            (open.first().map(String::as_str), kinds.as_slice()),
+            (doubt, known),
+            "{step}"
+        );
         let s = spend(&thread);
-        assert_eq!(s.unknown > 0, doubt == Some("op"), "{step}: a request with an unknown outcome must not be free");
+        assert_eq!(
+            s.unknown > 0,
+            doubt == Some("op"),
+            "{step}: a request with an unknown outcome must not be free"
+        );
 
         let next = run(&cfg, &thread, "next", &[]);
         assert!(next.status.success(), "{step}: {}", next.stderr);
-        assert_eq!(mock.request_count(), sent + 1, "{step}: only the new message may be sent");
+        assert_eq!(
+            mock.request_count(),
+            sent + 1,
+            "{step}: only the new message may be sent"
+        );
         let (_, open, kinds) = inspect_thread_clean(&thread);
-        assert_eq!(open.first().map(String::as_str), doubt, "{step}: the journal must keep the unknown outcome");
+        assert_eq!(
+            open.first().map(String::as_str),
+            doubt,
+            "{step}: the journal must keep the unknown outcome"
+        );
         assert_eq!(
             kinds.iter().filter(|k| **k == "tool_intent").count(),
             usize::from(commands),
@@ -788,28 +1071,54 @@ fn stop_takes_effect_at_a_step_boundary() {
         let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
         MockResponse::json(200, asks_for("echo ran"))
     });
-    let cfg = write_config(&root.join("config.json"), &with_commands(&mock.base_url(), &folder));
+    let cfg = write_config(
+        &root.join("config.json"),
+        &with_commands(&mock.base_url(), &folder),
+    );
     let args = |thread: &Path, more: &[&str]| -> Vec<String> {
-        let all = [&["--config", cfg.to_str().unwrap(), "--prompt", "hi", "--thread", thread.to_str().unwrap()], more]
-            .concat();
+        let all = [
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "--prompt",
+                "hi",
+                "--thread",
+                thread.to_str().unwrap(),
+            ],
+            more,
+        ]
+        .concat();
         all.into_iter().map(String::from).collect()
     };
     let words = args(&thread, &[]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let child = skein_cmd(&words).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let child = skein_cmd(&words)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     while mock.request_count() == 0 {
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
     thread::sleep(Duration::from_millis(50));
     go.send(()).unwrap();
     let out = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success() && said.contains("cancelled_at_safe_boundary:before_tool_exec"), "{said}");
+    assert!(
+        !out.status.success() && said.contains("cancelled_at_safe_boundary:before_tool_exec"),
+        "{said}"
+    );
     let (_, open, kinds) = inspect_thread_clean(&thread);
     assert!(open.is_empty());
     assert_eq!(kinds, ["open", "say", "model_intent", "model_receipt"]);
-    assert_eq!((spend(&thread).settled.as_picos(), mock.request_count()), (100_000_000, 1));
+    assert_eq!(
+        (spend(&thread).settled.as_picos(), mock.request_count()),
+        (100_000_000, 1)
+    );
 
     // Before the first request, no files are created.
     let never = root.join("never");
@@ -834,7 +1143,14 @@ fn lost_connection_is_recorded_with_unknown_cost() {
     let cfg = SkeinConfig::parse_strict_json(&metered(&url).to_string()).unwrap();
     let thread = root.join("thread");
     for op in ["one", "two"] {
-        let e = execute_run(&cfg, op, "hi", Some(&thread), skein::engine::CrashStep::None).unwrap_err();
+        let e = execute_run(
+            &cfg,
+            op,
+            "hi",
+            Some(&thread),
+            skein::engine::CrashStep::None,
+        )
+        .unwrap_err();
         assert!(e.contains("http_transport_error"), "{e}");
     }
     server.join().unwrap();
@@ -852,19 +1168,49 @@ fn lost_connection_is_recorded_with_unknown_cost() {
 fn rejection_keeps_the_provider_message_and_unknown_cost() {
     let root = TestDir::new("refused");
     let bodies = [
-        (r#"{"error": {"message": "No such model."}}"#, "No such model."),
-        (r#"{"error": {"message": "Provider error", "metadata": {"raw": "too busy"}}}"#, "Provider error: too busy"),
+        (
+            r#"{"error": {"message": "No such model."}}"#,
+            "No such model.",
+        ),
+        (
+            r#"{"error": {"message": "Provider error", "metadata": {"raw": "too busy"}}}"#,
+            "Provider error: too busy",
+        ),
         (r#"{"error": "model is loading"}"#, "model is loading"),
-        (r#"{"error": "Bad Request", "message": "load it first"}"#, r#""message": "load it first"}"#),
-        (r#"{"error": {"message": "", "code": "too_long"}}"#, r#""code": "too_long"}}"#),
-        (r#"{"error": {"message": "No.", "metadata": {"raw": {"error": "why"}}}}"#, r#"{"error": "why"}}}}"#),
+        (
+            r#"{"error": "Bad Request", "message": "load it first"}"#,
+            r#""message": "load it first"}"#,
+        ),
+        (
+            r#"{"error": {"message": "", "code": "too_long"}}"#,
+            r#""code": "too_long"}}"#,
+        ),
+        (
+            r#"{"error": {"message": "No.", "metadata": {"raw": {"error": "why"}}}}"#,
+            r#"{"error": "why"}}}}"#,
+        ),
         ("<html>gone</html>", "<html>gone</html>"),
-        ("<!DOCTYPE html><title>502 Bad\n Gateway</title><p>Ray 1", "HTTP 500: 502 Bad Gateway"),
+        (
+            "<!DOCTYPE html><title>502 Bad\n Gateway</title><p>Ray 1",
+            "HTTP 500: 502 Bad Gateway",
+        ),
         ("<title></title><h1>Bad key</h1>", "HTTP 500: Bad key"),
-        ("<title>Error</title><pre>Cannot POST</pre>", "<pre>Cannot POST</pre>"),
-        (r#"{"error": {"message": "Invalid value", "param": "effort"}}"#, r#""param": "effort"}}"#),
-        (r#"{"error": {"message": "Flagged", "metadata": {"reasons": ["why"]}}}"#, r#"["why"]}}}"#),
-        (r#"{"error": {"message": "Too long", "param": null, "code": 400}}"#, "Too long"),
+        (
+            "<title>Error</title><pre>Cannot POST</pre>",
+            "<pre>Cannot POST</pre>",
+        ),
+        (
+            r#"{"error": {"message": "Invalid value", "param": "effort"}}"#,
+            r#""param": "effort"}}"#,
+        ),
+        (
+            r#"{"error": {"message": "Flagged", "metadata": {"reasons": ["why"]}}}"#,
+            r#"["why"]}}}"#,
+        ),
+        (
+            r#"{"error": {"message": "Too long", "param": null, "code": 400}}"#,
+            "Too long",
+        ),
         // In OpenRouter's format.
         (
             r#"{"error": {"message": "Provider returned error", "code": 429, "metadata": {"raw": "m is rate-limited",
@@ -889,12 +1235,23 @@ fn rejection_keeps_the_provider_message_and_unknown_cost() {
             let answers = thread::spawn(move || {
                 let mut s = server.accept().unwrap().0;
                 read_http_request(&mut s).unwrap();
-                write!(s, "HTTP/1.1 500 No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
-                    .unwrap();
+                write!(
+                    s,
+                    "HTTP/1.1 500 No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
             });
             let cfg = SkeinConfig::parse_strict_json(&v.to_string()).unwrap();
             let thread = root.join(&format!("{i}-{local}"));
-            let e = execute_run(&cfg, "one", "hi", Some(&thread), skein::engine::CrashStep::None).unwrap_err();
+            let e = execute_run(
+                &cfg,
+                "one",
+                "hi",
+                Some(&thread),
+                skein::engine::CrashStep::None,
+            )
+            .unwrap_err();
             answers.join().unwrap();
             assert!(e.ends_with(words), "{e}");
             assert_eq!(spend(&thread).unknown, 1);
@@ -915,7 +1272,10 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
     let failures = [
         ("500 No", "no"),
         ("200 OK", r#"{"choices": [{"message": {"content": "Half"#),
-        ("200 OK", r#"{"error": {"message": "No."}, "usage": {"prompt_tokens": 0}}"#),
+        (
+            "200 OK",
+            r#"{"error": {"message": "No."}, "usage": {"prompt_tokens": 0}}"#,
+        ),
         (
             "200 OK",
             r#"{"choices": [{"message": {"content": "Half"}, "finish_reason": "length"}], "usage": {"prompt_tokens": 1}}"#,
@@ -944,7 +1304,13 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
         let thread = root.join(&format!("thread-{i}"));
         let mut unknown = Vec::new();
         for op in ["one", "two", "three", "four", "five"] {
-            let done = execute_run(&cfg, op, "hi", Some(&thread), skein::engine::CrashStep::None);
+            let done = execute_run(
+                &cfg,
+                op,
+                "hi",
+                Some(&thread),
+                skein::engine::CrashStep::None,
+            );
             assert_eq!(done.is_ok(), ["two", "four"].contains(&op), "{done:?}");
             unknown.push(spend(&thread).unknown);
         }
@@ -958,17 +1324,46 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
 #[test]
 fn truncated_header_is_repaired_only_on_request() {
     let dir = TestDir::new("torn-header");
-    for (i, torn) in ["H", "HJNL2", "HJNL2 ", "HJNL2 3", "HJNL2 3 12", "HJNL2 3 120 "].iter().enumerate() {
+    for (i, torn) in [
+        "H",
+        "HJNL2",
+        "HJNL2 ",
+        "HJNL2 3",
+        "HJNL2 3 12",
+        "HJNL2 3 120 ",
+    ]
+    .iter()
+    .enumerate()
+    {
         let thread = dir.join(&format!("case-{i}"));
-        unlocked(|| Journal::open(&thread)).unwrap().append(Record::say("hello")).unwrap();
-        let mut f = fs::OpenOptions::new().append(true).open(thread.join("journal.hlog")).unwrap();
+        unlocked(|| Journal::open(&thread))
+            .unwrap()
+            .append(Record::say("hello"))
+            .unwrap();
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(thread.join("journal.hlog"))
+            .unwrap();
         f.write_all(torn.as_bytes()).unwrap();
         let (t, tail) = journal::read(&thread).unwrap();
-        assert!(t.records.len() == 2 && matches!(tail, Tail::Torn { .. }), "{torn:?}: {tail:?}");
-        assert!(Journal::open(&thread).is_err(), "{torn:?}: writing must require an explicit repair");
-        assert_eq!(unlocked(|| journal::recover(&thread)), Ok(torn.len() as u64), "{torn:?}");
+        assert!(
+            t.records.len() == 2 && matches!(tail, Tail::Torn { .. }),
+            "{torn:?}: {tail:?}"
+        );
+        assert!(
+            Journal::open(&thread).is_err(),
+            "{torn:?}: writing must require an explicit repair"
+        );
+        assert_eq!(
+            unlocked(|| journal::recover(&thread)),
+            Ok(torn.len() as u64),
+            "{torn:?}"
+        );
         let (t, tail) = journal::read(&thread).unwrap();
-        assert!(t.records.len() == 2 && t.open_effects().is_empty() && tail == Tail::Clean, "{torn:?}");
+        assert!(
+            t.records.len() == 2 && t.open_effects().is_empty() && tail == Tail::Clean,
+            "{torn:?}"
+        );
         assert!(unlocked(|| Journal::open(&thread)).is_ok(), "{torn:?}");
     }
 }
@@ -988,8 +1383,11 @@ fn unlocked<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
 #[test]
 fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
     let root = TestDir::new("multiturn-sse");
-    let expected_turns: [(&str, &str, i64); 3] =
-        [("alpha", "0.00005", 50_000_000), ("beta", "0.00006", 60_000_000), ("gamma", "0.00007", 70_000_000)];
+    let expected_turns: [(&str, &str, i64); 3] = [
+        ("alpha", "0.00005", 50_000_000),
+        ("beta", "0.00006", 60_000_000),
+        ("gamma", "0.00007", 70_000_000),
+    ];
     let mock = MockServer::start(move |_, idx| {
         let (text, cost, _) = expected_turns[idx.min(expected_turns.len() - 1)];
         let (chunk_a, chunk_b) = text.split_at(2);
@@ -1052,12 +1450,19 @@ fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
     let mut message_prefixes: Vec<Vec<u8>> = Vec::new();
     let mut expected_lengths = vec![1usize, 3, 5];
     for (idx, req) in reqs.iter().enumerate() {
-        let accept = req.headers.iter().find(|(k, _)| k == "accept").map(|(_, v)| v.as_str());
+        let accept = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "accept")
+            .map(|(_, v)| v.as_str());
         assert_eq!(accept, Some("text/event-stream"));
         let body: Value = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(body["stream"], json!(true));
         assert_eq!(body["stream_options"]["include_usage"], json!(true));
-        assert_eq!(body["messages"].as_array().unwrap().len(), expected_lengths[idx]);
+        assert_eq!(
+            body["messages"].as_array().unwrap().len(),
+            expected_lengths[idx]
+        );
         message_prefixes.push(extract_messages_inner(&req.body));
     }
     assert!(
@@ -1077,7 +1482,9 @@ fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
 #[test]
 fn response_from_a_different_provider_is_rejected() {
     let root = TestDir::new("provider-escape");
-    let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("OtherProvider", "escaped text", "0.0001")));
+    let mock = MockServer::start(|_, _| {
+        MockResponse::json(200, chat_json("OtherProvider", "escaped text", "0.0001"))
+    });
     let cfg = write_config(
         &root.join("config.json"),
         &json!({
@@ -1102,20 +1509,30 @@ fn response_from_a_different_provider_is_rejected() {
         thread_dir.to_str().unwrap(),
     ]);
     assert!(!res.status.success(), "provider escape must fail closed");
-    assert!(res.stderr.contains("provider_escape"), "stderr missing provider_escape: {}", res.stderr);
+    assert!(
+        res.stderr.contains("provider_escape"),
+        "stderr missing provider_escape: {}",
+        res.stderr
+    );
     assert_eq!(mock.request_count(), 1);
 
     let (_, unresolved, kinds) = inspect_thread_clean(&thread_dir);
     assert!(unresolved.is_empty());
     assert_eq!(kinds, ["open", "say", "model_intent", "model_receipt"]);
     let (t, _) = journal::read(&thread_dir).unwrap();
-    let Some(Record::Receipt { outcome: Outcome::Model(reply), .. }) = t.records.last() else {
+    let Some(Record::Receipt {
+        outcome: Outcome::Model(reply),
+        ..
+    }) = t.records.last()
+    else {
         panic!("the last record must be a model receipt");
     };
     assert_eq!(reply.status, ReplyStatus::Failed);
     assert!(reply.error.as_deref().unwrap().contains("provider_escape"));
     assert!(
-        journal::render("", None, &json!({}), &t.records).iter().all(|m| m.role != "assistant"),
+        journal::render("", None, &json!({}), &t.records)
+            .iter()
+            .all(|m| m.role != "assistant"),
         "a rejected reply must not be sent to the model again"
     );
 }
@@ -1127,7 +1544,9 @@ fn response_from_a_different_provider_is_rejected() {
 #[test]
 fn no_request_is_sent_without_user_input() {
     let root = TestDir::new("zt-idle");
-    let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "idle-reply", "0.00")));
+    let mock = MockServer::start(|_, _| {
+        MockResponse::json(200, chat_json("MockProv", "idle-reply", "0.00"))
+    });
     let cfg = write_config(
         &root.join("config.json"),
         &json!({
@@ -1139,7 +1558,13 @@ fn no_request_is_sent_without_user_input() {
             }
         }),
     );
-    let res = run_skein(&["--config", cfg.to_str().unwrap(), "--prompt", "idle probe", "--no-store"]);
+    let res = run_skein(&[
+        "--config",
+        cfg.to_str().unwrap(),
+        "--prompt",
+        "idle probe",
+        "--no-store",
+    ]);
     assert!(res.status.success(), "idle probe failed: {}", res.stderr);
     assert_eq!(mock.request_count(), 1, "1 invoke = 1 HTTP request");
     let reqs = mock.requests();
@@ -1147,16 +1572,25 @@ fn no_request_is_sent_without_user_input() {
     assert_eq!(reqs[0].path, "/v1/chat/completions");
     let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
     assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-    assert!(body.get("tools").is_none(), "no hidden tool/catalog request");
+    assert!(
+        body.get("tools").is_none(),
+        "no hidden tool/catalog request"
+    );
     assert!(body.get("system").is_none(), "no hidden system prompt");
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(mock.request_count(), 1, "no delayed or unsolicited inference after completion");
+    assert_eq!(
+        mock.request_count(),
+        1,
+        "no delayed or unsolicited inference after completion"
+    );
 }
 
 #[test]
 fn disabled_storage_performs_no_io() {
     let root = TestDir::new("zt-nostore");
-    let mock = MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "nostore-reply", "0.00")));
+    let mock = MockServer::start(|_, _| {
+        MockResponse::json(200, chat_json("MockProv", "nostore-reply", "0.00"))
+    });
     let cfg = write_config(
         &root.join("config.json"),
         &json!({
@@ -1171,11 +1605,28 @@ fn disabled_storage_performs_no_io() {
     let cwd = root.join("cwd");
     fs::create_dir_all(&cwd).unwrap();
     let root_before = entries_in(&root.path);
-    let res = run_skein_in(&["--config", cfg.to_str().unwrap(), "--prompt", "storage probe", "--no-store"], Some(&cwd));
+    let res = run_skein_in(
+        &[
+            "--config",
+            cfg.to_str().unwrap(),
+            "--prompt",
+            "storage probe",
+            "--no-store",
+        ],
+        Some(&cwd),
+    );
     assert!(res.status.success(), "no-store run failed: {}", res.stderr);
     assert_eq!(mock.request_count(), 1);
-    assert_eq!(entries_in(&cwd), 0, "--no-store must perform zero storage I/O in working directory");
-    assert_eq!(entries_in(&root.path), root_before, "--no-store must not create any storage files beside config");
+    assert_eq!(
+        entries_in(&cwd),
+        0,
+        "--no-store must perform zero storage I/O in working directory"
+    );
+    assert_eq!(
+        entries_in(&root.path),
+        root_before,
+        "--no-store must not create any storage files beside config"
+    );
     let out: Value = serde_json::from_str(&res.stdout).unwrap();
     assert_eq!(out["billing"]["status"], json!("verified_zero"));
 }
@@ -1198,7 +1649,10 @@ fn invalid_settings_fail_closed() {
         ("unknown_nested", unknown_nested),
         ("allow_fallbacks", pinned_fallbacks),
     ] {
-        assert!(SkeinConfig::parse_strict_json(raw).is_err(), "strict config must fail closed on {label}");
+        assert!(
+            SkeinConfig::parse_strict_json(raw).is_err(),
+            "strict config must fail closed on {label}"
+        );
     }
 
     // Removed settings are rejected like unknown ones and not ignored, because the user may rely on them.
@@ -1208,7 +1662,8 @@ fn invalid_settings_fail_closed() {
         r#""policy":{}"#,
         r#""execution":{"backend":"seatbelt"}"#,
     ] {
-        let err = SkeinConfig::parse_strict_json(&format!(r#"{{"route":{route_ok},{old}}}"#)).unwrap_err();
+        let err = SkeinConfig::parse_strict_json(&format!(r#"{{"route":{route_ok},{old}}}"#))
+            .unwrap_err();
         assert!(err.contains("unknown field"), "{old}: {err}");
     }
 

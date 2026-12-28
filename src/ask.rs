@@ -49,12 +49,19 @@ pub struct Fail {
 
 impl Fail {
     pub fn failed(error: impl Into<String>) -> Self {
-        Self { code: 1, error: error.into(), hint: None }
+        Self {
+            code: 1,
+            error: error.into(),
+            hint: None,
+        }
     }
 
     /// Suggest a command. It must be complete, without placeholders for the user to fill in.
     pub fn hint(self, command: impl Into<String>) -> Self {
-        Self { hint: Some(command.into()), ..self }
+        Self {
+            hint: Some(command.into()),
+            ..self
+        }
     }
 }
 
@@ -66,14 +73,21 @@ impl Fail {
             return eprintln!("{self}");
         }
         let (kind, error) = (events::code(&self.error), one_line(plain(&self.error)));
-        eprintln!("{}", json!({"skein_error": 1, "kind": kind, "error": error, "try": self.hint}));
+        eprintln!(
+            "{}",
+            json!({"skein_error": 1, "kind": kind, "error": error, "try": self.hint})
+        );
     }
 }
 
 /// Usage and configuration errors. Nothing was sent.
 impl From<String> for Fail {
     fn from(error: String) -> Self {
-        Self { code: 2, error, hint: None }
+        Self {
+            code: 2,
+            error,
+            hint: None,
+        }
     }
 }
 
@@ -86,13 +100,21 @@ impl From<&str> for Fail {
 impl fmt::Display for Fail {
     /// Printed on one line, whatever text it quotes. Only Skein itself may suggest a command.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "skein: {}", one_line(plain(&self.error)).replace("; try:", ", try:"))?;
-        self.hint.as_ref().map_or(Ok(()), |h| write!(f, "; try: {h}"))
+        write!(
+            f,
+            "skein: {}",
+            one_line(plain(&self.error)).replace("; try:", ", try:")
+        )?;
+        self.hint
+            .as_ref()
+            .map_or(Ok(()), |h| write!(f, "; try: {h}"))
     }
 }
 
 pub fn home() -> Result<PathBuf, String> {
-    let home = std::env::var("HOME").ok().filter(|h| Path::new(h).is_absolute());
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|h| Path::new(h).is_absolute());
     Ok(PathBuf::from(home.ok_or("HOME is not set to a directory")?))
 }
 
@@ -161,9 +183,16 @@ fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail
     // `config` creates the `edit` role unless another role can already change files.
     let created_by_config = role == "edit" && !setup::may_change(config);
     let file = config.join("roles").join(format!("{role}.json"));
-    let hint =
-        if config.join("roles/look.json").exists() && !created_by_config { "skein role" } else { "skein config" };
-    Err(Fail::from(format!("role {role:?} doesn't exist yet: {} is missing", short(&file))).hint(hint))
+    let hint = if config.join("roles/look.json").exists() && !created_by_config {
+        "skein role"
+    } else {
+        "skein config"
+    };
+    Err(Fail::from(format!(
+        "role {role:?} doesn't exist yet: {} is missing",
+        short(&file)
+    ))
+    .hint(hint))
 }
 
 /// Prepare a request. This changes nothing, except that it creates the directory of a new thread and removes
@@ -171,22 +200,43 @@ fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail
 fn plan(order: &Order) -> Result<Plan, Fail> {
     let job = order.job.as_ref();
     let helper = job.map(|e| match (e.web || e.search, e.changes) {
-        (true, _) => Helper::Outside { web: e.web, search: e.search },
+        (true, _) => Helper::Outside {
+            web: e.web,
+            search: e.search,
+        },
         (_, true) => Helper::Changes,
         (_, false) => Helper::Reads,
     });
-    let requested =
-        TermChanges { route: order.route.as_deref(), effort: order.effort.as_deref(), here: order.moves, helper };
+    let requested = TermChanges {
+        route: order.route.as_deref(),
+        effort: order.effort.as_deref(),
+        here: order.moves,
+        helper,
+    };
     let config = home()?.join(".config/skein");
-    let say = order.say.as_deref().map(|text| (text, order.piped.as_deref(), order.pictures.as_slice()));
+    let say = order
+        .say
+        .as_deref()
+        .map(|text| (text, order.piped.as_deref(), order.pictures.as_slice()));
     let Some(name) = &order.thread else {
-        let role = order.role.as_deref().unwrap_or_else(|| role::default_role(&config, &order.folder));
+        let role = order
+            .role
+            .as_deref()
+            .unwrap_or_else(|| role::default_role(&config, &order.folder));
         missing_role_error(&config, role, &order.folder)?;
         let settled = Terms::first(&config, role, requested, &order.folder).map_err(|e| {
             // Another route may be usable. It could also cost money, so only suggest where to look.
-            let all = if order.route.is_none() { choices(None, Some(role), None, false) } else { Ok(Vec::new()) };
+            let all = if order.route.is_none() {
+                choices(None, Some(role), None, false)
+            } else {
+                Ok(Vec::new())
+            };
             let other = all.is_ok_and(|a| a.iter().any(|r| r["trouble"].is_null()));
-            let list = if role == "look" { "skein model".to_string() } else { format!("skein model -r {role}") };
+            let list = if role == "look" {
+                "skein model".to_string()
+            } else {
+                format!("skein model -r {role}")
+            };
             if other {
                 Fail::from(e).hint(list)
             } else {
@@ -218,12 +268,15 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     };
     let place = desk::find(name)?;
     if place.role.is_empty() {
-        return Err(Fail::from("this thread has no role, so it can only be displayed")
-            .hint(format!("skein show {}", place.typed())));
+        return Err(
+            Fail::from("this thread has no role, so it can only be displayed")
+                .hint(format!("skein show {}", place.typed())),
+        );
     }
     if place.path.is_some() {
         return Err(
-            Fail::from("this thread is outside Skein's thread directory").hint(format!("skein fork {}", place.typed()))
+            Fail::from("this thread is outside Skein's thread directory")
+                .hint(format!("skein fork {}", place.typed())),
         );
     }
     let refused = |error: String| with_hint(&place, error.into(), false);
@@ -236,7 +289,10 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         return Err(refused(format!("the thread is damaged: {detail}")));
     }
     if t.role() != Some(&place.role) {
-        return Err(refused(format!("this thread uses role {:?}", t.role().unwrap_or("none"))));
+        return Err(refused(format!(
+            "this thread uses role {:?}",
+            t.role().unwrap_or("none")
+        )));
     }
     let taken = match order.after {
         Some(after) => t.has_taken(after, say).map_err(refused)?,
@@ -246,17 +302,24 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     // without file access.
     let stays = |t: &&Terms| t.outside() || helpers::lead(&place.dir).is_some();
     let helper = t.terms().filter(stays).map(Helper::of);
-    let requested = TermChanges { helper, ..requested };
-    let settled = Terms::next(t.terms(), &config, &place.role, requested, &order.folder).map_err(|e| {
-        // A project role can disappear when the branch changes. A copy can continue in the user role it
-        // inherited from.
-        match t.terms().and_then(|t| Some((t.origin.as_ref()?, Path::new(&t.folder)))) {
-            Some((o, folder)) if !role::all(&config, folder).contains(&place.role) => {
-                Fail::from(e).hint(format!("skein fork -r {} {}", o.like, place.typed()))
+    let requested = TermChanges {
+        helper,
+        ..requested
+    };
+    let settled =
+        Terms::next(t.terms(), &config, &place.role, requested, &order.folder).map_err(|e| {
+            // A project role can disappear when the branch changes. A copy can continue in the user role it
+            // inherited from.
+            match t
+                .terms()
+                .and_then(|t| Some((t.origin.as_ref()?, Path::new(&t.folder))))
+            {
+                Some((o, folder)) if !role::all(&config, folder).contains(&place.role) => {
+                    Fail::from(e).hint(format!("skein fork -r {} {}", o.like, place.typed()))
+                }
+                _ => refused(e),
             }
-            _ => refused(e),
-        }
-    })?;
+        })?;
     may_send(&config, &place.role, order, &settled)?;
     let new_provider = new_provider(&t, &settled.terms.route);
     let price_change = new_price(&t, &settled.cfg.route);
@@ -296,17 +359,29 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
     if settled.cfg.view.is_none() || settled.cfg.helper {
         return Err(match settled.cfg.helper {
             true => "helpers can't start other helpers".to_string(),
-            false => format!("helpers started with -w read files, but role {role:?} has no file access"),
+            false => {
+                format!("helpers started with -w read files, but role {role:?} has no file access")
+            }
         }
         .into());
     }
     let all = role::routes(config, role, Path::new(&settled.terms.folder))?;
     let named: Vec<_> = order.with.iter().map(|w| helpers::named(w)).collect();
     if !order.pictures.is_empty() && named.iter().any(|(_, task)| task.is_none()) {
-        return Err("helpers don't receive images; give each one its own task (-w ROUTE:TASK)".into());
+        return Err(
+            "helpers don't receive images; give each one its own task (-w ROUTE:TASK)".into(),
+        );
     }
-    match named.iter().map(|n| n.0).find(|m| !all.iter().any(|r| r == m)) {
-        Some(m) => Err(format!("role {role:?} doesn't allow route {m:?}; allowed routes: {}", all.join(", ")).into()),
+    match named
+        .iter()
+        .map(|n| n.0)
+        .find(|m| !all.iter().any(|r| r == m))
+    {
+        Some(m) => Err(format!(
+            "role {role:?} doesn't allow route {m:?}; allowed routes: {}",
+            all.join(", ")
+        )
+        .into()),
         None => Ok(()),
     }
 }
@@ -317,7 +392,10 @@ pub fn new_provider(t: &Thread, new: &Route) -> Option<String> {
     for r in &t.records {
         match r {
             Record::Terms(t) => route = Some(&t.route),
-            Record::Intent { effect: Effect::Model(m), .. } => {
+            Record::Intent {
+                effect: Effect::Model(m),
+                ..
+            } => {
                 sent = true;
                 if m.base_url == new.base_url {
                     knows.push(route.map_or(&[][..], |r| &r.providers));
@@ -340,11 +418,18 @@ pub fn new_provider(t: &Thread, new: &Route) -> Option<String> {
 pub fn new_price(t: &Thread, new: &RouteConfig) -> Option<String> {
     let now = new.price.as_ref()?;
     let was = t.records.iter().rev().find_map(|r| match r {
-        Record::Intent { effect: Effect::Model(m), .. }
-            if m.base_url == new.base_url
-                && m.params["model"] == new.model
-                && m.params["provider"]["only"].as_array().map_or(0, Vec::len) == new.provider_only.len()
-                && new.provider_only.iter().enumerate().all(|(i, p)| m.params["provider"]["only"][i] == **p) =>
+        Record::Intent {
+            effect: Effect::Model(m),
+            ..
+        } if m.base_url == new.base_url
+            && m.params["model"] == new.model
+            && m.params["provider"]["only"].as_array().map_or(0, Vec::len)
+                == new.provider_only.len()
+            && new
+                .provider_only
+                .iter()
+                .enumerate()
+                .all(|(i, p)| m.params["provider"]["only"][i] == **p) =>
         {
             m.price.as_ref()
         }
@@ -352,7 +437,11 @@ pub fn new_price(t: &Thread, new: &RouteConfig) -> Option<String> {
     })?;
     let differs = !was.costs_the_same(now);
     differs.then(|| {
-        format!("the price has changed since the last request here, from {} to {}", was.amounts(), now.amounts())
+        format!(
+            "the price has changed since the last request here, from {} to {}",
+            was.amounts(),
+            now.amounts()
+        )
     })
 }
 
@@ -378,7 +467,15 @@ fn make_folder(role: &str, name: &str) -> Result<(Place, bool), Fail> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(e) => return Err(format!("create {}: {e}", dir.display()).into()),
     };
-    Ok((Place { role: role.to_string(), name: name.to_string(), dir, path: None }, new))
+    Ok((
+        Place {
+            role: role.to_string(),
+            name: name.to_string(),
+            dir,
+            path: None,
+        },
+        new,
+    ))
 }
 
 /// The directory of a helper, inside that of its lead.
@@ -388,7 +485,12 @@ fn helper_place(job: Option<&HelperJob>) -> Result<Place, Fail> {
     let dir = helpers::place(&e.lead, &e.name);
     let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     made.map_err(|e| format!("create {}: {e}", dir.display()))?;
-    Ok(Place { role: e.role.clone(), name: helpers::qualified_name(&dir), dir, path: None })
+    Ok(Place {
+        role: e.role.clone(),
+        name: helpers::qualified_name(&dir),
+        dir,
+        path: None,
+    })
 }
 
 /// Create a thread with a name chosen by the user. With `again`, the application may be repeating a request,
@@ -405,7 +507,11 @@ fn fresh_thread(role: &str, base: &str) -> Result<Place, Fail> {
     let base = &base[..base.len().min(34)];
     let all = desk::places()?;
     for n in 1.. {
-        let name = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        let name = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
         if !all.iter().any(|p| p.name == name) {
             if let (place, true) = make_folder(role, &name)? {
                 return Ok(place);
@@ -447,7 +553,10 @@ fn run_turns(
                     j.anchor(&state_folder()?.join("anchors"))?;
                     // If the turn had started, its result has already been recorded.
                     if j.thread().next() == Next::Wait {
-                        j.append(Record::End { why: Why::Failed, detail })?;
+                        j.append(Record::End {
+                            why: Why::Failed,
+                            detail,
+                        })?;
                     }
                     Ok(())
                 });
@@ -461,7 +570,10 @@ fn run_turns(
 
 /// Start a separate turn for a waiting message. Settings, sign-in and consent are checked again.
 fn start_queued_turn(place: &Place, live: &OnceCell<Arc<File>>) -> Result<bool, Fail> {
-    let order = Order { thread: Some(place.called()?), ..Order::default() };
+    let order = Order {
+        thread: Some(place.called()?),
+        ..Order::default()
+    };
     let p = plan(&order)?;
     if let Some(who) = &p.new_provider {
         return Err(
@@ -526,9 +638,22 @@ fn run_turn(
         offers: order.job.as_ref().map_or(Vec::new(), |e| e.offers.clone()),
     };
     let op = random_hex()?;
-    let found = if p.taken { Ok(()) } else { setup::find_files(&p.settled.cfg) };
-    let done =
-        found.and_then(|()| execute(&p.settled.cfg, &op, go, Some(dir), CrashStep::None, CancelBoundary::None, extras));
+    let found = if p.taken {
+        Ok(())
+    } else {
+        setup::find_files(&p.settled.cfg)
+    };
+    let done = found.and_then(|()| {
+        execute(
+            &p.settled.cfg,
+            &op,
+            go,
+            Some(dir),
+            CrashStep::None,
+            CancelBoundary::None,
+            extras,
+        )
+    });
     let begun = began.borrow().is_none();
     match done {
         Ok(_) => Ok(true),
@@ -543,7 +668,15 @@ fn run_turn(
             let _ = std::fs::remove_dir(dir);
             Err(error.into())
         }
-        Err(error) => Err(with_hint(&p.place, Fail { code: if begun { 1 } else { 2 }, error, hint: None }, begun)),
+        Err(error) => Err(with_hint(
+            &p.place,
+            Fail {
+                code: if begun { 1 } else { 2 },
+                error,
+                hint: None,
+            },
+            begun,
+        )),
     }
 }
 
@@ -559,7 +692,11 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
         extern "C" {
             fn pthread_is_threaded_np() -> libc::c_int;
         }
-        debug_assert_eq!(unsafe { pthread_is_threaded_np() }, 0, "a thread was started before the fork");
+        debug_assert_eq!(
+            unsafe { pthread_is_threaded_np() },
+            0,
+            "a thread was started before the fork"
+        );
     }
     let mut ends = [0; 2];
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
@@ -582,7 +719,13 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
                 if let Err(f) = &done {
                     // If the message had already been recorded, the parent no longer reads this.
                     let _ = (&tells).write_all(
-                        format!("{}\n{}\n{}", f.code, one_line(&f.error), f.hint.as_deref().unwrap_or("")).as_bytes(),
+                        format!(
+                            "{}\n{}\n{}",
+                            f.code,
+                            one_line(&f.error),
+                            f.hint.as_deref().unwrap_or("")
+                        )
+                        .as_bytes(),
                     );
                 }
                 done.map_or_else(|f| f.code, |()| 0)
@@ -599,11 +742,19 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
             let _ = hears.read_to_string(&mut rest);
             let all = format!("{}{rest}", first[0] as char);
             let mut lines = all.lines();
-            let (Some(code), Some(error)) = (lines.next().and_then(|c| c.parse().ok()), lines.next()) else {
-                return Err(Fail::failed("the worker exited before reporting a result").hint("skein list"));
+            let (Some(code), Some(error)) =
+                (lines.next().and_then(|c| c.parse().ok()), lines.next())
+            else {
+                return Err(
+                    Fail::failed("the worker exited before reporting a result").hint("skein list")
+                );
             };
             let hint = lines.next().filter(|h| !h.is_empty()).map(str::to_string);
-            Err(Fail { code, error: error.to_string(), hint })
+            Err(Fail {
+                code,
+                error: error.to_string(),
+                hint,
+            })
         }
     }
 }
@@ -616,13 +767,22 @@ fn detach(tells: &File) -> Result<(), Fail> {
         .map_err(|e| format!("/dev/fd: {e}"))?
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .collect();
-    for fd in open.into_iter().filter(|&fd| fd > 2 && fd != tells.as_raw_fd()) {
+    for fd in open
+        .into_iter()
+        .filter(|&fd| fd > 2 && fd != tells.as_raw_fd())
+    {
         unsafe { libc::close(fd) };
     }
-    let null = File::options().read(true).write(true).open("/dev/null").map_err(|e| format!("/dev/null: {e}"))?;
+    let null = File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+        .map_err(|e| format!("/dev/null: {e}"))?;
     let done = unsafe {
         libc::fcntl(tells.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::setsid() >= 0 && (0..3).all(|fd| libc::dup2(null.as_raw_fd(), fd) >= 0) && libc::chdir(c"/".as_ptr()) == 0
+        libc::setsid() >= 0
+            && (0..3).all(|fd| libc::dup2(null.as_raw_fd(), fd) >= 0)
+            && libc::chdir(c"/".as_ptr()) == 0
     };
     if !done {
         return Err(format!("start the work: {}", std::io::Error::last_os_error()).into());
@@ -643,7 +803,10 @@ impl Listener for OutputFollower {
         match news {
             News::Event { event, .. } => self.voice.event(&event),
             News::Partial { text, .. } => self.voice.partial(text),
-            News::State { working: Err(e), .. } | News::State { tail: Err(e), .. } => return Err(e),
+            News::State {
+                working: Err(e), ..
+            }
+            | News::State { tail: Err(e), .. } => return Err(e),
             News::State { .. } => {}
         }
         Ok(())
@@ -682,7 +845,14 @@ impl Resume {
     }
 
     pub fn command(self, place: &Place) -> String {
-        let flag = if self == (Self::Retry { accept_unknown_cost: true }) { " --accept-unknown-cost" } else { "" };
+        let flag = if self
+            == (Self::Retry {
+                accept_unknown_cost: true,
+            }) {
+            " --accept-unknown-cost"
+        } else {
+            ""
+        };
         format!("skein {}{flag} {}", self.name(), place.typed())
     }
 }
@@ -699,12 +869,26 @@ fn is_at_stop_line(place: &Place, t: &Thread, spent: &Spend) -> bool {
 }
 
 pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<Resume> {
-    let last = t.records.iter().rev().find(|r| !matches!(r, Record::Terms(_) | Record::Shortened { .. }));
-    let is_limited = matches!(last, Some(Record::End { why: Why::Limit, .. }));
+    let last = t
+        .records
+        .iter()
+        .rev()
+        .find(|r| !matches!(r, Record::Terms(_) | Record::Shortened { .. }));
+    let is_limited = matches!(
+        last,
+        Some(Record::End {
+            why: Why::Limit,
+            ..
+        })
+    );
     // Read only if needed, because this includes the journals of all helpers.
     let spent = OnceCell::new();
     let spent = || {
-        let read = || t.terms().filter(|t| t.route.spends_money()).and_then(|_| Spend::of_all(t, &place.dir).ok());
+        let read = || {
+            t.terms()
+                .filter(|t| t.route.spends_money())
+                .and_then(|_| Spend::of_all(t, &place.dir).ok())
+        };
         spent.get_or_init(read).as_ref()
     };
     if !matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }))
@@ -715,20 +899,27 @@ pub fn resume(place: &Place, t: &Thread, tail: &Result<Tail, String>) -> Option<
         return None;
     }
     let context = Context::of(t);
-    let limit = home().ok().and_then(|h| role::context_limit(&h.join(".config/skein"), &t.terms()?.route.name));
+    let limit = home()
+        .ok()
+        .and_then(|h| role::context_limit(&h.join(".config/skein"), &t.terms()?.route.name));
     let refused = t.records.iter().rev().find_map(|r| match r {
-        Record::Receipt { outcome: Outcome::Model(m), .. } => Some(matches!(m.http_status, Some(400 | 413))),
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } => Some(matches!(m.http_status, Some(400 | 413))),
         _ => None,
     });
-    let too_much =
-        context.part(limit).is_some_and(|p| p > 1.0) || (refused == Some(true) && context.is_nearly_full(limit));
+    let too_much = context.part(limit).is_some_and(|p| p > 1.0)
+        || (refused == Some(true) && context.is_nearly_full(limit));
     if too_much && t.next() != Next::Wait && context.can_be_shortened() {
         return Some(Resume::Shorten);
     }
     // Threads from older versions may contain no terms. They need a directory first.
     t.terms()?;
     let accept_unknown_cost = spent().is_some_and(|spent| spent.estimate() == Ok(None));
-    Some(Resume::Retry { accept_unknown_cost })
+    Some(Resume::Retry {
+        accept_unknown_cost,
+    })
 }
 
 /// Add a suggested command to a failure. `begun`: the turn was recorded, so the suggestion is based on the
@@ -754,22 +945,33 @@ pub fn with_hint(place: &Place, f: Fail, begun: bool) -> Fail {
     }
     // A request without an answer may still be billed, unless the provider reported otherwise.
     let last = t.records.iter().rev().find_map(|r| match r {
-        Record::Receipt { outcome: Outcome::Model(m), .. } => {
-            Some(matches!(m.billing, BillingOutcome::VerifiedZero { .. }))
-        }
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } => Some(matches!(m.billing, BillingOutcome::VerifiedZero { .. })),
         // There was no response at all.
-        Record::Intent { effect: Effect::Model(_), .. } => Some(false),
+        Record::Intent {
+            effect: Effect::Model(_),
+            ..
+        } => Some(false),
         _ => None,
     });
     let free = last == Some(true);
-    let route = t.terms().map(|t| &t.route).filter(|_| t.last_call_unanswered() && !free);
+    let route = t
+        .terms()
+        .map(|t| &t.route)
+        .filter(|_| t.last_call_unanswered() && !free);
     let billing_note = match route {
         Some(r) if r.spends_money() => ", may be billed",
         Some(r) if r.billing == Billing::Subscription => ", may count on your plan",
         _ => "",
     };
     let error = plain(&f.error).trim_start_matches("the provider rejected the request, ");
-    Fail { error: format!("{error}{billing_note}"), hint: resume(place, &t, &tail).map(|r| r.command(place)), ..f }
+    Fail {
+        error: format!("{error}{billing_note}"),
+        hint: resume(place, &t, &tail).map(|r| r.command(place)),
+        ..f
+    }
 }
 
 /// Report the result of a turn to the user who waited for it.
@@ -779,7 +981,14 @@ pub fn report_result(place: &Place, ending: &Ending) -> Result<i32, Fail> {
         Ending::Stopped(Reason::Owner, _) => "stopped",
         Ending::Failed(why) | Ending::Stopped(_, why) => why,
     };
-    Err(with_hint(place, Fail { code: ending.code(), ..Fail::failed(error) }, true))
+    Err(with_hint(
+        place,
+        Fail {
+            code: ending.code(),
+            ..Fail::failed(error)
+        },
+        true,
+    ))
 }
 
 // ---- commands ----
@@ -799,12 +1008,19 @@ fn piped() -> Result<Option<String>, Fail> {
     if ![libc::S_IFIFO, libc::S_IFREG, libc::S_IFSOCK].contains(&kind) {
         return Ok(None);
     }
-    let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    let mut p = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     if unsafe { libc::poll(&mut p, 1, 3000) } == 0 {
         note("waiting for standard input; if there is none, add </dev/null");
     }
     let mut raw = Vec::new();
-    std::io::stdin().take(MAX_PIPED_BYTES + 1).read_to_end(&mut raw).map_err(|e| format!("standard input: {e}"))?;
+    std::io::stdin()
+        .take(MAX_PIPED_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("standard input: {e}"))?;
     if raw.len() as u64 > MAX_PIPED_BYTES {
         return Err("standard input is larger than 1 MiB; save it to a file in the directory and ask about that".into());
     }
@@ -816,7 +1032,10 @@ fn piped() -> Result<Option<String>, Fail> {
 fn order(g: &Given) -> Result<Order, Fail> {
     let after = g
         .value("--after")
-        .map(|n| n.parse().map_err(|_| format!("--after requires a record number, not {n:?}")))
+        .map(|n| {
+            n.parse()
+                .map_err(|_| format!("--after requires a record number, not {n:?}"))
+        })
         .transpose()?;
     let folder = match g.value("-C") {
         Some(dir) => PathBuf::from(dir),
@@ -834,7 +1053,11 @@ fn order(g: &Given) -> Result<Order, Fail> {
         detach: g.has("-d"),
         told: g.all("--told").to_vec(),
         with: g.all("-w").to_vec(),
-        pictures: g.all("-p").iter().map(|p| Picture::read(Path::new(p))).collect::<Result<_, _>>()?,
+        pictures: g
+            .all("-p")
+            .iter()
+            .map(|p| Picture::read(Path::new(p)))
+            .collect::<Result<_, _>>()?,
         ..Order::default()
     })
 }
@@ -842,13 +1065,18 @@ fn order(g: &Given) -> Result<Order, Fail> {
 fn add_message(g: &Given, question: &str, order: &mut Order) -> Result<(), Fail> {
     if question == "-" {
         order.say = Some(piped()?.ok_or("standard input doesn't contain a question")?);
-        order.by = Some(if g.has("--typed") { Speaker::Owner } else { Speaker::Piped });
+        order.by = Some(if g.has("--typed") {
+            Speaker::Owner
+        } else {
+            Speaker::Piped
+        });
     } else if g.has("--typed") {
         return Err("--typed requires -".into());
     } else if question.trim().is_empty() {
         return Err("the question is empty".into());
     } else {
-        (order.say, order.by, order.piped) = (Some(question.to_string()), Some(Speaker::Owner), piped()?);
+        (order.say, order.by, order.piped) =
+            (Some(question.to_string()), Some(Speaker::Owner), piped()?);
     }
     Ok(())
 }
@@ -863,7 +1091,10 @@ pub fn ask(g: &Given) -> Result<i32, Fail> {
 }
 
 pub fn reply(g: &Given) -> Result<i32, Fail> {
-    let mut order = Order { thread: Some(g.operands[0].clone()), ..order(g)? };
+    let mut order = Order {
+        thread: Some(g.operands[0].clone()),
+        ..order(g)?
+    };
     add_message(g, &g.operands[1], &mut order)?;
     let until = Instant::now() + Duration::from_secs(2);
     loop {
@@ -892,7 +1123,9 @@ fn reject_private_input(outside: bool, order: &Order) -> Result<(), Fail> {
 /// Queue a message for a thread that is working. Returns `None` if it isn't, so that the message is handled
 /// as an ordinary reply.
 fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
-    let (Some(name), Some(text)) = (&order.thread, &order.say) else { return Ok(None) };
+    let (Some(name), Some(text)) = (&order.thread, &order.say) else {
+        return Ok(None);
+    };
     let place = desk::find(name)?;
     // If this can't be determined, the ordinary reply reports the reason.
     if place.path.is_some() || !follow::reads_notes(&place.dir) {
@@ -900,8 +1133,9 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
     }
     let (t, _) = journal::read(&place.dir)?;
     reject_private_input(t.terms().is_some_and(Terms::outside), order)?;
-    let same =
-        |s: &str, p: &Option<String>, seen: &[Picture]| s == text && *p == order.piped && *seen == *order.pictures;
+    let same = |s: &str, p: &Option<String>, seen: &[Picture]| {
+        s == text && *p == order.piped && *seen == *order.pictures
+    };
     // The application may send the same request twice. It is counted once.
     let again = order.after.is_some_and(|n| {
         t.has_said(n, (text, order.piped.as_deref(), &order.pictures))
@@ -909,7 +1143,8 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
                 .iter()
                 .any(|w| w.after == Some(n) && same(&w.text, &w.piped, &w.pictures))
     });
-    let more = order.route.is_some() || order.effort.is_some() || order.moves || order.accept_unknown_cost;
+    let more =
+        order.route.is_some() || order.effort.is_some() || order.moves || order.accept_unknown_cost;
     if !again && (more || !order.with.is_empty()) {
         let what = "this thread is working; -m, -e, -w, -C and --accept-unknown-cost can be used once it is done";
         return Err(Fail::from(what).hint(format!("skein show -f {}", place.typed())));
@@ -917,7 +1152,15 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
     let mut left = None;
     if !again {
         let (text, piped, pictures) = (text.clone(), order.piped.clone(), order.pictures.clone());
-        let words = Note { id: String::new(), text, later, by: order.by, piped, pictures, after: order.after };
+        let words = Note {
+            id: String::new(),
+            text,
+            later,
+            by: order.by,
+            piped,
+            pictures,
+            after: order.after,
+        };
         let id = notes::leave(&place.dir, &words)?;
         // If the worker has ended in the meantime, the message may not have been read.
         if !follow::reads_notes(&place.dir) && notes::take_back(&place.dir, &id)? {
@@ -926,19 +1169,41 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
         left = Some(id);
     }
     if order.detach {
-        return say(&format!("{}\n", place.called()?)).map(|()| Some(0)).map_err(Fail::from);
+        return say(&format!("{}\n", place.called()?))
+            .map(|()| Some(0))
+            .map_err(Fail::from);
     }
-    let when = if later { "when it is done" } else { "before its next step" };
-    note(&format!("{} is working and will read this {when}", place.name));
+    let when = if later {
+        "when it is done"
+    } else {
+        "before its next step"
+    };
+    note(&format!(
+        "{} is working and will read this {when}",
+        place.name
+    ));
     install_signal_handlers();
-    let mut window =
-        OutputFollower { voice: TerminalOutput::new(None, &place.name), dir: place.dir.clone(), asked: false };
+    let mut window = OutputFollower {
+        voice: TerminalOutput::new(None, &place.name),
+        dir: place.dir.clone(),
+        asked: false,
+    };
     follow::follow(&place.dir, t.records.len() as u64, true, &mut window)?;
-    let code = window.voice.ending.as_ref().map_or(Ok(0), |e| report_result(&place, e))?;
+    let code = window
+        .voice
+        .ending
+        .as_ref()
+        .map_or(Ok(0), |e| report_result(&place, e))?;
     // A helper ends after answering its lead and doesn't start another turn.
-    if notes::waiting(&place.dir, None).iter().any(|w| Some(&w.id) == left.as_ref()) {
+    if notes::waiting(&place.dir, None)
+        .iter()
+        .any(|w| Some(&w.id) == left.as_ref())
+    {
         let hint = format!("skein retry {}", place.typed());
-        return Err(Fail::failed("the thread finished before reading this message, which is still queued").hint(hint));
+        return Err(Fail::failed(
+            "the thread finished before reading this message, which is still queued",
+        )
+        .hint(hint));
     }
     Ok(Some(code))
 }
@@ -959,8 +1224,12 @@ pub fn unsend(g: &Given) -> Result<i32, Fail> {
                 let names: Vec<&str> = n.pictures.iter().map(|p| p.name.as_str()).collect();
                 note(&format!("attachments were not kept: {}", names.join(", ")));
             }
-            let piped = n.piped.map_or(String::new(), |p| format!("\n{}\n", p.trim_end_matches('\n')));
-            say(&format!("{}\n{piped}", n.text)).map(|()| 0).map_err(Fail::from)
+            let piped = n.piped.map_or(String::new(), |p| {
+                format!("\n{}\n", p.trim_end_matches('\n'))
+            });
+            say(&format!("{}\n{piped}", n.text))
+                .map(|()| 0)
+                .map_err(Fail::from)
         }
         _ => Err("there are no unread messages".into()),
     }
@@ -971,8 +1240,11 @@ pub fn unsend(g: &Given) -> Result<i32, Fail> {
 pub fn help() -> Result<i32, Fail> {
     install_signal_handlers();
     let mut raw = Vec::new();
-    std::io::stdin().read_to_end(&mut raw).map_err(|e| format!("standard input: {e}"))?;
-    let job: HelperJob = serde_json::from_slice(&raw).map_err(|_| "helpers can only be started by Skein")?;
+    std::io::stdin()
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("standard input: {e}"))?;
+    let job: HelperJob =
+        serde_json::from_slice(&raw).map_err(|_| "helpers can only be started by Skein")?;
     follow::end_with(job.pid)?;
     let (lead, _) = journal::read(&job.lead)?;
     let sender = lead.terms().ok_or("the lead has no recorded permissions")?;
@@ -994,14 +1266,21 @@ pub fn help() -> Result<i32, Fail> {
     let p = plan(&order)?;
     // A helper never gets more access than its lead, even if the settings have changed.
     let own = &p.settled.terms;
-    if own.reads.iter().any(|r| !sender.reads.contains(r)) || own.writes.iter().any(|w| !sender.writes.contains(w)) {
+    if own.reads.iter().any(|r| !sender.reads.contains(r))
+        || own.writes.iter().any(|w| !sender.writes.contains(w))
+    {
         return Err("the role now allows more access than the lead has".into());
     }
     if let Some(who) = &p.new_provider {
-        return Err(format!("{who} hasn't received this helper's thread before; nothing was sent").into());
+        return Err(
+            format!("{who} hasn't received this helper's thread before; nothing was sent").into(),
+        );
     }
     if let Some(what) = &p.price_change {
-        return Err(format!("{what}; nothing was sent, and only the user can continue this helper").into());
+        return Err(format!(
+            "{what}; nothing was sent, and only the user can continue this helper"
+        )
+        .into());
     }
     // Messages queued for later remain queued. Handling them here would delay the lead and replace the answer
     // it is waiting for.
@@ -1009,21 +1288,29 @@ pub fn help() -> Result<i32, Fail> {
 }
 
 pub fn retry(g: &Given) -> Result<i32, Fail> {
-    begin(&Order { thread: Some(g.operands[0].clone()), ..order(g)? })
+    begin(&Order {
+        thread: Some(g.operands[0].clone()),
+        ..order(g)?
+    })
 }
 
 fn begin(order: &Order) -> Result<i32, Fail> {
     let p = plan(order)?;
-    let (settled, place, new_provider) = (p.settled.clone(), p.place.clone(), p.new_provider.clone());
+    let (settled, place, new_provider) =
+        (p.settled.clone(), p.place.clone(), p.new_provider.clone());
     if p.taken {
         // The request was already carried out.
-        return say(&format!("{}\n", place.called()?)).map(|()| 0).map_err(Fail::from);
+        return say(&format!("{}\n", place.called()?))
+            .map(|()| 0)
+            .map_err(Fail::from);
     }
     let began = Instant::now();
     let price_change = p.price_change.clone();
     let warned = new_provider.is_some() || price_change.is_some();
     let mut context = p.context;
-    context.add(order.say.as_ref().map_or(0, String::len) + order.piped.as_ref().map_or(0, String::len));
+    context.add(
+        order.say.as_ref().map_or(0, String::len) + order.piped.as_ref().map_or(0, String::len),
+    );
     context.estimated += order.pictures.len() as u64 * TOKENS;
     let limit = settled.cfg.route.context_tokens;
     let mut voice = TerminalOutput::new(limit, &place.name);
@@ -1039,7 +1326,10 @@ fn begin(order: &Order) -> Result<i32, Fail> {
                 ));
             }
             if let Some(who) = &new_provider {
-                note(&format!("  {} hasn't received this thread before and is sent all of it", one_line(who)));
+                note(&format!(
+                    "  {} hasn't received this thread before and is sent all of it",
+                    one_line(who)
+                ));
             }
             if let Some(what) = &price_change {
                 note(&format!("  {what}"));
@@ -1058,18 +1348,28 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     }
     detach_work(p, order)?;
     if order.detach {
-        return say(&format!("{}\n", place.called()?)).map(|()| 0).map_err(Fail::from);
+        return say(&format!("{}\n", place.called()?))
+            .map(|()| 0)
+            .map_err(Fail::from);
     }
     if !warned {
         say_header();
     }
-    let mut window = OutputFollower { voice, dir: place.dir.clone(), asked: false };
+    let mut window = OutputFollower {
+        voice,
+        dir: place.dir.clone(),
+        asked: false,
+    };
     let followed = follow::follow(&place.dir, after, true, &mut window);
     let watch = format!("skein show -f {}", place.typed());
     let done = match (followed, &window.voice.ending) {
-        (Err(e), _) => Err(Fail::failed(format!("{e}; the thread may still be working")).hint(watch)),
+        (Err(e), _) => {
+            Err(Fail::failed(format!("{e}; the thread may still be working")).hint(watch))
+        }
         (Ok(()), Some(ending)) => report_result(&place, ending),
-        (Ok(()), None) => Err(Fail::failed("the output was closed; the thread continues to work").hint(watch)),
+        (Ok(()), None) => {
+            Err(Fail::failed("the output was closed; the thread continues to work").hint(watch))
+        }
     };
     let voice = window.voice;
 
@@ -1078,14 +1378,23 @@ fn begin(order: &Order) -> Result<i32, Fail> {
         let spend = Spend::of_all(&t, &place.dir).ok();
         // The cost shown is that of the thread and its helpers. The spending threshold also includes the
         // lead.
-        let own = if helpers::lead(&place.dir).is_some() { Spend::of(&t).ok() } else { spend };
+        let own = if helpers::lead(&place.dir).is_some() {
+            Spend::of(&t).ok()
+        } else {
+            spend
+        };
         if let Some(line) = voice.footer(Some(&settled.terms), own, began.elapsed().as_secs_f32()) {
             note(&line);
         }
-        if let (Some(s), true) = (spend, settled.cfg.spends_money() || settled.cfg.search.is_some()) {
+        if let (Some(s), true) = (
+            spend,
+            settled.cfg.spends_money() || settled.cfg.search.is_some(),
+        ) {
             let (warn, _) = settled.cfg.stop.clone().unwrap_or_default().amounts()?;
             if !matches!(s.estimate(), Ok(Some(e)) if e < warn) {
-                note(&format!("the cost of this thread exceeds {warn} or can't be estimated"));
+                note(&format!(
+                    "the cost of this thread exceeds {warn} or can't be estimated"
+                ));
             }
         }
     }
@@ -1097,7 +1406,12 @@ fn begin(order: &Order) -> Result<i32, Fail> {
 
 /// Copy a helper. In another role, the copy is limited to what both the original and the new role allow.
 /// `moved` is the directory of the lead's copy, if it differs from that of the original.
-fn fork_helper(from: &Path, to: &Path, role: Option<&str>, moved: Option<&Path>) -> Result<(), String> {
+fn fork_helper(
+    from: &Path,
+    to: &Path,
+    role: Option<&str>,
+    moved: Option<&Path>,
+) -> Result<(), String> {
     let new = match role {
         None => None,
         Some(role) => {
@@ -1106,14 +1420,29 @@ fn fork_helper(from: &Path, to: &Path, role: Option<&str>, moved: Option<&Path>)
             let config = home()?.join(".config/skein");
             let folder = moved.unwrap_or(Path::new(&old.folder));
             let routes = role::routes(&config, role, folder)?;
-            let route = if routes.contains(&old.route.name) { Some(&old.route.name) } else { routes.first() };
+            let route = if routes.contains(&old.route.name) {
+                Some(&old.route.name)
+            } else {
+                routes.first()
+            };
             let helper = Some(Helper::of(old));
-            let requested =
-                TermChanges { route: route.map(String::as_str), here: true, helper, ..TermChanges::default() };
-            Some((role, Terms::next(Some(old), &config, role, requested, folder)?.terms))
+            let requested = TermChanges {
+                route: route.map(String::as_str),
+                here: true,
+                helper,
+                ..TermChanges::default()
+            };
+            Some((
+                role,
+                Terms::next(Some(old), &config, role, requested, folder)?.terms,
+            ))
         }
     };
-    DirBuilder::new().recursive(true).mode(0o700).create(to).map_err(|e| e.to_string())?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(to)
+        .map_err(|e| e.to_string())?;
     Journal::fork(from, to, new).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(to);
     })
@@ -1126,7 +1455,8 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
     let Some(role) = t.role().filter(|r| *r == from.role) else {
         return Err(Fail::from(format!(
             "this thread belongs to {}",
-            t.role().map_or("no role".to_string(), |r| format!("role {r:?}"))
+            t.role()
+                .map_or("no role".to_string(), |r| format!("role {r:?}"))
         ))
         .hint(format!("skein show {}", from.typed())));
     };
@@ -1136,13 +1466,16 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
     let other = match g.value("-r").filter(|r| *r != role) {
         Some(other) => {
             let config = home()?.join(".config/skein");
-            let old = t.terms().ok_or("this thread predates recorded permissions, so its role can't be changed")?;
+            let old = t
+                .terms()
+                .ok_or("this thread predates recorded permissions, so its role can't be changed")?;
             let folder = Path::new(&old.folder);
             // Anything that prevents the original from continuing, such as a moved directory, also prevents
             // this copy.
             let permission_role = old.origin.as_ref().map_or(role, |o| o.like.as_str());
             let can_continue = match &old.origin {
-                None => Terms::next(Some(old), &config, role, TermChanges::default(), folder).map(|_| ()),
+                None => Terms::next(Some(old), &config, role, TermChanges::default(), folder)
+                    .map(|_| ()),
                 // A project role or built-in role can have been removed or replaced. The user role it
                 // inherits from determines the permissions.
                 Some(_) => old.check_unchanged(&config, permission_role),
@@ -1151,31 +1484,50 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             // A thread without file access isn't tied to a directory, so the copy uses the current one.
             let blind = old.reads.is_empty() && !old.outside();
             if blind {
-                moved = Some(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?);
+                moved =
+                    Some(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?);
             }
             let (old_folder, folder) = (folder, moved.as_deref().unwrap_or(folder));
             missing_role_error(&config, other, folder)?;
-            let (routes, allowed) =
-                (role::routes(&config, other, folder)?, role::routes(&config, permission_role, old_folder)?);
+            let (routes, allowed) = (
+                role::routes(&config, other, folder)?,
+                role::routes(&config, permission_role, old_folder)?,
+            );
             // Data read in one role must not be sent to providers that this role doesn't allow.
             if let Some(r) = routes.iter().find(|r| !allowed.contains(r)) {
-                return Err(format!("role {other} allows route {r}, which role {permission_role} does not").into());
+                return Err(format!(
+                    "role {other} allows route {r}, which role {permission_role} does not"
+                )
+                .into());
             }
             // Keep the model, if the new role allows it.
             let route = routes.first().filter(|_| !routes.contains(&old.route.name));
             // Name the route explicitly, so that the preferred effort of the new role applies.
             let on = route.unwrap_or(&old.route.name);
             let helper = old.outside().then(|| Helper::of(old));
-            let requested = TermChanges { route: Some(on), here: true, helper, ..TermChanges::default() };
+            let requested = TermChanges {
+                route: Some(on),
+                here: true,
+                helper,
+                ..TermChanges::default()
+            };
             let new = Terms::next(Some(old), &config, other, requested, folder)?;
             if let Some(view) = &new.cfg.view {
-                View::open(view, new.cfg.route.credential_file.as_deref()).map_err(|e| match blind {
-                    true => Fail::from(e).hint(format!("cd FOLDER && skein fork -r {other} {}", from.typed())),
-                    false => e.into(),
-                })?;
+                View::open(view, new.cfg.route.credential_file.as_deref()).map_err(
+                    |e| match blind {
+                        true => Fail::from(e).hint(format!(
+                            "cd FOLDER && skein fork -r {other} {}",
+                            from.typed()
+                        )),
+                        false => e.into(),
+                    },
+                )?;
             }
             if route.is_some() {
-                note(&format!("role {other} doesn't allow {}; the copy uses {}", old.route.name, new.terms.route.name));
+                note(&format!(
+                    "role {other} doesn't allow {}; the copy uses {}",
+                    old.route.name, new.terms.route.name
+                ));
             }
             Some((other, new.terms))
         }
@@ -1184,17 +1536,32 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
     let new_role = other.as_ref().map(|o| o.0);
     let to = fresh_thread(
         new_role.unwrap_or(role),
-        &if check_name("name", &from.name).is_ok() { from.name.clone() } else { slug(&from.name, 24) },
+        &if check_name("name", &from.name).is_ok() {
+            from.name.clone()
+        } else {
+            slug(&from.name, 24)
+        },
     )?;
     Journal::fork(&from.dir, &to.dir, other).inspect_err(|_| {
         // The directory was just created by this process and is not in use.
         let _ = std::fs::remove_dir_all(&to.dir);
     })?;
     // Copy the helpers too: the thread refers to them, and their cost counts towards its spending threshold.
-    for dir in helpers::helper_dirs(&from.dir).iter().filter(|d| d.join(journal::FILE).is_file()) {
+    for dir in helpers::helper_dirs(&from.dir)
+        .iter()
+        .filter(|d| d.join(journal::FILE).is_file())
+    {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        if let Err(e) = fork_helper(dir, &helpers::place(&to.dir, &name), new_role, moved.as_deref()) {
-            note(&format!("  helper {name} and its cost were not copied: {}", one_line(&e)));
+        if let Err(e) = fork_helper(
+            dir,
+            &helpers::place(&to.dir, &name),
+            new_role,
+            moved.as_deref(),
+        ) {
+            note(&format!(
+                "  helper {name} and its cost were not copied: {}",
+                one_line(&e)
+            ));
         }
     }
     say(&format!("{}\n", clean(&to.name)))?;
@@ -1232,27 +1599,46 @@ fn effort_choices(
 /// The routes a thread can use, with their effective efforts, or those for a new thread in the given role.
 /// `effort` applies as if the user had pinned it. `others` adds routes the role doesn't allow yet, with the
 /// arguments needed for `skein add -r`.
-fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, others: bool) -> Result<Vec<Value>, Fail> {
+fn choices(
+    thread: Option<&Place>,
+    role: Option<&str>,
+    effort: Option<&str>,
+    others: bool,
+) -> Result<Vec<Value>, Fail> {
     let config = home()?.join(".config/skein");
     if thread.is_some() && role.is_some() {
         return Err("a thread keeps its role; -r can't be combined with a thread".into());
     }
-    let t = thread.map(|p| journal::read(&p.dir)).transpose()?.map(|(t, _)| t);
+    let t = thread
+        .map(|p| journal::read(&p.dir))
+        .transpose()?
+        .map(|(t, _)| t);
     let terms = t.as_ref().and_then(Thread::terms);
-    let effort = effort.or(terms.and_then(Terms::pinned)).filter(|e| *e != UNPINNED);
+    let effort = effort
+        .or(terms.and_then(Terms::pinned))
+        .filter(|e| *e != UNPINNED);
     let here = match terms {
         Some(t) => PathBuf::from(&t.folder),
         None => std::env::current_dir().map_err(|e| format!("current directory: {e}"))?,
     };
-    let role = thread.map(|p| p.role.as_str()).or(role).unwrap_or_else(|| role::default_role(&config, &here));
+    let role = thread
+        .map(|p| p.role.as_str())
+        .or(role)
+        .unwrap_or_else(|| role::default_role(&config, &here));
     missing_role_error(&config, role, &here)?;
     let names = role::routes(&config, role, &here)?;
     let one = |(i, name): (usize, String)| {
         let read = role::settings(&config, role, Some(&name), &here)
             .and_then(|s| setup::find_files(&s.0).map(|()| s))
             .map_err(|e| setup::route_problem(&config.join("routes"), &name, e));
-        let own = read.as_ref().ok().and_then(|(c, _)| c.route.reasoning_effort.clone());
-        let takes = read.as_ref().map(|(c, _)| c.route.levels()).unwrap_or_default();
+        let own = read
+            .as_ref()
+            .ok()
+            .and_then(|(c, _)| c.route.reasoning_effort.clone());
+        let takes = read
+            .as_ref()
+            .map(|(c, _)| c.route.levels())
+            .unwrap_or_default();
         // The current route is marked even if it is no longer usable.
         let goes_by = terms.map_or(i == 0, |t| t.route.name == name);
         let recorded = terms.filter(|_| goes_by).map(|t| t.route.effort.as_deref());
@@ -1266,7 +1652,8 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
             out["metered"] = json!(cfg.route.billing == Billing::Metered);
             // In this case, choosing another effort is sufficient. No sign-in or configuration change is
             // needed.
-            out["only_effort"] = json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
+            out["only_effort"] =
+                json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
         }
         match read.and_then(|(mut cfg, _)| pin(&mut cfg, &name, effort).map(|()| cfg)) {
             Ok(cfg) => {
@@ -1274,16 +1661,31 @@ fn choices(thread: Option<&Place>, role: Option<&str>, effort: Option<&str>, oth
                 route.effort_pinned = effort.is_some();
                 let mut about = vec![voice::route(&route)];
                 if route.billing == Billing::Metered {
-                    about.push(cfg.route.price.as_ref().map_or("no price in the route file".into(), |p| p.words()));
+                    about.push(
+                        cfg.route
+                            .price
+                            .as_ref()
+                            .map_or("no price in the route file".into(), |p| p.words()),
+                    );
                 }
                 // A thread that fits the context of one model can be too long for another.
-                let holds = t.as_ref().map(Context::of).filter(|c| c.warning(cfg.route.context_tokens).is_some());
-                about.extend(holds.map(|c| format!("this thread uses {} of it", c.brief(cfg.route.context_tokens))));
+                let holds = t
+                    .as_ref()
+                    .map(Context::of)
+                    .filter(|c| c.warning(cfg.route.context_tokens).is_some());
+                about.extend(holds.map(|c| {
+                    format!(
+                        "this thread uses {} of it",
+                        c.brief(cfg.route.context_tokens)
+                    )
+                }));
                 out["about"] = json!(one_line(&about.join(" · ")));
                 out["brief"] = json!(one_line(&route.brief()));
                 out["current"] = json!(terms.map_or(i == 0, |t| route.is(&t.route)));
                 let changed = recorded.is_some() && out["current"] == false;
-                out["changed"] = json!(terms.filter(|_| changed).map(|t| one_line(&route.changes(&t.route))));
+                out["changed"] = json!(terms
+                    .filter(|_| changed)
+                    .map(|t| one_line(&route.changes(&t.route))));
                 out["new_provider"] = json!(t.as_ref().and_then(|t| new_provider(t, &route)));
             }
             Err(e) => cannot_be_used(&mut out, &e),
@@ -1325,15 +1727,27 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
         match r {
             Ok(r) => {
                 let route = Route::of(name.to_string(), &r);
-                let price = (r.billing == Billing::Metered)
-                    .then(|| r.price.as_ref().map_or("no price in the route file".into(), |p| p.words()));
-                let about = [Some(voice::route(&route)), price].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let price = (r.billing == Billing::Metered).then(|| {
+                    r.price
+                        .as_ref()
+                        .map_or("no price in the route file".into(), |p| p.words())
+                });
+                let about = [Some(voice::route(&route)), price]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
                 out["about"] = json!(one_line(&about));
                 out["brief"] = json!(one_line(&route.brief()));
                 out["model"] = json!(one_line(&r.model));
                 out["payer"] = json!(billing_summary(&r));
                 out["metered"] = json!(r.billing == Billing::Metered);
-                out["levels"] = json!(effort_choices(r.levels(), r.reasoning_effort.clone(), None, None));
+                out["levels"] = json!(effort_choices(
+                    r.levels(),
+                    r.reasoning_effort.clone(),
+                    None,
+                    None
+                ));
                 out["new_provider"] = json!(t.and_then(|t| new_provider(t, &route)));
             }
             Err(e) => cannot_be_used(&mut out, &e),
@@ -1353,12 +1767,19 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
             row(n, n, read.map_err(|e| setup::route_problem(&folder, n, e)))
         })
         .collect();
-    let on_plans: Vec<Value> = existing.iter().map(|n| setup::read_route(&folder, n)).collect();
+    let on_plans: Vec<Value> = existing
+        .iter()
+        .map(|n| setup::read_route(&folder, n))
+        .collect();
     let has = |claude: bool| {
-        on_plans.iter().any(|r| r["billing"] == "subscription" && r["claude_code"].is_string() == claude)
+        on_plans
+            .iter()
+            .any(|r| r["billing"] == "subscription" && r["claude_code"].is_string() == claude)
     };
     for (short, model, context, _) in SUBSCRIPTION_MODELS {
-        let there = on_plans.iter().any(|r| r["billing"] == "subscription" && r["model"] == model);
+        let there = on_plans
+            .iter()
+            .any(|r| r["billing"] == "subscription" && r["model"] == model);
         if !there && has(model.starts_with("claude-")) && !existing.iter().any(|n| n == short) {
             let made = setup::plan_route(config, model, context, true).map_err(|e| e.error);
             all.push(row(short, short, made.and_then(|r| usable(&r))));
@@ -1370,7 +1791,12 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
 /// Record new terms for a thread. Nothing is sent.
 fn record_terms(place: &Place, route: Option<String>, effort: Option<String>) -> Result<i32, Fail> {
     let p = plan(&Order {
-        thread: Some(place.path.clone().unwrap_or_else(|| format!("{}:{}", place.role, place.name))),
+        thread: Some(
+            place
+                .path
+                .clone()
+                .unwrap_or_else(|| format!("{}:{}", place.role, place.name)),
+        ),
         route,
         effort,
         folder: PathBuf::from("/"),
@@ -1383,45 +1809,79 @@ fn record_terms(place: &Place, route: Option<String>, effort: Option<String>) ->
     if j.thread().terms() != p.seen.as_ref() {
         return Err("the thread was changed by another process; try again".into());
     }
-    j.append(Record::Terms(p.settled.terms)).map_err(Fail::failed)?;
+    j.append(Record::Terms(p.settled.terms))
+        .map_err(Fail::failed)?;
     Ok(0)
 }
 
 /// `skein effort`: list the supported efforts, or pin the thread to one.
 pub fn effort(g: &Given) -> Result<i32, Fail> {
-    let place = g.operands.first().map(|name| desk::find(name)).transpose()?;
+    let place = g
+        .operands
+        .first()
+        .map(|name| desk::find(name))
+        .transpose()?;
     if let (Some(place), Some(level)) = (&place, g.operands.get(1)) {
         return record_terms(place, None, Some(level.clone()));
     }
     let all = choices(place.as_ref(), g.value("-r"), None, false)?;
-    let r = all.iter().find(|r| r["goes_by"] == true).ok_or("this thread uses a route that its role doesn't name")?;
+    let r = all
+        .iter()
+        .find(|r| r["goes_by"] == true)
+        .ok_or("this thread uses a route that its role doesn't name")?;
     let rows = r["levels"].as_array().map_or(&[][..], Vec::as_slice);
     for l in rows {
         let mark = if l["counts"] == true { "*" } else { " " };
-        let line = format!("{mark} {}  {}", l["level"].as_str().unwrap_or(""), l["note"].as_str().unwrap_or(""));
+        let line = format!(
+            "{mark} {}  {}",
+            l["level"].as_str().unwrap_or(""),
+            l["note"].as_str().unwrap_or("")
+        );
         say(&format!("{}\n", line.trim_end()))?;
     }
     if let Some(why) = r["trouble"].as_str() {
         note(why);
     } else if rows.len() < 2 {
-        note(&format!("route {} doesn't list the efforts its model supports", r["name"]));
+        note(&format!(
+            "route {} doesn't list the efforts its model supports",
+            r["name"]
+        ));
     }
     Ok(0)
 }
 
 /// `skein model`: list the available routes, or select one. The selection is recorded immediately.
 pub fn model(g: &Given) -> Result<i32, Fail> {
-    let place = g.operands.first().map(|name| desk::find(name)).transpose()?;
+    let place = g
+        .operands
+        .first()
+        .map(|name| desk::find(name))
+        .transpose()?;
     let (Some(place), Some(route)) = (&place, g.operands.get(1)) else {
         let all = choices(place.as_ref(), g.value("-r"), g.value("-e"), g.has("-a"))?;
         if g.has("-j") {
             let config = home()?.join(".config/skein");
-            let folder = place.as_ref().and_then(|p| journal::read(&p.dir).ok()?.0.terms().map(|t| t.folder.clone()));
-            let here = folder.map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+            let folder = place.as_ref().and_then(|p| {
+                journal::read(&p.dir)
+                    .ok()?
+                    .0
+                    .terms()
+                    .map(|t| t.folder.clone())
+            });
+            let here = folder
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
             let named = place.as_ref().map(|p| p.role.as_str()).or(g.value("-r"));
-            let grants =
-                role::permission_source(&config, named.unwrap_or_else(|| role::default_role(&config, &here)), &here);
-            say(&format!("{}\n", json!({"skein_model": 1, "routes": all, "in": grants})))?;
+            let grants = role::permission_source(
+                &config,
+                named.unwrap_or_else(|| role::default_role(&config, &here)),
+                &here,
+            );
+            say(&format!(
+                "{}\n",
+                json!({"skein_model": 1, "routes": all, "in": grants})
+            ))?;
             return Ok(0);
         }
         let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
@@ -1429,7 +1889,9 @@ pub fn model(g: &Given) -> Result<i32, Fail> {
         for r in &all {
             let mark = if r["current"] == true { "*" } else { " " };
             let mark = if r["add"].is_string() { "-" } else { mark };
-            let what = r["trouble"].as_str().map_or_else(|| text(r, "about"), |e| format!("not usable: {e}"));
+            let what = r["trouble"]
+                .as_str()
+                .map_or_else(|| text(r, "about"), |e| format!("not usable: {e}"));
             say(&format!("{mark} {:wide$}  {what}\n", text(r, "name")))?;
         }
         if all.iter().any(|r| r["add"].is_string()) {
@@ -1443,7 +1905,11 @@ pub fn model(g: &Given) -> Result<i32, Fail> {
     if g.has("-a") {
         return Err("-a can't be combined with a route".into());
     }
-    record_terms(place, Some(route.clone()), g.value("-e").map(str::to_string))
+    record_terms(
+        place,
+        Some(route.clone()),
+        g.value("-e").map(str::to_string),
+    )
 }
 
 /// Lock a thread, as a worker does, so that no work can start on it, even under a name that is about to
@@ -1466,7 +1932,8 @@ pub fn name(g: &Given) -> Result<i32, Fail> {
     }
     if place.path.is_some() || place.role.is_empty() {
         return Err(
-            Fail::from("this thread is outside Skein's thread directory").hint(format!("skein fork {}", place.typed()))
+            Fail::from("this thread is outside Skein's thread directory")
+                .hint(format!("skein fork {}", place.typed())),
         );
     }
     if place.name == *new {
@@ -1481,15 +1948,23 @@ pub fn name(g: &Given) -> Result<i32, Fail> {
     // is working.
     let its = helpers::helper_dirs(&place.dir).into_iter().map(|dir| {
         let name = helpers::qualified_name(&dir);
-        let held = lock_thread(&Place { role: place.role.clone(), name, dir: dir.clone(), path: None })?;
+        let held = lock_thread(&Place {
+            role: place.role.clone(),
+            name,
+            dir: dir.clone(),
+            path: None,
+        })?;
         Ok((dir, held))
     });
     let its = its.collect::<Result<Vec<_>, Fail>>()?;
     j.rename(&to).map_err(Fail::failed)?;
     let to = to.canonicalize().map_err(|e| Fail::failed(e.to_string()))?;
     for (dir, (_held, j)) in its {
-        j.followed(&helpers::place(&to, &dir.file_name().unwrap_or_default().to_string_lossy()))
-            .map_err(Fail::failed)?;
+        j.followed(&helpers::place(
+            &to,
+            &dir.file_name().unwrap_or_default().to_string_lossy(),
+        ))
+        .map_err(Fail::failed)?;
     }
     Ok(0)
 }

@@ -29,17 +29,30 @@ fn parse(text: &str) -> Vec<Turn> {
     let mut turns: Vec<Turn> = Vec::new();
     let mut open: Option<(String, Vec<&str>)> = None;
     let finish = |open: &mut Option<(String, Vec<&str>)>, turns: &mut Vec<Turn>| {
-        let Some((head, lines)) = open.take() else { return };
+        let Some((head, lines)) = open.take() else {
+            return;
+        };
         let body = lines.join("\n").trim_matches('\n').to_string();
         let mut at = head.splitn(2, ' ');
         let (kind, rest) = (at.next().unwrap_or(""), at.next().unwrap_or(""));
         let part = |i: usize| rest.rsplitn(3, " | ").nth(i).unwrap_or("").to_string();
         let step = match kind {
             "===" => {
-                return turns.push(Turn { minute: rest.trim().parse().unwrap_or(0), words: body, steps: Vec::new() })
+                return turns.push(Turn {
+                    minute: rest.trim().parse().unwrap_or(0),
+                    words: body,
+                    steps: Vec::new(),
+                })
             }
-            "read" => rest.split_once(" | ").map(|(p, r)| Step::Read(p.into(), r.into())),
-            "ran" => Some(Step::Ran(part(2), part(1), part(0).parse().unwrap_or(0), body)),
+            "read" => rest
+                .split_once(" | ")
+                .map(|(p, r)| Step::Read(p.into(), r.into())),
+            "ran" => Some(Step::Ran(
+                part(2),
+                part(1),
+                part(0).parse().unwrap_or(0),
+                body,
+            )),
             "steer" => Some(Step::Steer(body)),
             "stop" => Some(Step::Stop(body)),
             "route" => Some(Step::Route(rest.into())),
@@ -95,7 +108,12 @@ fn find(question: &str) -> Found {
     if let Some(r) = code::refs(question).into_iter().next() {
         let lines = code::read(&r.path).unwrap_or_default();
         if r.line > lines.len() {
-            let answer = format!("`{}` has {} lines, so there is no line {}.", r.path, lines.len(), r.line);
+            let answer = format!(
+                "`{}` has {} lines, so there is no line {}.",
+                r.path,
+                lines.len(),
+                r.line
+            );
             return Found {
                 command: String::new(),
                 result: "no such line".into(),
@@ -104,7 +122,10 @@ fn find(question: &str) -> Found {
                 answer,
             };
         }
-        let (from, to) = (r.line.saturating_sub(3).max(1), r.end.saturating_add(3).min(lines.len()));
+        let (from, to) = (
+            r.line.saturating_sub(3).max(1),
+            r.end.saturating_add(3).min(lines.len()),
+        );
         let shown = lines[from - 1..to].join("\n");
         return Found {
             command: String::new(),
@@ -119,17 +140,37 @@ fn find(question: &str) -> Found {
     }
     let words = search::words(question);
     let (hits, total, files) = search::search(&words);
-    let command = format!("rg -n '{}'", if words.is_empty() { ".".into() } else { words.join("|") });
-    let output = hits.iter().map(|h| format!("{}:{}:{}", h.path, h.line, h.text)).collect::<Vec<_>>().join("\n");
+    let command = format!(
+        "rg -n '{}'",
+        if words.is_empty() {
+            ".".into()
+        } else {
+            words.join("|")
+        }
+    );
+    let output = hits
+        .iter()
+        .map(|h| format!("{}:{}:{}", h.path, h.line, h.text))
+        .collect::<Vec<_>>()
+        .join("\n");
     let around = |h: &Hit| {
         let lines = code::read(&h.path).unwrap_or_default();
-        let (from, to) = (h.line.saturating_sub(cited::REACH).max(1), (h.line + cited::REACH).min(lines.len()));
-        (format!("{}:{from}-{to}", h.path), lines.get(from - 1..to).unwrap_or(&[]).join("\n"))
+        let (from, to) = (
+            h.line.saturating_sub(cited::REACH).max(1),
+            (h.line + cited::REACH).min(lines.len()),
+        );
+        (
+            format!("{}:{from}-{to}", h.path),
+            lines.get(from - 1..to).unwrap_or(&[]).join("\n"),
+        )
     };
     let reads = hits.iter().map(around).collect();
     let (read, skipped) = search::scope();
     let mut not = if skipped > 0 {
-        format!(" I could not look into {}: too large, too many or unreadable.", view::plural(skipped, "file"))
+        format!(
+            " I could not look into {}: too large, too many or unreadable.",
+            view::plural(skipped, "file")
+        )
     } else {
         String::new()
     };
@@ -139,13 +180,21 @@ fn find(question: &str) -> Found {
     let answer = if hits.is_empty() {
         format!("I looked through {} here and found nothing about that.{not} I am a stand-in without a model, so searching is all I can do: ask me with words that occur in the source.", view::plural(read, "file"))
     } else {
-        let list: Vec<String> =
-            hits.iter().map(|h| format!("- `{}:{}` {}", h.path, h.line, search::plain(&h.text))).collect();
+        let list: Vec<String> = hits
+            .iter()
+            .map(|h| format!("- `{}:{}` {}", h.path, h.line, search::plain(&h.text)))
+            .collect();
         format!(
             "I am a stand-in without a model, but I did look. These lines come closest to your question:\n\n{}\n\n{}Press → to open one of them. While you are looking at a line, what you type is about that line.",
             list.join("\n"),
             if not.is_empty() { String::new() } else { format!("{}\n\n", not.trim()) }
         )
     };
-    Found { command, result: format!("{total} matches in {files} files"), output, reads, answer }
+    Found {
+        command,
+        result: format!("{total} matches in {files} files"),
+        output,
+        reads,
+        answer,
+    }
 }

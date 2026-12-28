@@ -10,12 +10,20 @@ use std::process::Command;
 /// interpreted by a shell.
 fn name() -> String {
     let set = |v| std::env::var(v).ok().filter(|e| !e.trim().is_empty());
-    set("VISUAL").or_else(|| set("EDITOR")).unwrap_or_else(|| "vi".into())
+    set("VISUAL")
+        .or_else(|| set("EDITOR"))
+        .unwrap_or_else(|| "vi".into())
 }
 
 /// The arguments that open a file at a line in this editor.
 fn at(editor: &str, file: &str, line: usize) -> Vec<String> {
-    let program = editor.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let program = editor
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
     match program {
         "code" | "cursor" | "codium" | "windsurf" => vec!["-g".into(), format!("{file}:{line}")],
         "hx" | "helix" | "zed" | "subl" => vec![format!("{file}:{line}")],
@@ -30,8 +38,12 @@ fn run(editor: &str, args: &[String]) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to start the editor {editor:?}: {e}"))?;
     // Ignore Ctrl-C while the editor is running, because it is intended for the editor.
-    let (int, quit) =
-        unsafe { (libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)) };
+    let (int, quit) = unsafe {
+        (
+            libc::signal(libc::SIGINT, libc::SIG_IGN),
+            libc::signal(libc::SIGQUIT, libc::SIG_IGN),
+        )
+    };
     let done = child.wait();
     unsafe {
         libc::signal(libc::SIGINT, int);
@@ -39,8 +51,12 @@ fn run(editor: &str, args: &[String]) -> Result<(), String> {
     }
     match done.map(|s| s.code()) {
         Ok(Some(0)) => Ok(()),
-        Ok(Some(127)) => Err(format!("Editor {editor:?} not found. Set EDITOR to the one you use.")),
-        _ => Err(format!("{editor} exited with an error, so nothing was changed.")),
+        Ok(Some(127)) => Err(format!(
+            "Editor {editor:?} not found. Set EDITOR to the one you use."
+        )),
+        _ => Err(format!(
+            "{editor} exited with an error, so nothing was changed."
+        )),
     }
 }
 
@@ -56,13 +72,21 @@ pub fn write(text: &str) -> Result<String, String> {
     let file = std::env::temp_dir().join(format!("skein-{}.md", std::process::id()));
     let _ = fs::remove_file(&file);
     let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-    let made = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file);
-    made.and_then(|mut f| f.write_all(text.as_bytes())).map_err(failed)?;
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file);
+    made.and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(failed)?;
     let done = run(&name(), &[file.to_string_lossy().into_owned()]);
     let new = fs::read(&file).map_err(failed);
     let _ = fs::remove_file(&file);
     done?;
-    Ok(String::from_utf8_lossy(&new?).replace("\r\n", "\n").trim_end().to_string())
+    Ok(String::from_utf8_lossy(&new?)
+        .replace("\r\n", "\n")
+        .trim_end()
+        .to_string())
 }
 
 #[cfg(test)]

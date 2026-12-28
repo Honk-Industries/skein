@@ -95,7 +95,8 @@ pub fn params(model: &str, effort: Option<&str>, tools: &[Value]) -> Value {
 /// The names of the tools, as used by Claude Code.
 fn names(tools: &Value) -> Vec<String> {
     let all = tools.as_array().into_iter().flatten();
-    all.filter_map(|t| Some(format!("{TOOL_PREFIX}{}", t["name"].as_str()?))).collect()
+    all.filter_map(|t| Some(format!("{TOOL_PREFIX}{}", t["name"].as_str()?)))
+        .collect()
 }
 
 /// The lifetime of the provider's prompt cache. Helpers are short-lived.
@@ -107,8 +108,14 @@ fn cache_lifetime(request: &Value) -> &str {
 /// capital letters, spaces or attributes. In JSON, `\/` is equivalent to `/`.
 fn escape_tags(text: &str) -> String {
     let closes = |rest: &str| {
-        let name: String = rest.trim_start().chars().take_while(char::is_ascii_alphanumeric).collect();
-        ["user", "assistant", "result"].iter().any(|tag| name.eq_ignore_ascii_case(tag))
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        ["user", "assistant", "result"]
+            .iter()
+            .any(|tag| name.eq_ignore_ascii_case(tag))
     };
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
@@ -135,7 +142,10 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
         match turn {
             Turn::User(text, pictures) => {
                 if !work.is_empty() {
-                    blocks.push(words(format!("<assistant>\n{}</assistant>", std::mem::take(&mut work))));
+                    blocks.push(words(format!(
+                        "<assistant>\n{}</assistant>",
+                        std::mem::take(&mut work)
+                    )));
                 }
                 for p in *pictures {
                     blocks.push(words(escape_tags(&p.label())));
@@ -147,14 +157,20 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
             Turn::Reply(r, _) => work += &format!("{}\n", escape_tags(&r.text)),
             Turn::Answer(call, result) => {
                 let f = &call.function;
-                work +=
-                    &format!("{} {}\n<result>{}</result>\n", f.name, escape_tags(&f.arguments), escape_tags(result));
+                work += &format!(
+                    "{} {}\n<result>{}</result>\n",
+                    f.name,
+                    escape_tags(&f.arguments),
+                    escape_tags(result)
+                );
             }
         }
     }
     if !work.is_empty() {
         blocks.push(words(format!("<assistant>\n{work}</assistant>")));
-        blocks.push(words("The work was interrupted here. Go on with it.".to_string()));
+        blocks.push(words(
+            "The work was interrupted here. Go on with it.".to_string(),
+        ));
     }
     if let Some(last) = blocks.last_mut() {
         last["cache_control"] = json!({"type": "ephemeral", "ttl": cache_lifetime(params)});
@@ -165,7 +181,10 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
 /// The file that disables all routes through Claude Code. It is created when extra usage is detected, and the
 /// user deletes it after checking their account.
 fn lockout_file() -> Result<PathBuf, String> {
-    Ok(homes(std::env::var_os("HOME").as_deref())?[1].join(".local/state/skein/claude-extra-usage"))
+    Ok(
+        homes(std::env::var_os("HOME").as_deref())?[1]
+            .join(".local/state/skein/claude-extra-usage"),
+    )
 }
 
 /// Return an error if extra usage was detected and the user hasn't cleared it.
@@ -173,12 +192,18 @@ pub fn check_lockout() -> Result<(), String> {
     let file = lockout_file()?;
     match file.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(format!("extra usage was reported for this Claude account; {}", how_to_open(&file))),
+        _ => Err(format!(
+            "extra usage was reported for this Claude account; {}",
+            how_to_open(&file)
+        )),
     }
 }
 
 fn how_to_open(file: &Path) -> String {
-    format!("nothing is sent to Claude until you turn it off on claude.ai and then run: rm '{}'", file.display())
+    format!(
+        "nothing is sent to Claude until you turn it off on claude.ai and then run: rm '{}'",
+        file.display()
+    )
 }
 
 /// A Claude Code process working on one turn. It is terminated when this is dropped.
@@ -201,7 +226,8 @@ impl Drop for Session {
         unsafe { libc::kill(group, libc::SIGTERM) };
         let until = Instant::now() + Duration::from_secs(1);
         while !matches!(
-            self.lines.recv_timeout(until.saturating_duration_since(Instant::now())),
+            self.lines
+                .recv_timeout(until.saturating_duration_since(Instant::now())),
             Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout)
         ) {}
         unsafe { libc::kill(group, libc::SIGKILL) };
@@ -218,7 +244,9 @@ impl Session {
         let home = &homes(std::env::var_os("HOME").as_deref())?[1];
         let program = real(program.as_ref())?;
         if !Path::new(&program).is_file() {
-            return Err(format!("Claude Code was not found at {program}, the path in route.claude_code"));
+            return Err(format!(
+                "Claude Code was not found at {program}, the path in route.claude_code"
+            ));
         }
         let folder = PrivateFolder::new()?;
         let tmp = plain_path(&folder.0)?;
@@ -229,35 +257,79 @@ impl Session {
             ("HOME", plain_path(home)?),
             ("OWN", real(&home.join(".claude"))?),
             ("KEYCHAINS", plain_path(&home.join("Library/Keychains"))?),
-            ("PREFERENCES", plain_path(&home.join("Library/Preferences/com.apple.security.plist"))?),
+            (
+                "PREFERENCES",
+                plain_path(&home.join("Library/Preferences/com.apple.security.plist"))?,
+            ),
             ("TMP", tmp.clone()),
         ] {
             c.arg("-D").arg(format!("{name}={value}"));
         }
-        c.args([program.as_str(), "-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
-        c.args(["--verbose", "--include-partial-messages", "--no-session-persistence", "--restricted"]);
-        c.args(["--setting-sources", "", "--disable-slash-commands", "--strict-mcp-config", "--tools", ""]);
+        c.args([
+            program.as_str(),
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]);
+        c.args([
+            "--verbose",
+            "--include-partial-messages",
+            "--no-session-persistence",
+            "--restricted",
+        ]);
+        c.args([
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+        ]);
         let tools = names(&request["tools"]).join(",");
-        let tools = if tools.is_empty() { format!("{TOOL_PREFIX}exec") } else { tools };
-        c.args(["--allowedTools", &tools, "--system-prompt", request["system"].as_str().unwrap_or("")]);
+        let tools = if tools.is_empty() {
+            format!("{TOOL_PREFIX}exec")
+        } else {
+            tools
+        };
+        c.args([
+            "--allowedTools",
+            &tools,
+            "--system-prompt",
+            request["system"].as_str().unwrap_or(""),
+        ]);
         c.args(["--model", request["model"].as_str().unwrap_or("")]);
         if let Some(effort) = request["effort"].as_str() {
             c.args(["--effort", effort]);
         }
         // Clear the environment, so that an API key can't take precedence over the subscription.
-        c.env_clear().env("HOME", home).env("TMPDIR", tmp).env("PATH", "/usr/bin:/bin").env("LANG", "en_US.UTF-8");
+        c.env_clear()
+            .env("HOME", home)
+            .env("TMPDIR", tmp)
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "en_US.UTF-8");
         c.envs(std::env::var_os("USER").map(|u| ("USER", u)));
         c.envs(ENVIRONMENT.iter().filter_map(|s| s.split_once('=')));
         // Must match the cache marker in `content`, because a longer lifetime can't follow a shorter one. By
         // default, Claude Code uses one hour for subscriptions and five minutes otherwise.
         c.env(
-            if cache_lifetime(request) == "1h" { "ENABLE_PROMPT_CACHING_1H" } else { "FORCE_PROMPT_CACHING_5M" },
+            if cache_lifetime(request) == "1h" {
+                "ENABLE_PROMPT_CACHING_1H"
+            } else {
+                "FORCE_PROMPT_CACHING_5M"
+            },
             "1",
         );
         c.current_dir("/var/empty").process_group(0);
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let mut child = c.spawn().map_err(|e| format!("start Claude Code: {e}"))?;
-        let (mut stdin, stdout) = (child.stdin.take().ok_or("no input")?, child.stdout.take().ok_or("no output")?);
+        let (mut stdin, stdout) = (
+            child.stdin.take().ok_or("no input")?,
+            child.stdout.take().ok_or("no output")?,
+        );
         let (input, to_write) = channel::<String>();
         let (heard, lines) = channel();
         std::thread::spawn(move || to_write.iter().all(|l| writeln!(stdin, "{l}").is_ok()));
@@ -269,7 +341,14 @@ impl Session {
             drop(heard);
             wake();
         });
-        Ok(Self { child, input, lines, waiting: HashMap::new(), billing_reported: false, _tmp: folder })
+        Ok(Self {
+            child,
+            input,
+            lines,
+            waiting: HashMap::new(),
+            billing_reported: false,
+            _tmp: folder,
+        })
     }
 
     fn send(&self, v: &Value) {
@@ -286,14 +365,21 @@ impl Session {
     fn send_tool_results(&mut self, results: &[(String, String)]) {
         for (id, content) in results {
             if let Some((request, message)) = self.waiting.remove(id) {
-                self.reply_to_call(&request, &message, json!({"content": [{"type": "text", "text": content}]}));
+                self.reply_to_call(
+                    &request,
+                    &message,
+                    json!({"content": [{"type": "text", "text": content}]}),
+                );
             }
         }
     }
 
     /// The next message that has already been received, if any.
     fn queued(&self) -> Option<Value> {
-        self.lines.try_recv().ok().map(|line| serde_json::from_str(&line).unwrap_or_default())
+        self.lines
+            .try_recv()
+            .ok()
+            .map(|line| serde_json::from_str(&line).unwrap_or_default())
     }
 
     fn next(&self, deadline: Instant) -> Result<Value, String> {
@@ -304,17 +390,25 @@ impl Session {
                 Err(TryRecvError::Empty) if is_cancelled() => {
                     return Err("stopped_by_owner: you stopped it during the response".to_string())
                 }
-                Err(TryRecvError::Empty) => match deadline.saturating_duration_since(Instant::now()) {
-                    Duration::ZERO => return Err("Claude Code exceeded the timeout of the route".to_string()),
-                    left => sleep(left)?,
-                },
+                Err(TryRecvError::Empty) => {
+                    match deadline.saturating_duration_since(Instant::now()) {
+                        Duration::ZERO => {
+                            return Err("Claude Code exceeded the timeout of the route".to_string())
+                        }
+                        left => sleep(left)?,
+                    }
+                }
             }
         }
     }
 
     /// Before anything is sent, verify that Claude Code would use a subscription.
     fn check_account(&self, tools: &Value, deadline: Instant) -> Result<(), String> {
-        let servers = if tools.is_array() { json!(["skein"]) } else { json!([]) };
+        let servers = if tools.is_array() {
+            json!(["skein"])
+        } else {
+            json!([])
+        };
         self.send(&json!({"type": "control_request", "request_id": "skein",
             "request": {"subtype": "initialize", "sdkMcpServers": servers}}));
         let reply = loop {
@@ -360,7 +454,10 @@ impl Session {
     }
 
     fn reply_to_call(&self, request: &Value, id: &Value, result: Value) {
-        self.respond(request, json!({"mcp_response": {"jsonrpc": "2.0", "id": id, "result": result}}));
+        self.respond(
+            request,
+            json!({"mcp_response": {"jsonrpc": "2.0", "id": id, "result": result}}),
+        );
     }
 }
 
@@ -378,7 +475,9 @@ pub fn step(
     let request: Value = serde_json::from_slice(request).unwrap_or_default();
     let tools = &request["tools"];
     if is_cancelled() {
-        return ModelReply::not_sent("stopped_by_owner: you stopped it before anything was sent".to_string());
+        return ModelReply::not_sent(
+            "stopped_by_owner: you stopped it before anything was sent".to_string(),
+        );
     }
     if let Err(shut) = check_lockout() {
         return ModelReply::not_sent(shut);
@@ -408,14 +507,18 @@ pub fn step(
     let reply = reading.finish(read);
     // Claude Code would reject these arguments itself, so Skein answers the call. The next step then starts
     // from the journal.
-    let runs = |args: &str| serde_json::from_str(args).is_ok_and(|v: Value| v["command"].is_string());
-    let clean = reply.tool_calls.iter().all(|c| match c.function.name.as_str() {
-        "exec" => runs(&c.function.arguments),
-        helpers::NAME => helpers::read(&c.function.arguments).is_ok(),
-        web::NAME => web::is_call(&c.function.arguments),
-        search::NAME => search::is_call(&c.function.arguments),
-        _ => false,
-    });
+    let runs =
+        |args: &str| serde_json::from_str(args).is_ok_and(|v: Value| v["command"].is_string());
+    let clean = reply
+        .tool_calls
+        .iter()
+        .all(|c| match c.function.name.as_str() {
+            "exec" => runs(&c.function.arguments),
+            helpers::NAME => helpers::read(&c.function.arguments).is_ok(),
+            web::NAME => web::is_call(&c.function.arguments),
+            search::NAME => search::is_call(&c.function.arguments),
+            _ => false,
+        });
     if reply.status == ReplyStatus::Completed && !reply.tool_calls.is_empty() && clean && waits {
         *kept = Some(session);
     }
@@ -458,7 +561,8 @@ impl Reading {
                 // The billing status is reported right after the response, and must be known before a command
                 // runs.
                 None if self.whole && !self.calls.is_empty() => {
-                    let wait = Duration::from_millis(if session.billing_reported { 500 } else { 5000 });
+                    let wait =
+                        Duration::from_millis(if session.billing_reported { 500 } else { 5000 });
                     match session.next(deadline.min(Instant::now() + wait)) {
                         Ok(v) => v,
                         Err(_) => return Ok(()),
@@ -488,23 +592,37 @@ impl Reading {
                         session.answer_about_tools(&v, tools);
                         continue;
                     }
-                    let id = call["params"]["_meta"]["claudecode/toolUseId"].as_str().unwrap_or_default();
-                    session.waiting.insert(id.to_string(), (v["request_id"].clone(), call["id"].clone()));
+                    let id = call["params"]["_meta"]["claudecode/toolUseId"]
+                        .as_str()
+                        .unwrap_or_default();
+                    session.waiting.insert(
+                        id.to_string(),
+                        (v["request_id"].clone(), call["id"].clone()),
+                    );
                 }
                 "system" if v["subtype"] == "init" => {
-                    let mut has: Vec<&str> =
-                        v["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let mut has: Vec<&str> = v["tools"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
                     let mut own = names(tools);
                     has.sort_unstable();
                     own.sort_unstable();
                     if !v["tools"].is_array() || has != own {
-                        return Err(format!("Claude Code has tools that Skein didn't provide: {}", v["tools"]));
+                        return Err(format!(
+                            "Claude Code has tools that Skein didn't provide: {}",
+                            v["tools"]
+                        ));
                     }
                 }
                 // Compaction is disabled. If it happened anyway, the model would no longer have the context
                 // recorded in the journal.
                 "system" if v["subtype"] == "compact_boundary" => {
-                    return Err("Claude Code compacted the conversation, which Skein doesn't allow".into())
+                    return Err(
+                        "Claude Code compacted the conversation, which Skein doesn't allow".into(),
+                    )
                 }
                 "rate_limit_event" => {
                     session.billing_reported = true;
@@ -515,10 +633,20 @@ impl Reading {
                 }
                 "result" if self.whole => return Ok(()),
                 "result" => {
-                    self.http = v["api_error_status"].as_u64().and_then(|n| u16::try_from(n).ok());
-                    let why: String = v["result"].as_str().unwrap_or("no reason given").chars().take(400).collect();
-                    let help =
-                        if matches!(self.http, Some(401 | 403)) { format!("; {SIGN_IN}") } else { String::new() };
+                    self.http = v["api_error_status"]
+                        .as_u64()
+                        .and_then(|n| u16::try_from(n).ok());
+                    let why: String = v["result"]
+                        .as_str()
+                        .unwrap_or("no reason given")
+                        .chars()
+                        .take(400)
+                        .collect();
+                    let help = if matches!(self.http, Some(401 | 403)) {
+                        format!("; {SIGN_IN}")
+                    } else {
+                        String::new()
+                    };
                     return Err(format!("Claude Code: {why}{help}"));
                 }
                 "" => return Err("Claude Code sent an invalid message".to_string()),
@@ -530,15 +658,33 @@ impl Reading {
     /// Extra usage costs money. The user confirmed that it is turned off, and this verifies it from the
     /// provider's report.
     fn check_billing(&mut self, info: &Value) -> Result<(), String> {
-        let paid = info["isUsingOverage"] == true || info["overageInUse"] == true || info["rateLimitType"] == "overage";
+        let paid = info["isUsingOverage"] == true
+            || info["overageInUse"] == true
+            || info["rateLimitType"] == "overage";
         self.unknown_cost = paid.then_some("extra_usage");
-        let on = matches!(info["overageStatus"].as_str(), Some("allowed" | "allowed_warning"));
+        let on = matches!(
+            info["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        );
         if paid || on {
             let file = lockout_file()?;
-            let kept = std::fs::write(&file, "Extra usage was on. Delete this file once it is off.\n");
-            let kept = kept.map_or_else(|e| format!(" (failed to record this: {e})"), |()| String::new());
-            let paid = if paid { " and may have been charged for this request" } else { "" };
-            return Err(format!("extra usage is on for this Claude account{paid}; {}{kept}", how_to_open(&file)));
+            let kept = std::fs::write(
+                &file,
+                "Extra usage was on. Delete this file once it is off.\n",
+            );
+            let kept = kept.map_or_else(
+                |e| format!(" (failed to record this: {e})"),
+                |()| String::new(),
+            );
+            let paid = if paid {
+                " and may have been charged for this request"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "extra usage is on for this Claude account{paid}; {}{kept}",
+                how_to_open(&file)
+            ));
         }
         Ok(())
     }
@@ -546,9 +692,18 @@ impl Reading {
     /// `tools`: the tools provided by Skein.
     fn event(&mut self, e: &Value, tools: &[String]) -> Result<(), String> {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let usage = if e["type"] == "message_start" { &e["message"]["usage"] } else { &e["usage"] };
-        let counts = usage.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null());
-        self.usage.extend(counts.map(|(k, v)| (k.clone(), v.clone())));
+        let usage = if e["type"] == "message_start" {
+            &e["message"]["usage"]
+        } else {
+            &e["usage"]
+        };
+        let counts = usage
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| !v.is_null());
+        self.usage
+            .extend(counts.map(|(k, v)| (k.clone(), v.clone())));
         let at = e["index"].as_u64().unwrap_or_default();
         match e["type"].as_str().unwrap_or_default() {
             "message_start" if self.model.is_some() => {
@@ -558,17 +713,22 @@ impl Reading {
                 self.model = Some(text(&e["message"]["model"]));
                 self.id = Some(text(&e["message"]["id"]));
             }
-            "content_block_start" => match e["content_block"]["type"].as_str().unwrap_or_default() {
-                "text" if !self.text.is_empty() => self.text += "\n\n",
-                "text" | "thinking" | "redacted_thinking" => {}
-                "tool_use" => {
-                    let name = text(&e["content_block"]["name"]);
-                    self.continued_by_itself |= !tools.contains(&name);
-                    let name = name.strip_prefix(TOOL_PREFIX).map_or(name.clone(), str::to_string);
-                    self.calls.insert(at, [text(&e["content_block"]["id"]), name, String::new()]);
+            "content_block_start" => {
+                match e["content_block"]["type"].as_str().unwrap_or_default() {
+                    "text" if !self.text.is_empty() => self.text += "\n\n",
+                    "text" | "thinking" | "redacted_thinking" => {}
+                    "tool_use" => {
+                        let name = text(&e["content_block"]["name"]);
+                        self.continued_by_itself |= !tools.contains(&name);
+                        let name = name
+                            .strip_prefix(TOOL_PREFIX)
+                            .map_or(name.clone(), str::to_string);
+                        self.calls
+                            .insert(at, [text(&e["content_block"]["id"]), name, String::new()]);
+                    }
+                    other => return Err(format!("unsupported content {other:?}")),
                 }
-                other => return Err(format!("unsupported content {other:?}")),
-            },
+            }
             "content_block_delta" => {
                 self.text += e["delta"]["text"].as_str().unwrap_or_default();
                 if let Some(call) = self.calls.get_mut(&at) {
@@ -578,7 +738,12 @@ impl Reading {
             "message_delta" => self.stop = e["delta"]["stop_reason"].as_str().map(str::to_string),
             "message_stop" => match self.stop.as_deref() {
                 Some("end_turn" | "tool_use" | "stop_sequence") => self.whole = true,
-                other => return Err(format!("the response is incomplete: {}", other.unwrap_or("no reason given"))),
+                other => {
+                    return Err(format!(
+                        "the response is incomplete: {}",
+                        other.unwrap_or("no reason given")
+                    ))
+                }
             },
             _ => {}
         }
@@ -596,13 +761,15 @@ impl Reading {
             .collect();
         let is_stopped = read.as_ref().is_err_and(|e| stopped_by_user(e));
         let empty = self.text.is_empty() && calls.is_empty();
-        let calls = read.and_then(|()| parse_tool_calls_value(Some(&Value::Array(calls)))).and_then(|calls| {
-            if empty {
-                Err("the response is empty".to_string())
-            } else {
-                Ok(calls)
-            }
-        });
+        let calls = read
+            .and_then(|()| parse_tool_calls_value(Some(&Value::Array(calls))))
+            .and_then(|calls| {
+                if empty {
+                    Err("the response is empty".to_string())
+                } else {
+                    Ok(calls)
+                }
+            });
         let status = match (&calls, self.http) {
             (Ok(_), _) => ReplyStatus::Completed,
             (_, Some(_)) => ReplyStatus::Refused,
@@ -611,21 +778,32 @@ impl Reading {
             _ => ReplyStatus::NoReply,
         };
         let billing = match self.unknown_cost {
-            Some(why) => BillingOutcome::Unknown { reason: why.to_string(), reported_cost_picos: None },
+            Some(why) => BillingOutcome::Unknown {
+                reason: why.to_string(),
+                reported_cost_picos: None,
+            },
             None => BillingOutcome::NotMetered,
         };
         let count = |key: &str| self.usage.get(key).and_then(Value::as_u64);
-        let (cached, written) = (count("cache_read_input_tokens"), count("cache_creation_input_tokens"));
-        let (tool_calls, error) = calls.map_or_else(|e| (Vec::new(), Some(e)), |calls| (calls, None));
+        let (cached, written) = (
+            count("cache_read_input_tokens"),
+            count("cache_creation_input_tokens"),
+        );
+        let (tool_calls, error) =
+            calls.map_or_else(|e| (Vec::new(), Some(e)), |calls| (calls, None));
         ModelReply {
             http_status: self.http,
             response_model: self.model,
             response_id: self.id,
-            prompt_tokens: count("input_tokens").map(|n| n + cached.unwrap_or(0) + written.unwrap_or(0)),
+            prompt_tokens: count("input_tokens")
+                .map(|n| n + cached.unwrap_or(0) + written.unwrap_or(0)),
             cached_tokens: cached,
             cache_write_tokens: written,
             completion_tokens: count("output_tokens"),
-            reasoning_tokens: self.usage.get("output_tokens_details").and_then(|d| d["thinking_tokens"].as_u64()),
+            reasoning_tokens: self
+                .usage
+                .get("output_tokens_details")
+                .and_then(|d| d["thinking_tokens"].as_u64()),
             text: self.text,
             tool_calls,
             raw: self.raw,

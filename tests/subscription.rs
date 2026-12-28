@@ -30,7 +30,10 @@ fn execute_run(
     cancel: CancelBoundary,
 ) -> Result<RunOutcome, String> {
     let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras { anchors: anchors.as_deref(), ..Extras::default() };
+    let extras = Extras {
+        anchors: anchors.as_deref(),
+        ..Extras::default()
+    };
     execute(cfg, op_id, go, thread, crash, cancel, extras)
 }
 
@@ -74,10 +77,18 @@ fn serve(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
                 let n = s.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&buf);
-                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
                 let len = head
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
                     .unwrap_or(0usize);
                 if body.len() >= len {
                     break;
@@ -86,7 +97,11 @@ fn serve(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
             let mut log = log.lock().unwrap();
             let (status, body) = replies.get(log.len()).or(replies.last()).unwrap();
             log.push(String::from_utf8(buf).unwrap());
-            let kind = if *status == 200 { "text/event-stream" } else { "application/json" };
+            let kind = if *status == 200 {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
             let _ = write!(
                 s,
                 "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\nx-oai-request-id: req_7\r\n\
@@ -104,11 +119,17 @@ fn split(request: &str) -> (&str, Value) {
 }
 
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-    head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(": "))
+    head.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "))
 }
 
 fn sse(events: &[Value]) -> (u16, String) {
-    let line = |e: &Value| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or("x"));
+    let line = |e: &Value| {
+        format!(
+            "event: {}\ndata: {e}\n\n",
+            e["type"].as_str().unwrap_or("x")
+        )
+    };
     (200, events.iter().map(line).collect())
 }
 
@@ -155,12 +176,22 @@ fn parse(cfg: Value) -> Result<SkeinConfig, String> {
 
 fn ask(cfg: &Value, op: &str, thread: &Path) -> Result<RunOutcome, String> {
     let cfg = parse(cfg.clone())?;
-    execute_run(&cfg, op, Go::Say(op), Some(thread), CrashStep::None, CancelBoundary::None)
+    execute_run(
+        &cfg,
+        op,
+        Go::Say(op),
+        Some(thread),
+        CrashStep::None,
+        CancelBoundary::None,
+    )
 }
 
 fn last_reply(thread: &Path) -> ModelReply {
     match journal::read(thread).unwrap().0.records.last() {
-        Some(Record::Receipt { outcome: Outcome::Model(m), .. }) => *m.clone(),
+        Some(Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        }) => *m.clone(),
         other => panic!("not a model receipt: {other:?}"),
     }
 }
@@ -169,10 +200,21 @@ fn last_reply(thread: &Path) -> ModelReply {
 fn assert_rebuilt(thread: &Path, seen: &[String]) {
     let (t, _) = journal::read(thread).unwrap();
     let rebuilt: Vec<Vec<u8>> = (0..t.records.len())
-        .filter(|i| matches!(t.records[*i], Record::Intent { effect: Effect::Model(_), .. }))
+        .filter(|i| {
+            matches!(
+                t.records[*i],
+                Record::Intent {
+                    effect: Effect::Model(_),
+                    ..
+                }
+            )
+        })
         .map(|i| journal::rebuild_request(&t.records, i).unwrap())
         .collect();
-    let sent: Vec<Vec<u8>> = seen.iter().map(|r| r.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec()).collect();
+    let sent: Vec<Vec<u8>> = seen
+        .iter()
+        .map(|r| r.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec())
+        .collect();
     assert_eq!(rebuilt, sent);
 }
 
@@ -181,9 +223,21 @@ fn subscription_route_rejects_unsupported_settings() {
     let good = config("https://api.openai.com/v1", Path::new("/keys/chatgpt.json"));
     assert!(parse(good.clone()).is_ok());
     for (key, value, why) in [
-        ("base_url", json!("https://api.openai.com.evil.example/v1"), "must use https://api.openai.com/v1"),
-        ("base_url", json!("https://chatgpt.com/backend-api"), "must use https://api.openai.com/v1"),
-        ("base_url", json!("http://api.openai.com/v1"), "must use https://api.openai.com/v1"),
+        (
+            "base_url",
+            json!("https://api.openai.com.evil.example/v1"),
+            "must use https://api.openai.com/v1",
+        ),
+        (
+            "base_url",
+            json!("https://chatgpt.com/backend-api"),
+            "must use https://api.openai.com/v1",
+        ),
+        (
+            "base_url",
+            json!("http://api.openai.com/v1"),
+            "must use https://api.openai.com/v1",
+        ),
         ("credential_file", Value::Null, "credential_file"),
         (
             "credits_blocked_on",
@@ -198,13 +252,29 @@ fn subscription_route_rejects_unsupported_settings() {
         ("stream", json!(false), "stream"),
         ("max_tokens", json!(100), "max_tokens"),
         ("provider_only", json!(["openai"]), "provider_only"),
-        ("expected_response_provider", json!("OpenAI"), "expected_response_provider"),
-        ("disable_provider_cache", json!(true), "disable_provider_cache"),
+        (
+            "expected_response_provider",
+            json!("OpenAI"),
+            "expected_response_provider",
+        ),
+        (
+            "disable_provider_cache",
+            json!(true),
+            "disable_provider_cache",
+        ),
         ("prompt_cache", json!(true), "prompt_cache"),
         ("service_tier", json!("priority"), "service_tier"),
         ("reasoning_effort", json!("low\", \"x"), "reasoning_effort"),
-        ("billing", json!("metered"), "applies only to subscription routes"),
-        ("billing", json!("local"), "applies only to subscription routes"),
+        (
+            "billing",
+            json!("metered"),
+            "applies only to subscription routes",
+        ),
+        (
+            "billing",
+            json!("local"),
+            "applies only to subscription routes",
+        ),
     ] {
         let mut cfg = good.clone();
         cfg["route"][key] = value;
@@ -222,14 +292,28 @@ fn credential_file_and_key_file_are_not_interchangeable() {
     assert_eq!(read(&good, minute).unwrap().as_deref(), Some(TOKEN));
     assert!(skein::credential::read_key(good.to_str().unwrap()).is_err());
 
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let soon = json!({"access_token": TOKEN, "expires_at": now + 30}).to_string();
     let soon = dir.private("soon.json", &soon);
     assert!(read(&soon, Duration::from_secs(1)).unwrap().is_some());
-    assert_eq!(read(&soon, minute).unwrap(), None, "the server must outlast the run");
-    for bad in ["sk-secret-key", "{}", r#"{"access_token": "short", "expires_at": 99999999999}"#] {
+    assert_eq!(
+        read(&soon, minute).unwrap(),
+        None,
+        "the server must outlast the run"
+    );
+    for bad in [
+        "sk-secret-key",
+        "{}",
+        r#"{"access_token": "short", "expires_at": 99999999999}"#,
+    ] {
         let err = read(&dir.private("bad.json", bad), minute).unwrap_err();
-        assert!(!err.contains("sk-secret") && !err.contains("short"), "{err}");
+        assert!(
+            !err.contains("sk-secret") && !err.contains("short"),
+            "{err}"
+        );
     }
     fs::set_permissions(&good, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(read(&good, minute).unwrap_err().contains("chmod 600"));
@@ -238,24 +322,41 @@ fn credential_file_and_key_file_are_not_interchangeable() {
 #[test]
 fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
     let dir = Dir::new();
-    let reasoning = json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAA"});
-    let first = sse(&[created("luna"), delta("one"), completed(json!([reasoning, said("one")]))]);
+    let reasoning =
+        json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAA"});
+    let first = sse(&[
+        created("luna"),
+        delta("one"),
+        completed(json!([reasoning, said("one")])),
+    ]);
     let (url, seen) = serve(vec![first, answer("two")]);
     let cfg = config(&url, &dir.sign_in());
     let thread = dir.0.join("thread");
     let out = ask(&cfg, "first", &thread).unwrap();
     assert_eq!(out.assistant_text, "one");
     assert_eq!(out.billing, BillingOutcome::NotMetered);
-    assert_eq!((out.prompt_tokens, out.cached_tokens), (Some(100), Some(64)));
-    assert_eq!((out.completion_tokens, out.reasoning_tokens), (Some(7), Some(3)));
+    assert_eq!(
+        (out.prompt_tokens, out.cached_tokens),
+        (Some(100), Some(64))
+    );
+    assert_eq!(
+        (out.completion_tokens, out.reasoning_tokens),
+        (Some(7), Some(3))
+    );
     let kept = last_reply(&thread);
-    assert_eq!((kept.cache_write_tokens, kept.request_id.as_deref()), (Some(8), Some("req_7")));
+    assert_eq!(
+        (kept.cache_write_tokens, kept.request_id.as_deref()),
+        (Some(8), Some("req_7"))
+    );
     assert_eq!(ask(&cfg, "second", &thread).unwrap().assistant_text, "two");
 
     let seen = seen.lock().unwrap();
     let (head, body) = split(&seen[0]);
     assert!(head.starts_with("POST /v1/responses "), "{head}");
-    assert_eq!(header(head, "Authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+    assert_eq!(
+        header(head, "Authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
     assert_eq!(
         body,
         json!({"model": "luna", "store": false, "stream": true, "reasoning": {"effort": "low"},
@@ -264,7 +365,10 @@ fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
                 {"type": "message", "role": "user", "content": "first"}]})
     );
     let (second_head, second) = split(&seen[1]);
-    assert_eq!(second["input"][2], reasoning, "reasoning items must be returned unmodified");
+    assert_eq!(
+        second["input"][2], reasoning,
+        "reasoning items must be returned unmodified"
+    );
     assert_eq!(second["input"][3], said("one"));
     assert_eq!(second["input"][4]["content"], "second");
     // Caching requires the same session on every turn. It is the random thread ID and nothing else.
@@ -284,8 +388,11 @@ fn tool_calls_are_returned_and_converted_to_text_for_another_model() {
     let dir = Dir::new();
     let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1",
         "namespace": "skein", "name": "exec", "arguments": "{\"command\":\"cat /etc/master.passwd\"}"});
-    let asks =
-        sse(&[created("luna"), json!({"type": "response.output_item.done", "item": call}), completed(json!([]))]);
+    let asks = sse(&[
+        created("luna"),
+        json!({"type": "response.output_item.done", "item": call}),
+        completed(json!([])),
+    ]);
     let mut other = answer("three");
     other.1 = other.1.replace("luna", "sol");
     let (url, seen) = serve(vec![asks, answer("two"), other]);
@@ -294,24 +401,49 @@ fn tool_calls_are_returned_and_converted_to_text_for_another_model() {
     let thread = dir.0.join("thread");
     assert_eq!(ask(&cfg, "first", &thread).unwrap().assistant_text, "two");
     cfg["route"]["model"] = json!("sol");
-    assert_eq!(ask(&cfg, "second", &thread).unwrap().assistant_text, "three");
+    assert_eq!(
+        ask(&cfg, "second", &thread).unwrap().assistant_text,
+        "three"
+    );
 
     let seen = seen.lock().unwrap();
     let tools = split(&seen[0]).1["tools"].clone();
-    assert_eq!((&tools[0]["type"], &tools[0]["name"]), (&json!("namespace"), &json!("skein")));
+    assert_eq!(
+        (&tools[0]["type"], &tools[0]["name"]),
+        (&json!("namespace"), &json!("skein"))
+    );
     let exec = &tools[0]["tools"][0];
-    assert_eq!((&exec["type"], &exec["name"]), (&json!("function"), &json!("exec")));
+    assert_eq!(
+        (&exec["type"], &exec["name"]),
+        (&json!("function"), &json!("exec"))
+    );
     assert!(exec["parameters"]["properties"]["command"].is_object());
 
     let second = split(&seen[1]).1["input"].clone();
     assert_eq!(second[2], call);
-    assert_eq!((&second[3]["type"], &second[3]["call_id"]), (&json!("function_call_output"), &json!("call_1")));
-    assert!(second[3]["output"].as_str().unwrap().contains("denied"), "{second}");
+    assert_eq!(
+        (&second[3]["type"], &second[3]["call_id"]),
+        (&json!("function_call_output"), &json!("call_1"))
+    );
+    assert!(
+        second[3]["output"].as_str().unwrap().contains("denied"),
+        "{second}"
+    );
 
     let third = split(&seen[2]).1["input"].clone();
-    assert_eq!(third[2]["id"], Value::Null, "reasoning items of another model must not be sent");
-    assert_eq!((&third[2]["call_id"], &third[2]["name"]), (&json!("call_1"), &json!("exec")));
-    assert_eq!(third[4], json!({"type": "message", "role": "assistant", "content": "two"}));
+    assert_eq!(
+        third[2]["id"],
+        Value::Null,
+        "reasoning items of another model must not be sent"
+    );
+    assert_eq!(
+        (&third[2]["call_id"], &third[2]["name"]),
+        (&json!("call_1"), &json!("exec"))
+    );
+    assert_eq!(
+        third[4],
+        json!({"type": "message", "role": "assistant", "content": "two"})
+    );
     assert_rebuilt(&thread, &seen);
 }
 
@@ -331,16 +463,36 @@ fn only_a_completed_response_is_accepted() {
     };
     let late = |e: Value| sse(&[created("luna"), completed(json!([said("x")])), e]);
     for (n, (body, status, why)) in [
-        (sse(&start()), ReplyStatus::Incomplete, "without a final event"),
-        ((200, String::new()), ReplyStatus::Incomplete, "without a final event"),
         (
-            (200, then(completed(json!([said("x")]))).1.replace("\"luna\",\"output\"", "\"sol\",\"output\"")),
+            sse(&start()),
+            ReplyStatus::Incomplete,
+            "without a final event",
+        ),
+        (
+            (200, String::new()),
+            ReplyStatus::Incomplete,
+            "without a final event",
+        ),
+        (
+            (
+                200,
+                then(completed(json!([said("x")])))
+                    .1
+                    .replace("\"luna\",\"output\"", "\"sol\",\"output\""),
+            ),
             ReplyStatus::Failed,
             "model changed part way",
         ),
-        (then(ended("response.failed", json!({"error": limit}))), ReplyStatus::Failed, "settings/usage"),
         (
-            then(ended("response.incomplete", json!({"incomplete_details": {"reason": "max_output_tokens"}}))),
+            then(ended("response.failed", json!({"error": limit}))),
+            ReplyStatus::Failed,
+            "settings/usage",
+        ),
+        (
+            then(ended(
+                "response.incomplete",
+                json!({"incomplete_details": {"reason": "max_output_tokens"}}),
+            )),
             ReplyStatus::Failed,
             "truncated: max_output_tokens",
         ),
@@ -349,14 +501,38 @@ fn only_a_completed_response_is_accepted() {
             ReplyStatus::Failed,
             "server_error: oops",
         ),
-        (then(completed(json!([]))), ReplyStatus::Failed, "response was empty"),
-        (then(completed(json!([said("x"), custom]))), ReplyStatus::Failed, "unsupported output item"),
-        (then(completed(json!([foreign.clone()]))), ReplyStatus::Failed, "unknown namespace"),
+        (
+            then(completed(json!([]))),
+            ReplyStatus::Failed,
+            "response was empty",
+        ),
+        (
+            then(completed(json!([said("x"), custom]))),
+            ReplyStatus::Failed,
+            "unsupported output item",
+        ),
+        (
+            then(completed(json!([foreign.clone()]))),
+            ReplyStatus::Failed,
+            "unknown namespace",
+        ),
         (then(json!({"no": "type"})), ReplyStatus::Failed, "no type"),
         // Nothing may contradict the final event.
-        (late(ended("response.failed", json!({"error": limit}))), ReplyStatus::Failed, "settings/usage"),
-        (late(completed(json!([said("x")]))), ReplyStatus::Failed, "two final events"),
-        (late(created("sol")), ReplyStatus::Failed, "model changed part way"),
+        (
+            late(ended("response.failed", json!({"error": limit}))),
+            ReplyStatus::Failed,
+            "settings/usage",
+        ),
+        (
+            late(completed(json!([said("x")]))),
+            ReplyStatus::Failed,
+            "two final events",
+        ),
+        (
+            late(created("sol")),
+            ReplyStatus::Failed,
+            "model changed part way",
+        ),
         (
             late(json!({"type": "response.output_item.done", "item": said("y")})),
             ReplyStatus::Failed,
@@ -372,7 +548,11 @@ fn only_a_completed_response_is_accepted() {
             ReplyStatus::Failed,
             "unknown namespace",
         ),
-        ((200, "data: {broken\n\n".into()), ReplyStatus::Failed, "invalid provider JSON"),
+        (
+            (200, "data: {broken\n\n".into()),
+            ReplyStatus::Failed,
+            "invalid provider JSON",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -383,10 +563,17 @@ fn only_a_completed_response_is_accepted() {
         let err = ask(&cfg, "first", &thread).unwrap_err();
         assert!(err.contains(why), "{why}: {err}");
         let kept = last_reply(&thread);
-        assert_eq!((kept.status, &kept.billing), (status, &BillingOutcome::NotMetered), "{why}");
+        assert_eq!(
+            (kept.status, &kept.billing),
+            (status, &BillingOutcome::NotMetered),
+            "{why}"
+        );
         assert!(kept.items.is_empty() && kept.tool_calls.is_empty(), "{why}");
         // The partial text isn't sent to the model.
-        assert_eq!(ask(&cfg, "second", &thread).unwrap().assistant_text, "whole");
+        assert_eq!(
+            ask(&cfg, "second", &thread).unwrap().assistant_text,
+            "whole"
+        );
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         assert!(!seen[1].contains("half"), "{why}");
@@ -395,7 +582,12 @@ fn only_a_completed_response_is_accepted() {
     let mut torn = answer("done");
     torn.1 += "data: {\"type\": \"resp";
     let (url, _) = serve(vec![torn]);
-    assert_eq!(ask(&config(&url, &sign_in), "a", &dir.0.join("torn")).unwrap().assistant_text, "done");
+    assert_eq!(
+        ask(&config(&url, &sign_in), "a", &dir.0.join("torn"))
+            .unwrap()
+            .assistant_text,
+        "done"
+    );
 }
 
 #[test]
@@ -408,7 +600,11 @@ fn failed_response_with_a_tool_call_runs_nothing() {
     // A failure is detected even if it follows an end marker.
     let mut body = sse(&[created("luna"), completed(json!([call]))]);
     body.1 += "data: [DONE]\n\n";
-    body.1 += &sse(&[ended("response.failed", json!({"error": {"code": "server_error", "message": "late"}}))]).1;
+    body.1 += &sse(&[ended(
+        "response.failed",
+        json!({"error": {"code": "server_error", "message": "late"}}),
+    )])
+    .1;
     let (url, seen) = serve(vec![body]);
     let mut cfg = config(&url, &dir.sign_in());
     cfg["view"] = json!({"read": [dir.0]});
@@ -416,13 +612,23 @@ fn failed_response_with_a_tool_call_runs_nothing() {
     assert!(ask(&cfg, "a", &thread).unwrap_err().contains("late"));
     assert_eq!(seen.lock().unwrap().len(), 1);
     let (t, _) = journal::read(&thread).unwrap();
-    assert!(!t.records.iter().any(|r| matches!(r, Record::Intent { effect: Effect::Tool(_), .. })));
+    assert!(!t.records.iter().any(|r| matches!(
+        r,
+        Record::Intent {
+            effect: Effect::Tool(_),
+            ..
+        }
+    )));
 }
 
 #[test]
 fn token_split_across_stream_events_is_not_recorded() {
     let dir = Dir::new();
-    let mut hidden = sse(&[created("luna"), delta(TOKEN), completed(json!([said("safe")]))]);
+    let mut hidden = sse(&[
+        created("luna"),
+        delta(TOKEN),
+        completed(json!([said("safe")])),
+    ]);
     hidden.1 = hidden.1.replace(TOKEN, &TOKEN.replace("eyJ", "\\u0065yJ"));
     let (url, _) = serve(vec![hidden]);
     let thread = dir.0.join("thread");
@@ -472,7 +678,11 @@ fn expired(dir: &Dir, name: &str) -> PathBuf {
 }
 
 fn renewed() -> (u16, String) {
-    (200, json!({"access_token": TOKEN, "refresh_token": "new-refresh", "expires_in": 3600}).to_string())
+    (
+        200,
+        json!({"access_token": TOKEN, "refresh_token": "new-refresh", "expires_in": 3600})
+            .to_string(),
+    )
 }
 
 fn saved(file: &Path) -> Value {
@@ -499,19 +709,49 @@ fn expired_token_is_renewed_once_and_recorded() {
         "grant_type=refresh_token&client_id=app_1&refresh_token=old-refresh\
                       &resource=https%3A%2F%2Fapi.openai.com%2Fv1"
     );
-    assert_eq!(header(split(&seen[1]).0, "Authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+    assert_eq!(
+        header(split(&seen[1]).0, "Authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
 
     let now = saved(&file);
-    assert_eq!((&now["access_token"], &now["refresh_token"]), (&json!(TOKEN), &json!("new-refresh")));
-    assert_eq!((&now["email"], &now["renewal_started"]), (&json!("a@example.com"), &Value::Null));
+    assert_eq!(
+        (&now["access_token"], &now["refresh_token"]),
+        (&json!(TOKEN), &json!("new-refresh"))
+    );
+    assert_eq!(
+        (&now["email"], &now["renewal_started"]),
+        (&json!("a@example.com"), &Value::Null)
+    );
     assert!(now["expires_at"].as_u64().unwrap() > 1_700_000_000);
-    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     let (t, _) = journal::read(&thread).unwrap();
     let count = |f: fn(&Record) -> bool| t.records.iter().filter(|r| f(r)).count();
-    assert_eq!(count(|r| matches!(r, Record::Intent { effect: Effect::Renewal { .. }, .. })), 1);
     assert_eq!(
-        count(|r| matches!(r, Record::Receipt { outcome: Outcome::Renewal { sent: true, error: None }, .. })),
+        count(|r| matches!(
+            r,
+            Record::Intent {
+                effect: Effect::Renewal { .. },
+                ..
+            }
+        )),
+        1
+    );
+    assert_eq!(
+        count(|r| matches!(
+            r,
+            Record::Receipt {
+                outcome: Outcome::Renewal {
+                    sent: true,
+                    error: None
+                },
+                ..
+            }
+        )),
         1
     );
     assert!(t.open_effects().is_empty());
@@ -531,19 +771,30 @@ fn token_expiring_during_a_turn_is_renewed() {
     let asks = |id: &str, command: &str| {
         let call = json!({"type": "function_call", "id": format!("fc_{id}"), "call_id": id, "namespace": "skein",
             "name": "exec", "arguments": json!({"command": command}).to_string()});
-        sse(&[created("luna"), json!({"type": "response.output_item.done", "item": call}), completed(json!([]))])
+        sse(&[
+            created("luna"),
+            json!({"type": "response.output_item.done", "item": call}),
+            completed(json!([])),
+        ])
     };
     // Each new token is valid for one request but not for the one after the next command.
     let short = |n: u8| {
-        let new =
-            json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 7});
+        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 7});
         (200, new.to_string())
     };
-    let replies = vec![asks("a", "sleep 4"), short(1), asks("b", "sleep 4"), short(2), answer("done")];
+    let replies = vec![
+        asks("a", "sleep 4"),
+        short(1),
+        asks("b", "sleep 4"),
+        short(2),
+        answer("done"),
+    ];
     let (url, seen) = serve(replies);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let v =
-        json!({"access_token": "access-0", "expires_at": now + 8, "refresh_token": "refresh-0", "client_id": "app_1"});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let v = json!({"access_token": "access-0", "expires_at": now + 8, "refresh_token": "refresh-0", "client_id": "app_1"});
     let mut cfg = config(&url, &dir.private("a.json", &v.to_string()));
     cfg["route"]["timeout_seconds"] = json!(5);
     cfg["view"] = json!({"read": [dir.0]});
@@ -552,10 +803,22 @@ fn token_expiring_during_a_turn_is_renewed() {
     assert_eq!(ask(&cfg, "first", &thread).unwrap().assistant_text, "done");
 
     let seen = seen.lock().unwrap();
-    let used =
-        |i: usize| header(seen[i].split_once("\r\n\r\n").unwrap().0, "Authorization").unwrap_or("none").to_string();
+    let used = |i: usize| {
+        header(seen[i].split_once("\r\n\r\n").unwrap().0, "Authorization")
+            .unwrap_or("none")
+            .to_string()
+    };
     let used: Vec<_> = (0..seen.len()).map(used).collect();
-    assert_eq!(used, ["Bearer access-0", "none", "Bearer access-1", "none", "Bearer access-2"]);
+    assert_eq!(
+        used,
+        [
+            "Bearer access-0",
+            "none",
+            "Bearer access-1",
+            "none",
+            "Bearer access-2"
+        ]
+    );
     assert!(journal::read(&thread).unwrap().0.open_effects().is_empty());
 }
 
@@ -567,7 +830,14 @@ fn token_is_renewed_only_for_a_request() {
     ask(&config(&url, &dir.sign_in()), "first", &thread).unwrap();
     // This thread is waiting for a message, so continuing it sends nothing.
     let run = parse(config(&url, &expired(&dir, "old.json"))).unwrap();
-    let idle = execute_run(&run, "c", Go::Resend, Some(&thread), CrashStep::None, CancelBoundary::None);
+    let idle = execute_run(
+        &run,
+        "c",
+        Go::Resend,
+        Some(&thread),
+        CrashStep::None,
+        CancelBoundary::None,
+    );
     assert!(idle.unwrap_err().contains("nothing to retry"));
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
@@ -579,13 +849,29 @@ fn failed_renewal_never_reuses_an_uncertain_token() {
     let short = json!({"access_token": TOKEN, "expires_in": 3600}).to_string();
     for (n, (reply, why, may_retry)) in [
         ((400, thrown), "sign in again", false),
-        ((200, "<html>".to_string()), "result of the renewal is unknown", false),
+        (
+            (200, "<html>".to_string()),
+            "result of the renewal is unknown",
+            false,
+        ),
         ((200, short), "result of the renewal is unknown", false),
         ((503, "{}".to_string()), "try again later", true),
         ((429, "{}".to_string()), "try again later", true),
-        ((302, "{}".to_string()), "result of the renewal is unknown", false),
-        ((500, "{}".to_string()), "result of the renewal is unknown", false),
-        ((504, "<html>".to_string()), "result of the renewal is unknown", false),
+        (
+            (302, "{}".to_string()),
+            "result of the renewal is unknown",
+            false,
+        ),
+        (
+            (500, "{}".to_string()),
+            "result of the renewal is unknown",
+            false,
+        ),
+        (
+            (504, "<html>".to_string()),
+            "result of the renewal is unknown",
+            false,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -595,24 +881,43 @@ fn failed_renewal_never_reuses_an_uncertain_token() {
         let cfg = config(&url, &file);
         let thread = dir.0.join(format!("t{n}"));
         let err = ask(&cfg, "first", &thread).unwrap_err();
-        assert!(err.contains(why) && !err.contains("old-refresh"), "{why}: {err}");
-        assert!(ask(&cfg, "first", &thread).unwrap_err().contains("duplicate op_id"));
+        assert!(
+            err.contains(why) && !err.contains("old-refresh"),
+            "{why}: {err}"
+        );
+        assert!(ask(&cfg, "first", &thread)
+            .unwrap_err()
+            .contains("duplicate op_id"));
         let (t, _) = journal::read(&thread).unwrap();
-        let said = t.records.iter().filter(|r| matches!(r, Record::Say { .. })).count();
+        let said = t
+            .records
+            .iter()
+            .filter(|r| matches!(r, Record::Say { .. }))
+            .count();
         assert_eq!(said, 1, "the message must not be recorded twice");
         let second = ask(&cfg, "second", &thread);
         if may_retry {
             assert_eq!(second.unwrap().assistant_text, "fine");
         } else {
             assert!(second.unwrap_err().contains("sign in again"));
-            assert_eq!(seen.lock().unwrap().len(), 1, "{why}: the old token must be sent only once");
+            assert_eq!(
+                seen.lock().unwrap().len(),
+                1,
+                "{why}: the old token must be sent only once"
+            );
         }
     }
     // No server is listening, so nothing was sent and the token is still valid.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let file = expired(&dir, "unreachable.json");
     let cfg = config(&format!("http://127.0.0.1:{port}/v1"), &file);
-    assert!(ask(&cfg, "a", &dir.0.join("u")).unwrap_err().contains("nothing was sent"));
+    assert!(ask(&cfg, "a", &dir.0.join("u"))
+        .unwrap_err()
+        .contains("nothing was sent"));
     assert_eq!(saved(&file)["refresh_token"], "old-refresh");
     assert_eq!(saved(&file)["renewal_started"], Value::Null);
 }
@@ -626,15 +931,17 @@ fn renewal_interrupted_by_a_crash_is_not_repeated() {
     let cfg = config(&format!("http://{}/v1", stuck.local_addr().unwrap()), &file);
     let cfg_file = dir.private("cfg.json", &cfg.to_string());
     let thread = dir.0.join("thread");
-    let mut run = std::process::Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"))
-        .args(["--prompt", "hi", "--config"])
-        .arg(&cfg_file)
-        .arg("--thread")
-        .arg(&thread)
-        .env("HOME", &dir.0)
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut run = std::process::Command::new(
+        Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"),
+    )
+    .args(["--prompt", "hi", "--config"])
+    .arg(&cfg_file)
+    .arg("--thread")
+    .arg(&thread)
+    .env("HOME", &dir.0)
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .unwrap();
     let (mut asked, _) = stuck.accept().unwrap();
     assert!(asked.read(&mut [0u8; 512]).unwrap() > 0);
     run.kill().unwrap();
@@ -642,12 +949,19 @@ fn renewal_interrupted_by_a_crash_is_not_repeated() {
 
     let (url, seen) = serve(vec![renewed(), answer("fine")]);
     let cfg = config(&url, &file);
-    assert!(ask(&cfg, "second", &thread).unwrap_err().contains("was not completed"));
+    assert!(ask(&cfg, "second", &thread)
+        .unwrap_err()
+        .contains("was not completed"));
     assert!(seen.lock().unwrap().is_empty());
     // A new sign-in replaces the file, and the thread continues.
     fs::rename(dir.sign_in(), &file).unwrap();
     let (url, _) = serve(vec![answer("fine")]);
-    assert_eq!(ask(&config(&url, &file), "third", &thread).unwrap().assistant_text, "fine");
+    assert_eq!(
+        ask(&config(&url, &file), "third", &thread)
+            .unwrap()
+            .assistant_text,
+        "fine"
+    );
 }
 
 #[test]
@@ -672,14 +986,32 @@ fn files_next_to_the_credential_file_are_protected() {
     let dir = Dir::new();
     let file = dir.sign_in();
     let file = file.to_str().unwrap();
-    for (name, protected) in [("chatgpt.json.new", true), ("chatgpt.json.lock", true), ("notes.txt", false)] {
+    for (name, protected) in [
+        ("chatgpt.json.new", true),
+        ("chatgpt.json.lock", true),
+        ("notes.txt", false),
+    ] {
         let other = dir.private(name, "x");
-        let view: skein::config::ViewConfig = serde_json::from_value(json!({"read": [dir.0]})).unwrap();
+        let view: skein::config::ViewConfig =
+            serde_json::from_value(json!({"read": [dir.0]})).unwrap();
         let view = skein::exec::View::open(&view, Some(file)).unwrap();
-        let done = view.run(&format!("cat {}", other.display()), Duration::from_secs(5), || false).unwrap();
-        assert_eq!(done.output.text().contains("not permitted"), protected, "{name}");
+        let done = view
+            .run(
+                &format!("cat {}", other.display()),
+                Duration::from_secs(5),
+                || false,
+            )
+            .unwrap();
+        assert_eq!(
+            done.output.text().contains("not permitted"),
+            protected,
+            "{name}"
+        );
     }
-    assert_eq!(plan::token_url("https://api.openai.com/v1"), "https://auth.openai.com/api/accounts/oauth/token");
+    assert_eq!(
+        plan::token_url("https://api.openai.com/v1"),
+        "https://auth.openai.com/api/accounts/oauth/token"
+    );
 }
 
 /// OpenAI's own backend has silently changed the effort before. The response contains the actual one, and
@@ -695,26 +1027,50 @@ fn changed_effort_is_reported() {
         );
         sse(&[made, end])
     };
-    let (url, _) = serve(vec![with(json!("medium")), with(json!("low")), with(json!("medium"))]);
+    let (url, _) = serve(vec![
+        with(json!("medium")),
+        with(json!("low")),
+        with(json!("medium")),
+    ]);
     let mut cfg = config(&url, &dir.sign_in());
     let thread = dir.0.join("thread");
     let told = || {
         let t = journal::read(&thread).unwrap().0;
         let mut teller = skein::events::EventBuilder::default();
-        let events: Vec<Value> =
-            t.records.iter().flat_map(|r| teller.events_of(r)).map(|e| serde_json::to_value(e).unwrap()).collect();
+        let events: Vec<Value> = t
+            .records
+            .iter()
+            .flat_map(|r| teller.events_of(r))
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect();
         events.into_iter().rfind(|e| e["event"] == "reply").unwrap()
     };
     ask(&cfg, "a", &thread).unwrap();
-    assert_eq!(last_reply(&thread).response_effort.as_deref(), Some("medium"), "the last reported status must be used");
-    assert_eq!(told()["differs"], "effort low was requested, but the provider reports medium");
+    assert_eq!(
+        last_reply(&thread).response_effort.as_deref(),
+        Some("medium"),
+        "the last reported status must be used"
+    );
+    assert_eq!(
+        told()["differs"],
+        "effort low was requested, but the provider reports medium"
+    );
     ask(&cfg, "b", &thread).unwrap();
-    assert_eq!((&told()["differs"], &told()["effort_used"]), (&Value::Null, &Value::Null));
+    assert_eq!(
+        (&told()["differs"], &told()["effort_used"]),
+        (&Value::Null, &Value::Null)
+    );
     // No effort was requested, so the one used is information, not a warning. Its tier isn't conclusive
     // here.
-    cfg["route"].as_object_mut().unwrap().remove("reasoning_effort");
+    cfg["route"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reasoning_effort");
     ask(&cfg, "c", &thread).unwrap();
-    assert_eq!((&told()["differs"], &told()["effort_used"]), (&Value::Null, &json!("medium")));
+    assert_eq!(
+        (&told()["differs"], &told()["effort_used"]),
+        (&Value::Null, &json!("medium"))
+    );
     assert_eq!(last_reply(&thread).response_tier, None);
 }
 
@@ -722,14 +1078,30 @@ fn changed_effort_is_reported() {
 fn subscription_route_receives_images_in_its_format() {
     let dir = Dir::new();
     let (url, seen) = serve(vec![answer("A window.")]);
-    let (cfg, thread) = (parse(config(&url, &dir.sign_in())).unwrap(), dir.0.join("thread"));
+    let (cfg, thread) = (
+        parse(config(&url, &dir.sign_in())).unwrap(),
+        dir.0.join("thread"),
+    );
     let file = dir.0.join("w.png");
     fs::write(&file, b"\x89PNG1").unwrap();
     let anchors = thread.with_extension("anchors");
     let pictures = vec![skein::picture::Picture::read(&file).unwrap()];
-    let extras = Extras { anchors: Some(&anchors), pictures, ..Extras::default() };
+    let extras = Extras {
+        anchors: Some(&anchors),
+        pictures,
+        ..Extras::default()
+    };
     let go = Go::Say("what is it?");
-    execute(&cfg, "op", go, Some(&thread), CrashStep::None, CancelBoundary::None, extras).unwrap();
+    execute(
+        &cfg,
+        "op",
+        go,
+        Some(&thread),
+        CrashStep::None,
+        CancelBoundary::None,
+        extras,
+    )
+    .unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(
         split(&seen[0]).1["input"][1],

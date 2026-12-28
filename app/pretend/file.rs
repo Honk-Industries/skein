@@ -20,19 +20,27 @@ impl World for StaticWorld {
 
 /// `play`: use this start time instead of the recorded one, run faster by this factor, and stream responses
 /// at a speed derived from their length and duration. Also returns errors in the journal, if any.
-pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Event>, Option<String>), String> {
+pub fn events(
+    text: &str,
+    name: &str,
+    play: Option<(Ms, u64)>,
+) -> Result<(Vec<Event>, Option<String>), String> {
     let mut story = Story::new(name, play.map_or(1, |p| p.0));
     let (mut damaged, mut at, mut written) = (None, play.map_or(0, |p| p.0), Vec::new());
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let mut v: Value =
-            serde_json::from_str(line).map_err(|e| format!("this is not what `skein open NAME --json` prints: {e}"))?;
+        let mut v: Value = serde_json::from_str(line)
+            .map_err(|e| format!("this is not what `skein open NAME --json` prints: {e}"))?;
         if v["event"] == "state" {
-            damaged = (v["state"] == "damaged").then(|| v["detail"].as_str().unwrap_or("?").to_string());
+            damaged =
+                (v["state"] == "damaged").then(|| v["detail"].as_str().unwrap_or("?").to_string());
             continue;
         }
         if let Some((_, speed)) = play {
             let took = v["ms"].as_u64().unwrap_or(0) / speed.max(1);
-            if let Some(t) = v["text"].as_str().filter(|t| v["event"] == "reply" && t.len() > 1) {
+            if let Some(t) = v["text"]
+                .as_str()
+                .filter(|t| v["event"] == "reply" && t.len() > 1)
+            {
                 // The first third of the time is spent waiting for the first token.
                 let parts = (t.len() / 24).clamp(1, 400);
                 for i in 1..parts {
@@ -41,7 +49,11 @@ pub fn events(text: &str, name: &str, play: Option<(Ms, u64)>) -> Result<(Vec<Ev
                         end += 1;
                     }
                     let when = at + took / 3 + took * 2 / 3 * i as u64 / parts as u64;
-                    written.push(Event { at: when, who: name.into(), ev: Ev::Partial(t[..end].to_string()) });
+                    written.push(Event {
+                        at: when,
+                        who: name.into(),
+                        ev: Ev::Partial(t[..end].to_string()),
+                    });
                 }
             }
             at = at.saturating_add(took);

@@ -48,7 +48,9 @@ impl Context {
 
     fn percent(&self, limit: Option<u64>) -> Option<u64> {
         let all = self.measured.unwrap_or(0).saturating_add(self.estimated);
-        limit.filter(|l| *l > 0).map(|l| (u128::from(all) * 100 / u128::from(l)).min(999) as u64)
+        limit
+            .filter(|l| *l > 0)
+            .map(|l| (u128::from(all) * 100 / u128::from(l)).min(999) as u64)
     }
 
     pub fn is_nearly_full(&self, limit: Option<u64>) -> bool {
@@ -57,7 +59,9 @@ impl Context {
 
     /// The warning to show before the next request, if any.
     pub fn warning(&self, limit: Option<u64>) -> Option<&'static str> {
-        self.percent(limit).filter(|p| *p >= WARN).map(|p| if p > 100 { OVER } else { NEARLY })
+        self.percent(limit)
+            .filter(|p| *p >= WARN)
+            .map(|p| if p > 100 { OVER } else { NEARLY })
     }
 
     /// The used fraction of the context, if the context size is known.
@@ -75,7 +79,15 @@ impl Context {
             (Some(_), Some(p)) => format!("{p}%"),
             _ => format!("{} tokens", round(n)),
         };
-        let counted = self.measured.map(|m| show(&Self { measured: Some(m), ..Self::default() }, m));
+        let counted = self.measured.map(|m| {
+            show(
+                &Self {
+                    measured: Some(m),
+                    ..Self::default()
+                },
+                m,
+            )
+        });
         match show(self, all) {
             _ if all == 0 => "empty".into(),
             whole if counted.as_ref() == Some(&whole) || whole.starts_with('<') => whole,

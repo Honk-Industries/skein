@@ -76,8 +76,10 @@ pub enum Kind {
 
 impl Service {
     pub fn check(&self) -> Result<(), String> {
-        crate::money::PicoUsd::parse_decimal_str(&self.price_usd, false).map_err(|e| format!("price_usd: {e}"))?;
-        crate::config::day(&self.checked_on).ok_or("checked_on: expected a date such as 2026-12-26")?;
+        crate::money::PicoUsd::parse_decimal_str(&self.price_usd, false)
+            .map_err(|e| format!("price_usd: {e}"))?;
+        crate::config::day(&self.checked_on)
+            .ok_or("checked_on: expected a date such as 2026-12-26")?;
         match self.service {
             Kind::Parallel => parallel::check(self),
         }
@@ -86,7 +88,11 @@ impl Service {
     /// The recipient of the queries, as displayed to the user and to models.
     pub fn recipient(&self) -> String {
         match self.service {
-            Kind::Parallel => format!("Parallel ({}, {})", crate::config::host(&self.url), self.mode),
+            Kind::Parallel => format!(
+                "Parallel ({}, {})",
+                crate::config::host(&self.url),
+                self.mode
+            ),
         }
     }
 
@@ -100,7 +106,11 @@ impl Service {
     /// ignored.
     pub fn is(&self, other: &Self) -> bool {
         let (price_usd, checked_on) = (other.price_usd.clone(), other.checked_on.clone());
-        Self { price_usd, checked_on, ..self.clone() } == *other
+        Self {
+            price_usd,
+            checked_on,
+            ..self.clone()
+        } == *other
     }
 
     fn wordings(&self) -> usize {
@@ -226,13 +236,16 @@ pub fn requested_queries(arguments: &str) -> Option<String> {
 }
 
 fn parse_question(arguments: &str, s: &Service) -> Result<Question, String> {
-    let mut q: Question = serde_json::from_str(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
+    let mut q: Question =
+        serde_json::from_str(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
     q.goal = q.goal.filter(|g| !g.trim().is_empty());
     if q.queries.is_empty() || q.queries.len() > s.wordings() {
         return Err(format!("give between 1 and {} queries", s.wordings()));
     }
     let long = |t: &String, most: usize| t.chars().count() > most;
-    if q.queries.iter().any(|t| t.trim().is_empty() || long(t, MAX_QUERY_CHARS))
+    if q.queries
+        .iter()
+        .any(|t| t.trim().is_empty() || long(t, MAX_QUERY_CHARS))
         || q.goal.iter().any(|g| long(g, MAX_GOAL_CHARS))
     {
         return Err(format!(
@@ -245,7 +258,12 @@ fn parse_question(arguments: &str, s: &Service) -> Result<Question, String> {
 /// The key that identifies equivalent searches, regardless of spelling and the order of wordings. The goal is
 /// ignored, because every helper phrases it differently.
 fn search_key(s: &Service, q: &Question) -> String {
-    let plain = |t: &String| t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = |t: &String| {
+        t.to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut all: Vec<String> = q.queries.iter().map(plain).collect();
     all.sort();
     all.dedup();
@@ -267,29 +285,48 @@ enum Claim {
     Acquired(ExclusiveLock),
 }
 
-fn claim(page_cache: &PageCache, key: &str, service: &str, until: Instant) -> Result<Claim, String> {
+fn claim(
+    page_cache: &PageCache,
+    key: &str,
+    service: &str,
+    until: Instant,
+) -> Result<Claim, String> {
     let held = page_cache.lock(&format!("search-{key}"), until)?;
     let there = fs::read(page_cache.file(&format!("search-{key}"))).ok();
     if let Some(kept) = there.and_then(|raw| serde_json::from_slice(&raw).ok()) {
         return Ok(Claim::Finished(kept));
     }
-    let (this, all) = (format!("search-{key}-not"), format!("service-{service}-until"));
+    let (this, all) = (
+        format!("search-{key}-not"),
+        format!("service-{service}-until"),
+    );
     // If the service requested a delay, wait for it. This search has not been sent yet, so nothing is
     // repeated.
-    while let Some((_, end)) = web::blocked_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists()) {
+    while let Some((_, end)) =
+        web::blocked_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists())
+    {
         let rest = Duration::from_secs(end.saturating_sub(now_ms() / 1000));
         if Instant::now() + rest + REQUEST_TIMEOUT > until {
             break;
         }
         thread::sleep(rest.min(Duration::from_millis(500)));
     }
-    let rests = web::blocked_until(&page_cache.file(&all)).map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
-    let (this, none) = (web::blocked_until(&page_cache.file(&this)), "; go on without searching");
+    let rests = web::blocked_until(&page_cache.file(&all))
+        .map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
+    let (this, none) = (
+        web::blocked_until(&page_cache.file(&this)),
+        "; go on without searching",
+    );
     match (rests, this) {
         // Errors that can't be resolved within this turn are reported without a time.
         (Some((why, left)), _) if left > 3600 => Err(format!("{why}{none}")),
-        (_, Some((why, _))) => Err(format!("{why}; the same is not sent twice in a turn, so use other words")),
-        (Some((why, left)), None) => Err(format!("{why}, and is not asked again for {}", counted(left, "second"))),
+        (_, Some((why, _))) => Err(format!(
+            "{why}; the same is not sent twice in a turn, so use other words"
+        )),
+        (Some((why, left)), None) => Err(format!(
+            "{why}, and is not asked again for {}",
+            counted(left, "second")
+        )),
         (None, None) => Ok(Claim::Acquired(held)),
     }
 }
@@ -303,41 +340,65 @@ fn ask(
     body: &Value,
     left: Duration,
 ) -> (Ended, Option<SharedResults>) {
-    let mut end = Ended { sent: true, http_status: None, search: None, counted: None, error: None };
+    let mut end = Ended {
+        sent: true,
+        http_status: None,
+        search: None,
+        counted: None,
+        error: None,
+    };
     let not = |why: &str, name: &str, seconds: u64| {
         web::block_until(&page_cache.file(name), now_ms() / 1000 + seconds, why);
     };
-    let (this, all) = (format!("search-{key}-not"), format!("service-{}-until", s.name));
+    let (this, all) = (
+        format!("search-{key}-not"),
+        format!("service-{}-until", s.name),
+    );
     let header = match s.service {
         Kind::Parallel => parallel::KEY,
     };
     // Recorded before sending, so that other helpers don't repeat the search if this process dies before
     // recording a result.
-    not("it was sent already, and what came of it is not known", &this, REST_OF_TURN);
-    let (status, wait, raw) =
-        match web::post(&s.url, (header, secret), body, REQUEST_TIMEOUT.min(left), MAX_RESPONSE_BYTES) {
-            Ok(reply) => reply,
-            Err((sent, e)) => {
-                // A request that was not sent can be repeated. One that may have been sent may also have been
-                // counted.
-                match sent {
-                    true => not(&e, &this, REST_OF_TURN),
-                    false => drop(fs::remove_file(page_cache.file(&this))),
-                }
-                (end.sent, end.error) = (sent, Some(e));
-                return (end, None);
+    not(
+        "it was sent already, and what came of it is not known",
+        &this,
+        REST_OF_TURN,
+    );
+    let (status, wait, raw) = match web::post(
+        &s.url,
+        (header, secret),
+        body,
+        REQUEST_TIMEOUT.min(left),
+        MAX_RESPONSE_BYTES,
+    ) {
+        Ok(reply) => reply,
+        Err((sent, e)) => {
+            // A request that was not sent can be repeated. One that may have been sent may also have been
+            // counted.
+            match sent {
+                true => not(&e, &this, REST_OF_TURN),
+                false => drop(fs::remove_file(page_cache.file(&this))),
             }
-        };
+            (end.sent, end.error) = (sent, Some(e));
+            return (end, None);
+        }
+    };
     end.http_status = Some(status);
     // Never pass the API key on, even if the service includes it in its response.
-    let raw = String::from_utf8_lossy(&raw).replace(secret, "[key]").into_bytes();
+    let raw = String::from_utf8_lossy(&raw)
+        .replace(secret, "[key]")
+        .into_bytes();
     if status != 200 {
         let said = match s.service {
             Kind::Parallel => parallel::why(&raw),
         };
         // This is untrusted text. It must not contain the key or control the terminal.
-        let said = said
-            .map_or(String::new(), |w| format!(": {}", short(&short(&w, usize::MAX).replace(secret, "[key]"), 300)));
+        let said = said.map_or(String::new(), |w| {
+            format!(
+                ": {}",
+                short(&short(&w, usize::MAX).replace(secret, "[key]"), 300)
+            )
+        });
         let e = format!("{} answered HTTP {status}{said}", s.name);
         not(&e, &this, REST_OF_TURN);
         match status {
@@ -361,9 +422,15 @@ fn ask(
         }
         Ok(reply) => {
             (end.search, end.counted) = (Some(short(&reply.id, 200)), reply.counted.clone());
-            let kept = SharedResults { at: now_ms(), reply };
+            let kept = SharedResults {
+                at: now_ms(),
+                reply,
+            };
             // If this fails, the next helper sends the search again. Nothing else is affected.
-            let _ = page_cache.keep(&format!("search-{key}"), &serde_json::to_vec(&kept).unwrap_or_default());
+            let _ = page_cache.keep(
+                &format!("search-{key}"),
+                &serde_json::to_vec(&kept).unwrap_or_default(),
+            );
             (end, Some(kept))
         }
     }
@@ -391,7 +458,12 @@ pub(crate) fn run(
     let s = context.service;
     let refuse = |ran: bool, error: String| {
         let content = json!({"error": error}).to_string();
-        ToolResult { ran, error: Some(error), content, used: None }
+        ToolResult {
+            ran,
+            error: Some(error),
+            content,
+            used: None,
+        }
     };
     let not = |ran: bool, e: String| Ok::<_, String>((refuse(ran, e), None, false));
     let q = match parse_question(&call.function.arguments, s) {
@@ -403,8 +475,11 @@ pub(crate) fn run(
     let key = search_key(s, &q);
     let mine = {
         let (page_cache, key, name) = (Arc::clone(context.page_cache), key.clone(), s.name.clone());
-        interrupt::run_cancellable(move || claim(&page_cache, &key, &name, until), SEARCH_TIMEOUT.min(context.left))
-            .and_then(|t| t)
+        interrupt::run_cancellable(
+            move || claim(&page_cache, &key, &name, until),
+            SEARCH_TIMEOUT.min(context.left),
+        )
+        .and_then(|t| t)
     };
     let (kept, shared, used) = match mine {
         Err(e) => return not(false, format!("nothing was sent: {e}")),
@@ -425,15 +500,33 @@ pub(crate) fn run(
             };
             let body = s.body(&q);
             let of = format!("{id}-search");
-            let sent =
-                Sent { by: s.name.clone(), url: s.url.clone(), body: body.clone(), price_usd: s.price_usd.clone() };
-            j.append(Record::Intent { id: of.clone(), effect: Effect::Search(sent) })?;
+            let sent = Sent {
+                by: s.name.clone(),
+                url: s.url.clone(),
+                body: body.clone(),
+                price_usd: s.price_usd.clone(),
+            };
+            j.append(Record::Intent {
+                id: of.clone(),
+                effect: Effect::Search(sent),
+            })?;
             let asked = Instant::now();
             let left = until.saturating_duration_since(asked);
-            let lost =
-                |sent: bool, e: String| Ended { sent, http_status: None, search: None, counted: None, error: Some(e) };
+            let lost = |sent: bool, e: String| Ended {
+                sent,
+                http_status: None,
+                search: None,
+                counted: None,
+                error: Some(e),
+            };
             let (end, kept) = if is_cancelled() {
-                (lost(false, "stopped_by_owner: you stopped it before anything was sent".into()), None)
+                (
+                    lost(
+                        false,
+                        "stopped_by_owner: you stopped it before anything was sent".into(),
+                    ),
+                    None,
+                )
             } else {
                 let (page_cache, s, key) = (Arc::clone(context.page_cache), s.clone(), key.clone());
                 let work = move || {
@@ -445,7 +538,11 @@ pub(crate) fn run(
             };
             let (error, used) = (end.error.clone(), end.sent);
             let duration_ms = asked.elapsed().as_millis() as u64;
-            j.append(Record::Receipt { id: of, duration_ms, outcome: Outcome::Search(end) })?;
+            j.append(Record::Receipt {
+                id: of,
+                duration_ms,
+                outcome: Outcome::Search(end),
+            })?;
             match kept {
                 Some(kept) => (kept, false, true),
                 None => {
@@ -456,8 +553,16 @@ pub(crate) fn run(
         }
     };
     let left = context.searches - u32::from(used);
-    let number = 1 + j.thread().records.iter().filter(|r| matches!(r, Record::Search { .. })).count() as u64;
-    let known: Vec<String> = web::known(j.thread()).into_iter().map(str::to_string).collect();
+    let number = 1 + j
+        .thread()
+        .records
+        .iter()
+        .filter(|r| matches!(r, Record::Search { .. }))
+        .count() as u64;
+    let known: Vec<String> = web::known(j.thread())
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let told = format_results(&kept.reply, known, context.opens);
     let mut content = json!({
         "file": format!("s{number}.txt"),
@@ -473,10 +578,19 @@ pub(crate) fn run(
         content["output"] = json!("Nothing was found. Try other words, or fewer.");
     }
     if told.dropped > 0 {
-        content["left_out"] = json!(format!("{} whose address Skein does not open", counted(told.dropped, "page")));
+        content["left_out"] = json!(format!(
+            "{} whose address Skein does not open",
+            counted(told.dropped, "page")
+        ));
     }
     if !kept.reply.warnings.is_empty() {
-        let all = kept.reply.warnings.iter().take(5).map(|w| short(w, 300)).collect::<Vec<_>>();
+        let all = kept
+            .reply
+            .warnings
+            .iter()
+            .take(5)
+            .map(|w| short(w, 300))
+            .collect::<Vec<_>>();
         content["warnings"] = json!(all.join("; "));
     }
     let record = Record::Search {
@@ -492,7 +606,12 @@ pub(crate) fn run(
         text: told.text,
         links: told.links,
     };
-    let done = ToolResult { ran: true, error: None, content: content.to_string(), used: None };
+    let done = ToolResult {
+        ran: true,
+        error: None,
+        content: content.to_string(),
+        used: None,
+    };
     Ok((done, Some(record), used))
 }
 
@@ -517,8 +636,13 @@ fn short(text: &str, most: usize) -> String {
 }
 
 fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedResults {
-    let mut out =
-        FormattedResults { pages: 0, dropped: 0, text: String::new(), shown: String::new(), links: Vec::new() };
+    let mut out = FormattedResults {
+        pages: 0,
+        dropped: 0,
+        text: String::new(),
+        shown: String::new(),
+        links: Vec::new(),
+    };
     let mut seen: Vec<String> = Vec::new();
     for f in reply.found.iter().take(MAX_PAGES) {
         let Ok(address) = Address::parse(&f.url) else {
@@ -529,7 +653,11 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
         if seen.contains(&address) {
             continue;
         }
-        let number = known.iter().chain(&out.links).position(|k| *k == address).map(|n| n + 1);
+        let number = known
+            .iter()
+            .chain(&out.links)
+            .position(|k| *k == address)
+            .map(|n| n + 1);
         let mark = if opens {
             let n = number.unwrap_or_else(|| {
                 out.links.push(address.clone());
@@ -539,10 +667,25 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
         } else {
             String::new()
         };
-        let title = f.title.as_deref().map(|t| short(t, 200)).filter(|t| !t.is_empty());
-        let dated = f.dated.as_deref().map(|d| format!("dated {} by the service", short(d, 20)));
-        let about = [title, dated].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let about = if about.is_empty() { about } else { format!("\n{about}") };
+        let title = f
+            .title
+            .as_deref()
+            .map(|t| short(t, 200))
+            .filter(|t| !t.is_empty());
+        let dated = f
+            .dated
+            .as_deref()
+            .map(|d| format!("dated {} by the service", short(d, 20)));
+        let about = [title, dated]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let about = if about.is_empty() {
+            about
+        } else {
+            format!("\n{about}")
+        };
         let head = format!("{mark}{address}{about}");
         let words: String = f.words.chars().filter_map(page::plain).collect();
         out.text += &format!("{head}\n{}\n\n", words.trim());
@@ -563,14 +706,32 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
 /// The queries that were sent, for the lead. Taken from the journal, not from the helper's own report.
 pub(crate) fn sent_queries(records: &[Record]) -> Vec<String> {
     let one = |r: &Record| match r {
-        Record::Search { by, queries, pages, shared, .. } => {
-            let all = queries.iter().map(|q| format!("{:?}", short(q, 200))).collect::<Vec<_>>().join(", ");
-            let who = if *shared { "asked before in this turn".to_string() } else { format!("by {by}") };
-            Some(format!("{all}: {}, {who}", counted((*pages).into(), "page")))
+        Record::Search {
+            by,
+            queries,
+            pages,
+            shared,
+            ..
+        } => {
+            let all = queries
+                .iter()
+                .map(|q| format!("{:?}", short(q, 200)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let who = if *shared {
+                "asked before in this turn".to_string()
+            } else {
+                format!("by {by}")
+            };
+            Some(format!(
+                "{all}: {}, {who}",
+                counted((*pages).into(), "page")
+            ))
         }
-        Record::Receipt { outcome: Outcome::Search(Ended { error: Some(e), .. }), .. } => {
-            Some(format!("failed: {}", short(e, 200)))
-        }
+        Record::Receipt {
+            outcome: Outcome::Search(Ended { error: Some(e), .. }),
+            ..
+        } => Some(format!("failed: {}", short(e, 200))),
         _ => None,
     };
     records.iter().filter_map(one).collect()

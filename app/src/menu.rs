@@ -104,10 +104,17 @@ impl Menu {
                 _ if i.opens_menu => Some(4),
                 _ if name.starts_with(&text) => Some(1),
                 _ if name.contains(&text) => Some(2),
-                _ => text.split_whitespace().all(|w| all().contains(w)).then_some(3),
+                _ => text
+                    .split_whitespace()
+                    .all(|w| all().contains(w))
+                    .then_some(3),
             }
         };
-        let mut all: Vec<(usize, &Item)> = self.items.iter().filter_map(|i| Some((rank(i)?, i))).collect();
+        let mut all: Vec<(usize, &Item)> = self
+            .items
+            .iter()
+            .filter_map(|i| Some((rank(i)?, i)))
+            .collect();
         all.sort_by_key(|x| x.0);
         all.into_iter().map(|x| x.1).collect()
     }
@@ -128,14 +135,21 @@ impl Menu {
 
     pub fn go(&mut self, by: isize) {
         self.confirmation = None;
-        self.at = self.at.saturating_add_signed(by).min(self.fits().len().saturating_sub(1));
+        self.at = self
+            .at
+            .saturating_add_signed(by)
+            .min(self.fits().len().saturating_sub(1));
     }
 
     /// Change the filter. If it is empty, the current value is selected.
     pub fn type_in(&mut self, text: String) {
         self.confirmation = None;
         self.text = text;
-        let now = self.fits().iter().position(|i| i.now).filter(|_| self.text.trim().is_empty());
+        let now = self
+            .fits()
+            .iter()
+            .position(|i| i.now)
+            .filter(|_| self.text.trim().is_empty());
         self.at = now.unwrap_or(0);
     }
 
@@ -143,7 +157,10 @@ impl Menu {
     pub fn turn(&mut self, by: isize) {
         self.confirmation = None;
         if let Some(i) = self.marked_mut() {
-            i.level = i.level.saturating_add_signed(by).min(i.levels.len().saturating_sub(1));
+            i.level = i
+                .level
+                .saturating_add_signed(by)
+                .min(i.levels.len().saturating_sub(1));
         }
     }
 
@@ -154,8 +171,16 @@ impl Menu {
         let typed = clean(&self.text);
         let mut head = vec![(S::Bold, format!("{title} ")), (S::Dim, "› ".into())];
         let at = row_width(&head) + width(&typed);
-        let invite = if self.items.len() > 6 { "type to find" } else { "" };
-        head.push(if typed.is_empty() { (S::Dim, invite.into()) } else { (S::Plain, typed) });
+        let invite = if self.items.len() > 6 {
+            "type to find"
+        } else {
+            ""
+        };
+        head.push(if typed.is_empty() {
+            (S::Dim, invite.into())
+        } else {
+            (S::Plain, typed)
+        });
         let mut foot = self.foot(w, note);
         if self.confirmation.is_some() {
             // The confirmation takes precedence over the list. It can't be accepted unless it is completely
@@ -164,7 +189,10 @@ impl Menu {
                 foot.remove(0);
             }
             if !self.confirmation_fits(w, h) {
-                foot = vec![vec![(S::Need, cut("  This window is too small to show the full question.", w))]];
+                foot = vec![vec![(
+                    S::Need,
+                    cut("  This window is too small to show the full question.", w),
+                )]];
             }
         }
         // If there is very little space, the selected entry and the action of Enter take precedence over the
@@ -174,9 +202,15 @@ impl Menu {
         }
         let most = h.saturating_sub(foot.len() + 1).max(1);
         let (list, here) = self.list(&fits, w);
-        let from = (here + 1).saturating_sub(most.saturating_sub(1).max(1)).min(list.len().saturating_sub(most));
+        let from = (here + 1)
+            .saturating_sub(most.saturating_sub(1).max(1))
+            .min(list.len().saturating_sub(most));
         let n = fits.iter().filter(|i| !i.opens_menu).count();
-        let count = if list.len() > most { format!("{}/{n}", (self.at + 1).min(n.max(1))) } else { String::new() };
+        let count = if list.len() > most {
+            format!("{}/{n}", (self.at + 1).min(n.max(1)))
+        } else {
+            String::new()
+        };
         let room = w.saturating_sub(row_width(&head) + width(&count) + 1);
         if !count.is_empty() && room > 0 {
             head.push((S::Plain, " ".repeat(room)));
@@ -189,7 +223,12 @@ impl Menu {
     }
 
     fn name_width(&self, w: usize) -> usize {
-        self.items.iter().map(|i| width(&i.name)).max().unwrap_or(0).min((w / 3).max(12))
+        self.items
+            .iter()
+            .map(|i| width(&i.name))
+            .max()
+            .unwrap_or(0)
+            .min((w / 3).max(12))
     }
 
     /// The rows of the list, and the index of the selected one.
@@ -201,17 +240,36 @@ impl Menu {
         let name = self.name_width(w);
         let columns = self.items.iter().map(|i| i.cols.len()).max().unwrap_or(0);
         let mut wide: Vec<usize> = (0..columns)
-            .map(|c| self.items.iter().filter_map(|i| i.cols.get(c)).map(|t| width(t)).max().unwrap_or(0))
+            .map(|c| {
+                self.items
+                    .iter()
+                    .filter_map(|i| i.cols.get(c))
+                    .map(|t| width(t))
+                    .max()
+                    .unwrap_or(0)
+            })
             .collect();
         // At the right edge: the current value, and the level of the selected entry.
         let levels = self.items.iter().any(|i| i.levels.len() > 1);
-        let turns = if w >= 80 { format!("{} ", self.level_name) } else { String::new() };
+        let turns = if w >= 80 {
+            format!("{} ", self.level_name)
+        } else {
+            String::new()
+        };
         let side = if levels { 17 + turns.len() } else { 6 };
         let marks = usize::from(self.can_mark_favorites || self.items.iter().any(|i| i.mark)) * 2;
         let room = w.saturating_sub(name + 4 + marks + side);
         // The first column adds the least information to the name, so omit it first.
-        while wide.len() > 1 && wide.iter().map(|n| n + 2).sum::<usize>() > room + wide[wide.len() - 1].min(room / 2) {
-            let Some(c) = wide.iter().position(|n| *n > 0).filter(|c| c + 1 < wide.len()) else { break };
+        while wide.len() > 1
+            && wide.iter().map(|n| n + 2).sum::<usize>() > room + wide[wide.len() - 1].min(room / 2)
+        {
+            let Some(c) = wide
+                .iter()
+                .position(|n| *n > 0)
+                .filter(|c| c + 1 < wide.len())
+            else {
+                break;
+            };
             wide[c] = 0;
         }
         let (mut out, mut here, mut group) = (Vec::new(), 0, "");
@@ -235,7 +293,12 @@ impl Menu {
             }
             row.push((name_style, cut(&clean(&i.name), name)));
             let mut to = 2 + marks + name + 2;
-            for (c, text) in i.cols.iter().enumerate().filter(|(c, _)| wide.get(*c).is_some_and(|n| *n > 0)) {
+            for (c, text) in i
+                .cols
+                .iter()
+                .enumerate()
+                .filter(|(c, _)| wide.get(*c).is_some_and(|n| *n > 0))
+            {
                 // Reserve space at the right edge only for rows that use it.
                 let edge = if at {
                     side
@@ -252,13 +315,20 @@ impl Menu {
                 row.push((S::Dim, cut(&clean(text), left)));
                 to += wide[c] + 2;
             }
-            let mut right = if i.now { "now".to_string() } else { String::new() };
+            let mut right = if i.now {
+                "now".to_string()
+            } else {
+                String::new()
+            };
             if at && i.levels.len() > 1 {
                 let level = &i.levels[i.level.min(i.levels.len() - 1)];
                 right = format!("{right}  {turns}‹ {level} ›").trim_start().into();
             }
             if !right.is_empty() {
-                row.push((S::Plain, " ".repeat(w.saturating_sub(row_width(&row) + width(&right) + 1).max(1))));
+                row.push((
+                    S::Plain,
+                    " ".repeat(w.saturating_sub(row_width(&row) + width(&right) + 1).max(1)),
+                ));
                 row.push((S::Bold, right));
             }
             if at {
@@ -293,8 +363,10 @@ impl Menu {
         }
         if let Some(i) = self.marked() {
             // Don't repeat information that is completely visible in the row.
-            let beside =
-                |t: &str| matches!(&i.cols[..], [only] if only == t) && width(t) + self.name_width(w) + 14 <= w;
+            let beside = |t: &str| {
+                matches!(&i.cols[..], [only] if only == t)
+                    && width(t) + self.name_width(w) + 14 <= w
+            };
             for (s, t) in i.about.iter().filter(|t| !t.1.is_empty() && !beside(&t.1)) {
                 say(*s, t);
             }
@@ -307,8 +379,16 @@ impl Menu {
         }
         // As many complete key descriptions as fit in one row.
         let mut keys = String::new();
-        for k in self.keys.iter().filter(|k| self.blocked_reason.is_none() || !k.starts_with("Enter")) {
-            let more = if keys.is_empty() { k.to_string() } else { format!("{keys} · {k}") };
+        for k in self
+            .keys
+            .iter()
+            .filter(|k| self.blocked_reason.is_none() || !k.starts_with("Enter"))
+        {
+            let more = if keys.is_empty() {
+                k.to_string()
+            } else {
+                format!("{keys} · {k}")
+            };
             if width(&more) > room {
                 break;
             }
@@ -324,7 +404,11 @@ mod tests {
     use super::*;
 
     fn menu(names: &[&str]) -> Menu {
-        let item = |n: &&str| Item { id: n.to_string(), name: n.to_string(), ..Item::default() };
+        let item = |n: &&str| Item {
+            id: n.to_string(),
+            name: n.to_string(),
+            ..Item::default()
+        };
         Menu::new(MenuKind::Model, "Model", names.iter().map(item).collect())
     }
 
@@ -342,7 +426,12 @@ mod tests {
     #[test]
     fn typed_number_is_not_matched_as_a_prefix() {
         let mut m = menu(&["10", "60", "120"]);
-        m.items.push(Item { id: "20".into(), name: "20".into(), opens_menu: true, ..Item::default() });
+        m.items.push(Item {
+            id: "20".into(),
+            name: "20".into(),
+            opens_menu: true,
+            ..Item::default()
+        });
         m.type_in("20".into());
         assert_eq!(m.marked().map(|i| i.id.as_str()), Some("20"));
     }
@@ -350,8 +439,18 @@ mod tests {
     #[test]
     fn question_must_be_fully_visible_to_be_answered() {
         let mut m = menu(&["one", "two", "three"]);
-        m.confirmation = Some("This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.");
-        for (w, h) in [(60, 4), (60, 5), (60, 6), (60, 7), (60, 20), (30, 9), (30, 12)] {
+        m.confirmation = Some(
+            "This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.",
+        );
+        for (w, h) in [
+            (60, 4),
+            (60, 5),
+            (60, 6),
+            (60, 7),
+            (60, 20),
+            (30, 9),
+            (30, 12),
+        ] {
             let (rows, _) = m.rows(w, h, None);
             let text: String = rows.iter().flatten().map(|x| x.1.as_str()).collect();
             assert!(rows.len() <= h, "{w}x{h}: {text}");
@@ -360,7 +459,10 @@ mod tests {
                 text.contains("end.") && text.contains("Enter confirms"),
                 "{w}x{h}: {text}"
             );
-            assert!(m.confirmation_fits(w, h) || text.contains("too small"), "{w}x{h}: {text}");
+            assert!(
+                m.confirmation_fits(w, h) || text.contains("too small"),
+                "{w}x{h}: {text}"
+            );
         }
         assert!(m.confirmation_fits(60, 7) && !m.confirmation_fits(60, 4));
     }
@@ -373,10 +475,20 @@ mod tests {
             for at in [0, 1, 30, 58, 59] {
                 m.at = at;
                 let (rows, _) = m.rows(60, h, None);
-                let text: Vec<String> = rows.iter().map(|r| r.iter().map(|x| x.1.as_str()).collect()).collect();
+                let text: Vec<String> = rows
+                    .iter()
+                    .map(|r| r.iter().map(|x| x.1.as_str()).collect())
+                    .collect();
                 assert!(rows.len() <= h, "{h} {at}: {text:?}");
-                assert!(text.iter().any(|t| t.contains(&names[at]) && t.starts_with('›')), "{h} {at}: {text:?}");
-                assert!(text.iter().any(|t| t.contains("Enter")), "{h} {at}: {text:?}");
+                assert!(
+                    text.iter()
+                        .any(|t| t.contains(&names[at]) && t.starts_with('›')),
+                    "{h} {at}: {text:?}"
+                );
+                assert!(
+                    text.iter().any(|t| t.contains("Enter")),
+                    "{h} {at}: {text:?}"
+                );
             }
         }
     }

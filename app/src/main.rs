@@ -15,7 +15,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
-        [] => Skein::open().and_then(|world| App::new(Box::new(world), None)?.run()).map(|()| 0),
+        [] => Skein::open()
+            .and_then(|world| App::new(Box::new(world), None)?.run())
+            .map(|()| 0),
         ["show", name] => thread(name, false),
         ["follow", name] => thread(name, true),
         _ => Err("this program must be started by `skein`".into()),
@@ -48,11 +50,16 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                 break;
             }
             let rows = view::entry_rows(a, told, w);
-            let skip = if matches!(entry, Entry::Prose(_)) { std::mem::take(&mut written).min(rows.len()) } else { 0 };
+            let skip = if matches!(entry, Entry::Prose(_)) {
+                std::mem::take(&mut written).min(rows.len())
+            } else {
+                0
+            };
             if std::mem::take(&mut written) > 0 {
                 show([vec![(
                     S::Bad,
-                    "  … the response was interrupted here. This text is not stored in the thread.".into(),
+                    "  … the response was interrupted here. This text is not stored in the thread."
+                        .into(),
                 )]]);
             }
             show(rows.into_iter().skip(skip));
@@ -60,14 +67,30 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
         }
         if let Some(code) = end {
             if !a.pending.is_empty() {
-                show([vec![], vec![(S::Bold, "Your messages that have not been read yet:".into())]]);
-                show(a.pending.iter().map(|(_, text, _)| vec![(S::Plain, format!("  {}", text::one_line(text)))]));
+                show([
+                    vec![],
+                    vec![(S::Bold, "Your messages that have not been read yet:".into())],
+                ]);
+                show(
+                    a.pending.iter().map(|(_, text, _)| {
+                        vec![(S::Plain, format!("  {}", text::one_line(text)))]
+                    }),
+                );
             }
             let with = if sent { ", with its helpers" } else { "" };
             let (stale, all_valid) = view::refs_page(a, m.now, w, false);
-            show([vec![], vec![(S::Dim, format!("Cost: {}{with}", view::cost(&m.total(&name))))]]);
+            show([
+                vec![],
+                vec![(
+                    S::Dim,
+                    format!("Cost: {}{with}", view::cost(&m.total(&name))),
+                )],
+            ]);
             if !all_valid {
-                show([vec![], vec![(S::Bold, "Sources that should be checked again:".into())]]);
+                show([
+                    vec![],
+                    vec![(S::Bold, "Sources that should be checked again:".into())],
+                ]);
                 page(stale);
             }
             return Ok(code);

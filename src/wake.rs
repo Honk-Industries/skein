@@ -63,8 +63,18 @@ mod system {
 
         fn add(&self, ident: usize, filter: i16, fflags: u32) -> io::Result<()> {
             let mut e: libc::kevent = unsafe { std::mem::zeroed() };
-            (e.ident, e.filter, e.flags, e.fflags) = (ident, filter, libc::EV_ADD | libc::EV_CLEAR, fflags);
-            match unsafe { libc::kevent(self.0.as_raw_fd(), &e, 1, std::ptr::null_mut(), 0, std::ptr::null()) } {
+            (e.ident, e.filter, e.flags, e.fflags) =
+                (ident, filter, libc::EV_ADD | libc::EV_CLEAR, fflags);
+            match unsafe {
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    &e,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            } {
                 0 => Ok(()),
                 _ => Err(Error::last_os_error()),
             }
@@ -77,12 +87,19 @@ mod system {
 
         /// The file must stay open.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
-            self.add(f.as_raw_fd() as usize, libc::EVFILT_VNODE, libc::NOTE_WRITE | libc::NOTE_EXTEND)
-                .map_err(wait_error)
+            self.add(
+                f.as_raw_fd() as usize,
+                libc::EVFILT_VNODE,
+                libc::NOTE_WRITE | libc::NOTE_EXTEND,
+            )
+            .map_err(wait_error)
         }
 
         pub fn signals(&mut self) -> Result<(), String> {
-            let one = |s: &libc::c_int| self.add(*s as usize, libc::EVFILT_SIGNAL, 0).map_err(wait_error);
+            let one = |s: &libc::c_int| {
+                self.add(*s as usize, libc::EVFILT_SIGNAL, 0)
+                    .map_err(wait_error)
+            };
             [libc::SIGINT, libc::SIGTERM].iter().try_for_each(one)
         }
 
@@ -96,10 +113,19 @@ mod system {
                 tv_sec: d.as_secs() as libc::time_t,
                 tv_nsec: d.subsec_nanos() as libc::c_long,
             });
-            let time = time.as_ref().map_or(std::ptr::null(), |t| t as *const libc::timespec);
+            let time = time
+                .as_ref()
+                .map_or(std::ptr::null(), |t| t as *const libc::timespec);
             let mut got: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
             let n = ready_count(unsafe {
-                libc::kevent(self.0.as_raw_fd(), std::ptr::null(), 0, got.as_mut_ptr(), 8, time)
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    got.as_mut_ptr(),
+                    8,
+                    time,
+                )
             })?;
             let what = |e: &libc::kevent| match e.filter {
                 libc::EVFILT_PROC => Some(WakeReason::ProcessExited),
@@ -126,13 +152,27 @@ mod system {
     impl Queue {
         pub fn new() -> Result<Self, String> {
             let queue = owned_fd(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
-            Ok(Self { queue, held: Vec::new(), signals: false })
+            Ok(Self {
+                queue,
+                held: Vec::new(),
+                signals: false,
+            })
         }
 
-        fn add(&self, fd: libc::c_int, events: libc::c_int, what: WakeReason) -> Result<(), String> {
+        fn add(
+            &self,
+            fd: libc::c_int,
+            events: libc::c_int,
+            what: WakeReason,
+        ) -> Result<(), String> {
             // Edge-triggered. Otherwise, a file that has grown once would wake every later wait immediately.
-            let mut e = libc::epoll_event { events: (events | libc::EPOLLET) as u32, u64: what as u64 };
-            match unsafe { libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut e) } {
+            let mut e = libc::epoll_event {
+                events: (events | libc::EPOLLET) as u32,
+                u64: what as u64,
+            };
+            match unsafe {
+                libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut e)
+            } {
                 0 => Ok(()),
                 _ => Err(wait_error(Error::last_os_error())),
             }
@@ -152,9 +192,13 @@ mod system {
 
         /// The file must stay open.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
-            let news = owned_fd(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
-            let name = std::ffi::CString::new(format!("/proc/self/fd/{}", f.as_raw_fd())).map_err(|e| e.to_string())?;
-            if unsafe { libc::inotify_add_watch(news.as_raw_fd(), name.as_ptr(), libc::IN_MODIFY) } == -1 {
+            let news =
+                owned_fd(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
+            let name = std::ffi::CString::new(format!("/proc/self/fd/{}", f.as_raw_fd()))
+                .map_err(|e| e.to_string())?;
+            if unsafe { libc::inotify_add_watch(news.as_raw_fd(), name.as_ptr(), libc::IN_MODIFY) }
+                == -1
+            {
                 return Err(wait_error(Error::last_os_error()));
             }
             self.add(news.as_raw_fd(), libc::EPOLLIN, WakeReason::FileChanged)?;
@@ -175,18 +219,30 @@ mod system {
         pub fn wait(&self, most: Option<Duration>) -> Result<Vec<WakeReason>, String> {
             // A signal interrupts a wait in progress, but not one that hasn't started. If the caller handles
             // signals, the wait is therefore limited to one second.
-            let most =
-                if self.signals { Some(most.unwrap_or(Duration::MAX).min(Duration::from_secs(1))) } else { most };
+            let most = if self.signals {
+                Some(most.unwrap_or(Duration::MAX).min(Duration::from_secs(1)))
+            } else {
+                most
+            };
             // Round up. Otherwise, waits of less than a millisecond would return immediately and be repeated
             // in a busy loop.
-            let time = most.map_or(-1, |d| d.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int);
+            let time = most.map_or(-1, |d| {
+                d.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
+            });
             let mut got: [libc::epoll_event; 8] = unsafe { std::mem::zeroed() };
-            let n = ready_count(unsafe { libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time) })?;
+            let n = ready_count(unsafe {
+                libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time)
+            })?;
             let what = |e: &libc::epoll_event| {
                 let is = e.u64;
-                [WakeReason::ProcessExited, WakeReason::FileChanged, WakeReason::Signal, WakeReason::OutputClosed]
-                    .into_iter()
-                    .find(|w| *w as u64 == is)
+                [
+                    WakeReason::ProcessExited,
+                    WakeReason::FileChanged,
+                    WakeReason::Signal,
+                    WakeReason::OutputClosed,
+                ]
+                .into_iter()
+                .find(|w| *w as u64 == is)
             };
             Ok(got[..n].iter().filter_map(what).collect())
         }

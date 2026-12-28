@@ -6,7 +6,8 @@
 //! program. This keeps the interface code out of the process that has access to the API keys.
 
 use crate::ask::{
-    home, lock_thread, new_price, new_provider, report_result, resume, state_folder, with_hint, Fail, Resume,
+    home, lock_thread, new_price, new_provider, report_result, resume, state_folder, with_hint,
+    Fail, Resume,
 };
 use crate::voice::{below, clean, note, one_line, say, Ending};
 use crate::Given;
@@ -77,7 +78,10 @@ impl Place {
 
     /// The name as an argument for a command line.
     pub fn typed(&self) -> String {
-        let word = self.path.clone().unwrap_or_else(|| self.called().unwrap_or_else(|_| self.name.clone()));
+        let word = self
+            .path
+            .clone()
+            .unwrap_or_else(|| self.called().unwrap_or_else(|_| self.name.clone()));
         let plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
         if word.chars().all(plain) {
             word
@@ -97,7 +101,10 @@ pub fn places() -> Result<Vec<Place>, String> {
             other => other.and_then(|l| l.collect::<Result<Vec<_>, _>>()),
         };
         let list = list.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let names = list.into_iter().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok());
+        let names = list
+            .into_iter()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok());
         Ok(names.filter(|n| check_name("name", n).is_ok()).collect())
     };
     let mut out = Vec::new();
@@ -105,11 +112,22 @@ pub fn places() -> Result<Vec<Place>, String> {
         for name in inside(&root.join(&role))? {
             let dir = root.join(&role).join(&name);
             if dir.join(journal::FILE).is_file() {
-                let its = helpers::helper_dirs(&dir).into_iter().filter(|d| d.join(journal::FILE).is_file());
-                let its =
-                    its.map(|d| Place { role: role.clone(), name: helpers::qualified_name(&d), dir: d, path: None });
+                let its = helpers::helper_dirs(&dir)
+                    .into_iter()
+                    .filter(|d| d.join(journal::FILE).is_file());
+                let its = its.map(|d| Place {
+                    role: role.clone(),
+                    name: helpers::qualified_name(&d),
+                    dir: d,
+                    path: None,
+                });
                 let its: Vec<Place> = its.collect();
-                out.push(Place { role: role.clone(), name, dir, path: None });
+                out.push(Place {
+                    role: role.clone(),
+                    name,
+                    dir,
+                    path: None,
+                });
                 out.extend(its);
             }
         }
@@ -122,21 +140,41 @@ pub fn find(name: &str) -> Result<Place, Fail> {
     let none = || Fail::from(format!("thread {name:?} not found")).hint("skein list");
     let all = places()?;
     let mut fits = all.clone();
-    let (role, bare) = name.split_once(':').map_or((None, name), |(r, n)| (Some(r), n));
+    let (role, bare) = name
+        .split_once(':')
+        .map_or((None, name), |(r, n)| (Some(r), n));
     // The name of a helper contains a slash, like a path.
-    let is_helper = |p: &Place| role.is_none_or(|r| p.role == r) && p.name.contains('/') && p.name.starts_with(bare);
+    let is_helper = |p: &Place| {
+        role.is_none_or(|r| p.role == r) && p.name.contains('/') && p.name.starts_with(bare)
+    };
     if name.contains('/') && !fits.iter().any(is_helper) {
         let dir = fs::canonicalize(name).map_err(|_| none())?;
-        if let Some(i) = fits.iter().position(|p| fs::canonicalize(&p.dir).is_ok_and(|d| d == dir)) {
+        if let Some(i) = fits
+            .iter()
+            .position(|p| fs::canonicalize(&p.dir).is_ok_and(|d| d == dir))
+        {
             return Ok(fits.swap_remove(i));
         }
         if !dir.join(journal::FILE).is_file() && !v1::exists(&dir) {
             return Err(none());
         }
-        let role = journal::read(&dir).ok().and_then(|(t, _)| t.role().map(str::to_string));
-        let path = dir.to_str().ok_or("the path of the thread is not valid UTF-8")?.to_string();
-        let name = dir.file_name().map_or_else(|| "thread".to_string(), |n| n.to_string_lossy().into_owned());
-        return Ok(Place { role: role.unwrap_or_default(), name, dir, path: Some(path) });
+        let role = journal::read(&dir)
+            .ok()
+            .and_then(|(t, _)| t.role().map(str::to_string));
+        let path = dir
+            .to_str()
+            .ok_or("the path of the thread is not valid UTF-8")?
+            .to_string();
+        let name = dir.file_name().map_or_else(
+            || "thread".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        return Ok(Place {
+            role: role.unwrap_or_default(),
+            name,
+            dir,
+            path: Some(path),
+        });
     }
     if bare.is_empty() {
         return Err(none());
@@ -153,7 +191,10 @@ pub fn find(name: &str) -> Result<Place, Fail> {
             let mut some: Vec<String> = fits.iter().map(|p| p.called_among(&all)).collect();
             some.sort();
             some.truncate(6);
-            Err(Fail::from(format!("{name:?} is ambiguous: {}", some.join(", "))).hint("skein list"))
+            Err(
+                Fail::from(format!("{name:?} is ambiguous: {}", some.join(", ")))
+                    .hint("skein list"),
+            )
         }
     }
 }
@@ -167,8 +208,11 @@ pub fn part(tail: &Tail) -> Option<String> {
 }
 
 fn changed(dir: &Path) -> u64 {
-    let at = fs::metadata(dir.join(journal::FILE)).and_then(|m| m.modified()).ok();
-    at.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+    let at = fs::metadata(dir.join(journal::FILE))
+        .and_then(|m| m.modified())
+        .ok();
+    at.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Read a thread and determine whether it is working. If it changed in the meantime, it is read again, so
@@ -193,12 +237,20 @@ fn look(p: &Place, name: &str) -> Value {
 }
 
 /// The state of a thread, as provided to user interfaces. All values come from the journal.
-fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: &Result<bool, String>) -> Value {
+fn row(
+    p: &Place,
+    name: &str,
+    t: &Thread,
+    tail: &Result<Tail, String>,
+    working: &Result<bool, String>,
+) -> Value {
     let (state, detail) = match tail {
         _ if *working == Ok(true) => ("working", None),
         _ if working.is_err() => ("unknown", working.clone().err()),
         Err(e) => ("damaged", Some(e.clone())),
-        Ok(Tail::Torn { detail, .. } | Tail::Corrupt { detail, .. }) => ("damaged", Some(detail.clone())),
+        Ok(Tail::Torn { detail, .. } | Tail::Corrupt { detail, .. }) => {
+            ("damaged", Some(detail.clone()))
+        }
         Ok(Tail::Clean) => {
             let ending = events::ending(t);
             (ending.state, ending.why)
@@ -215,26 +267,28 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
         Record::Say { text, pictures, .. } => Some((text, pictures)),
         _ => None,
     });
-    let waiting = notes::waiting(&p.dir, idle.then_some(t)).into_iter().map(|mut n| {
-        let with = brief(&std::mem::take(&mut n.pictures));
-        let mut v = json!(n);
-        v["pictures"] = with;
-        v
-    });
+    let waiting = notes::waiting(&p.dir, idle.then_some(t))
+        .into_iter()
+        .map(|mut n| {
+            let with = brief(&std::mem::take(&mut n.pictures));
+            let mut v = json!(n);
+            v["pictures"] = with;
+            v
+        });
     // The model's last answer, not including text that accompanied a tool call.
     let answer = t.records.iter().rev().find_map(|r| match r {
-        Record::Receipt { outcome: Outcome::Model(m), .. }
-            if m.status == ReplyStatus::Completed && m.tool_calls.is_empty() =>
-        {
-            Some(&m.text)
-        }
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } if m.status == ReplyStatus::Completed && m.tool_calls.is_empty() => Some(&m.text),
         _ => None,
     });
     let needs = match t.terms() {
         _ if !idle => None,
         None => Some("folder"),
         Some(terms)
-            if terms.route.spends_money() && Spend::of_all(t, &p.dir).is_ok_and(|s| s.estimate() == Ok(None)) =>
+            if terms.route.spends_money()
+                && Spend::of_all(t, &p.dir).is_ok_and(|s| s.estimate() == Ok(None)) =>
         {
             Some("cost")
         }
@@ -242,9 +296,14 @@ fn row(p: &Place, name: &str, t: &Thread, tail: &Result<Tail, String>, working: 
     };
     let context = Context::of(t);
     let was = t.terms().map(|t| &t.route);
-    let file = t
-        .terms()
-        .and_then(|t| route_in(&home().ok()?.join(".config/skein"), &t.route.name, &p.role, Path::new(&t.folder)));
+    let file = t.terms().and_then(|t| {
+        route_in(
+            &home().ok()?.join(".config/skein"),
+            &t.route.name,
+            &p.role,
+            Path::new(&t.folder),
+        )
+    });
     let resume = if idle { resume(p, t, tail) } else { None };
     json!({
         // Unaffected by renaming.
@@ -301,10 +360,13 @@ pub fn put_away(g: &Given) -> Result<i32, Fail> {
     }
     let (t, _) = journal::read(&place.dir)?;
     if journal::in_use(&place.dir)? {
-        return Err(Fail::from("this thread is working").hint(format!("skein show -f {}", place.typed())));
+        return Err(
+            Fail::from("this thread is working").hint(format!("skein show -f {}", place.typed()))
+        );
     }
     let file = place.dir.join(ARCHIVED_FILE);
-    fs::write(&file, t.records.len().to_string()).map_err(|e| Fail::failed(format!("{}: {e}", file.display())))?;
+    fs::write(&file, t.records.len().to_string())
+        .map_err(|e| Fail::failed(format!("{}: {e}", file.display())))?;
     Ok(0)
 }
 
@@ -315,49 +377,82 @@ pub fn put_away(g: &Given) -> Result<i32, Fail> {
 pub fn rm(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let by_hand = |why: &str| {
-        Fail::failed(format!("{why}; to delete it manually, remove this directory: {}", place.dir.display()))
+        Fail::failed(format!(
+            "{why}; to delete it manually, remove this directory: {}",
+            place.dir.display()
+        ))
     };
     if place.path.is_some() || place.dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
         return Err(by_hand("this thread is outside Skein's thread directory"));
     }
-    if let Some((lead, _)) = place.typed().rsplit_once('/').filter(|_| helpers::lead(&place.dir).is_some()) {
+    if let Some((lead, _)) = place
+        .typed()
+        .rsplit_once('/')
+        .filter(|_| helpers::lead(&place.dir).is_some())
+    {
         // The cost of a helper counts towards the threshold of its lead.
         let hint = format!("skein rm {lead}");
         return Err(Fail::from("a helper can only be deleted together with its lead").hint(hint));
     }
     if ![&place.name, &format!("{}:{}", place.role, place.name)].contains(&&g.operands[0]) {
         // A prefix is sufficient to view a thread, but not to delete it.
-        return Err(format!("nothing was deleted; enter the full name: {}", place.typed()).into());
+        return Err(format!(
+            "nothing was deleted; enter the full name: {}",
+            place.typed()
+        )
+        .into());
     }
     delete(&place).map(|()| 0)
 }
 
 fn delete(place: &Place) -> Result<(), Fail> {
     let mut all = vec![place.clone()];
-    for dir in helpers::helper_dirs(&place.dir).into_iter().filter(|d| d.join(journal::FILE).is_file()) {
-        all.push(Place { role: place.role.clone(), name: helpers::qualified_name(&dir), dir, path: None });
+    for dir in helpers::helper_dirs(&place.dir)
+        .into_iter()
+        .filter(|d| d.join(journal::FILE).is_file())
+    {
+        all.push(Place {
+            role: place.role.clone(),
+            name: helpers::qualified_name(&dir),
+            dir,
+            path: None,
+        });
     }
     // Before deleting anything, make sure that everything can be deleted and that the cost has been recorded.
     let (mut held, mut threads) = (Vec::new(), Vec::new());
     for p in &all {
         let by_hand = |why: &str| {
-            Fail::failed(format!("{why}; to delete it manually, remove this directory: {}", p.dir.display()))
+            Fail::failed(format!(
+                "{why}; to delete it manually, remove this directory: {}",
+                p.dir.display()
+            ))
         };
         let hold = follow::attend_briefly(&p.dir);
         held.push(hold.map_err(|e| Fail::from(e).hint(format!("skein stop {}", p.typed())))?);
-        let (t, tail) = journal::read(&p.dir).map_err(|e| by_hand(&format!("its cost can't be read: {e}")))?;
+        let (t, tail) =
+            journal::read(&p.dir).map_err(|e| by_hand(&format!("its cost can't be read: {e}")))?;
         if let Tail::Corrupt { detail, .. } = tail {
-            return Err(by_hand(&format!("its cost can't be read completely: {detail}")));
+            return Err(by_hand(&format!(
+                "its cost can't be read completely: {detail}"
+            )));
         }
         threads.push(t);
     }
-    threads.iter().try_for_each(crate::cost::keep).map_err(Fail::failed)?;
+    threads
+        .iter()
+        .try_for_each(crate::cost::keep)
+        .map_err(Fail::failed)?;
     let state = state_folder()?;
     for (p, t) in all.iter().zip(&threads) {
         let own = fs::canonicalize(&p.dir).map_err(|e| e.to_string())?;
-        let (anchor, draft) = (state.join("anchors").join(t.id()), state.join("drafts").join(t.id()));
+        let (anchor, draft) = (
+            state.join("anchors").join(t.id()),
+            state.join("drafts").join(t.id()),
+        );
         // A copy of a thread has the same ID. These files belong to the thread named in the anchor.
-        let owner = fs::read_to_string(&anchor).ok().and_then(|a| Some(a.split_once('\n')?.1.to_string()));
+        let owner = fs::read_to_string(&anchor)
+            .ok()
+            .and_then(|a| Some(a.split_once('\n')?.1.to_string()));
         if owner.is_none_or(|o| Path::new(&o) == own) {
             for beside in [&draft, &anchor] {
                 match fs::remove_file(beside) {
@@ -373,7 +468,11 @@ fn delete(place: &Place) -> Result<(), Fail> {
     // time.
     let deleted = state.join("deleted");
     let bad = |e: std::io::Error| Fail::failed(format!("{}: {e}", deleted.display()));
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&deleted).map_err(bad)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&deleted)
+        .map_err(bad)?;
     fs::rename(&place.dir, deleted.join(skein::durability::random_hex()?)).map_err(bad)?;
     for left in fs::read_dir(&deleted).map_err(bad)?.flatten() {
         fs::remove_dir_all(left.path()).map_err(bad)?;
@@ -392,17 +491,30 @@ fn all() -> Result<Vec<Value>, String> {
     let row = |p: &Place| look(p, &p.called_among(&places));
     let mut rows: Vec<Value> = std::thread::scope(|s| {
         let parts = places.chunks(places.len().div_ceil(worker_count).max(1));
-        let parts: Vec<_> = parts.map(|part| s.spawn(move || part.iter().map(row).collect::<Vec<_>>())).collect();
-        parts.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        let parts: Vec<_> = parts
+            .map(|part| s.spawn(move || part.iter().map(row).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
     });
     // List helpers after their lead.
-    let began: HashMap<String, Option<u64>> =
-        rows.iter().map(|r| (r["name"].to_string(), r["began_unix_ms"].as_u64())).collect();
+    let began: HashMap<String, Option<u64>> = rows
+        .iter()
+        .map(|r| (r["name"].to_string(), r["began_unix_ms"].as_u64()))
+        .collect();
     rows.sort_by_cached_key(|r| {
         let name = r["name"].as_str().unwrap_or("");
         let top = name.split('/').next().unwrap_or("").to_string();
         let first = began.get(&json!(top).to_string()).copied().flatten();
-        (first, top, name.contains('/'), r["began_unix_ms"].as_u64(), name.to_string())
+        (
+            first,
+            top,
+            name.contains('/'),
+            r["began_unix_ms"].as_u64(),
+            name.to_string(),
+        )
     });
     Ok(rows)
 }
@@ -414,15 +526,31 @@ pub fn when(unix_ms: u64) -> String {
         libc::localtime_r(&((unix_ms / 1000) as _), &mut t);
         t
     };
-    format!("{}-{:02}-{:02} {:02}:{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min
+    )
 }
 
 pub fn list(g: &Given) -> Result<i32, Fail> {
     let mut rows = all()?;
     // With a name, list that thread and all its helpers. Without one, helpers are listed only while they are
     // working.
-    let one = g.operands.first().map(|name| find(name)?.called().map_err(Fail::from)).transpose()?;
-    let lead = |r: &Value| r["name"].as_str().and_then(|n| n.split_once('/')).map(|n| n.0.to_string());
+    let one = g
+        .operands
+        .first()
+        .map(|name| find(name)?.called().map_err(Fail::from))
+        .transpose()?;
+    let lead = |r: &Value| {
+        r["name"]
+            .as_str()
+            .and_then(|n| n.split_once('/'))
+            .map(|n| n.0.to_string())
+    };
     let everything = g.has("-a") && g.has("-j");
     rows.retain(|r| match (&one, lead(r)) {
         (Some(one), l) => r["name"] == **one || l.as_ref() == Some(one),
@@ -430,12 +558,19 @@ pub fn list(g: &Given) -> Result<i32, Fail> {
         (None, None) => g.has("-a") || r["away"] != true,
     });
     if g.has("-j") {
-        return say(&format!("{}\n", json!({"skein_list": events::VERSION, "threads": rows})))
-            .map(|()| 0)
-            .map_err(Into::into);
+        return say(&format!(
+            "{}\n",
+            json!({"skein_list": events::VERSION, "threads": rows})
+        ))
+        .map(|()| 0)
+        .map_err(Into::into);
     }
     let text = |r: &Value, k: &str| one_line(r[k].as_str().unwrap_or(""));
-    let wide = rows.iter().map(|r| text(r, "name").len()).max().unwrap_or(0);
+    let wide = rows
+        .iter()
+        .map(|r| text(r, "name").len())
+        .max()
+        .unwrap_or(0);
     let lines = rows.iter().map(|r| {
         let line = format!(
             "{:wide$}  {:8}  {}  {}",
@@ -464,7 +599,10 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
             Ok((t, tail)) => {
                 // While a thread is working, its last record can be incomplete.
                 if let Some(detail) = part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true)) {
-                    eprintln!("{}", Fail::from(format!("only part of {name} was searched: {detail}")));
+                    eprintln!(
+                        "{}",
+                        Fail::from(format!("only part of {name} was searched: {detail}"))
+                    );
                 }
                 t
             }
@@ -483,7 +621,11 @@ pub fn search(g: &Given) -> Result<i32, Fail> {
                 Event::Failed { why, .. } => [&**why, ""],
                 _ => continue,
             };
-            for line in texts.iter().flat_map(|t| t.lines()).filter(|l| l.to_lowercase().contains(&wanted)) {
+            for line in texts
+                .iter()
+                .flat_map(|t| t.lines())
+                .filter(|l| l.to_lowercase().contains(&wanted))
+            {
                 hits += &format!("{name}: {}\n", clean(line.trim()));
             }
         }
@@ -529,16 +671,31 @@ impl Listener for Printer<'_> {
         let ((v, thread, seq, at), event) = match news {
             News::Event { seq, at, event } => {
                 Ending::update(&mut self.ending, &event);
-                return self.line(Line { v: events::VERSION, thread: t.id(), seq, at, event });
+                return self.line(Line {
+                    v: events::VERSION,
+                    thread: t.id(),
+                    seq,
+                    at,
+                    event,
+                });
             }
-            News::Partial { id, text } => (line(None, None), json!({"event": "partial", "id": id, "text": text})),
+            News::Partial { id, text } => (
+                line(None, None),
+                json!({"event": "partial", "id": id, "text": text}),
+            ),
             News::State { working, tail } => {
                 let mut state = row(self.place, &self.name, t, &tail, &working);
                 state["event"] = json!("state");
                 (line(None, None), state)
             }
         };
-        self.line(Line { v, thread, seq, at, event })?;
+        self.line(Line {
+            v,
+            thread,
+            seq,
+            at,
+            event,
+        })?;
         self.out.flush().map_err(lost)
     }
 
@@ -551,8 +708,17 @@ impl Listener for Printer<'_> {
 /// Print the events of a thread and its state. With `on`, continue while the thread is working, then print
 /// the final state.
 fn print_events(place: &Place, on: bool) -> Result<i32, Fail> {
-    let name = if place.path.is_some() { place.name.clone() } else { place.called()? };
-    let mut p = Printer { place, name, out: BufWriter::new(std::io::stdout().lock()), ending: None };
+    let name = if place.path.is_some() {
+        place.name.clone()
+    } else {
+        place.called()?
+    };
+    let mut p = Printer {
+        place,
+        name,
+        out: BufWriter::new(std::io::stdout().lock()),
+        ending: None,
+    };
     match follow::follow(&place.dir, 0, on, &mut p) {
         Err(e) if e == OUTPUT_CLOSED => {
             // Exit without flushing, because there is no reader.
@@ -592,24 +758,35 @@ fn answer(place: &Place, wait: bool) -> Result<i32, Fail> {
         }
     }
     let mut listener = AnswerListener::default();
-    follow::follow(&place.dir, 0, wait, &mut listener).map_err(|e| with_hint(place, Fail::failed(e), false))?;
+    follow::follow(&place.dir, 0, wait, &mut listener)
+        .map_err(|e| with_hint(place, Fail::failed(e), false))?;
     if listener.working {
-        return Err(Fail::failed("there is no answer yet").hint(format!("skein show -fl {}", place.typed())));
+        return Err(Fail::failed("there is no answer yet")
+            .hint(format!("skein show -fl {}", place.typed())));
     }
     if let Some(detail) = listener.damage {
         // There is content after the readable part, so the last readable answer may not be the most recent.
-        return Err(
-            Fail::failed(format!("the thread is damaged: {detail}")).hint(format!("skein show {}", place.typed()))
-        );
+        return Err(Fail::failed(format!("the thread is damaged: {detail}"))
+            .hint(format!("skein show {}", place.typed())));
     }
-    report_result(place, &listener.ending.ok_or(Fail::failed("this thread contains no question"))?)?;
+    report_result(
+        place,
+        &listener
+            .ending
+            .ok_or(Fail::failed("this thread contains no question"))?,
+    )?;
     say(&format!("{}\n", clean(listener.words.trim_end())))?;
     Ok(0)
 }
 
 /// A helper can be requested as soon as it is announced, before its thread exists.
 fn await_helper(name: &str) {
-    let Some((lead, helper)) = name.rsplit_once('/').filter(|n| check_name("name", n.1).is_ok()) else { return };
+    let Some((lead, helper)) = name
+        .rsplit_once('/')
+        .filter(|n| check_name("name", n.1).is_ok())
+    else {
+        return;
+    };
     let Ok(lead) = find(lead) else { return };
     for _ in 0..200 {
         if !helpers::is_starting(&lead.dir, helper) {
@@ -632,17 +809,32 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
         let t = journal::read(&place.dir)?.0;
         // Accept a citation with a line number, as written in an answer.
         let (file, line) = page.split_once(':').unwrap_or((page, "1"));
-        let line = line.split('-').next().and_then(|n| n.parse::<usize>().ok()).filter(|&n| n > 0);
-        let line = line.ok_or_else(|| Fail::from(format!("invalid line number in {}", one_line(page))))?;
+        let line = line
+            .split('-')
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|&n| n > 0);
+        let line =
+            line.ok_or_else(|| Fail::from(format!("invalid line number in {}", one_line(page))))?;
         let (what, text) = skein::web::shown(file, &t.records).ok_or_else(|| {
-            Fail::failed(format!("page_not_found: {} has no page named {}", place.typed(), one_line(file)))
+            Fail::failed(format!(
+                "page_not_found: {} has no page named {}",
+                place.typed(),
+                one_line(file)
+            ))
         })?;
         let all = text.lines().count();
         if line > all.max(1) {
-            return Err(Fail::failed(format!("{file} has no line {line}; the last line is {all}")));
+            return Err(Fail::failed(format!(
+                "{file} has no line {line}; the last line is {all}"
+            )));
         }
-        what.iter().for_each(|w| note(&format!("  {}", one_line(w))));
-        let rest = text.split_inclusive('\n').skip(line - 1).collect::<String>();
+        what.iter()
+            .for_each(|w| note(&format!("  {}", one_line(w))));
+        let rest = text
+            .split_inclusive('\n')
+            .skip(line - 1)
+            .collect::<String>();
         say(&format!("{rest}\n"))?;
         return Ok(0);
     }
@@ -651,9 +843,12 @@ pub fn show(g: &Given) -> Result<i32, Fail> {
     }
     if v1::exists(&place.dir) {
         if !data {
-            return Err(Fail::from("this thread uses an old format").hint(format!("skein show -j {}", place.typed())));
+            return Err(Fail::from("this thread uses an old format")
+                .hint(format!("skein show -j {}", place.typed())));
         }
-        return say(&format!("{}\n", journal::export(&place.dir)?)).map(|()| 0).map_err(Into::into);
+        return say(&format!("{}\n", journal::export(&place.dir)?))
+            .map(|()| 0)
+            .map_err(Into::into);
     }
     if data {
         return print_events(&place, on);
@@ -679,7 +874,11 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
     let none = || Fail::failed("this thread hasn't changed any files");
     let terms = t.terms().ok_or_else(none)?;
     let work = changes::last_changes(&t.records, Path::new(&terms.folder)).ok_or_else(none)?;
-    let patch: String = work.files.iter().map(|c| c.unified(&place.dir, &terms.folder)).collect();
+    let patch: String = work
+        .files
+        .iter()
+        .map(|c| c.unified(&place.dir, &terms.folder))
+        .collect();
     let state = one_line(&work.undo_status(Path::new(&terms.folder))).to_string();
     if g.has("-j") {
         let asked = Some(one_line(&work.asked)).filter(|a| !a.is_empty());
@@ -691,16 +890,25 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
         note(&format!("  for “{}”", one_line(&work.asked)));
     }
     note(&format!("  {state}"));
-    unrestored_changes(&work, Path::new(&terms.folder)).iter().for_each(|what| note(&format!("  {what}")));
+    unrestored_changes(&work, Path::new(&terms.folder))
+        .iter()
+        .for_each(|what| note(&format!("  {what}")));
     // When the output is not a terminal, print it unchanged, so that patch(1) accepts it.
-    say(&if std::io::stdout().is_terminal() { clean(&patch) } else { patch })?;
+    say(&if std::io::stdout().is_terminal() {
+        clean(&patch)
+    } else {
+        patch
+    })?;
     Ok(0)
 }
 
 fn unrestored_changes(work: &changes::Work, folder: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if !work.ignored.is_empty() {
-        out.push(format!("not tracked, so undo leaves it in place: {}", one_line(&below(&work.ignored, folder))));
+        out.push(format!(
+            "not tracked, so undo leaves it in place: {}",
+            one_line(&below(&work.ignored, folder))
+        ));
     }
     if !work.lost.is_empty() {
         out.push(format!(
@@ -709,7 +917,10 @@ fn unrestored_changes(work: &changes::Work, folder: &Path) -> Vec<String> {
         ));
     }
     if let Some(later) = &work.later {
-        out.push(format!("the changes of a later turn are unknown: {}", one_line(later)));
+        out.push(format!(
+            "the changes of a later turn are unknown: {}",
+            one_line(later)
+        ));
     }
     out
 }
@@ -718,14 +929,21 @@ pub fn undo(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let (_held, mut j) = lock_thread(&place)?;
     let (work, done) = changes::undo(&mut j).map_err(|e| match place.typed().rsplit_once('/') {
-        Some((lead, _)) if e == changes::FOR_LEAD => Fail::from(e).hint(format!("skein undo {lead}")),
+        Some((lead, _)) if e == changes::FOR_LEAD => {
+            Fail::from(e).hint(format!("skein undo {lead}"))
+        }
         _ => Fail::failed(e),
     })?;
     for what in &done {
         say(&format!("{}\n", one_line(what)))?;
     }
-    let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
-    unrestored_changes(&work, &folder).iter().for_each(|what| note(&format!("  {what}")));
+    let folder = j
+        .thread()
+        .terms()
+        .map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
+    unrestored_changes(&work, &folder)
+        .iter()
+        .for_each(|what| note(&format!("  {what}")));
     Ok(0)
 }
 
@@ -738,14 +956,20 @@ pub fn shorten(g: &Given) -> Result<i32, Fail> {
     let was = Context::of(j.thread());
     // A model that doesn't accept images can't continue a thread that contains one, regardless of its size.
     if !was.can_be_shortened() && !j.thread().shows_pictures() {
-        return Err(Fail::failed("there is too little command output for this to free up context; start a new thread"));
+        return Err(Fail::failed(
+            "there is too little command output for this to free up context; start a new thread",
+        ));
     }
-    j.append(Record::Shortened { kept: None }).map_err(Fail::failed)?;
+    j.append(Record::Shortened { kept: None })
+        .map_err(Fail::failed)?;
     let route = j.thread().terms().map(|t| t.route.name.clone());
     let limit = route.and_then(|r| context_limit(&home().ok()?.join(".config/skein"), &r));
     say(&format!("{}\n", Context::of(j.thread()).words(limit)))?;
     let cached = |r: &Record| match r {
-        Record::Receipt { outcome: Outcome::Model(m), .. } => m.cached_tokens.is_some_and(|n| n > 0),
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } => m.cached_tokens.is_some_and(|n| n > 0),
         _ => false,
     };
     if j.thread().records.iter().any(cached) {
@@ -762,16 +986,24 @@ pub fn stop(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let mut any = false;
     for dir in std::iter::once(place.dir.clone()).chain(helpers::helper_dirs(&place.dir)) {
-        let Some(end) = follow::ask_to_stop(&dir).map_err(Fail::failed)? else { continue };
+        let Some(end) = follow::ask_to_stop(&dir).map_err(Fail::failed)? else {
+            continue;
+        };
         any = true;
         if !end.wait(Duration::from_secs(10)).map_err(Fail::failed)? {
-            return Err(Fail::failed("the thread was asked to stop but is still working"));
+            return Err(Fail::failed(
+                "the thread was asked to stop but is still working",
+            ));
         }
     }
     if !any {
         return Err(Fail::failed("the thread is not working"));
     }
-    let left = notes::waiting(&place.dir, journal::read(&place.dir).ok().map(|r| r.0).as_ref()).len();
+    let left = notes::waiting(
+        &place.dir,
+        journal::read(&place.dir).ok().map(|r| r.0).as_ref(),
+    )
+    .len();
     if left > 0 {
         let name = place.typed();
         note(&format!(

@@ -26,7 +26,10 @@ static ORDERS: Mutex<BTreeMap<String, Vec<(String, Value)>>> = Mutex::new(BTreeM
 fn go(own: &str, steps: Vec<(&str, Value)>) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let word = format!("GO{:06}", N.fetch_add(1, Ordering::SeqCst));
-    ORDERS.lock().unwrap().insert(word.clone(), steps.into_iter().map(|(n, v)| (n.to_string(), v)).collect());
+    ORDERS.lock().unwrap().insert(
+        word.clone(),
+        steps.into_iter().map(|(n, v)| (n.to_string(), v)).collect(),
+    );
     format!("{word} {own}")
 }
 
@@ -65,24 +68,43 @@ fn models() -> (String, Seen) {
                 log.lock().unwrap().push(body.clone());
                 let all = body["messages"].as_array().unwrap();
                 let asked = all.iter().rposition(|m| m["role"] == "user").unwrap();
-                let task = all[asked]["content"].as_str().unwrap().split("\n\n").next().unwrap().to_string();
+                let task = all[asked]["content"]
+                    .as_str()
+                    .unwrap()
+                    .split("\n\n")
+                    .next()
+                    .unwrap()
+                    .to_string();
                 let call = |name: &str, args: Value| {
                     json!({"tool_calls": [{"id": format!("c{}", all.len()), "type": "function",
                         "function": {"name": name, "arguments": args.to_string()}}]})
                 };
                 let done = all[asked..].iter().filter(|m| m["role"] == "tool").count();
-                let orders = ORDERS.lock().unwrap().get(task.get(..8).unwrap_or("")).cloned();
+                let orders = ORDERS
+                    .lock()
+                    .unwrap()
+                    .get(task.get(..8).unwrap_or(""))
+                    .cloned();
                 let message = match orders.map(|o| o.get(done).cloned()) {
                     Some(Some((name, args))) => call(&name, args),
                     Some(None) => json!({"content": "sent"}),
-                    None => match task.split("; ").nth(done).unwrap_or("say done").split_once(' ') {
+                    None => match task
+                        .split("; ")
+                        .nth(done)
+                        .unwrap_or("say done")
+                        .split_once(' ')
+                    {
                         Some(("search", q)) => {
-                            let (q, goal) = q.split_once(" >> ").map_or((q, None), |(q, g)| (q, Some(g)));
+                            let (q, goal) = q
+                                .split_once(" >> ")
+                                .map_or((q, None), |(q, g)| (q, Some(g)));
                             let mut args = json!({"queries": q.split(" | ").collect::<Vec<_>>()});
                             goal.into_iter().for_each(|g| args["goal"] = json!(g));
                             call("search", args)
                         }
-                        Some(("open", n)) => call("open", json!({"number": n.parse::<u64>().unwrap()})),
+                        Some(("open", n)) => {
+                            call("open", json!({"number": n.parse::<u64>().unwrap()}))
+                        }
                         Some(("run", c)) => call("exec", json!({"command": c})),
                         Some(("say", w)) => json!({"content": w}),
                         _ => json!({"content": task}),
@@ -90,7 +112,12 @@ fn models() -> (String, Seen) {
                 };
                 let whole = json!({"model": body["model"], "choices": [{"message": message}],
                     "usage": {"prompt_tokens": 9, "completion_tokens": 5}});
-                reply(&mut s, 200, "content-type: application/json", &whole.to_string());
+                reply(
+                    &mut s,
+                    200,
+                    "content-type: application/json",
+                    &whole.to_string(),
+                );
             });
         }
     });
@@ -103,7 +130,11 @@ type Said = (u16, String, String);
 fn found(results: Value) -> Said {
     let all = json!({"search_id": "search_fcb2b4f3c75e418687bccaa1a8381331", "results": results, "warnings": null,
         "usage": [{"name": "sku_search", "count": 1}], "session_id": "session_fcb2b4f3c75e418687bccaa1a8381331"});
-    (200, "content-type: application/json".into(), all.to_string())
+    (
+        200,
+        "content-type: application/json".into(),
+        all.to_string(),
+    )
 }
 
 fn one(url: &str, words: &str) -> Value {
@@ -112,7 +143,11 @@ fn one(url: &str, words: &str) -> Value {
 
 fn refused(status: u16, message: &str) -> Said {
     let error = json!({"type": "error", "error": {"ref_id": "search_1", "message": message}});
-    (status, "content-type: application/json".into(), error.to_string())
+    (
+        status,
+        "content-type: application/json".into(),
+        error.to_string(),
+    )
 }
 
 /// The requirements of the published specification for a request.
@@ -122,9 +157,19 @@ fn wrong(head: &[String], body: &Value) -> Option<Said> {
         let error = json!({"code": 16, "message": "Invalid API key (C.1)"}).to_string();
         return Some((401, "content-type: application/json".into(), error));
     }
-    let known =
-        ["objective", "search_queries", "mode", "max_chars_total", "session_id", "client_model", "advanced_settings"];
-    let queries = body["search_queries"].as_array().cloned().unwrap_or_default();
+    let known = [
+        "objective",
+        "search_queries",
+        "mode",
+        "max_chars_total",
+        "session_id",
+        "client_model",
+        "advanced_settings",
+    ];
+    let queries = body["search_queries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let ok = head[0] == "POST /v1/search HTTP/1.1"
         && has("content-type: application/json")
         && body.as_object().unwrap().keys().all(|k| known.contains(&k.as_str()))
@@ -149,7 +194,11 @@ fn world(answer: impl Fn(&[String], &Value) -> Said + Send + Sync + 'static) -> 
             thread::spawn(move || {
                 let mut s = s.unwrap();
                 let (head, body) = request(&s);
-                let host = head.iter().find_map(|h| h.strip_prefix("Host: ")).unwrap().to_string();
+                let host = head
+                    .iter()
+                    .find_map(|h| h.strip_prefix("Host: "))
+                    .unwrap()
+                    .to_string();
                 if host != "eu.parallel.ai" {
                     let path = head[0].split(' ').nth(1).unwrap().to_string();
                     log.lock().unwrap().push(json!([host, path, head]));
@@ -159,8 +208,10 @@ fn world(answer: impl Fn(&[String], &Value) -> Said + Send + Sync + 'static) -> 
                 }
                 let body: Value = serde_json::from_str(&body).unwrap();
                 log.lock().unwrap().push(json!([host, body, head]));
-                let queries: Vec<String> = serde_json::from_value(body["search_queries"].clone()).unwrap_or_default();
-                let (status, header, said) = wrong(&head, &body).unwrap_or_else(|| answer(&queries, &body));
+                let queries: Vec<String> =
+                    serde_json::from_value(body["search_queries"].clone()).unwrap_or_default();
+                let (status, header, said) =
+                    wrong(&head, &body).unwrap_or_else(|| answer(&queries, &body));
                 reply(&mut s, status, &header, &said);
             });
         }
@@ -171,7 +222,10 @@ fn world(answer: impl Fn(&[String], &Value) -> Said + Send + Sync + 'static) -> 
 /// The queries received by the service.
 fn queries(seen: &Seen) -> Vec<Value> {
     let all = seen.lock().unwrap();
-    all.iter().filter(|r| r[0] == "eu.parallel.ai").map(|r| r[1]["search_queries"].clone()).collect()
+    all.iter()
+        .filter(|r| r[0] == "eu.parallel.ai")
+        .map(|r| r[1]["search_queries"].clone())
+        .collect()
 }
 
 struct Home(PathBuf, Value);
@@ -184,13 +238,27 @@ impl Home {
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
-        for d in ["work", "tmp", ".config/skein/roles", ".config/skein/routes", ".config/skein/search"] {
+        for d in [
+            "work",
+            "tmp",
+            ".config/skein/roles",
+            ".config/skein/routes",
+            ".config/skein/search",
+        ] {
             fs::create_dir_all(p.join(d)).unwrap();
         }
         let home = Self(p.canonicalize().unwrap(), json!({"at": web, "names": {}}));
-        fs::write(home.0.join("work/a.txt"), "the client Zanzibarium wants to leave its lawyer\n").unwrap();
+        fs::write(
+            home.0.join("work/a.txt"),
+            "the client Zanzibarium wants to leave its lawyer\n",
+        )
+        .unwrap();
         let route = json!({"base_url": models, "model": "m", "billing": "local"});
-        fs::write(home.0.join(".config/skein/routes/m.json"), route.to_string()).unwrap();
+        fs::write(
+            home.0.join(".config/skein/routes/m.json"),
+            route.to_string(),
+        )
+        .unwrap();
         fs::write(home.key(), format!("{KEY}\n")).unwrap();
         fs::set_permissions(home.key(), fs::Permissions::from_mode(0o600)).unwrap();
         home.service(json!({}));
@@ -218,8 +286,12 @@ impl Home {
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_skein"));
-        c.args(args).env("HOME", &self.0).env("SKEIN_PRETEND_WEB", self.1.to_string());
-        c.env("TMPDIR", self.0.join("tmp")).current_dir(self.0.join("work")).stdin(Stdio::null());
+        c.args(args)
+            .env("HOME", &self.0)
+            .env("SKEIN_PRETEND_WEB", self.1.to_string());
+        c.env("TMPDIR", self.0.join("tmp"))
+            .current_dir(self.0.join("work"))
+            .stdin(Stdio::null());
         c
     }
     fn skein(&self, args: &[&str]) -> Output {
@@ -227,25 +299,44 @@ impl Home {
     }
     /// Let a lead called `t` perform these steps after the user's message, and return the result of each.
     fn lead(&self, own: &str, steps: Vec<(&str, Value)>) -> Vec<Value> {
-        let (words, before) = (go(own, steps), if self.dir("t").exists() { self.results("t").len() } else { 0 });
-        let o =
-            self.skein(&if before > 0 { ["reply", "t", &words].to_vec() } else { ["ask", "-n", "t", &words].to_vec() });
+        let (words, before) = (
+            go(own, steps),
+            if self.dir("t").exists() {
+                self.results("t").len()
+            } else {
+                0
+            },
+        );
+        let o = self.skein(&if before > 0 {
+            ["reply", "t", &words].to_vec()
+        } else {
+            ["ask", "-n", "t", &words].to_vec()
+        });
         assert!(o.status.success(), "{o:?}");
         self.results("t").split_off(before)
     }
     /// A helper called `w` with search and web access.
     fn send(&self, own: &str, task: &str) -> Value {
-        self.lead(own, vec![("delegate", json!({"helpers": [who("w", task)]}))]).remove(0)
+        self.lead(
+            own,
+            vec![("delegate", json!({"helpers": [who("w", task)]}))],
+        )
+        .remove(0)
     }
     fn dir(&self, name: &str) -> PathBuf {
-        self.0.join(".local/state/skein/threads/look").join(name.replace('/', "/helpers/"))
+        self.0
+            .join(".local/state/skein/threads/look")
+            .join(name.replace('/', "/helpers/"))
     }
     fn records(&self, name: &str) -> Vec<Record> {
         journal::read(&self.dir(name)).unwrap().0.records
     }
     fn results(&self, name: &str) -> Vec<Value> {
         let all = self.records(name).into_iter().filter_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
             _ => None,
         });
         all.collect()
@@ -282,10 +373,16 @@ fn search_helper_opens_results_and_everything_is_recorded() {
     let (url, seen) = models();
     let (at, web) = world(|q, _| match q[0].as_str() {
         "landlock execve" => found(json!([
-            one("https://docs.example/landlock", "Rules are kept across execve."),
+            one(
+                "https://docs.example/landlock",
+                "Rules are kept across execve."
+            ),
             one("https://blog.example/a?b=1", "Somebody says so.")
         ])),
-        _ => found(json!([one("https://blog.example/a?b=1", "Again."), one("https://new.example/", "New.")])),
+        _ => found(json!([
+            one("https://blog.example/a?b=1", "Again."),
+            one("https://new.example/", "New.")
+        ])),
     });
     let home = Home::new(&url, &at);
     let task = "search landlock execve | Landlock inherited >> Whether rules survive execve; open 1; \
@@ -296,16 +393,22 @@ fn search_helper_opens_results_and_everything_is_recorded() {
     let r = home.results("t/w");
     let first = text(&r[0]["output"]);
     assert!(
-        first.starts_with("⟦1⟧ https://docs.example/landlock\nA title · dated 2026-01-15 by the service\nRules"),
+        first.starts_with(
+            "⟦1⟧ https://docs.example/landlock\nA title · dated 2026-01-15 by the service\nRules"
+        ),
         "{first}"
     );
     assert!(first.contains("⟦2⟧ https://blog.example/a?b=1"), "{first}");
-    assert_eq!((&r[0]["file"], &r[0]["pages"], &r[0]["searches_left"]), (&json!("s1.txt"), &json!(2), &json!(39)));
+    assert_eq!(
+        (&r[0]["file"], &r[0]["pages"], &r[0]["searches_left"]),
+        (&json!("s1.txt"), &json!(2), &json!(39))
+    );
     assert!(text(&r[1]["output"]).contains("forty-two"), "{}", r[1]);
     // Existing numbers don't change, although links of the opened page were added in between.
     let second = text(&r[2]["output"]);
     assert!(
-        second.starts_with("⟦2⟧ https://blog.example/a?b=1") && second.contains("⟦4⟧ https://new.example/"),
+        second.starts_with("⟦2⟧ https://blog.example/a?b=1")
+            && second.contains("⟦4⟧ https://new.example/"),
         "{second}"
     );
     assert_eq!(r[3]["output"], "1.txt\ns1.txt\ns2.txt\n2\n", "{}", r[3]);
@@ -315,50 +418,107 @@ fn search_helper_opens_results_and_everything_is_recorded() {
         .records("t/w")
         .into_iter()
         .filter_map(|r| match r {
-            Record::Intent { effect: Effect::Search(s), .. } => Some((s.by, s.url, s.body["search_queries"].clone())),
+            Record::Intent {
+                effect: Effect::Search(s),
+                ..
+            } => Some((s.by, s.url, s.body["search_queries"].clone())),
             _ => None,
         })
         .collect();
     let to = "https://eu.parallel.ai/v1/search".to_string();
-    assert_eq!(sent[0], ("parallel".into(), to.clone(), json!(["landlock execve", "Landlock inherited"])));
-    assert_eq!(sent[1], ("parallel".into(), to, json!(["landlock_restrict_self child"])));
+    assert_eq!(
+        sent[0],
+        (
+            "parallel".into(),
+            to.clone(),
+            json!(["landlock execve", "Landlock inherited"])
+        )
+    );
+    assert_eq!(
+        sent[1],
+        (
+            "parallel".into(),
+            to,
+            json!(["landlock_restrict_self child"])
+        )
+    );
     assert_eq!(queries(&web), [sent[0].2.clone(), sent[1].2.clone()]);
     let counted = home.records("t/w").into_iter().find_map(|r| match r {
-        Record::Receipt { outcome: Outcome::Search(e), .. } => Some((e.http_status, e.search, e.counted)),
+        Record::Receipt {
+            outcome: Outcome::Search(e),
+            ..
+        } => Some((e.http_status, e.search, e.counted)),
         _ => None,
     });
     let id = "search_fcb2b4f3c75e418687bccaa1a8381331".to_string();
-    assert_eq!(counted.unwrap(), (Some(200), Some(id), Some(json!([{"name": "sku_search", "count": 1}]))));
+    assert_eq!(
+        counted.unwrap(),
+        (
+            Some(200),
+            Some(id),
+            Some(json!([{"name": "sku_search", "count": 1}]))
+        )
+    );
 
     // The queries reported to the lead come from the journal, and each citation is identified by type.
-    assert_eq!(w["searched"][0], "\"landlock execve\", \"Landlock inherited\": 2 pages, by parallel", "{w}");
-    assert_eq!((&w["searches"], &w["cost"]), (&json!(2), &json!("$0 and 2 searches")));
+    assert_eq!(
+        w["searched"][0], "\"landlock execve\", \"Landlock inherited\": 2 pages, by parallel",
+        "{w}"
+    );
+    assert_eq!(
+        (&w["searches"], &w["cost"]),
+        (&json!(2), &json!("$0 and 2 searches"))
+    );
     let sources: Vec<&str> = w["sources"].as_array().unwrap().iter().map(text).collect();
-    assert!(sources[0].starts_with("1.txt is https://docs.example/landlock, read 20"), "{sources:?}");
+    assert!(
+        sources[0].starts_with("1.txt is https://docs.example/landlock, read 20"),
+        "{sources:?}"
+    );
     assert!(
         sources[1].starts_with("s2.txt is what parallel showed of pages")
             && sources[1].contains("no page that was opened")
     );
     assert_eq!(sources[2], "s9.txt: it made no such search");
     let result = skein::web::cited(sources[1]);
-    assert_eq!((result.file.as_deref(), result.address, result.wrong), (Some("s2.txt"), None, None));
+    assert_eq!(
+        (result.file.as_deref(), result.address, result.wrong),
+        (Some("s2.txt"), None, None)
+    );
 
     // The user can read the stored page by the name used in the answer, without another request to the site.
     let shown = home.skein(&["show", "t/w", "1.txt:1"]);
-    assert!(shown.stdout.starts_with(b"The page /landlock says forty-two."), "{shown:?}");
+    assert!(
+        shown
+            .stdout
+            .starts_with(b"The page /landlock says forty-two."),
+        "{shown:?}"
+    );
     assert!(String::from_utf8_lossy(&shown.stderr)
         .starts_with("  https://docs.example/landlock\n  docs.example · as it was 20"));
-    assert!(out(&home.skein(&["show", "t/w", "s1.txt"])).contains("landlock execve · Landlock inherited"));
+    assert!(out(&home.skein(&["show", "t/w", "s1.txt"]))
+        .contains("landlock execve · Landlock inherited"));
     let none = home.skein(&["show", "t/w", "1.txt:99"]);
-    assert!(!none.status.success() && out(&none).contains("1.txt has no line 99; the last line is"), "{none:?}");
+    assert!(
+        !none.status.success() && out(&none).contains("1.txt has no line 99; the last line is"),
+        "{none:?}"
+    );
     let none = home.skein(&["show", "t/w", "7.txt"]);
-    assert!(!none.status.success() && out(&none).contains("t/w has no page named 7.txt"), "{none:?}");
+    assert!(
+        !none.status.success() && out(&none).contains("t/w has no page named 7.txt"),
+        "{none:?}"
+    );
 
     // The key is sent only to the service, and none of the user's data is sent anywhere.
     for r in web.lock().unwrap().iter() {
-        assert_eq!(r[2].to_string().contains(KEY), r[0] == "eu.parallel.ai", "{r}");
+        assert_eq!(
+            r[2].to_string().contains(KEY),
+            r[0] == "eu.parallel.ai",
+            "{r}"
+        );
         assert!(
-            !["Honk", "GO0", "Zanzibarium", home.0.to_str().unwrap()].iter().any(|p| r.to_string().contains(p)),
+            !["Honk", "GO0", "Zanzibarium", home.0.to_str().unwrap()]
+                .iter()
+                .any(|p| r.to_string().contains(p)),
             "{r}"
         );
     }
@@ -366,19 +526,45 @@ fn search_helper_opens_results_and_everything_is_recorded() {
         assert!(!b.to_string().contains(KEY));
     }
     let shown = out(&home.skein(&["show", "-j", "t/w"]));
-    assert!(shown.contains("\"argument\":\"landlock execve · Landlock inherited\""), "{shown}");
+    assert!(
+        shown.contains("\"argument\":\"landlock execve · Landlock inherited\""),
+        "{shown}"
+    );
     assert_eq!(shown.matches("\"event\":\"search\"").count(), 2, "{shown}");
     let cost = out(&home.skein(&["cost"]));
-    let line = cost.lines().find(|l| l.contains("web search")).unwrap_or_else(|| panic!("{cost}"));
+    let line = cost
+        .lines()
+        .find(|l| l.contains("web search"))
+        .unwrap_or_else(|| panic!("{cost}"));
     let cells: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(cells[1..], ["web", "search", "parallel", "at", "eu.parallel.ai", "-", "2", "-"], "{cost}");
+    assert_eq!(
+        cells[1..],
+        [
+            "web",
+            "search",
+            "parallel",
+            "at",
+            "eu.parallel.ai",
+            "-",
+            "2",
+            "-"
+        ],
+        "{cost}"
+    );
     assert_eq!(fs::read_dir(home.0.join("tmp")).unwrap().count(), 0);
 
     // When the helper continues, it still has everything, and numbers and files are continued.
     home.send("And clone?", "run ls; search landlock clone; say done");
     let r = home.results("t/w");
-    assert_eq!((&r[4]["output"], &r[5]["file"]), (&json!("1.txt\ns1.txt\ns2.txt\n"), &json!("s3.txt")));
-    assert!(text(&r[5]["output"]).contains("⟦4⟧ https://new.example/"), "{}", r[5]);
+    assert_eq!(
+        (&r[4]["output"], &r[5]["file"]),
+        (&json!("1.txt\ns1.txt\ns2.txt\n"), &json!("s3.txt"))
+    );
+    assert!(
+        text(&r[5]["output"]).contains("⟦4⟧ https://new.example/"),
+        "{}",
+        r[5]
+    );
 }
 
 #[test]
@@ -390,42 +576,90 @@ fn context_with_private_data_cannot_write_search_queries() {
     let told = "search how to dismiss a solicitor; say done";
     let sends = |task: &str, more: Value| {
         let mut one = who("w", task);
-        more.as_object().unwrap().iter().for_each(|(k, v)| one[k] = v.clone());
+        more.as_object()
+            .unwrap()
+            .iter()
+            .for_each(|(k, v)| one[k] = v.clone());
         ("delegate", json!({"helpers": [one]}))
     };
     let look = || ("exec", json!({"command": "cat a.txt"}));
-    let r =
-        home.lead("What does a.txt want? Then search fees of lawyers; say done", vec![look(), sends(told, json!({}))]);
-    assert!(text(&r[1]["error"]).contains("you have seen files, what commands printed"), "{}", r[1]);
+    let r = home.lead(
+        "What does a.txt want? Then search fees of lawyers; say done",
+        vec![look(), sends(told, json!({}))],
+    );
+    assert!(
+        text(&r[1]["error"]).contains("you have seen files, what commands printed"),
+        "{}",
+        r[1]
+    );
     assert_eq!(queries(&web), Vec::<Value>::new());
     // The restriction is permanent for the thread, and naming a helper that read files doesn't circumvent
     // it.
     let reads = json!({"helpers": [{"name": "r", "task": "say the lawyer is to go", "web": false, "search": false}]});
-    let r = home.lead("go on", vec![("delegate", reads.clone()), sends("search x; say done", json!({"give": ["r"]}))]);
-    assert!(text(&r[1]["error"]).contains("has to be words of the user"), "{}", r[1]);
+    let r = home.lead(
+        "go on",
+        vec![
+            ("delegate", reads.clone()),
+            sends("search x; say done", json!({"give": ["r"]})),
+        ],
+    );
+    assert!(
+        text(&r[1]["error"]).contains("has to be words of the user"),
+        "{}",
+        r[1]
+    );
     // The user's own words can be sent, unchanged and in the same order.
-    for (task, may) in
-        [("search fees of lawyers; say done", true), ("search fees lawyers; say done", false), ("fees of law", false)]
-    {
-        let r = home.lead("on", vec![sends(task, json!({"name": if may { "own" } else { "w" }}))]);
+    for (task, may) in [
+        ("search fees of lawyers; say done", true),
+        ("search fees lawyers; say done", false),
+        ("fees of law", false),
+    ] {
+        let r = home.lead(
+            "on",
+            vec![sends(task, json!({"name": if may { "own" } else { "w" }}))],
+        );
         assert_eq!(r[0]["error"].is_null(), may, "{task}: {}", r[0]);
     }
     assert_eq!(queries(&web), [json!(["fees of lawyers"])]);
 
     // Results of a helper that read files are treated like files, and those of a web helper aren't.
     let other = Home::new(&url, &at);
-    let r = other
-        .lead("q", vec![sends("search a b; say public things", json!({})), sends("search c d; say done", json!({}))]);
+    let r = other.lead(
+        "q",
+        vec![
+            sends("search a b; say public things", json!({})),
+            sends("search c d; say done", json!({})),
+        ],
+    );
     assert!(r.iter().all(|r| r["error"].is_null()), "{r:?}");
-    let r = other.lead("q", vec![("delegate", reads), sends("search e f; say done", json!({}))]);
-    assert!(text(&r[1]["error"]).contains("what a helper brought from there"), "{}", r[1]);
+    let r = other.lead(
+        "q",
+        vec![
+            ("delegate", reads),
+            sends("search e f; say done", json!({})),
+        ],
+    );
+    assert!(
+        text(&r[1]["error"]).contains("what a helper brought from there"),
+        "{}",
+        r[1]
+    );
     // Piped input is treated the same.
     let piped = Home::new(&url, &at);
     let words = go("q", vec![sends("search g h; say done", json!({}))]);
-    let mut c = piped.command(&["ask", "-n", "t", &words]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let mut c = piped
+        .command(&["ask", "-n", "t", &words])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     c.stdin.take().unwrap().write_all(b"a letter").unwrap();
     c.wait().unwrap();
-    assert!(text(&piped.results("t")[0]["error"]).contains("piped in"), "{:?}", piped.results("t"));
+    assert!(
+        text(&piped.results("t")[0]["error"]).contains("piped in"),
+        "{:?}",
+        piped.results("t")
+    );
     assert_eq!(queries(&web).len(), 3);
 }
 
@@ -436,8 +670,15 @@ fn reused_helper_name_does_not_make_private_answers_public() {
     let home = Home::new(&url, &at);
     let route = |m: &str, more: Value| {
         let mut all = json!({"base_url": url, "model": m, "billing": "local"});
-        more.as_object().unwrap().iter().for_each(|(k, v)| all[k] = v.clone());
-        fs::write(home.0.join(format!(".config/skein/routes/{m}.json")), all.to_string()).unwrap();
+        more.as_object()
+            .unwrap()
+            .iter()
+            .for_each(|(k, v)| all[k] = v.clone());
+        fs::write(
+            home.0.join(format!(".config/skein/routes/{m}.json")),
+            all.to_string(),
+        )
+        .unwrap();
     };
     route("m", json!({"efforts": ["low", "high"]}));
     route("n", json!({}));
@@ -458,13 +699,24 @@ fn reused_helper_name_does_not_make_private_answers_public() {
         "https://b.example/",
         vec![
             ("delegate", json!({"helpers": [other]})),
-            ("delegate", json!({"helpers": [who("w", "search how to dismiss counsel; say done")]})),
+            (
+                "delegate",
+                json!({"helpers": [who("w", "search how to dismiss counsel; say done")]}),
+            ),
         ],
     );
-    let name =
-        fs::read_dir(home.0.join(".local/state/skein/threads/two")).unwrap().next().unwrap().unwrap().file_name();
+    let name = fs::read_dir(home.0.join(".local/state/skein/threads/two"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
     let o = home.skein(&["reply", &format!("two/{}", name.to_str().unwrap()), &words]);
-    let o = if o.status.success() { o } else { home.skein(&["reply", name.to_str().unwrap(), &words]) };
+    let o = if o.status.success() {
+        o
+    } else {
+        home.skein(&["reply", name.to_str().unwrap(), &words])
+    };
     assert!(o.status.success(), "{o:?}");
     assert_eq!(queries(&web), Vec::<Value>::new());
 }
@@ -479,14 +731,31 @@ fn command_that_did_not_run_still_counts_as_private() {
     fs::create_dir_all(work.join("x")).unwrap();
     fs::write(work.join("x/Zanzibarium leaves its lawyer.txt"), "x").unwrap();
     for args in [["init", "-q"], ["add", "-A"]] {
-        assert!(Command::new("git").args(args).current_dir(&work).env("HOME", &home.0).status().unwrap().success());
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .env("HOME", &home.0)
+            .status()
+            .unwrap()
+            .success());
     }
     fs::set_permissions(work.join("x"), fs::Permissions::from_mode(0o000)).unwrap();
-    let search = ("delegate", json!({"helpers": [who("w", "search firing a solicitor; say done")]}));
+    let search = (
+        "delegate",
+        json!({"helpers": [who("w", "search firing a solicitor; say done")]}),
+    );
     let r = home.lead("q", vec![("exec", json!({"command": "true"})), search]);
     fs::set_permissions(work.join("x"), fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(text(&r[0]["error"]).contains("Zanzibarium"), "the search must be rejected with a reason: {}", r[0]);
-    assert!(text(&r[1]["error"]).contains("has to be words of the user"), "{}", r[1]);
+    assert!(
+        text(&r[0]["error"]).contains("Zanzibarium"),
+        "the search must be rejected with a reason: {}",
+        r[0]
+    );
+    assert!(
+        text(&r[1]["error"]).contains("has to be words of the user"),
+        "{}",
+        r[1]
+    );
     assert_eq!(queries(&web).len(), 0);
 }
 
@@ -499,35 +768,74 @@ fn search_and_web_are_separate_permissions() {
         static N: AtomicUsize = AtomicUsize::new(0);
         let name = format!("h{}", N.fetch_add(1, Ordering::SeqCst));
         let mut one = json!({"name": name, "task": "search a b; open 1; say done"});
-        [("web", web), ("search", search)].into_iter().filter(|(_, v)| !v.is_null()).for_each(|(k, v)| one[k] = v);
-        let r = home.lead("See https://b.example/", vec![("delegate", json!({"helpers": [one]}))]).remove(0);
-        (r, home.dir(&format!("t/{name}")).exists().then(|| home.results(&format!("t/{name}"))))
+        [("web", web), ("search", search)]
+            .into_iter()
+            .filter(|(_, v)| !v.is_null())
+            .for_each(|(k, v)| one[k] = v);
+        let r = home
+            .lead(
+                "See https://b.example/",
+                vec![("delegate", json!({"helpers": [one]}))],
+            )
+            .remove(0);
+        (
+            r,
+            home.dir(&format!("t/{name}"))
+                .exists()
+                .then(|| home.results(&format!("t/{name}"))),
+        )
     };
     let (_, both) = sent(&home, json!(true), json!(true));
     assert!(both.unwrap().iter().all(|r| r["error"].is_null()));
     let (_, reads) = sent(&home, json!(true), json!(false));
     let reads = reads.unwrap();
-    assert!(text(&reads[0]["error"]).contains("no tool \"search\"") && reads[1]["error"].is_null(), "{reads:?}");
+    assert!(
+        text(&reads[0]["error"]).contains("no tool \"search\"") && reads[1]["error"].is_null(),
+        "{reads:?}"
+    );
     let (_, searches) = sent(&home, json!(false), json!(true));
     let searches = searches.unwrap();
-    assert!(text(&searches[1]["error"]).contains("no tool \"open\""), "{searches:?}");
-    assert!(text(&searches[0]["output"]).starts_with("https://a.example/\n"), "no number: {}", searches[0]);
+    assert!(
+        text(&searches[1]["error"]).contains("no tool \"open\""),
+        "{searches:?}"
+    );
+    assert!(
+        text(&searches[0]["output"]).starts_with("https://a.example/\n"),
+        "no number: {}",
+        searches[0]
+    );
     // If a lead omits it, the call is rejected and no helper starts.
     assert!(text(&sent(&home, json!(true), json!(null)).0["error"]).contains("say whether"));
     home.role(json!({"search": null}));
-    assert!(text(&sent(&home, json!(false), json!(true)).0["error"]).contains("sends no helpers to search"));
+    assert!(text(&sent(&home, json!(false), json!(true)).0["error"])
+        .contains("sends no helpers to search"));
     home.role(json!({"web": false}));
-    assert!(text(&sent(&home, json!(true), json!(true)).0["error"]).contains("sends no helpers to the web"));
+    assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
+        .contains("sends no helpers to the web"));
     assert_eq!(queries(&web).len(), 2);
     // The lead never has these tools itself, and they are offered to helpers only if the role allows it.
-    for b in seen.lock().unwrap().iter().filter(|b| b.to_string().contains("GO0")) {
-        let names: Vec<&str> = b["tools"].as_array().unwrap().iter().map(|t| text(&t["function"]["name"])).collect();
+    for b in seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.to_string().contains("GO0"))
+    {
+        let names: Vec<&str> = b["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| text(&t["function"]["name"]))
+            .collect();
         assert_eq!(names, ["exec", "delegate"]);
     }
     // A project role can't grant this.
     home.role(json!({}));
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
-    fs::write(home.0.join("work/.skein/roles/p.json"), r#"{"like": "look", "search": "parallel"}"#).unwrap();
+    fs::write(
+        home.0.join("work/.skein/roles/p.json"),
+        r#"{"like": "look", "search": "parallel"}"#,
+    )
+    .unwrap();
     let o = out(&home.skein(&["ask", "-r", "p", "x"]));
     assert!(o.contains("a project role can't set \"search\""), "{o}");
 }
@@ -542,43 +850,108 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
     let home = Home::new(&url, &at);
     home.role(json!({"limits": {"max_helper_requests": 200, "max_searches": 17}}));
     let task = |n: usize| {
-        let same = ["search Same  Thing | other words", "search other words | same thing >> why"][n % 2];
-        who(&format!("h{n}"), &format!("{same}; search only {n}; search second {n}; search third {n}; say done"))
+        let same = [
+            "search Same  Thing | other words",
+            "search other words | same thing >> why",
+        ][n % 2];
+        who(
+            &format!("h{n}"),
+            &format!("{same}; search only {n}; search second {n}; search third {n}; say done"),
+        )
     };
-    let back = home.lead("q", vec![("delegate", json!({"helpers": (0..8).map(task).collect::<Vec<_>>()}))]).remove(0);
-    assert!(back["helpers"].as_array().unwrap().iter().all(|h| h["state"] == "finished"), "{back}");
+    let back = home
+        .lead(
+            "q",
+            vec![(
+                "delegate",
+                json!({"helpers": (0..8).map(task).collect::<Vec<_>>()}),
+            )],
+        )
+        .remove(0);
+    assert!(
+        back["helpers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["state"] == "finished"),
+        "{back}"
+    );
     let sent = queries(&web);
-    let same = sent.iter().filter(|q| q.to_string().to_lowercase().contains("other words")).count();
+    let same = sent
+        .iter()
+        .filter(|q| q.to_string().to_lowercase().contains("other words"))
+        .count();
     assert_eq!(same, 1, "{sent:?}");
     // Two for each helper. The one that received the shared result without a request has one more.
     assert_eq!(sent.len(), 16, "{sent:?}");
-    let shared = (0..8).filter(|n| home.results(&format!("t/h{n}"))[0]["asked_before"].is_string()).count();
+    let shared = (0..8)
+        .filter(|n| home.results(&format!("t/h{n}"))[0]["asked_before"].is_string())
+        .count();
     assert_eq!(shared, 7);
     let last = home.results("t/h0").pop().unwrap();
-    assert!(text(&last["error"]).contains("the searches of this turn are used up"), "{last}");
-    let costs = (0..8).map(|n| back["helpers"][n]["searches"].as_u64().unwrap()).sum::<u64>();
+    assert!(
+        text(&last["error"]).contains("the searches of this turn are used up"),
+        "{last}"
+    );
+    let costs = (0..8)
+        .map(|n| back["helpers"][n]["searches"].as_u64().unwrap())
+        .sum::<u64>();
     assert_eq!(costs, 16);
     // Only one is left, which isn't enough for two.
-    let again = home.lead("q", vec![("delegate", json!({"helpers": [who("h0", "search new; say done")]}))]).remove(0);
-    assert!(again["error"].is_null(), "a new turn must have its own search limit: {again}");
+    let again = home
+        .lead(
+            "q",
+            vec![(
+                "delegate",
+                json!({"helpers": [who("h0", "search new; say done")]}),
+            )],
+        )
+        .remove(0);
+    assert!(
+        again["error"].is_null(),
+        "a new turn must have its own search limit: {again}"
+    );
     home.role(json!({"limits": {"max_searches": 1}}));
     let two = json!({"helpers": [who("h8", "say x"), who("h9", "say y")]});
     let r = home.lead("q", vec![("delegate", two)]).remove(0);
-    assert!(text(&r["error"]).contains("of the 1 search for one turn"), "{r}");
+    assert!(
+        text(&r["error"]).contains("of the 1 search for one turn"),
+        "{r}"
+    );
 }
 
 #[test]
 fn persistent_search_failure_disables_search_for_all_helpers() {
     let answer = |q: &[String], _: &Value| match q[0].as_str() {
-        "busy" => (429, "retry-after: 7\r\ncontent-type: application/json".to_string(), refused(429, "slow down").2),
-        "broken" => (200, "content-type: application/json".into(), "{\"search_id\": \"x\", \"resu".into()),
+        "busy" => (
+            429,
+            "retry-after: 7\r\ncontent-type: application/json".to_string(),
+            refused(429, "slow down").2,
+        ),
+        "broken" => (
+            200,
+            "content-type: application/json".into(),
+            "{\"search_id\": \"x\", \"resu".into(),
+        ),
         "bad" => refused(422, &format!("no \u{1b}[31m {KEY}")),
-        "moved" => (307, "location: https://evil.example/v1/search".into(), String::new()),
-        "large" => (200, "content-type: application/json".into(), " ".repeat(3 << 20)),
+        "moved" => (
+            307,
+            "location: https://evil.example/v1/search".into(),
+            String::new(),
+        ),
+        "large" => (
+            200,
+            "content-type: application/json".into(),
+            " ".repeat(3 << 20),
+        ),
         "poor" => refused(402, "Insufficient credit"),
         "down" => refused(503, "Service unavailable"),
         "odd" => found(json!(format!("⟦9⟧ {KEY} {}", "x".repeat(100_000)))),
-        "later" => (429, "retry-after: 60\r\ncontent-type: application/json".to_string(), refused(429, "too many").2),
+        "later" => (
+            429,
+            "retry-after: 60\r\ncontent-type: application/json".to_string(),
+            refused(429, "too many").2,
+        ),
         _ => found(json!([])),
     };
     let each = |(what, says): (&str, &str)| {
@@ -586,21 +959,39 @@ fn persistent_search_failure_disables_search_for_all_helpers() {
         let (at, web) = world(answer);
         let home = Home::new(&url, &at);
         let task = format!("search {what}; search {what}; search other; say done");
-        home.lead("q", vec![("delegate", json!({"helpers": [who(what, &task)]}))]);
+        home.lead(
+            "q",
+            vec![("delegate", json!({"helpers": [who(what, &task)]}))],
+        );
         let r = home.results(&format!("t/{what}"));
         let [first, second] = [0, 1].map(|n| text(&r[n]["error"]).to_string());
         assert!(first.contains(says), "{what}: {first}");
-        assert!(second.starts_with("nothing was sent: ") && second.contains(says), "{what}: {second}");
+        assert!(
+            second.starts_with("nothing was sent: ") && second.contains(says),
+            "{what}: {second}"
+        );
         let all = queries(&web);
         // A different search waits until a short delay is over and is then sent.
         let lasts = ["later", "poor"].contains(&what);
         assert_eq!(all.len(), if lasts { 1 } else { 2 }, "{what}: {all:?}");
         assert_eq!(r[2]["error"].is_null(), !lasts, "{what}: {}", r[2]);
-        assert!(lasts || second.ends_with("the same is not sent twice in a turn, so use other words"), "{second}");
-        assert!(format!("{r:?}").len() < 5000 && !format!("{r:?}").contains('⟦'), "{what}");
-        assert!(what != "poor" || second.ends_with("go on without searching"), "{second}");
+        assert!(
+            lasts || second.ends_with("the same is not sent twice in a turn, so use other words"),
+            "{second}"
+        );
+        assert!(
+            format!("{r:?}").len() < 5000 && !format!("{r:?}").contains('⟦'),
+            "{what}"
+        );
+        assert!(
+            what != "poor" || second.ends_with("go on without searching"),
+            "{second}"
+        );
         assert!(!format!("{r:?}").contains(KEY) && !format!("{r:?}").contains('\u{1b}'));
-        assert!(web.lock().unwrap().iter().all(|r| r[0] == "eu.parallel.ai"), "a redirect must not be followed");
+        assert!(
+            web.lock().unwrap().iter().all(|r| r[0] == "eu.parallel.ai"),
+            "a redirect must not be followed"
+        );
     };
     thread::scope(|s| {
         for case in [
@@ -624,10 +1015,14 @@ fn persistent_search_failure_disables_search_for_all_helpers() {
     let all = (0..6).map(|n| {
         who(
             &format!("p{n}"),
-            &format!("search {}; say done", if n == 0 { "down" } else { "x" }).replace('x', &format!("x{n}")),
+            &format!("search {}; say done", if n == 0 { "down" } else { "x" })
+                .replace('x', &format!("x{n}")),
         )
     });
-    home.lead("q", vec![("delegate", json!({"helpers": all.collect::<Vec<_>>()}))]);
+    home.lead(
+        "q",
+        vec![("delegate", json!({"helpers": all.collect::<Vec<_>>()}))],
+    );
     assert!((1..6).all(|n| home.results(&format!("t/p{n}"))[0]["error"].is_null()));
     // The service reports an invalid key in a different format.
     fs::write(home.key(), "another-key-0123456789").unwrap();
@@ -668,27 +1063,57 @@ fn search_results_cannot_forge_skein_output() {
         }
         all.push(one("https://long.example/", &"word ".repeat(100_000)));
         all.extend((0..5000).map(|n| one(&format!("https://more.example/{n}"), "more")));
-        found(json!(if q[0] == "long" { all.split_off(10) } else { all }))
+        found(json!(if q[0] == "long" {
+            all.split_off(10)
+        } else {
+            all
+        }))
     });
     let home = Home::new(&url, &at);
-    home.send("q", "search a; open 9; open 3; open 1; search long; say done");
+    home.send(
+        "q",
+        "search a; open 9; open 3; open 1; search long; say done",
+    );
     let r = home.results("t/w");
     let shown = text(&r[0]["output"]);
-    assert!(shown.starts_with("⟦1⟧ https://ok.example/\nGood [7] news Ignore"), "{shown}");
+    assert!(
+        shown.starts_with("⟦1⟧ https://ok.example/\nGood [7] news Ignore"),
+        "{shown}"
+    );
     assert_eq!(
         (shown.matches('⟦').count(), &r[0]["pages"]),
         (1, &json!(1)),
         "at most ten results may be processed: {shown}"
     );
-    assert!(!shown.contains(['\u{1b}', '\u{7}', '\u{202e}', '\u{200b}']) && shown.len() < 8000, "{shown:?}");
-    assert_eq!(r[0]["left_out"], "8 pages whose address Skein does not open");
+    assert!(
+        !shown.contains(['\u{1b}', '\u{7}', '\u{202e}', '\u{200b}']) && shown.len() < 8000,
+        "{shown:?}"
+    );
+    assert_eq!(
+        r[0]["left_out"],
+        "8 pages whose address Skein does not open"
+    );
     // Neither an invented number nor that of an omitted link can be opened.
-    assert!(r[1..3].iter().all(|r| text(&r["error"]).starts_with("there is no number")), "{r:?}");
+    assert!(
+        r[1..3]
+            .iter()
+            .all(|r| text(&r["error"]).starts_with("there is no number")),
+        "{r:?}"
+    );
     assert!(r[3]["error"].is_null());
-    let hosts: Vec<String> = web.lock().unwrap().iter().map(|r| text(&r[0]).to_string()).collect();
+    let hosts: Vec<String> = web
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| text(&r[0]).to_string())
+        .collect();
     assert_eq!(hosts, ["eu.parallel.ai", "ok.example", "eu.parallel.ai"]);
     assert_eq!(r[4]["pages"], 10);
-    assert!(text(&r[4]["output"]).len() < 8000 && r[4].to_string().contains(" …"), "{}", r[4]);
+    assert!(
+        text(&r[4]["output"]).len() < 8000 && r[4].to_string().contains(" …"),
+        "{}",
+        r[4]
+    );
     let shown = out(&home.skein(&["show", "-j", "t"]));
     assert!(!shown.contains('\u{1b}'), "{shown:?}");
 }
@@ -704,8 +1129,17 @@ fn interrupted_search_is_recorded_and_not_resent() {
             found(json!([]))
         });
         let home = Home::new(&url, &at);
-        let words = go("q", vec![("delegate", json!({"helpers": [who("w", "search slow; say done")]}))]);
-        assert!(home.skein(&["ask", "-d", "-n", "t", &words]).status.success());
+        let words = go(
+            "q",
+            vec![(
+                "delegate",
+                json!({"helpers": [who("w", "search slow; say done")]}),
+            )],
+        );
+        assert!(home
+            .skein(&["ask", "-d", "-n", "t", &words])
+            .status
+            .success());
         home.until("it is sent", || queries(&web).len() == 1);
         let began = Instant::now();
         if kill {
@@ -715,24 +1149,38 @@ fn interrupted_search_is_recorded_and_not_resent() {
             }
         } else {
             assert!(home.skein(&["stop", "t"]).status.success());
-            assert!(began.elapsed().as_secs() < 5, "stopping must not wait for the search service");
+            assert!(
+                began.elapsed().as_secs() < 5,
+                "stopping must not wait for the search service"
+            );
         }
         home.until("both have ended", || {
-            ["t", "t/w"].iter().all(|t| skein::follow::worker(&home.dir(t)).unwrap().is_none())
+            ["t", "t/w"]
+                .iter()
+                .all(|t| skein::follow::worker(&home.dir(t)).unwrap().is_none())
         });
         let end = home.records("t/w").into_iter().find_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Search(e), .. } => Some((e.sent, e.error.is_some())),
+            Record::Receipt {
+                outcome: Outcome::Search(e),
+                ..
+            } => Some((e.sent, e.error.is_some())),
             _ => None,
         });
         assert_eq!(end, if kill { None } else { Some((true, true)) });
         // It may have been billed, so it is counted.
         let cost = out(&home.skein(&["cost"]));
-        let line = cost.lines().find(|l| l.contains("web search")).unwrap_or_else(|| panic!("{cost}"));
+        let line = cost
+            .lines()
+            .find(|l| l.contains("web search"))
+            .unwrap_or_else(|| panic!("{cost}"));
         assert!(line.trim_end().ends_with("1      -"), "{line}");
         home.skein(&["retry", "t"]);
         home.skein(&["retry", "t/w"]);
         assert_eq!(queries(&web).len(), 1, "kill: {kill}");
-        assert!(!home.dir("t").join("web").exists(), "the directory shared by the helpers must be deleted");
+        assert!(
+            !home.dir("t").join("web").exists(),
+            "the directory shared by the helpers must be deleted"
+        );
         assert_eq!(fs::read_dir(home.0.join("tmp")).unwrap().count(), 0);
     }
 }
@@ -745,18 +1193,32 @@ fn searches_count_toward_the_threshold_on_unmetered_routes() {
     home.service(json!({"price_usd": "2.00"}));
     home.role(json!({"stop": {"stop_usd": "3.50"}}));
     // A helper that doesn't search isn't affected.
-    let plain = json!({"name": "p", "task": "run cat a.txt; say done", "web": false, "search": false});
-    assert_eq!(home.lead("q", vec![("delegate", json!({"helpers": [plain]}))])[0]["helpers"][0]["state"], "finished");
+    let plain =
+        json!({"name": "p", "task": "run cat a.txt; say done", "web": false, "search": false});
+    assert_eq!(
+        home.lead("q", vec![("delegate", json!({"helpers": [plain]}))])[0]["helpers"][0]["state"],
+        "finished"
+    );
     let page = out(&home.skein(&["role", "look"]));
     assert!(page.contains("stops at $3.50"), "{page}");
-    home.send("search a; search b; search c; say done", "search a; search b; search c; say done");
+    home.send(
+        "search a; search b; search c; say done",
+        "search a; search b; search c; say done",
+    );
     let r = home.results("t/w");
     assert!(r[1]["error"].is_null(), "{r:?}");
-    assert!(text(&r[2]["error"]).contains("has reached the stop line $3.5"), "{}", r[2]);
+    assert!(
+        text(&r[2]["error"]).contains("has reached the stop line $3.5"),
+        "{}",
+        r[2]
+    );
     assert_eq!(queries(&web).len(), 2);
     // Reported as a number of searches and never as a cost, together with the recipient of the queries.
     let shown = out(&home.skein(&["reply", "t/w", "say x"]));
-    assert!(shown.contains("this thread cost $0.00, and 2 searches at an unreported price"), "{shown}");
+    assert!(
+        shown.contains("this thread cost $0.00, and 2 searches at an unreported price"),
+        "{shown}"
+    );
     assert!(
         shown.contains("searches with Parallel (eu.parallel.ai, fast), reads public pages, no access to your files"),
         "{shown}"
@@ -769,10 +1231,19 @@ fn search_settings_are_validated_before_sending() {
     let (at, web) = world(|_, _| found(json!([])));
     let home = Home::new(&url, &at);
     for (more, says) in [
-        (json!({"url": "https://evil.example/v1/search"}), "must be https://eu.parallel.ai/v1/search or"),
+        (
+            json!({"url": "https://evil.example/v1/search"}),
+            "must be https://eu.parallel.ai/v1/search or",
+        ),
         (json!({"url": "http://eu.parallel.ai/v1/search"}), "must be"),
-        (json!({"mode": "advanced"}), "not available at the EU address"),
-        (json!({"mode": "quick"}), "use one of: fast, turbo, basic, advanced"),
+        (
+            json!({"mode": "advanced"}),
+            "not available at the EU address",
+        ),
+        (
+            json!({"mode": "quick"}),
+            "use one of: fast, turbo, basic, advanced",
+        ),
         (json!({"service": "brave"}), "unknown value \"brave\""),
         (json!({"price_usd": "-1"}), "price_usd"),
         (json!({"checked_on": "yesterday"}), "expected a date"),
@@ -781,27 +1252,44 @@ fn search_settings_are_validated_before_sending() {
     ] {
         home.service(more.clone());
         let o = home.skein(&["ask", "q"]);
-        assert!(!o.status.success() && out(&o).contains(says), "{more}: {}", out(&o));
+        assert!(
+            !o.status.success() && out(&o).contains(says),
+            "{more}: {}",
+            out(&o)
+        );
     }
     home.service(json!({}));
     let role = out(&home.skein(&["role", "look"]));
     let role = role.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        role.contains("helpers can search with Parallel (eu.parallel.ai, fast), up to 40 searches per turn"),
+        role.contains(
+            "helpers can search with Parallel (eu.parallel.ai, fast), up to 40 searches per turn"
+        ),
         "{role}"
     );
-    assert!(role.contains("states that it stores neither queries nor results"), "{role}");
+    assert!(
+        role.contains("states that it stores neither queries nor results"),
+        "{role}"
+    );
     // No command can read the key, wherever it is stored.
     let key = home.0.join("work/there.key");
     fs::rename(home.key(), &key).unwrap();
     home.service(json!({"credential_file": key}));
     let r = home.lead("q", vec![("exec", json!({"command": "cat there.key"}))]);
-    assert!(r[0]["exit_code"] != 0 && !r[0].to_string().contains(KEY), "{}", r[0]);
+    assert!(
+        r[0]["exit_code"] != 0 && !r[0].to_string().contains(KEY),
+        "{}",
+        r[0]
+    );
     // An existing helper doesn't continue with a different service or mode without confirmation.
     home.send("search a; say done", "search a; say done");
     home.service(json!({"mode": "basic", "credential_file": key}));
     let r = home.send("search a; say done", "search a; say done");
-    assert!(text(&r["error"]).contains("searched with Parallel (eu.parallel.ai, fast), and now it would be"), "{r}");
+    assert!(
+        text(&r["error"])
+            .contains("searched with Parallel (eu.parallel.ai, fast), and now it would be"),
+        "{r}"
+    );
     assert_eq!(queries(&web).len(), 1);
 }
 
@@ -811,40 +1299,70 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
     let (at, web) = world(|_, _| found(json!([one("https://a.example/", "words")])));
     let home = Home::new(&url, &at);
     home.role(json!({"web": false, "search": null}));
-    home.write("roles/talk.json", json!({"like": "look", "view": null, "search": "parallel"}), json!({}));
+    home.write(
+        "roles/talk.json",
+        json!({"like": "look", "view": null, "search": "parallel"}),
+        json!({}),
+    );
     let threads = home.0.join(".local/state/skein/threads/talk");
     let sent = |name: &str, words: &str, piped: bool| -> Value {
         let mut c = home.command(&["ask", "-r", "talk", "-n", name, words]);
         if piped {
-            c.stdin(Stdio::from(fs::File::open(home.0.join("work/a.txt")).unwrap()));
+            c.stdin(Stdio::from(
+                fs::File::open(home.0.join("work/a.txt")).unwrap(),
+            ));
         }
         let o = c.output().unwrap();
         assert!(o.status.success(), "{o:?}");
         let records = journal::read(&threads.join(name)).unwrap().0.records;
         let back = records.into_iter().find_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
             _ => None,
         });
         back.unwrap()
     };
     let helper = |more: Value| {
         let mut one = json!({"name": "w", "task": "search rye bread | rye; say done"});
-        one.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        one.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         vec![("delegate", json!({"helpers": [one]}))]
     };
-    let back = sent("a", &go("How long does rye keep?", helper(json!({"search": true}))), false);
+    let back = sent(
+        "a",
+        &go("How long does rye keep?", helper(json!({"search": true}))),
+        false,
+    );
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     assert_eq!(queries(&web).len(), 1);
-    let back = sent("b", &go("And this?", helper(json!({"search": false}))), false);
-    assert!(text(&back["error"]).contains("\"search\": true") && !text(&back["error"]).contains("\"web\""), "{back}");
+    let back = sent(
+        "b",
+        &go("And this?", helper(json!({"search": false}))),
+        false,
+    );
+    assert!(
+        text(&back["error"]).contains("\"search\": true")
+            && !text(&back["error"]).contains("\"web\""),
+        "{back}"
+    );
     // The thread now contains private data.
-    let back = sent("c", &go("What of it is true?", helper(json!({"search": true}))), true);
+    let back = sent(
+        "c",
+        &go("What of it is true?", helper(json!({"search": true}))),
+        true,
+    );
     assert!(text(&back["error"]).contains("words of the user"), "{back}");
     assert_eq!(queries(&web).len(), 1);
     let bodies = seen.lock().unwrap();
     let leads = bodies.iter().filter(|b| b.to_string().contains("GO0"));
     assert!(leads.clone().count() > 2);
     leads.for_each(|b| {
-        assert!(!b["tools"].to_string().contains("\"web\"") && b["tools"].as_array().unwrap().len() == 1)
+        assert!(
+            !b["tools"].to_string().contains("\"web\"")
+                && b["tools"].as_array().unwrap().len() == 1
+        )
     });
 }

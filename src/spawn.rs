@@ -29,7 +29,10 @@ impl SpawnFileActions {
         let mut raw: libc::posix_spawn_file_actions_t = std::ptr::null_mut();
         let rc = unsafe { libc::posix_spawn_file_actions_init(&mut raw) };
         if rc != 0 {
-            return Err(format!("posix_spawn_file_actions_init failed: {}", std::io::Error::from_raw_os_error(rc)));
+            return Err(format!(
+                "posix_spawn_file_actions_init failed: {}",
+                std::io::Error::from_raw_os_error(rc)
+            ));
         }
         Ok(Self { raw })
     }
@@ -52,7 +55,10 @@ impl SpawnAttr {
         let mut raw: libc::posix_spawnattr_t = std::ptr::null_mut();
         let rc = unsafe { libc::posix_spawnattr_init(&mut raw) };
         if rc != 0 {
-            return Err(format!("posix_spawnattr_init failed: {}", std::io::Error::from_raw_os_error(rc)));
+            return Err(format!(
+                "posix_spawnattr_init failed: {}",
+                std::io::Error::from_raw_os_error(rc)
+            ));
         }
         Ok(Self { raw })
     }
@@ -80,14 +86,20 @@ pub(crate) fn create_cloexec_pipe_above_stdio() -> Result<(File, RawFdGuard), St
         if guard.0 <= 2 {
             let dup = unsafe { libc::fcntl(guard.0, libc::F_DUPFD_CLOEXEC, 3) };
             if dup < 0 {
-                return Err(format!("fcntl(F_DUPFD_CLOEXEC) failed: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "fcntl(F_DUPFD_CLOEXEC) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             unsafe {
                 libc::close(guard.0);
             }
             guard.0 = dup;
         } else if unsafe { libc::fcntl(guard.0, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            return Err(format!("fcntl(F_SETFD, FD_CLOEXEC) failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "fcntl(F_SETFD, FD_CLOEXEC) failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
     }
 
@@ -105,7 +117,9 @@ fn check(what: &str, rc: libc::c_int) -> Result<(), String> {
 }
 
 fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
-    all.iter().map(|s| CString::new(s.as_str()).map_err(|_| "a NUL byte in a command".to_string())).collect()
+    all.iter()
+        .map(|s| CString::new(s.as_str()).map_err(|_| "a NUL byte in a command".to_string()))
+        .collect()
 }
 
 /// Run a program in its own process group. Only three descriptors are open. Standard output and standard
@@ -129,12 +143,18 @@ pub(crate) fn run_group(
     let (argv, env) = (c_strings(argv)?, c_strings(env)?);
     let folder = c_strings(&[folder.to_string()])?;
     let pointers = |all: &[CString]| -> Vec<*mut libc::c_char> {
-        all.iter().map(|s| s.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect()
+        all.iter()
+            .map(|s| s.as_ptr().cast_mut())
+            .chain([std::ptr::null_mut()])
+            .collect()
     };
     let (mut out, out_end) = create_cloexec_pipe_above_stdio()?;
     let (child_stdin, _held_open) = create_cloexec_pipe_above_stdio()?;
     if unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
-        return Err(format!("make the pipe non-blocking: {}", Error::last_os_error()));
+        return Err(format!(
+            "make the pipe non-blocking: {}",
+            Error::last_os_error()
+        ));
     }
 
     let mut actions = SpawnFileActions::new()?;
@@ -142,38 +162,79 @@ pub(crate) fn run_group(
     let mut pid: libc::pid_t = 0;
     unsafe {
         let a = &mut actions.raw;
-        check("connect input", libc::posix_spawn_file_actions_adddup2(a, child_stdin.as_raw_fd(), 0))?;
-        check("connect output", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 1))?;
-        check("connect errors", libc::posix_spawn_file_actions_adddup2(a, out_end.0, 2))?;
-        check("change the directory", libc::posix_spawn_file_actions_addchdir_np(a, folder[0].as_ptr()))?;
+        check(
+            "connect input",
+            libc::posix_spawn_file_actions_adddup2(a, child_stdin.as_raw_fd(), 0),
+        )?;
+        check(
+            "connect output",
+            libc::posix_spawn_file_actions_adddup2(a, out_end.0, 1),
+        )?;
+        check(
+            "connect errors",
+            libc::posix_spawn_file_actions_adddup2(a, out_end.0, 2),
+        )?;
+        check(
+            "change the directory",
+            libc::posix_spawn_file_actions_addchdir_np(a, folder[0].as_ptr()),
+        )?;
         // Rust ignores SIGPIPE, and a child process would inherit this, so that `yes | head` would fail.
         let mut signals: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut signals);
-        check("clear the signal mask", libc::posix_spawnattr_setsigmask(&mut attr.raw, &signals))?;
+        check(
+            "clear the signal mask",
+            libc::posix_spawnattr_setsigmask(&mut attr.raw, &signals),
+        )?;
         libc::sigaddset(&mut signals, libc::SIGPIPE);
-        check("reset SIGPIPE", libc::posix_spawnattr_setsigdefault(&mut attr.raw, &signals))?;
-        check("set the process group", libc::posix_spawnattr_setpgroup(&mut attr.raw, 0))?;
+        check(
+            "reset SIGPIPE",
+            libc::posix_spawnattr_setsigdefault(&mut attr.raw, &signals),
+        )?;
+        check(
+            "set the process group",
+            libc::posix_spawnattr_setpgroup(&mut attr.raw, 0),
+        )?;
         const NONE: u32 = 0;
         const TASK_BOOTSTRAP_PORT: libc::c_int = 4;
         let rc = posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT);
         check("remove the bootstrap port", rc)?;
         let mut none = [NONE; 3];
-        let rc = posix_spawnattr_set_registered_ports_np(&mut attr.raw, none.as_mut_ptr(), none.len() as u32);
+        let rc = posix_spawnattr_set_registered_ports_np(
+            &mut attr.raw,
+            none.as_mut_ptr(),
+            none.len() as u32,
+        );
         check("remove the registered ports", rc)?;
         // Every kind of exception, including resource limits and crash reports.
         const ALL_EXCEPTIONS: u32 = 0x3ffe;
         const EXCEPTION_DEFAULT: libc::c_int = 1;
-        let rc = posix_spawnattr_setexceptionports_np(&mut attr.raw, ALL_EXCEPTIONS, NONE, EXCEPTION_DEFAULT, 0);
+        let rc = posix_spawnattr_setexceptionports_np(
+            &mut attr.raw,
+            ALL_EXCEPTIONS,
+            NONE,
+            EXCEPTION_DEFAULT,
+            0,
+        );
         check("remove the exception ports", rc)?;
         let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
             | libc::POSIX_SPAWN_SETPGROUP
             | libc::POSIX_SPAWN_SETSIGDEF
             | libc::POSIX_SPAWN_SETSIGMASK;
-        check("set spawn flags", libc::posix_spawnattr_setflags(&mut attr.raw, flags as libc::c_short))?;
+        check(
+            "set spawn flags",
+            libc::posix_spawnattr_setflags(&mut attr.raw, flags as libc::c_short),
+        )?;
         let (argv, env) = (pointers(&argv), pointers(&env));
         check(
             "start the command",
-            libc::posix_spawn(&mut pid, argv[0], &actions.raw, &attr.raw, argv.as_ptr(), env.as_ptr()),
+            libc::posix_spawn(
+                &mut pid,
+                argv[0],
+                &actions.raw,
+                &attr.raw,
+                argv.as_ptr(),
+                env.as_ptr(),
+            ),
         )?;
     }
     drop(out_end);
@@ -186,7 +247,9 @@ pub(crate) fn run_group(
     group.kill();
     let (status, own) = group.reap();
     let left = mark.end_all().err();
-    let used = own.zip(others.ok()).map(|(own, (others, all))| add(&own, &others, all));
+    let used = own
+        .zip(others.ok())
+        .map(|(own, (others, all))| add(&own, &others, all));
     // Read the output that is already available, without waiting for more.
     let mut chunk = [0u8; 65_536];
     for _ in 0..16 {
@@ -201,7 +264,13 @@ pub(crate) fn run_group(
         None if libc::WIFEXITED(status) => End::Exited(libc::WEXITSTATUS(status)),
         None => End::Signalled(libc::WTERMSIG(status)),
     };
-    Ok(Finished { end, output, left, used, kept: None })
+    Ok(Finished {
+        end,
+        output,
+        left,
+        used,
+        kept: None,
+    })
 }
 
 extern "C" {
@@ -228,7 +297,12 @@ extern "C" {
 
     /// Whether the sandbox of a process allows an operation: 0 if allowed, 1 if denied. Like the rest of the
     /// sandbox API, this isn't documented by Apple, but all major browsers use it.
-    fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
 }
 
 /// A unique service name that only the sandbox of one command is allowed to look up. A process can leave its
@@ -241,8 +315,14 @@ pub(crate) struct Mark {
 
 impl Mark {
     pub(crate) fn new() -> Result<Self, String> {
-        let name = || CString::new(format!("skein.{}", crate::durability::random_hex()?)).map_err(|e| e.to_string());
-        Ok(Self { name: name()?, other: name()? })
+        let name = || {
+            CString::new(format!("skein.{}", crate::durability::random_hex()?))
+                .map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            name: name()?,
+            other: name()?,
+        })
     }
 
     /// Whether a process runs in this sandbox. The order of the two checks is important. If the second name
@@ -253,7 +333,12 @@ impl Mark {
         const GLOBAL_NAME: libc::c_int = 2;
         const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
         let asked = |name: &CString| unsafe {
-            sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT, name.as_ptr())
+            sandbox_check(
+                pid,
+                c"mach-lookup".as_ptr(),
+                GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT,
+                name.as_ptr(),
+            )
         };
         asked(&self.other) == 1 && asked(&self.name) == 0
     }
@@ -269,7 +354,8 @@ impl Mark {
         pids.sort_unstable();
         let read = |&pid: &libc::pid_t| unsafe {
             let mut u: libc::rusage_info_v2 = std::mem::zeroed();
-            (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut u).cast()) == 0).then_some(u)
+            (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut u).cast()) == 0)
+                .then_some(u)
         };
         Ok((pids.iter().filter_map(read).collect(), pids.len()))
     }
@@ -283,7 +369,10 @@ impl Mark {
             if Instant::now() > until {
                 return Err("failed to terminate a process started by the command".to_string());
             }
-            let ours: Vec<_> = own_processes()?.into_iter().filter(|&p| self.is_on(p)).collect();
+            let ours: Vec<_> = own_processes()?
+                .into_iter()
+                .filter(|&p| self.is_on(p))
+                .collect();
             none = if ours.is_empty() { none + 1 } else { 0 };
             for pid in &ours {
                 unsafe { libc::kill(*pid, libc::SIGKILL) };
@@ -307,7 +396,8 @@ fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used 
         libc::mach_timebase_info(&mut base);
         (u64::from(base.numer), u64::from(base.denom).max(1))
     };
-    let ticks = |of: fn(&libc::rusage_info_v2) -> u64| others.iter().map(of).sum::<u64>() * n / d / 1000;
+    let ticks =
+        |of: fn(&libc::rusage_info_v2) -> u64| others.iter().map(of).sum::<u64>() * n / d / 1000;
     Used {
         user_us: us(own.ru_utime) + ticks(|u| u.ri_user_time + u.ri_child_user_time),
         system_us: us(own.ru_stime) + ticks(|u| u.ri_system_time + u.ri_child_system_time),
@@ -321,7 +411,11 @@ fn own_processes() -> Result<Vec<libc::pid_t>, String> {
     const OF_USER: u32 = 4;
     let list = |all: &mut [libc::pid_t]| {
         let room = std::mem::size_of_val(all) as libc::c_int;
-        let to = if all.is_empty() { std::ptr::null_mut() } else { all.as_mut_ptr().cast() };
+        let to = if all.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            all.as_mut_ptr().cast()
+        };
         match unsafe { libc::proc_listpids(OF_USER, libc::getuid(), to, room) } {
             n if n > 0 => Ok(n as usize / std::mem::size_of::<libc::pid_t>()),
             _ => Err(format!("list the processes: {}", Error::last_os_error())),
@@ -396,8 +490,9 @@ fn watch(
         data: 0,
         udata: std::ptr::null_mut(),
     };
-    let add = |e: libc::kevent| match unsafe { libc::kevent(queue.0, &e, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
-    {
+    let add = |e: libc::kevent| match unsafe {
+        libc::kevent(queue.0, &e, 1, std::ptr::null_mut(), 0, std::ptr::null())
+    } {
         0 => Ok(()),
         _ => Err(Error::last_os_error()),
     };
@@ -407,7 +502,12 @@ fn watch(
         add(event(signal as usize, libc::EVFILT_SIGNAL, libc::EV_ADD, 0)).map_err(watching)?;
     }
     add(event(fd, libc::EVFILT_READ, libc::EV_ADD, 0)).map_err(watching)?;
-    match add(event(pid as usize, libc::EVFILT_PROC, libc::EV_ADD, libc::NOTE_EXIT)) {
+    match add(event(
+        pid as usize,
+        libc::EVFILT_PROC,
+        libc::EV_ADD,
+        libc::NOTE_EXIT,
+    )) {
         // The process has already exited.
         Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
         added => added.map_err(watching)?,
@@ -422,8 +522,10 @@ fn watch(
         if left.is_zero() {
             return Ok(Some(End::TimedOut));
         }
-        let wait =
-            libc::timespec { tv_sec: left.as_secs() as libc::time_t, tv_nsec: left.subsec_nanos() as libc::c_long };
+        let wait = libc::timespec {
+            tv_sec: left.as_secs() as libc::time_t,
+            tv_nsec: left.subsec_nanos() as libc::c_long,
+        };
         let mut got = event(0, 0, 0, 0);
         match unsafe { libc::kevent(queue.0, std::ptr::null(), 0, &mut got, 1, &wait) } {
             0 => continue,

@@ -96,7 +96,10 @@ impl Place {
             | Self::Turns(w)
             | Self::Lines(w, ..)
             | Self::Turn(w, _) => {
-                if let Some(rest) = w.strip_prefix(old).filter(|r| r.is_empty() || r.starts_with('/')) {
+                if let Some(rest) = w
+                    .strip_prefix(old)
+                    .filter(|r| r.is_empty() || r.starts_with('/'))
+                {
                     *w = format!("{new}{rest}");
                 }
             }
@@ -150,11 +153,15 @@ impl Editor {
     }
 
     fn prev(&self) -> usize {
-        clusters(&self.text[..self.at]).next_back().map_or(0, |c| self.at - c.0.len())
+        clusters(&self.text[..self.at])
+            .next_back()
+            .map_or(0, |c| self.at - c.0.len())
     }
 
     fn next(&self) -> usize {
-        clusters(&self.text[self.at..]).next().map_or(self.at, |c| self.at + c.0.len())
+        clusters(&self.text[self.at..])
+            .next()
+            .map_or(self.at, |c| self.at + c.0.len())
     }
 
     fn line_start(&self) -> usize {
@@ -162,7 +169,9 @@ impl Editor {
     }
 
     fn line_end(&self) -> usize {
-        self.text[self.at..].find('\n').map_or(self.text.len(), |i| self.at + i)
+        self.text[self.at..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.at + i)
     }
 
     fn delete(&mut self, from: usize, to: usize) {
@@ -185,14 +194,21 @@ impl Editor {
     /// The position after the previous space, for Ctrl-W.
     fn word_back(&self) -> usize {
         let t = self.text[..self.at].trim_end();
-        t.rfind(char::is_whitespace).map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8))
+        t.rfind(char::is_whitespace)
+            .map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8))
     }
 
     /// The rows of the input line and the cursor position. If the text is too long, the part around the
     /// cursor is shown.
     fn rows(&self, w: usize, most: usize, prompt: S, invite: &str) -> (Vec<Row>, (usize, usize)) {
         if self.text.is_empty() {
-            return (vec![vec![(prompt, "% ".into()), (S::Dim, cut(invite, w.saturating_sub(3)))]], (0, 2));
+            return (
+                vec![vec![
+                    (prompt, "% ".into()),
+                    (S::Dim, cut(invite, w.saturating_sub(3))),
+                ]],
+                (0, 2),
+            );
         }
         let room = w.saturating_sub(3).max(4);
         let (mut rows, mut line, mut col, mut cur) = (Vec::new(), String::new(), 0, (0, 0));
@@ -224,7 +240,12 @@ impl Editor {
             .enumerate()
             .skip(from)
             .take(most)
-            .map(|(i, t)| vec![(prompt, if i == 0 { "% ".into() } else { "  ".into() }), (S::Plain, t)])
+            .map(|(i, t)| {
+                vec![
+                    (prompt, if i == 0 { "% ".into() } else { "  ".into() }),
+                    (S::Plain, t),
+                ]
+            })
             .collect();
         (rows, (cur.0 - from, cur.1 + 2))
     }
@@ -363,7 +384,11 @@ impl App {
         code::begin();
         let events = world.events();
         let m = Model::build(&*world, &events, now());
-        let asks = m.asks().iter().filter_map(|a| a.ask.as_ref().map(|q| q.id.clone())).collect();
+        let asks = m
+            .asks()
+            .iter()
+            .filter_map(|a| a.ask.as_ref().map(|q| q.id.clone()))
+            .collect();
         let mut app = Self {
             world,
             events,
@@ -432,13 +457,28 @@ impl App {
     pub fn run(mut self) -> Result<(), String> {
         loop {
             self.paint();
-            let next = self.events.iter().map(|e| e.at).find(|&at| at > self.m.now && self.m.looked.is_none());
-            let next = [next, self.m.silent_at].into_iter().flatten().filter(|&t| t < Ms::MAX / 4).min();
+            let next = self
+                .events
+                .iter()
+                .map(|e| e.at)
+                .find(|&at| at > self.m.now && self.m.looked.is_none());
+            let next = [next, self.m.silent_at]
+                .into_iter()
+                .flatten()
+                .filter(|&t| t < Ms::MAX / 4)
+                .min();
             // Combine updates that occur in quick succession. A conversation is updated more often than an
             // overview.
-            let gap = if matches!(self.place(), Place::Talk(_)) { 50 } else { 250 };
+            let gap = if matches!(self.place(), Place::Talk(_)) {
+                50
+            } else {
+                250
+            };
             let frame = self.goose.next.map(|t| t.saturating_sub(now()).max(30));
-            let ms = [next.map(|t| t.saturating_sub(now()).max(gap)), frame].into_iter().flatten().min();
+            let ms = [next.map(|t| t.saturating_sub(now()).max(gap)), frame]
+                .into_iter()
+                .flatten()
+                .min();
             match self.term.wait(ms) {
                 Wake::Key(k) => {
                     self.by_key = true;
@@ -528,7 +568,9 @@ impl App {
             _ => None,
         };
         let ended = here.filter(|a| self.goose.busy.as_deref() == Some(&a.who) && !a.busy());
-        if ended.is_some_and(|a| matches!(a.entries.last(), Some((_, Entry::End { ms, .. })) if *ms >= 60_000)) {
+        if ended.is_some_and(
+            |a| matches!(a.entries.last(), Some((_, Entry::End { ms, .. })) if *ms >= 60_000),
+        ) {
             self.goose.flourish = now() + 1_440;
         }
         self.goose.busy = here.filter(|a| a.busy()).map(|a| a.who.clone());
@@ -547,7 +589,9 @@ impl App {
             format!("skein: {n} need{} you", if n == 1 { "s" } else { "" })
         } else if let Some((name, how)) = self.world.ended().last() {
             format!("skein: {name} {how}")
-        } else if let Some((name, how)) = here.and_then(|a| Some((&a.name, &self.world.fact(&a.who)?.state))) {
+        } else if let Some((name, how)) =
+            here.and_then(|a| Some((&a.name, &self.world.fact(&a.who)?.state)))
+        {
             format!("skein: {name} {}", how)
         } else {
             "skein".into()
@@ -577,7 +621,8 @@ impl App {
             Err(_) => None,
         };
         if let Ok(Act::Remove { who }) = done.as_ref().map(|did| &did.act) {
-            self.stack.retain(|s| s.place.who().is_none_or(|w| w != who));
+            self.stack
+                .retain(|s| s.place.who().is_none_or(|w| w != who));
             self.drafts.remove(who);
             self.saved_drafts.remove(who);
             self.printed.remove(who);
@@ -586,7 +631,9 @@ impl App {
                 self.go(Place::Desk);
             }
         }
-        let printed = renamed.as_ref().and_then(|(old, _)| self.printed.get(old).copied());
+        let printed = renamed
+            .as_ref()
+            .and_then(|(old, _)| self.printed.get(old).copied());
         self.changed();
         if let Some((old, new)) = renamed.filter(|(old, _)| self.m.get(old).is_none()) {
             self.renamed(&old, &new, printed);
@@ -679,14 +726,27 @@ impl App {
             .printed
             .iter()
             .filter_map(|(w, &n)| {
-                Some((w.clone(), self.m.get(w)?.entries.iter().take(n).map(|e| format!("{:?}", e.1)).collect()))
+                Some((
+                    w.clone(),
+                    self.m
+                        .get(w)?
+                        .entries
+                        .iter()
+                        .take(n)
+                        .map(|e| format!("{:?}", e.1))
+                        .collect(),
+                ))
             })
             .collect();
         self.events = self.world.events();
         self.refresh();
         for (w, old) in before {
             let same = self.m.get(&w).map_or(0, |a| {
-                a.entries.iter().zip(&old).take_while(|(new, old)| format!("{:?}", new.1) == **old).count()
+                a.entries
+                    .iter()
+                    .zip(&old)
+                    .take_while(|(new, old)| format!("{:?}", new.1) == **old)
+                    .count()
             });
             self.printed.insert(w, same);
         }
@@ -695,7 +755,9 @@ impl App {
     /// Load the pages cited by the answers of a thread that are not available yet. Pages that can't be loaded
     /// are ignored.
     fn load_cited_pages(&mut self, who: &str) -> Result<(), String> {
-        let Some(a) = self.m.get(who) else { return Ok(()) };
+        let Some(a) = self.m.get(who) else {
+            return Ok(());
+        };
         let (named, n) = (view::cited_pages(a), a.entries.len());
         self.source_pages_for = (who.to_string(), n);
         // If there are more, the page states that they were not loaded.
@@ -706,7 +768,10 @@ impl App {
                 continue;
             }
             self.source_pages.remove(&key);
-            let text = self.world.page(&key.0, &key.1)?.map(|(_, text)| view::SearchableText::of(&text));
+            let text = self
+                .world
+                .page(&key.0, &key.1)?
+                .map(|(_, text)| view::SearchableText::of(&text));
             self.source_pages.insert(key, text);
         }
         Ok(())
@@ -728,7 +793,11 @@ impl App {
                     return false;
                 }
             },
-            Place::Diff(who) => match self.world.need(who, false).and_then(|_| self.world.diff(who)) {
+            Place::Diff(who) => match self
+                .world
+                .need(who, false)
+                .and_then(|_| self.world.diff(who))
+            {
                 Ok(diff) => {
                     self.changed();
                     self.diff = (diff, self.m.get(who).map_or(0, view::undone));
@@ -746,9 +815,18 @@ impl App {
                     return false;
                 }
                 Ok(Some((what, text))) => {
-                    let turn = if let Place::Turn(_, t) = self.place() { Some(*t) } else { None };
+                    let turn = if let Place::Turn(_, t) = self.place() {
+                        Some(*t)
+                    } else {
+                        None
+                    };
                     let near = self.place().who().and_then(|w| self.m.get(w));
-                    let near = near.map(|a| (a, view::answer_citing_page(a, turn, who, file).unwrap_or_default()));
+                    let near = near.map(|a| {
+                        (
+                            a,
+                            view::answer_citing_page(a, turn, who, file).unwrap_or_default(),
+                        )
+                    });
                     self.next_web_page = view::Read::of(&what, &text, (*line, *end), near);
                 }
                 Err(e) => {
@@ -756,7 +834,10 @@ impl App {
                     return false;
                 }
             },
-            Place::Role(who, name) => match self.world.role_page(name, self.folder_of(who.as_deref()).as_deref()) {
+            Place::Role(who, name) => match self
+                .world
+                .role_page(name, self.folder_of(who.as_deref()).as_deref())
+            {
                 Ok(page) => self.role = page,
                 Err(e) => {
                     self.note = Some(e);
@@ -773,9 +854,11 @@ impl App {
                     return false;
                 }
             }
-            Place::Talk(w) | Place::Helpers(w) | Place::All(w) | Place::Turns(w) | Place::Cost(w) => {
-                self.update_state(Some(w))
-            }
+            Place::Talk(w)
+            | Place::Helpers(w)
+            | Place::All(w)
+            | Place::Turns(w)
+            | Place::Cost(w) => self.update_state(Some(w)),
             // These pages show details of the page from which they were opened, so they use its data.
             _ => {
                 if let Some(w) = place.who() {
@@ -803,14 +886,21 @@ impl App {
 
     /// Resolve paths relative to the directory of the open conversation.
     fn use_thread_folder(&self) {
-        let folder = self.place().who().and_then(|w| self.m.get(w)).and_then(|a| a.folder.as_deref());
+        let folder = self
+            .place()
+            .who()
+            .and_then(|w| self.m.get(w))
+            .and_then(|a| a.folder.as_deref());
         code::set_base_folder(folder);
         code::begin();
     }
 
     fn go(&mut self, place: Place) {
         self.goose.dogs = None;
-        if place == Place::Desk && matches!(self.place(), Place::Talk(_) | Place::Start) && !self.stack.is_empty() {
+        if place == Place::Desk
+            && matches!(self.place(), Place::Talk(_) | Place::Start)
+            && !self.stack.is_empty()
+        {
             self.previous_place = Some(self.place().clone());
         }
         if matches!(place, Place::Refs(_)) {
@@ -833,7 +923,9 @@ impl App {
             self.stack.truncate(i + 1);
         } else {
             // From a helper, it is possible to go back to its lead.
-            if matches!(&place, Place::Start) || matches!(&place, Place::Talk(w) if !w.contains('/')) {
+            if matches!(&place, Place::Start)
+                || matches!(&place, Place::Talk(w) if !w.contains('/'))
+            {
                 self.stack.truncate(1);
             }
             self.stack.push(Screen {
@@ -866,7 +958,10 @@ impl App {
             // Below the fixed rows, which would otherwise cover it.
             let above = self.fixed_rows(h).max(h / 3);
             if let Some(s) = self.stack.last_mut() {
-                let at = page.iter().position(|l| l.to.is_some() && l.to == s.sel).unwrap_or(0);
+                let at = page
+                    .iter()
+                    .position(|l| l.to.is_some() && l.to == s.sel)
+                    .unwrap_or(0);
                 s.scroll = at.saturating_sub(above);
             }
         }
@@ -880,9 +975,18 @@ impl App {
     /// In the list, select the thread from which the user came, like going up in a file manager. Ctrl-N finds
     /// threads that need attention.
     fn select_previous_thread(&mut self) {
-        let who = self.previous_place.as_ref().and_then(|p| p.who()).and_then(|w| w.split('/').next());
-        let Some(t) = who.map(|w| Target::Talk(w.into())) else { return };
-        if self.page().is_some_and(|p| Self::selectable_entries(&p).iter().any(|(_, x)| **x == t)) {
+        let who = self
+            .previous_place
+            .as_ref()
+            .and_then(|p| p.who())
+            .and_then(|w| w.split('/').next());
+        let Some(t) = who.map(|w| Target::Talk(w.into())) else {
+            return;
+        };
+        if self
+            .page()
+            .is_some_and(|p| Self::selectable_entries(&p).iter().any(|(_, x)| **x == t))
+        {
             if let Some(s) = self.stack.last_mut() {
                 s.sel = Some(t);
             }
@@ -944,7 +1048,12 @@ impl App {
             Target::Code(path, line, end, by) => {
                 // If a file is opened without context, use the most recent conversation about it.
                 let last = || view::last_conversation_here(&self.m);
-                let Some(w) = self.place().who().map(str::to_string).or_else(|| last().map(|a| a.who.clone())) else {
+                let Some(w) = self
+                    .place()
+                    .who()
+                    .map(str::to_string)
+                    .or_else(|| last().map(|a| a.who.clone()))
+                else {
                     self.note = Some("There is no thread for this directory yet.".into());
                     return;
                 };
@@ -959,7 +1068,9 @@ impl App {
                     (Some(c), None)
                         if matches!(
                             c.status,
-                            CitationStatus::Changed | CitationStatus::Absent | CitationStatus::Closed
+                            CitationStatus::Changed
+                                | CitationStatus::Absent
+                                | CitationStatus::Closed
                         ) || code::read(&path).is_none() =>
                     {
                         self.go(Place::Saw(w, path, line, end, by.unwrap_or(0)))
@@ -990,11 +1101,18 @@ impl App {
             return;
         }
         let Some(page) = self.page() else { return };
-        let text = |l: &view::Line| l.row.iter().map(|x| x.1.as_str()).collect::<String>().to_lowercase();
+        let text = |l: &view::Line| {
+            l.row
+                .iter()
+                .map(|x| x.1.as_str())
+                .collect::<String>()
+                .to_lowercase()
+        };
         let rows: Vec<String> = page.iter().map(text).collect();
         let at = rows.iter().position(|r| r.contains(&words)).or_else(|| {
             // The match may continue in the next row.
-            rows.windows(2).position(|r| format!("{} {}", r[0].trim_end(), r[1].trim_start()).contains(&words))
+            rows.windows(2)
+                .position(|r| format!("{} {}", r[0].trim_end(), r[1].trim_start()).contains(&words))
         });
         let Some(at) = at else { return };
         let h = self.body_height();
@@ -1039,9 +1157,15 @@ impl App {
     /// The file was modified while it is open. If the user is still at the referenced position, it moves with
     /// the text. A note above the file reports this.
     fn follow_moved_citation(&mut self) {
-        let Some((to, end)) = self.cited().and_then(|c| c.now()) else { return };
-        let Some(s) = self.stack.last_mut() else { return };
-        let Some((from, mark)) = s.initial_selection.filter(|s| s.0 != to) else { return };
+        let Some((to, end)) = self.cited().and_then(|c| c.now()) else {
+            return;
+        };
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
+        let Some((from, mark)) = s.initial_selection.filter(|s| s.0 != to) else {
+            return;
+        };
         let new = mark.map(|_| end);
         s.initial_selection = Some((to, new));
         // Don't change a range that the user marked.
@@ -1052,14 +1176,21 @@ impl App {
         }
     }
 
-    fn cite(&self, who: &str, path: &str, (line, end, by): (usize, usize, usize)) -> Option<view::Cite> {
+    fn cite(
+        &self,
+        who: &str,
+        path: &str,
+        (line, end, by): (usize, usize, usize),
+    ) -> Option<view::Cite> {
         Some(view::cite(self.m.get(who)?, path, line, end, by))
     }
 
     /// The status of the reference that opened the displayed file, based on its current content.
     fn cited(&self) -> Option<view::Cite> {
         let s = self.stack.last()?;
-        let Place::Code(who, path) = &s.place else { return None };
+        let Place::Code(who, path) = &s.place else {
+            return None;
+        };
         self.cite(who, path, s.cited?)
     }
 
@@ -1070,7 +1201,8 @@ impl App {
             Place::Talk(_) | Place::Start => return None,
             // The file was deleted while it was open.
             Place::Code(a, path)
-                if self.stack.last().is_some_and(|s| s.cited.is_some()) && code::read(path).is_none() =>
+                if self.stack.last().is_some_and(|s| s.cited.is_some())
+                    && code::read(path).is_none() =>
             {
                 let (line, end, by) = self.stack.last()?.cited?;
                 view::lines_shown_to_model(agent(a)?, path, line, end, by, self.m.now, w)
@@ -1103,9 +1235,19 @@ impl App {
             Place::Detail(a, i) => view::detail_page(agent(a)?, *i, w),
             Place::Cost(a) => view::cost_page(&self.m, agent(a)?, w),
             Place::Costs => view::costs(&self.costs, w),
-            Place::Role(_, name) => view::role(name, &self.role, self.describe_role_change(name).as_deref(), w),
+            Place::Role(_, name) => view::role(
+                name,
+                &self.role,
+                self.describe_role_change(name).as_deref(),
+                w,
+            ),
             Place::Page(..) => view::read_page(&self.stack.last()?.web_page, w).0,
-            Place::Diff(a) => view::diff(agent(a)?, &self.diff.0, view::undone(agent(a)?) > self.diff.1, w),
+            Place::Diff(a) => view::diff(
+                agent(a)?,
+                &self.diff.0,
+                view::undone(agent(a)?) > self.diff.1,
+                w,
+            ),
             Place::Refs(a) => view::refs_in_app(agent(a)?, self.m.now, w, Some(&self.source_pages)),
             Place::Help => view::help(&self.verbs(), &self.useful(), self.world.knows("hurry"), w),
         })
@@ -1127,28 +1269,65 @@ impl App {
 
     /// The source location to which typed text refers, if a file is displayed.
     fn about(&self) -> Option<String> {
-        let Place::Code(_, path) = self.place() else { return None };
+        let Place::Code(_, path) = self.place() else {
+            return None;
+        };
         let (from, to) = self.marked()?;
-        Some(if from == to { format!("{path}:{from}") } else { format!("{path}:{from}-{to}") })
+        Some(if from == to {
+            format!("{path}:{from}")
+        } else {
+            format!("{path}:{from}-{to}")
+        })
     }
 
     /// The keys and commands relevant to the page from which help was opened, as named in the help text.
     fn useful(&self) -> Vec<&'static str> {
-        let Some(from) = self.stack.iter().rev().nth(1).map(|s| &s.place) else { return Vec::new() };
+        let Some(from) = self.stack.iter().rev().nth(1).map(|s| &s.place) else {
+            return Vec::new();
+        };
         match from {
             Place::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
-            Place::Desk => vec!["j k  ↑ ↓", "l  → Enter", "n i", "/", ":", "q  Esc h ←", "Ctrl-L", "put-away"],
+            Place::Desk => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "n i",
+                "/",
+                ":",
+                "q  Esc h ←",
+                "Ctrl-L",
+                "put-away",
+            ],
             Place::Talk(w) | Place::Question(w) => {
-                let Some(a) = self.m.get(w) else { return Vec::new() };
+                let Some(a) = self.m.get(w) else {
+                    return Vec::new();
+                };
                 if a.busy() || a.ask.is_some() {
-                    return vec!["Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "later", "unsend"];
+                    return vec![
+                        "Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "later", "unsend",
+                    ];
                 }
-                let mut out =
-                    vec!["Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "refs", "copy", "name", "fork"];
-                out.push(if a.state == State::Finished { "put-away" } else { "retry" });
+                let mut out = vec![
+                    "Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "refs", "copy", "name",
+                    "fork",
+                ];
+                out.push(if a.state == State::Finished {
+                    "put-away"
+                } else {
+                    "retry"
+                });
                 out
             }
-            Place::Code(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "v", "i", "e", "│ ┊"],
+            Place::Code(..) => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "q  Esc h ←",
+                "/",
+                "n N",
+                "v",
+                "i",
+                "e",
+                "│ ┊",
+            ],
             Place::Turns(_) | Place::Lines(..) | Place::Helpers(_) => {
                 vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
             }
@@ -1185,7 +1364,9 @@ impl App {
             EnterAction::Act(act) => match self.world.refuses(act) {
                 Some(why) => (EnterAction::Nothing, why),
                 None => {
-                    let new = self.required_notice(act).map_or(String::new(), |what| format!(". {what}"));
+                    let new = self
+                        .required_notice(act)
+                        .map_or(String::new(), |what| format!(". {what}"));
                     let along = match act {
                         Act::Start { text, .. } | Act::Tell { text, .. } => picture::named(text),
                         _ => Vec::new(),
@@ -1206,10 +1387,21 @@ impl App {
     /// What the user has to be informed about before an action: a provider that receives the thread for the
     /// first time, or a changed price.
     fn required_notice(&self, act: &Act) -> Option<String> {
-        let (Act::Tell { who, .. } | Act::Again { who }) = act else { return None };
+        let (Act::Tell { who, .. } | Act::Again { who }) = act else {
+            return None;
+        };
         let a = self.m.get(who)?;
-        let price = a.new_price.as_ref().map(|p| format!("{}{}.", p[..1].to_uppercase(), &p[1..]));
-        let all: Vec<String> = a.new_provider.as_deref().map(new_provider_notice).into_iter().chain(price).collect();
+        let price = a
+            .new_price
+            .as_ref()
+            .map(|p| format!("{}{}.", p[..1].to_uppercase(), &p[1..]));
+        let all: Vec<String> = a
+            .new_provider
+            .as_deref()
+            .map(new_provider_notice)
+            .into_iter()
+            .chain(price)
+            .collect();
         Some(all.join(" ")).filter(|s| !s.is_empty())
     }
 
@@ -1232,14 +1424,23 @@ impl App {
                     );
                 }
             }
-            let sel = self.stack.last().and_then(|s| s.sel.clone()).filter(|t| !matches!(t, Target::Line(_)));
+            let sel = self
+                .stack
+                .last()
+                .and_then(|s| s.sel.clone())
+                .filter(|t| !matches!(t, Target::Line(_)));
             return match (sel, agent) {
                 (Some(t), _) => {
                     let what = match &t {
-                        Target::Talk(w) => format!("Enter opens {}", self.m.get(w).map_or(w.as_str(), |a| &a.name)),
+                        Target::Talk(w) => format!(
+                            "Enter opens {}",
+                            self.m.get(w).map_or(w.as_str(), |a| &a.name)
+                        ),
                         Target::Folder(f) if self.unfolded.contains(f) => "Enter folds them".into(),
                         Target::Folder(_) => "Enter shows them all".into(),
-                        Target::Code(path, line, end, by) => view::describe_reference(agent, path, *line, *end, *by),
+                        Target::Code(path, line, end, by) => {
+                            view::describe_reference(agent, path, *line, *end, *by)
+                        }
                         Target::Link(_, t) => match &**t {
                             Target::Code(path, line, end, by) => {
                                 view::describe_reference(agent, path, *line, *end, *by)
@@ -1259,7 +1460,9 @@ impl App {
                     };
                     (EnterAction::Go(t), self.hint_line(&what))
                 }
-                (None, _) => match view::last_conversation_here(&self.m).filter(|_| *self.place() == Place::Start) {
+                (None, _) => match view::last_conversation_here(&self.m)
+                    .filter(|_| *self.place() == Place::Start)
+                {
                     Some(a) => (
                         EnterAction::Go(Target::Talk(a.who.clone())),
                         self.hint_line(&format!("Enter continues with {}", a.name)),
@@ -1269,12 +1472,25 @@ impl App {
             };
         }
         if line == "?" {
-            return (EnterAction::Show(Place::Help), "Enter shows the keys and commands".into());
+            return (
+                EnterAction::Show(Place::Help),
+                "Enter shows the keys and commands".into(),
+            );
         }
         // Input intended for a shell or a pager must not be sent to a model, because that would cost money.
         match line {
-            "help" => return (EnterAction::Nothing, "Not sent. /help shows the keys and commands.".into()),
-            "quit" | "exit" => return (EnterAction::Nothing, "Not sent. To quit: /quit. Work continues.".into()),
+            "help" => {
+                return (
+                    EnterAction::Nothing,
+                    "Not sent. /help shows the keys and commands.".into(),
+                )
+            }
+            "quit" | "exit" => {
+                return (
+                    EnterAction::Nothing,
+                    "Not sent. To quit: /quit. Work continues.".into(),
+                )
+            }
             _ if line.len() > 1 && line.starts_with('-') && !line.contains(char::is_whitespace) => {
                 return (
                     EnterAction::Nothing,
@@ -1288,7 +1504,10 @@ impl App {
             // A message intended for a deleted thread must not start a new one, because that would cost
             // money.
             (None, Some(gone)) => {
-                return (EnterAction::Nothing, format!("Not sent: {gone} no longer exists. /list shows the others."))
+                return (
+                    EnterAction::Nothing,
+                    format!("Not sent: {gone} no longer exists. /list shows the others."),
+                )
             }
             (None, None) => return self.start(line),
         };
@@ -1296,7 +1515,10 @@ impl App {
             if line.bytes().all(|b| b.is_ascii_digit()) {
                 let n: usize = line.parse().unwrap_or(0);
                 let Some((name, effect)) = n.checked_sub(1).and_then(|i| q.choices.get(i)) else {
-                    return (EnterAction::Nothing, format!("There is no option {line} here."));
+                    return (
+                        EnterAction::Nothing,
+                        format!("There is no option {line} here."),
+                    );
                 };
                 // A question can be answered only where it is displayed.
                 if !matches!(self.place(), Place::Talk(_) | Place::Question(_)) {
@@ -1317,48 +1539,99 @@ impl App {
                         "The question continues below. Read it to the end first: Page Down.".into(),
                     );
                 }
-                let act = Act::Answer { id: q.id.clone(), pick: Some(n - 1), words: String::new() };
-                return (EnterAction::Act(act), format!("Enter answers {n}, {name}: {effect}"));
+                let act = Act::Answer {
+                    id: q.id.clone(),
+                    pick: Some(n - 1),
+                    words: String::new(),
+                };
+                return (
+                    EnterAction::Act(act),
+                    format!("Enter answers {n}, {name}: {effect}"),
+                );
             }
-            let act = Act::Answer { id: q.id.clone(), pick: None, words: line.into() };
+            let act = Act::Answer {
+                id: q.id.clone(),
+                pick: None,
+                words: line.into(),
+            };
             let hint = if accepts_text_answer(q) {
                 format!("Enter gives this answer to {}", a.short())
             } else {
-                format!("Enter sends this to {}. To decide, type a number.", a.short())
+                format!(
+                    "Enter sends this to {}. To decide, type a number.",
+                    a.short()
+                )
             };
             return (EnterAction::Act(act), hint);
         }
         // If a source line is displayed, the message refers to it.
         let about = self.about();
-        let said = about.as_ref().map_or(line.to_string(), |r| format!("{r} {line}"));
-        let tell =
-            |after| EnterAction::Act(Act::Tell { who: a.who.clone(), text: said.clone(), after, with: Vec::new() });
+        let said = about
+            .as_ref()
+            .map_or(line.to_string(), |r| format!("{r} {line}"));
+        let tell = |after| {
+            EnterAction::Act(Act::Tell {
+                who: a.who.clone(),
+                text: said.clone(),
+                after,
+                with: Vec::new(),
+            })
+        };
         if let Some(r) = about {
-            return (tell(after && a.busy()), format!("Enter asks this about {r}"));
+            return (
+                tell(after && a.busy()),
+                format!("Enter asks this about {r}"),
+            );
         }
         if a.busy() {
             let hint = if after {
                 format!("{} gets this when it is done", a.short())
             } else {
-                let tab = if self.file_start(false).is_some() { "Tab completes" } else { "Tab: when it is done" };
-                format!("Enter: {} gets this before its next step · {tab}", a.short())
+                let tab = if self.file_start(false).is_some() {
+                    "Tab completes"
+                } else {
+                    "Tab: when it is done"
+                };
+                format!(
+                    "Enter: {} gets this before its next step · {tab}",
+                    a.short()
+                )
             };
             (tell(after), hint)
         } else if self.file_start(false).is_some() {
-            (tell(false), format!("Enter sends this to {} · Tab completes", a.short()))
+            (
+                tell(false),
+                format!("Enter sends this to {} · Tab completes", a.short()),
+            )
         } else {
-            (tell(false), format!("Enter sends this to {}, which continues from there", a.short()))
+            (
+                tell(false),
+                format!(
+                    "Enter sends this to {}, which continues from there",
+                    a.short()
+                ),
+            )
         }
     }
 
     fn start(&self, words: &str) -> (EnterAction, String) {
         let name = self.new_name(words);
-        let about = self.world.folder().map_or(String::new(), |f| format!(" in {f}"));
+        let about = self
+            .world
+            .folder()
+            .map_or(String::new(), |f| format!(" in {f}"));
         let hint = match self.file_start(false) {
             Some(_) => "Enter starts this as a new thread · Tab completes".into(),
             None => format!("Enter starts this as a new thread{about}: {name}"),
         };
-        (EnterAction::Act(Act::Start { name, text: words.into(), with: Vec::new() }), hint)
+        (
+            EnterAction::Act(Act::Start {
+                name,
+                text: words.into(),
+                with: Vec::new(),
+            }),
+            hint,
+        )
     }
 
     /// The hint line: the action of Enter, threads that need attention, and relevant keys. If there isn't
@@ -1374,10 +1647,23 @@ impl App {
             t.push((ALWAYS, first.to_string()));
         }
         if self.stack.len() > 1 {
-            t.push((BACK, if self.stack.len() == 2 { "← list".into() } else { "← back".to_string() }));
+            t.push((
+                BACK,
+                if self.stack.len() == 2 {
+                    "← list".into()
+                } else {
+                    "← back".to_string()
+                },
+            ));
         }
         match self.place() {
-            Place::Talk(w) if self.m.helpers(w).iter().any(|h| h.busy() || h.ask.is_some()) => {
+            Place::Talk(w)
+                if self
+                    .m
+                    .helpers(w)
+                    .iter()
+                    .any(|h| h.busy() || h.ask.is_some()) =>
+            {
                 t.push((OPEN, "→ helpers".into()));
                 t.push((MORE, "Ctrl-C stop".into()));
             }
@@ -1386,7 +1672,11 @@ impl App {
                 if let Some(a) = self.m.get(w).filter(|a| !a.busy()) {
                     if a.here && matches!(a.state, State::Failed | State::Stopped) {
                         // If the context was exceeded, retrying without changes would fail again.
-                        let way = if a.too_long { "/shorten, then /retry continues" } else { "/retry continues" };
+                        let way = if a.too_long {
+                            "/shorten, then /retry continues"
+                        } else {
+                            "/retry continues"
+                        };
                         t.insert(0, (ALWAYS, way.into()));
                     }
                     // Printed output isn't interactive. This explains how to open its references.
@@ -1398,16 +1688,29 @@ impl App {
                     }
                 }
             }
-            Place::Saw(_, path, ..) if code::read(path).is_some() => t.push((OPEN, "→ the file as it is now".into())),
+            Place::Saw(_, path, ..) if code::read(path).is_some() => {
+                t.push((OPEN, "→ the file as it is now".into()))
+            }
             Place::Code(w, path) => {
-                let at_line = matches!(self.stack.last().and_then(|s| s.sel.as_ref()), Some(Target::Line(_)));
-                if let (Some(a), Some((n, _))) = (self.m.get(w), self.marked().filter(|_| at_line)) {
+                let at_line = matches!(
+                    self.stack.last().and_then(|s| s.sel.as_ref()),
+                    Some(Target::Line(_))
+                );
+                if let (Some(a), Some((n, _))) = (self.m.get(w), self.marked().filter(|_| at_line))
+                {
                     if !view::about_line(a, path, n).is_empty() {
                         t.push((OPEN, "→ where this was mentioned".into()));
                     }
                 }
                 let marks = self.stack.last().is_some_and(|s| s.mark.is_some());
-                t.push((MORE, if marks { "v unmark".into() } else { "v mark from here".into() }));
+                t.push((
+                    MORE,
+                    if marks {
+                        "v unmark".into()
+                    } else {
+                        "v mark from here".into()
+                    },
+                ));
                 t.push((MORE, "e edit".into()));
             }
             _ => {}
@@ -1415,17 +1718,30 @@ impl App {
         // The available keys differ between pages and conversations, and it isn't obvious where typed text
         // goes.
         match self.place() {
-            Place::Desk => t.extend([(OPEN, "n new".to_string()), (MORE, "/ find".into()), (MORE, "q quit".into())]),
+            Place::Desk => t.extend([
+                (OPEN, "n new".to_string()),
+                (MORE, "/ find".into()),
+                (MORE, "q quit".into()),
+            ]),
             Place::Role(..) if !self.typing() => t.push((OPEN, "e edit".into())),
             _ if self.is_conversation() || self.typing() => {}
             p => {
                 let about = matches!(p, Place::Code(..)) && self.marked().is_some();
-                let to = self.about().filter(|_| about).map(|r| r.rsplit('/').next().unwrap_or(&r).to_string());
-                t.push(to.map_or((OPEN, "i write".into()), |r| (HELP, format!("i ask about {r}"))));
+                let to = self
+                    .about()
+                    .filter(|_| about)
+                    .map(|r| r.rsplit('/').next().unwrap_or(&r).to_string());
+                t.push(to.map_or((OPEN, "i write".into()), |r| {
+                    (HELP, format!("i ask about {r}"))
+                }));
                 t.push((
                     MORE,
-                    if self.stack.last().is_some_and(|s| s.search_text.is_some()) { "n N next" } else { "/ find" }
-                        .into(),
+                    if self.stack.last().is_some_and(|s| s.search_text.is_some()) {
+                        "n N next"
+                    } else {
+                        "/ find"
+                    }
+                    .into(),
                 ));
             }
         }
@@ -1433,19 +1749,38 @@ impl App {
             let asks = self.asks_from_here();
             if let Some(next) = asks.first() {
                 let name = next.rsplit('/').next().unwrap_or(next);
-                let more = if asks.len() > 1 { format!(", {} more", asks.len() - 1) } else { String::new() };
+                let more = if asks.len() > 1 {
+                    format!(", {} more", asks.len() - 1)
+                } else {
+                    String::new()
+                };
                 t.push((ALWAYS, format!("Ctrl-N {name} needs you{more}")));
             }
         }
-        if let Some((name, how)) = self.world.ended().last().filter(|_| self.m.asks().is_empty()) {
+        if let Some((name, how)) = self
+            .world
+            .ended()
+            .last()
+            .filter(|_| self.m.asks().is_empty())
+        {
             let more = self.world.ended().len() - 1;
-            let more = if more > 0 { format!(", {more} more") } else { String::new() };
+            let more = if more > 0 {
+                format!(", {more} more")
+            } else {
+                String::new()
+            };
             t.push((ALWAYS, format!("Ctrl-N {name} {how}{more}")));
         }
         t.push((HELP, "? help".into()));
-        let room = self.room().saturating_sub(self.as_of().map_or(0, |t| width(&t) + 2));
+        let room = self
+            .room()
+            .saturating_sub(self.as_of().map_or(0, |t| width(&t) + 2));
         loop {
-            let line = t.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("   ");
+            let line = t
+                .iter()
+                .map(|x| x.1.as_str())
+                .collect::<Vec<_>>()
+                .join("   ");
             let last = t.iter().map(|x| x.0).max().unwrap_or(ALWAYS);
             // The key for going back is more important than the time.
             let room = if last <= BACK { self.room() } else { room };
@@ -1461,7 +1796,11 @@ impl App {
 
     /// The age of the displayed data, if it isn't updated automatically.
     fn as_of(&self) -> Option<String> {
-        let looked = self.place().who().and_then(|w| self.m.get(w)).map_or(self.m.looked, |a| a.looked);
+        let looked = self
+            .place()
+            .who()
+            .and_then(|w| self.m.get(w))
+            .map_or(self.m.looked, |a| a.looked);
         looked.map(|at| format!("last checked {}", view::clock(at, self.m.now)))
     }
 
@@ -1486,11 +1825,22 @@ impl App {
         let top = here.split('/').next().unwrap_or("");
         let all: Vec<&Agent> = self.m.asks();
         let at = self.m.agents.iter().position(|a| a.who == top).unwrap_or(0);
-        let place =
-            |a: &Agent| self.m.agents.iter().position(|x| Some(x.who.as_str()) == a.who.split('/').next()).unwrap_or(0);
+        let place = |a: &Agent| {
+            self.m
+                .agents
+                .iter()
+                .position(|x| Some(x.who.as_str()) == a.who.split('/').next())
+                .unwrap_or(0)
+        };
         let n = self.m.agents.len().max(1);
         let mut asks: Vec<&&Agent> = all.iter().filter(|a| a.who != here).collect();
-        asks.sort_by_key(|a| if top.is_empty() { place(a) } else { (place(a) + n - at) % n });
+        asks.sort_by_key(|a| {
+            if top.is_empty() {
+                place(a)
+            } else {
+                (place(a) + n - at) % n
+            }
+        });
         asks.into_iter().map(|a| a.who.clone()).collect()
     }
 
@@ -1498,7 +1848,13 @@ impl App {
         match self.asks_from_here().first() {
             Some(w) => self.go(Place::Talk(w.clone())),
             None => {
-                if let Some((w, _)) = self.world.ended().last().cloned().filter(|_| self.m.asks().is_empty()) {
+                if let Some((w, _)) = self
+                    .world
+                    .ended()
+                    .last()
+                    .cloned()
+                    .filter(|_| self.m.asks().is_empty())
+                {
                     return self.go(Place::Talk(w));
                 }
                 self.note = Some(if self.m.asks().is_empty() {
@@ -1512,7 +1868,10 @@ impl App {
 
     fn is_question_visible(&self, a: &Agent) -> bool {
         !matches!(self.place(), Place::Talk(_))
-            || self.visible_question.as_ref().is_some_and(|s| Some(&s.0) == full_question(a).as_ref())
+            || self
+                .visible_question
+                .as_ref()
+                .is_some_and(|s| Some(&s.0) == full_question(a).as_ref())
     }
 
     /// Track the position of the question as the screen scrolls: `lines` were printed, and `live` rows are
@@ -1520,16 +1879,25 @@ impl App {
     /// decreases.
     fn track_question_scroll(&mut self, lines: usize, live: usize) {
         let h = self.term.h;
-        self.visible_question =
-            self.visible_question.take().map(|(q, n)| (q, n + lines)).filter(|(_, n)| n + live <= h);
+        self.visible_question = self
+            .visible_question
+            .take()
+            .map(|(q, n)| (q, n + lines))
+            .filter(|(_, n)| n + live <= h);
     }
 
     /// Whether part of a question that is longer than the screen has not been displayed yet.
     fn has_unread_rows(&self) -> bool {
-        let Place::Question(w) = self.place() else { return false };
-        let Some(q) = self.m.get(w).and_then(|a| a.ask.as_ref()) else { return false };
+        let Place::Question(w) = self.place() else {
+            return false;
+        };
+        let Some(q) = self.m.get(w).and_then(|a| a.ask.as_ref()) else {
+            return false;
+        };
         let end = 2 + view::ask_rows(q, self.term.w).len();
-        self.question_rows_shown.get(&format!("{q:?}")).is_none_or(|&seen| seen < end)
+        self.question_rows_shown
+            .get(&format!("{q:?}"))
+            .is_none_or(|&seen| seen < end)
     }
 
     /// The command most similar to a mistyped one, with at most three differences.
@@ -1561,13 +1929,23 @@ impl App {
             ("usage", "cost"),
         ];
         if let Some((_, name)) = ELSEWHERE.iter().find(|x| x.0 == word) {
-            return self.verbs().iter().find(|v| v.name == *name).map(|v| v.name);
+            return self
+                .verbs()
+                .iter()
+                .find(|v| v.name == *name)
+                .map(|v| v.name);
         }
         let near = |v: &Verb| crate::text::edit_distance(word, v.name);
         let verbs = self.verbs();
-        let least = verbs.iter().map(|v| near(v)).min().filter(|&n| n <= word.chars().count() / 3)?;
+        let least = verbs
+            .iter()
+            .map(|v| near(v))
+            .min()
+            .filter(|&n| n <= word.chars().count() / 3)?;
         let mut fits = verbs.iter().filter(|v| near(v) == least);
-        fits.next().filter(|_| fits.next().is_none()).map(|v| v.name)
+        fits.next()
+            .filter(|_| fits.next().is_none())
+            .map(|v| v.name)
     }
 
     fn command(&self, rest: &str, here: Option<&Agent>) -> (EnterAction, String) {
@@ -1589,7 +1967,11 @@ impl App {
         if ["dogs", "frank", "wayne"].contains(&word) {
             return (EnterAction::Dogs, "Enter calls Frank and Wayne".into());
         }
-        let fits: Vec<&Verb> = self.verbs().into_iter().filter(|v| v.name.starts_with(word)).collect();
+        let fits: Vec<&Verb> = self
+            .verbs()
+            .into_iter()
+            .filter(|v| v.name.starts_with(word))
+            .collect();
         if fits.is_empty() && VERBS.iter().any(|v| v.name.starts_with(word)) {
             return no("That word comes later.");
         }
@@ -1600,7 +1982,9 @@ impl App {
             (Some(v), _) => v.name,
             (None, [one]) => one.name,
             // The selected entry, as in every menu.
-            (None, [_, ..]) if args.is_empty() => fits[self.selected_command(word, &fits).min(fits.len() - 1)].name,
+            (None, [_, ..]) if args.is_empty() => {
+                fits[self.selected_command(word, &fits).min(fits.len() - 1)].name
+            }
             // Only suggest the command. It has to be typed or completed before it runs.
             (None, []) => {
                 return no(&match self.similar_command(word) {
@@ -1628,7 +2012,12 @@ impl App {
                 Some(Target::Talk(w)) => self.m.get(w),
                 _ => None,
             };
-            here.or(sel).ok_or_else(|| (EnterAction::Nothing, "Specify the name of a thread.".to_string()))
+            here.or(sel).ok_or_else(|| {
+                (
+                    EnterAction::Nothing,
+                    "Specify the name of a thread.".to_string(),
+                )
+            })
         };
         macro_rules! which {
             () => {
@@ -1649,7 +2038,10 @@ impl App {
                         format!("Enter shows {} from the beginning", a.name),
                     );
                 }
-                (EnterAction::Go(Target::Talk(a.who.clone())), format!("Enter opens {}", a.name))
+                (
+                    EnterAction::Go(Target::Talk(a.who.clone())),
+                    format!("Enter opens {}", a.name),
+                )
             }
             "helpers" => {
                 let a = which!();
@@ -1659,7 +2051,10 @@ impl App {
                 }
                 (
                     EnterAction::Show(Place::Helpers(top)),
-                    format!("Enter shows them: {}", view::plural(self.m.helpers(&a.who).len().max(1), "helper")),
+                    format!(
+                        "Enter shows them: {}",
+                        view::plural(self.m.helpers(&a.who).len().max(1), "helper")
+                    ),
                 )
             }
             "with" => {
@@ -1669,13 +2064,22 @@ impl App {
                         "Tab inserts the selected model. Separate several with commas, then type your question.",
                     );
                 }
-                let with: Vec<String> = names.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect();
+                let with: Vec<String> = names
+                    .split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
                 let all = self.routes("");
-                if let Some(n) = with.iter().find(|n| !all.is_empty() && !all.iter().any(|r| r.name == **n)) {
+                if let Some(n) = with
+                    .iter()
+                    .find(|n| !all.is_empty() && !all.iter().any(|r| r.name == **n))
+                {
                     return no(&format!("This role doesn't allow a model named {n}."));
                 }
-                if let Some((n, why)) =
-                    all.iter().filter(|r| with.contains(&r.name)).find_map(|r| Some((&r.name, r.trouble.as_ref()?)))
+                if let Some((n, why)) = all
+                    .iter()
+                    .filter(|r| with.contains(&r.name))
+                    .find_map(|r| Some((&r.name, r.trouble.as_ref()?)))
                 {
                     return no(&format!("{n} is not usable: {why}"));
                 }
@@ -1683,8 +2087,16 @@ impl App {
                 let text = words.trim().to_string();
                 match here {
                     Some(a) => (
-                        EnterAction::Act(Act::Tell { who: a.who.clone(), text, after: false, with }),
-                        format!("Enter asks {first} first, then {} with their findings", a.short()),
+                        EnterAction::Act(Act::Tell {
+                            who: a.who.clone(),
+                            text,
+                            after: false,
+                            with,
+                        }),
+                        format!(
+                            "Enter asks {first} first, then {} with their findings",
+                            a.short()
+                        ),
                     ),
                     None => {
                         let name = self.new_name(&text);
@@ -1704,15 +2116,19 @@ impl App {
                     }),
                     match a.busy() {
                         true => format!("Enter: {} gets this when it is done", a.short()),
-                        false => format!("Enter sends this to {} now, because it is not working", a.short()),
+                        false => format!(
+                            "Enter sends this to {} now, because it is not working",
+                            a.short()
+                        ),
                     },
                 ),
                 None => no("Open the thread first."),
             },
             "unsend" => match here.and_then(|a| a.pending.last()) {
-                Some((_, t, _)) => {
-                    (EnterAction::Unsend, format!("Enter withdraws: {}", cut(&crate::text::one_line(t), 60)))
-                }
+                Some((_, t, _)) => (
+                    EnterAction::Unsend,
+                    format!("Enter withdraws: {}", cut(&crate::text::one_line(t), 60)),
+                ),
                 None => no("There are no unread messages."),
             },
             "stop" => {
@@ -1722,10 +2138,22 @@ impl App {
                         how @ ("finished" | "failed" | "stopped") => format!("it {how}"),
                         how => how.to_string(),
                     };
-                    return (EnterAction::Nothing, format!("{} is not working: {how}.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is not working: {how}.", a.name),
+                    );
                 }
-                let n = self.m.helpers(&a.who).iter().filter(|w| w.busy() || w.ask.is_some()).count();
-                let with = if n > 0 { format!(" and {}", view::plural(n, "helper")) } else { String::new() };
+                let n = self
+                    .m
+                    .helpers(&a.who)
+                    .iter()
+                    .filter(|w| w.busy() || w.ask.is_some())
+                    .count();
+                let with = if n > 0 {
+                    format!(" and {}", view::plural(n, "helper"))
+                } else {
+                    String::new()
+                };
                 let sent = self.m.total(&a.who).owed;
                 let open = if sent > 0 {
                     format!(
@@ -1741,13 +2169,19 @@ impl App {
                 };
                 (
                     EnterAction::Act(Act::Stop { who: a.who.clone() }),
-                    format!("Enter, or Ctrl-C again, stops {}{with}. Completed work is kept.{open}", a.name),
+                    format!(
+                        "Enter, or Ctrl-C again, stops {}{with}. Completed work is kept.{open}",
+                        a.name
+                    ),
                 )
             }
             "retry" => {
                 let a = which!();
                 if a.busy() || a.ask.is_some() {
-                    return (EnterAction::Nothing, format!("{} is still running.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is still running.", a.name),
+                    );
                 }
                 if !a.pending.is_empty() {
                     return (
@@ -1756,24 +2190,43 @@ impl App {
                     );
                 }
                 if a.here && a.state == State::Finished {
-                    return (EnterAction::Nothing, format!("{} is finished. To continue, send a message.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is finished. To continue, send a message.", a.name),
+                    );
                 }
-                let twice =
-                    if a.resend { ". This repeats the last request, which may already have been billed" } else { "" };
+                let twice = if a.resend {
+                    ". This repeats the last request, which may already have been billed"
+                } else {
+                    ""
+                };
                 (
                     EnterAction::Act(Act::Again { who: a.who.clone() }),
                     format!("Enter continues {} where it ended{twice}", a.name),
                 )
             }
-            "model" => (EnterAction::Menu(MenuKind::Model), "Enter shows the available models".into()),
-            "role" => (EnterAction::Menu(MenuKind::Role), "Enter shows the roles, to select or change one".into()),
-            "effort" => (EnterAction::Menu(MenuKind::Effort), "Enter shows the available reasoning efforts".into()),
-            "cost" if args.is_empty() && self.world.refreshed_at().is_some() => {
-                (EnterAction::Show(Place::Costs), "Enter shows the usage of all threads by day and model".into())
-            }
+            "model" => (
+                EnterAction::Menu(MenuKind::Model),
+                "Enter shows the available models".into(),
+            ),
+            "role" => (
+                EnterAction::Menu(MenuKind::Role),
+                "Enter shows the roles, to select or change one".into(),
+            ),
+            "effort" => (
+                EnterAction::Menu(MenuKind::Effort),
+                "Enter shows the available reasoning efforts".into(),
+            ),
+            "cost" if args.is_empty() && self.world.refreshed_at().is_some() => (
+                EnterAction::Show(Place::Costs),
+                "Enter shows the usage of all threads by day and model".into(),
+            ),
             "cost" => {
                 let a = which!();
-                (EnterAction::Show(Place::Cost(a.who.clone())), format!("Enter shows the usage of {}", a.name))
+                (
+                    EnterAction::Show(Place::Cost(a.who.clone())),
+                    format!("Enter shows the usage of {}", a.name),
+                )
             }
             "search" if args.is_empty() => no("Add a search term: /search ..."),
             "search" => {
@@ -1809,28 +2262,45 @@ impl App {
                         )
                     }
                     None if !code::ready() => no("Still reading the file names in this folder."),
-                    None if !found.is_empty() => no("Your selection no longer exists. ↑ ↓ select another."),
-                    None => (EnterAction::Nothing, format!("No matches in threads or file names{more}.")),
+                    None if !found.is_empty() => {
+                        no("Your selection no longer exists. ↑ ↓ select another.")
+                    }
+                    None => (
+                        EnterAction::Nothing,
+                        format!("No matches in threads or file names{more}."),
+                    ),
                 }
             }
             "diff" => {
                 let a = which!();
-                (EnterAction::Show(Place::Diff(a.who.clone())), format!("Enter shows the last change in {}", a.name))
+                (
+                    EnterAction::Show(Place::Diff(a.who.clone())),
+                    format!("Enter shows the last change in {}", a.name),
+                )
             }
             "undo" => {
                 let a = which!();
                 if self.m.is_busy(&a.who) {
-                    return (EnterAction::Nothing, format!("{} is working. Stop it first.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is working. Stop it first.", a.name),
+                    );
                 }
                 (
                     EnterAction::Act(Act::Undo { who: a.who.clone() }),
-                    format!("Enter reverts the last change in {}. To view it first: /diff", a.name),
+                    format!(
+                        "Enter reverts the last change in {}. To view it first: /diff",
+                        a.name
+                    ),
                 )
             }
             "shorten" => {
                 let a = which!();
                 if self.m.is_busy(&a.who) {
-                    return (EnterAction::Nothing, format!("{} is working. Stop it first.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is working. Stop it first.", a.name),
+                    );
                 }
                 (
                     EnterAction::Act(Act::Shorten { who: a.who.clone() }),
@@ -1838,15 +2308,28 @@ impl App {
                 )
             }
             "name" => match here {
-                Some(a) if a.is_helper() => no("A helper can't be renamed, because its lead refers to it by name."),
+                Some(a) if a.is_helper() => {
+                    no("A helper can't be renamed, because its lead refers to it by name.")
+                }
                 _ if args.is_empty() => no("Add the new name: /name ..."),
                 Some(a) => {
                     let name = slug(args, 40);
-                    if self.m.agents.iter().any(|x| x.name == name || x.who == name) {
-                        return (EnterAction::Nothing, format!("The name {name} is already in use."));
+                    if self
+                        .m
+                        .agents
+                        .iter()
+                        .any(|x| x.name == name || x.who == name)
+                    {
+                        return (
+                            EnterAction::Nothing,
+                            format!("The name {name} is already in use."),
+                        );
                     }
                     (
-                        EnterAction::Act(Act::Name { who: a.who.clone(), name: name.clone() }),
+                        EnterAction::Act(Act::Name {
+                            who: a.who.clone(),
+                            name: name.clone(),
+                        }),
                         format!("Enter renames {} to {name}", a.name),
                     )
                 }
@@ -1855,27 +2338,49 @@ impl App {
             "fork" => {
                 let a = which!();
                 if a.busy() {
-                    return (EnterAction::Nothing, format!("{} is still working.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is still working.", a.name),
+                    );
                 }
                 (
-                    EnterAction::Act(Act::Fork { who: a.who.clone(), name: String::new(), role: None }),
-                    format!("Enter continues in a copy of {}. The original is unchanged", a.name),
+                    EnterAction::Act(Act::Fork {
+                        who: a.who.clone(),
+                        name: String::new(),
+                        role: None,
+                    }),
+                    format!(
+                        "Enter continues in a copy of {}. The original is unchanged",
+                        a.name
+                    ),
                 )
             }
             "put-away" => {
                 let a = which!();
                 if a.is_helper() {
-                    return (EnterAction::Nothing, "A helper can't be put away separately from its lead.".into());
+                    return (
+                        EnterAction::Nothing,
+                        "A helper can't be put away separately from its lead.".into(),
+                    );
                 }
                 if self.m.is_busy(&a.who) || !self.m.asks_of(&a.who).is_empty() {
-                    return (EnterAction::Nothing, format!("{} is still working or needs your answer.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is still working or needs your answer.", a.name),
+                    );
                 }
                 if a.away {
-                    return (EnterAction::PutBack(a.who.clone()), format!("{} is already put away.", a.name));
+                    return (
+                        EnterAction::PutBack(a.who.clone()),
+                        format!("{} is already put away.", a.name),
+                    );
                 }
                 (
                     EnterAction::Act(Act::PutAway { who: a.who.clone() }),
-                    format!("Enter removes {} from the list. /search still finds it.", a.name),
+                    format!(
+                        "Enter removes {} from the list. /search still finds it.",
+                        a.name
+                    ),
                 )
             }
             "rm" => {
@@ -1888,24 +2393,41 @@ impl App {
                     );
                 };
                 if self.m.is_busy(&a.who) {
-                    return (EnterAction::Nothing, format!("{} is still working.", a.name));
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is still working.", a.name),
+                    );
                 }
-                (EnterAction::Act(Act::Remove { who: a.who.clone() }), format!("Enter permanently deletes {}.", a.name))
+                (
+                    EnterAction::Act(Act::Remove { who: a.who.clone() }),
+                    format!("Enter permanently deletes {}.", a.name),
+                )
             }
             "copy" => {
-                let Some(a) = here else { return no("Open a thread first.") };
+                let Some(a) = here else {
+                    return no("Open a thread first.");
+                };
                 match view::copied(a, args) {
                     Ok((what, hint)) => (EnterAction::Copy(what), format!("Enter copies {hint}")),
                     Err(e) => (EnterAction::Nothing, e),
                 }
             }
-            "help" => (EnterAction::Show(Place::Help), "Enter shows the keys and commands".into()),
-            "list" => (EnterAction::Show(Place::Desk), "Enter goes to the list".into()),
+            "help" => (
+                EnterAction::Show(Place::Help),
+                "Enter shows the keys and commands".into(),
+            ),
+            "list" => (
+                EnterAction::Show(Place::Desk),
+                "Enter goes to the list".into(),
+            ),
             "refs" => {
                 let a = which!();
                 (
                     EnterAction::Show(Place::Refs(a.who.clone())),
-                    format!("Enter shows the sources of {} and whether they have changed", a.name),
+                    format!(
+                        "Enter shows the sources of {} and whether they have changed",
+                        a.name
+                    ),
                 )
             }
             "goose" => (
@@ -1924,12 +2446,22 @@ impl App {
     /// The name is taken from the user's message. Generating a title would require an additional request.
     fn new_name(&self, text: &str) -> String {
         let words = picture::without(text);
-        let base = slug(if words.trim().is_empty() { "picture" } else { &words }, 24);
+        let base = slug(
+            if words.trim().is_empty() {
+                "picture"
+            } else {
+                &words
+            },
+            24,
+        );
         let taken = |n: &str| self.m.agents.iter().any(|a| a.name == n || a.who == n);
         if !taken(&base) {
             return base;
         }
-        (2..).map(|i| format!("{base}-{i}")).find(|n| !taken(n)).unwrap_or(base)
+        (2..)
+            .map(|i| format!("{base}-{i}"))
+            .find(|n| !taken(n))
+            .unwrap_or(base)
     }
 
     // ---- keyboard ----
@@ -1959,9 +2491,11 @@ impl App {
             self.focus_page();
         }
         // For these commands, the argument is typed in the menu.
-        for (command, what) in
-            [("/model ", MenuKind::Model), ("/effort ", MenuKind::Effort), ("/role ", MenuKind::Role)]
-        {
+        for (command, what) in [
+            ("/model ", MenuKind::Model),
+            ("/effort ", MenuKind::Effort),
+            ("/role ", MenuKind::Role),
+        ] {
             if let Some(name) = self.line().strip_prefix(command).map(str::to_string) {
                 *self.editor() = Editor::default();
                 self.focus_page();
@@ -1977,12 +2511,21 @@ impl App {
         let lists = self.has_command_list();
         let k = match k {
             Key::Ctrl('p') => Key::Up,
-            Key::Ctrl('n') if lists || self.drafts.get(&self.draft_key()).is_some_and(|e| e.history_index > 0) => {
+            Key::Ctrl('n')
+                if lists
+                    || self
+                        .drafts
+                        .get(&self.draft_key())
+                        .is_some_and(|e| e.history_index > 0) =>
+            {
                 Key::Down
             }
             k => k,
         };
-        if !matches!(k, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Ctrl('n' | 'p')) {
+        if !matches!(
+            k,
+            Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Ctrl('n' | 'p')
+        ) {
             self.selected_index = None;
             self.selected_result = None;
         }
@@ -2020,7 +2563,11 @@ impl App {
             Key::Ctrl('n') => self.next_ask(),
             Key::Ctrl('f') => self.focus_input("/search "),
             Key::Ctrl('r') => self.choose(MenuKind::Past, ""),
-            Key::Ctrl('t') => match self.place().who().map(|w| w.split('/').next().unwrap_or(w).to_string()) {
+            Key::Ctrl('t') => match self
+                .place()
+                .who()
+                .map(|w| w.split('/').next().unwrap_or(w).to_string())
+            {
                 Some(w) => self.go(Place::Turns(w)),
                 None => self.note = Some("Open a thread first.".into()),
             },
@@ -2069,7 +2616,10 @@ impl App {
             Key::Ctrl('c') => {
                 // Pressing Ctrl-C twice stops the work immediately.
                 if self.line().trim() == "/stop"
-                    && matches!(self.available_action(false).0, EnterAction::Act(Act::Stop { .. }))
+                    && matches!(
+                        self.available_action(false).0,
+                        EnterAction::Act(Act::Stop { .. })
+                    )
                 {
                     return self.enter(false);
                 }
@@ -2107,7 +2657,14 @@ impl App {
             // In a conversation, Escape closes open lists and menus, but never the conversation.
             Key::Esc if self.is_conversation() => {
                 let stops = self.place().who().is_some_and(|w| self.m.is_busy(w));
-                self.note = empty.then(|| if stops { "Ctrl-C stops the work." } else { "← goes to the list." }.into());
+                self.note = empty.then(|| {
+                    if stops {
+                        "Ctrl-C stops the work."
+                    } else {
+                        "← goes to the list."
+                    }
+                    .into()
+                });
             }
             Key::Esc => self.back(),
             Key::Up => self.move_vertically(-1),
@@ -2133,8 +2690,17 @@ impl App {
 
     /// Open the selected entry, or the page behind the current one.
     fn open_selected(&mut self) {
-        match (self.place().clone(), self.stack.last().and_then(|s| s.sel.clone())) {
-            (Place::Talk(w), _) if self.m.helpers(&w).iter().any(|h| h.busy() || h.ask.is_some()) => {
+        match (
+            self.place().clone(),
+            self.stack.last().and_then(|s| s.sel.clone()),
+        ) {
+            (Place::Talk(w), _)
+                if self
+                    .m
+                    .helpers(&w)
+                    .iter()
+                    .any(|h| h.busy() || h.ask.is_some()) =>
+            {
                 self.go(Place::Helpers(w))
             }
             (Place::Talk(w), _) => {
@@ -2148,10 +2714,16 @@ impl App {
                 }
             }
             (Place::Code(w, path), Some(Target::Line(n))) => {
-                if self.m.get(&w).is_some_and(|a| !view::about_line(a, &path, n).is_empty()) {
+                if self
+                    .m
+                    .get(&w)
+                    .is_some_and(|a| !view::about_line(a, &path, n).is_empty())
+                {
                     self.go(Place::Lines(w, path, n));
                 } else {
-                    self.note = Some(format!("Line {n} has not been mentioned yet. You can ask about it."));
+                    self.note = Some(format!(
+                        "Line {n} has not been mentioned yet. You can ask about it."
+                    ));
                 }
             }
             (Place::Start, _) => {
@@ -2161,7 +2733,9 @@ impl App {
             }
             (_, None | Some(Target::Line(_))) => {}
             // Navigating must not cause an action.
-            (_, Some(Target::Use)) => self.note = Some("Press Enter to use it. → only opens pages.".into()),
+            (_, Some(Target::Use)) => {
+                self.note = Some("Press Enter to use it. → only opens pages.".into())
+            }
             (_, Some(t)) => self.follow(t),
         }
     }
@@ -2169,17 +2743,29 @@ impl App {
     fn move_vertically(&mut self, by: isize) {
         if let Some(all) = self.choosing(self.line()) {
             let part = list_filter(self.line());
-            self.selected_index = Some(self.at(part, &all).saturating_add_signed(by).min(all.len().saturating_sub(1)));
+            self.selected_index = Some(
+                self.at(part, &all)
+                    .saturating_add_signed(by)
+                    .min(all.len().saturating_sub(1)),
+            );
             return;
         }
         if let Some(word) = self.bare_command() {
             let last = self.matching_commands(word).len().saturating_sub(1);
-            self.selected_index = Some(self.selected_index.unwrap_or(0).saturating_add_signed(by).min(last));
+            self.selected_index = Some(
+                self.selected_index
+                    .unwrap_or(0)
+                    .saturating_add_signed(by)
+                    .min(last),
+            );
             return;
         }
         if let Some(q) = self.line().strip_prefix("/search ") {
             let found = self.found(q);
-            let to = self.chosen(&found).map_or(0, |i| i.saturating_add_signed(by).min(found.len().saturating_sub(1)));
+            let to = self.chosen(&found).map_or(0, |i| {
+                i.saturating_add_signed(by)
+                    .min(found.len().saturating_sub(1))
+            });
             self.selected_result = found.into_iter().nth(to).map(|x| x.1);
             return;
         }
@@ -2188,11 +2774,19 @@ impl App {
             let start = e.line_start();
             let col = width(&e.text[start..e.at]);
             let to = if by < 0 {
-                start.checked_sub(1).map(|end| (e.text[..end].rfind('\n').map_or(0, |i| i + 1), end))
+                start
+                    .checked_sub(1)
+                    .map(|end| (e.text[..end].rfind('\n').map_or(0, |i| i + 1), end))
             } else {
                 let end = e.line_end();
-                (end < e.text.len())
-                    .then(|| (end + 1, e.text[end + 1..].find('\n').map_or(e.text.len(), |i| end + 1 + i)))
+                (end < e.text.len()).then(|| {
+                    (
+                        end + 1,
+                        e.text[end + 1..]
+                            .find('\n')
+                            .map_or(e.text.len(), |i| end + 1 + i),
+                    )
+                })
             };
             if let Some((from, end)) = to {
                 let mut w = 0;
@@ -2214,7 +2808,13 @@ impl App {
         let mut past = self.input_history();
         // An edited history entry becomes a new draft.
         let e = self.editor().clone();
-        if e.history_index > 0 && past.len().checked_sub(e.history_index).and_then(|i| past.get(i)) != Some(&e.text) {
+        if e.history_index > 0
+            && past
+                .len()
+                .checked_sub(e.history_index)
+                .and_then(|i| past.get(i))
+                != Some(&e.text)
+        {
             self.save_replaced_text();
             past = self.input_history();
         }
@@ -2224,7 +2824,11 @@ impl App {
             e.saved_text = std::mem::take(&mut e.text);
         }
         if back != e.history_index {
-            let text = if back == 0 { std::mem::take(&mut e.saved_text) } else { past[past.len() - back].clone() };
+            let text = if back == 0 {
+                std::mem::take(&mut e.saved_text)
+            } else {
+                past[past.len() - back].clone()
+            };
             e.set(&text);
             e.history_index = back;
         }
@@ -2246,14 +2850,17 @@ impl App {
         let heads = Self::selectable_entries(&page);
         let h = self.height_of(&page);
         let reading = matches!(self.place(), Place::Turn(..) | Place::Detail(..));
-        let Some(s) = self.stack.last_mut() else { return };
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
         let at = heads.iter().position(|(_, t)| Some(*t) == s.sel.as_ref());
         let to = match at {
             Some(i) => i.checked_add_signed(by).filter(|&i| i < heads.len()),
             None => (!heads.is_empty()).then_some(0),
         };
         // In text, scroll by lines and select an entry only once it is visible.
-        let near = to.filter(|&i| !reading || (heads[i].0 + 1 >= s.scroll && heads[i].0 < s.scroll + h));
+        let near =
+            to.filter(|&i| !reading || (heads[i].0 + 1 >= s.scroll && heads[i].0 < s.scroll + h));
         match near {
             Some(i) => {
                 s.sel = Some(heads[i].1.clone());
@@ -2271,10 +2878,18 @@ impl App {
         let Some(page) = self.page() else { return };
         let h = self.height_of(&page);
         let heads = Self::selectable_entries(&page);
-        let Some(s) = self.stack.last_mut() else { return };
-        s.scroll = s.scroll.saturating_add_signed(by).min(page.len().saturating_sub(h));
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
+        s.scroll = s
+            .scroll
+            .saturating_add_signed(by)
+            .min(page.len().saturating_sub(h));
         // Keep the selection visible.
-        let at = heads.iter().find(|(_, t)| Some(*t) == s.sel.as_ref()).map(|x| x.0);
+        let at = heads
+            .iter()
+            .find(|(_, t)| Some(*t) == s.sel.as_ref())
+            .map(|x| x.0);
         let fits = |i: usize| i >= s.scroll && i < s.scroll + h;
         if at.is_some_and(|i| !fits(i)) || by.unsigned_abs() > page.len() {
             let mut on = heads.iter().filter(|(i, _)| fits(*i));
@@ -2289,7 +2904,10 @@ impl App {
         match self.place() {
             Place::Desk => view::pinned(&self.m, self.term.w, self.term.h).min(h / 2),
             Place::Code(..) if h > 8 => {
-                2 + self.cited().map_or(0, |c| view::cite_rows(&c, self.m.now, self.term.w).len()).min(h / 2)
+                2 + self
+                    .cited()
+                    .map_or(0, |c| view::cite_rows(&c, self.m.now, self.term.w).len())
+                    .min(h / 2)
             }
             Place::Turns(_) if h > 8 => 2,
             _ => 0,
@@ -2301,14 +2919,25 @@ impl App {
         let Some(page) = self.page() else { return };
         let h = self.height_of(&page).saturating_sub(1).max(1);
         let pin = self.fixed_rows(h);
-        let Some(s) = self.stack.last_mut() else { return };
-        let Some(from) = Self::selectable_entries(&page).iter().find(|(_, t)| Some(*t) == s.sel.as_ref()).map(|x| x.0)
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
+        let Some(from) = Self::selectable_entries(&page)
+            .iter()
+            .find(|(_, t)| Some(*t) == s.sel.as_ref())
+            .map(|x| x.0)
         else {
             return;
         };
-        let to = from + page[from..].iter().take_while(|l| l.to.is_some() && l.to == s.sel).count().max(1);
+        let to = from
+            + page[from..]
+                .iter()
+                .take_while(|l| l.to.is_some() && l.to == s.sel)
+                .count()
+                .max(1);
         // In the list, keep the heading of the directory visible.
-        let heading = |l: &&view::Line| s.place == Place::Desk && l.to.is_none() && !l.row.is_empty();
+        let heading =
+            |l: &&view::Line| s.place == Place::Desk && l.to.is_none() && !l.row.is_empty();
         let from = from - page[..from].iter().rev().take_while(heading).count();
         if from < s.scroll + pin {
             s.scroll = from.saturating_sub(pin);
@@ -2327,18 +2956,30 @@ impl App {
         let h = self.height_of(&page);
         let top = s.scroll + if s.scroll > 0 { self.fixed_rows(h) } else { 0 };
         let seen = top..s.scroll + h;
-        let chosen =
-            Self::selectable_entries(&page).into_iter().find(|(i, t)| Some(*t) == s.sel.as_ref() && seen.contains(i));
+        let chosen = Self::selectable_entries(&page)
+            .into_iter()
+            .find(|(i, t)| Some(*t) == s.sel.as_ref() && seen.contains(i));
         Some(match chosen {
             Some((i, t)) => (Ok(t.clone()), i - s.scroll),
-            None => (Err(page[..top.min(page.len())].iter().map(count_characters).sum()), top - s.scroll),
+            None => (
+                Err(page[..top.min(page.len())]
+                    .iter()
+                    .map(count_characters)
+                    .sum()),
+                top - s.scroll,
+            ),
         })
     }
 
     fn restore_scroll_anchor(&mut self, was: Option<(Result<Target, usize>, usize)>) {
-        let (Some((what, down)), Some(page)) = (was, self.page()) else { return };
+        let (Some((what, down)), Some(page)) = (was, self.page()) else {
+            return;
+        };
         let row = match &what {
-            Ok(t) => Self::selectable_entries(&page).into_iter().find(|(_, x)| *x == t).map(|x| x.0),
+            Ok(t) => Self::selectable_entries(&page)
+                .into_iter()
+                .find(|(_, x)| *x == t)
+                .map(|x| x.0),
             Err(0) => Some(0),
             Err(n) => {
                 let mut left = *n;
@@ -2370,7 +3011,9 @@ impl App {
             return h;
         }
         let offered = self.palette().len();
-        let near = (h + offered).min(SHORT_PAGE_ROWS.max(page.len() + 1)).saturating_sub(offered);
+        let near = (h + offered)
+            .min(SHORT_PAGE_ROWS.max(page.len() + 1))
+            .saturating_sub(offered);
         near.max(h.min(SHORT_PAGE_ROWS / 2))
     }
 
@@ -2408,7 +3051,9 @@ impl App {
     fn write_role(&mut self, name: String) {
         let who = self.place().who().map(str::to_string);
         let folder = self.folder_of(who.as_deref());
-        let done = self.term.suspend_for(|| self.world.write_role(&name, folder.as_deref()));
+        let done = self
+            .term
+            .suspend_for(|| self.world.write_role(&name, folder.as_deref()));
         self.visible_question = None;
         let looked = self.need_roles();
         if done.is_ok() {
@@ -2451,12 +3096,16 @@ impl App {
         }
         // While the thread is working, Tab also sends a message to be read after the work, so complete only
         // paths in that case.
-        let waits = matches!(self.available_action(true).0, EnterAction::Act(Act::Tell { after: true, .. }));
+        let waits = matches!(
+            self.available_action(true).0,
+            EnterAction::Act(Act::Tell { after: true, .. })
+        );
         if let Some((at, start, fits)) = self.file_start(!waits) {
             if let Some(first) = fits.first() {
                 let same = (0..first.len())
                     .take_while(|&i| {
-                        first.is_char_boundary(i + 1) && fits.iter().all(|f| f.get(..i + 1) == first.get(..i + 1))
+                        first.is_char_boundary(i + 1)
+                            && fits.iter().all(|f| f.get(..i + 1) == first.get(..i + 1))
                     })
                     .count();
                 let whole = fits.len() == 1;
@@ -2473,12 +3122,16 @@ impl App {
             return Ok(());
         }
         // Complete an unknown command with the suggested one.
-        if let Some(rest) = line.strip_prefix('/').filter(|_| picture::is_command(&line)) {
+        if let Some(rest) = line
+            .strip_prefix('/')
+            .filter(|_| picture::is_command(&line))
+        {
             let end = rest.find(' ').unwrap_or(rest.len());
             let (word, after) = rest.split_at(end);
             let is_none = !word.is_empty() && !VERBS.iter().any(|v| v.name.starts_with(word));
-            if let Some(v) =
-                self.similar_command(word).filter(|_| is_none && !matches!(word, "dogs" | "frank" | "wayne" | "honk"))
+            if let Some(v) = self
+                .similar_command(word)
+                .filter(|_| is_none && !matches!(word, "dogs" | "frank" | "wayne" | "honk"))
             {
                 let text = format!("/{v}{}", if after.is_empty() { " " } else { after });
                 self.editor().set(&text);
@@ -2504,13 +3157,21 @@ impl App {
             }
             return Ok(());
         }
-        if let Some(v) = line.strip_prefix("/search ").and_then(|t| self.is_command(t)) {
+        if let Some(v) = line
+            .strip_prefix("/search ")
+            .and_then(|t| self.is_command(t))
+        {
             self.editor().set(&format!("/{v}"));
             return Ok(());
         }
         if let Some((verb, part)) = line.split_once(' ').filter(|_| picture::is_command(&line)) {
-            let names: Vec<String> =
-                self.m.agents.iter().map(|a| a.name.clone()).filter(|n| n.starts_with(part)).collect();
+            let names: Vec<String> = self
+                .m
+                .agents
+                .iter()
+                .map(|a| a.name.clone())
+                .filter(|n| n.starts_with(part))
+                .collect();
             if let [one] = names.as_slice() {
                 let text = format!("{verb} {one}");
                 self.editor().set(&text);
@@ -2518,7 +3179,10 @@ impl App {
             return Ok(());
         }
         if !line.trim().is_empty()
-            && matches!(self.available_action(true).0, EnterAction::Act(Act::Tell { after: true, .. }))
+            && matches!(
+                self.available_action(true).0,
+                EnterAction::Act(Act::Tell { after: true, .. })
+            )
         {
             self.enter(true)?;
         }
@@ -2539,7 +3203,8 @@ impl App {
                 return Ok(false);
             }
         }
-        let discloses = matches!(&what, EnterAction::Act(act) if self.required_notice(act).is_some());
+        let discloses =
+            matches!(&what, EnterAction::Act(act) if self.required_notice(act).is_some());
         // If a digit and Enter arrive together, they were pasted and not deliberately typed.
         if (what.requires_visible_hint() || discloses)
             && (self.term.burst
@@ -2550,9 +3215,13 @@ impl App {
             return Ok(false);
         }
         // The image was deleted or has only just been named.
-        let along = |hint: &str| hint.split_once(IMAGES_SEPARATOR).map(|(_, names)| names.to_string());
+        let along = |hint: &str| {
+            hint.split_once(IMAGES_SEPARATOR)
+                .map(|(_, names)| names.to_string())
+        };
         if matches!(what, EnterAction::Act(_)) && along(&hint) != along(&self.hint) {
-            self.note = Some("Not sent yet. Check the attached images, then press Enter again.".into());
+            self.note =
+                Some("Not sent yet. Check the attached images, then press Enter again.".into());
             return Ok(false);
         }
         let line = self.line().trim().to_string();
@@ -2560,7 +3229,11 @@ impl App {
             if !line.is_empty() {
                 // Navigation commands aren't added to the input history.
                 app.save_replaced_text();
-                if !picture::is_command(&line) || ["/with ", "/later ", "/ask "].iter().any(|c| line.starts_with(c)) {
+                if !picture::is_command(&line)
+                    || ["/with ", "/later ", "/ask "]
+                        .iter()
+                        .any(|c| line.starts_with(c))
+                {
                     app.history.push(line.clone());
                 }
                 *app.editor() = Editor::default();
@@ -2583,27 +3256,41 @@ impl App {
             }
             EnterAction::Act(act) => {
                 let answered_in = match &act {
-                    Act::Tell { who, .. } if !matches!(self.place(), Place::Talk(_)) => Some(who.clone()),
+                    Act::Tell { who, .. } if !matches!(self.place(), Place::Talk(_)) => {
+                        Some(who.clone())
+                    }
                     _ => None,
                 };
                 let stale = match &act {
-                    Act::Answer { id, .. } => {
-                        !self.m.asks().iter().any(|a| a.ask.as_ref().is_some_and(|q| q.id == *id))
-                    }
+                    Act::Answer { id, .. } => !self
+                        .m
+                        .asks()
+                        .iter()
+                        .any(|a| a.ask.as_ref().is_some_and(|q| q.id == *id)),
                     _ => false,
                 };
                 let away = matches!(act, Act::PutAway { .. } | Act::Remove { .. });
                 let act_kind = matches!(act, Act::Answer { pick: Some(_), .. }).then_some(true);
-                let Some(did) = self.act(act) else { return Ok(false) };
+                let Some(did) = self.act(act) else {
+                    return Ok(false);
+                };
                 done(self);
-                let open = if let Act::Start { name, .. } | Act::Fork { name, .. } = did { Some(name) } else { None };
+                let open = if let Act::Start { name, .. } | Act::Fork { name, .. } = did {
+                    Some(name)
+                } else {
+                    None
+                };
                 if matches!(act_kind, Some(true)) && !stale {
                     let left = self.m.asks().len();
-                    self.note = (left == 0)
-                        .then(|| "That was the last question. Nothing needs your attention now.".to_string());
+                    self.note = (left == 0).then(|| {
+                        "That was the last question. Nothing needs your attention now.".to_string()
+                    });
                 }
                 if stale {
-                    self.note = Some("The question was closed before your answer arrived, so it had no effect.".into());
+                    self.note = Some(
+                        "The question was closed before your answer arrived, so it had no effect."
+                            .into(),
+                    );
                 }
                 if let Some(name) = open.filter(|n| self.m.get(n).is_some()) {
                     self.go(Place::Talk(name));
@@ -2614,7 +3301,11 @@ impl App {
                 }
             }
             EnterAction::Unsend => {
-                let last = self.place().who().and_then(|w| self.m.get(w)).and_then(|a| a.pending.last().cloned());
+                let last = self
+                    .place()
+                    .who()
+                    .and_then(|w| self.m.get(w))
+                    .and_then(|a| a.pending.last().cloned());
                 if let Some((id, text, _)) = last {
                     if self.act(Act::Untell { id }).is_some() {
                         done(self);
@@ -2666,21 +3357,30 @@ impl App {
 
     /// A command that is still being typed.
     fn bare_command(&self) -> Option<&str> {
-        self.line().strip_prefix('/').filter(|w| !w.contains(char::is_whitespace) && picture::is_command(self.line()))
+        self.line()
+            .strip_prefix('/')
+            .filter(|w| !w.contains(char::is_whitespace) && picture::is_command(self.line()))
     }
 
     fn matching_commands(&self, word: &str) -> Vec<&'static Verb> {
-        self.verbs().into_iter().filter(|v| v.name.starts_with(word)).collect()
+        self.verbs()
+            .into_iter()
+            .filter(|v| v.name.starts_with(word))
+            .collect()
     }
 
     /// The index of the selected command: the user's selection, an exact match, or the first one.
     fn selected_command(&self, word: &str, fits: &[&Verb]) -> usize {
-        self.selected_index.or_else(|| fits.iter().position(|v| v.name == word)).unwrap_or(0)
+        self.selected_index
+            .or_else(|| fits.iter().position(|v| v.name == word))
+            .unwrap_or(0)
     }
 
     /// Whether there is a list below the input line that ↑ and ↓ navigate.
     fn has_command_list(&self) -> bool {
-        self.bare_command().is_some() || self.line().starts_with("/search ") || with_argument(self.line()).is_some()
+        self.bare_command().is_some()
+            || self.line().starts_with("/search ")
+            || with_argument(self.line()).is_some()
     }
 
     /// The thread to which `/model` applies.
@@ -2698,7 +3398,9 @@ impl App {
     fn at(&self, part: &str, all: &[Choice]) -> usize {
         let part = part.trim();
         let now = |c: &Choice| part.is_empty() && (c.goes_by || c.current);
-        self.selected_index.or_else(|| all.iter().position(|c| c.name == part || now(c))).unwrap_or(0)
+        self.selected_index
+            .or_else(|| all.iter().position(|c| c.name == part || now(c)))
+            .unwrap_or(0)
     }
 
     fn routes(&self, part: &str) -> Vec<Choice> {
@@ -2717,7 +3419,9 @@ impl App {
     /// The entry displayed as selected. `paint` selects the first one by default. If the selected entry no
     /// longer exists, none is selected.
     fn chosen(&self, found: &[(Row, Target)]) -> Option<usize> {
-        found.iter().position(|(_, t)| Some(t) == self.selected_result.as_ref())
+        found
+            .iter()
+            .position(|(_, t)| Some(t) == self.selected_result.as_ref())
     }
 
     fn found(&self, query: &str) -> Vec<(Row, Target)> {
@@ -2733,17 +3437,30 @@ impl App {
     fn file_start(&self, any: bool) -> Option<(usize, String, Vec<String>)> {
         let e = self.drafts.get(&self.draft_key())?;
         // The thread may use a different directory.
-        let who = self.place().who().and_then(|w| self.m.agents.iter().find(|a| a.name == w));
-        if who.and_then(|a| a.folder.as_deref()).is_some_and(|f| !crate::code::starts_in(f)) {
+        let who = self
+            .place()
+            .who()
+            .and_then(|w| self.m.agents.iter().find(|a| a.name == w));
+        if who
+            .and_then(|a| a.folder.as_deref())
+            .is_some_and(|f| !crate::code::starts_in(f))
+        {
             return None;
         }
         let before = &e.text[..e.at];
         let last = before.rfind(char::is_whitespace);
-        let at = last.map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+        let at = last.map_or(0, |i| {
+            i + before[i..].chars().next().map_or(1, char::len_utf8)
+        });
         let bare = before[at..].trim_start_matches(['(', '"', '\'', '`']);
         let (word, fits) = match before[at..].strip_prefix('@') {
             Some(word) => (word, crate::code::complete(word)),
-            None if picture::is_command(&e.text) || bare.is_empty() || !(any || bare.contains('/')) => return None,
+            None if picture::is_command(&e.text)
+                || bare.is_empty()
+                || !(any || bare.contains('/')) =>
+            {
+                return None
+            }
             None => (bare, crate::code::begin_with(bare)),
         };
         // If the name is already complete, only the space after it is missing.
@@ -2756,7 +3473,11 @@ impl App {
     fn palette(&self) -> Vec<Row> {
         let line = self.line();
         if let Some((.., fits)) = self.file_start(false).filter(|f| !f.1.is_empty()) {
-            let mut out: Vec<Row> = fits.iter().take(6).map(|f| vec![(S::Dim, format!("  {f}"))]).collect();
+            let mut out: Vec<Row> = fits
+                .iter()
+                .take(6)
+                .map(|f| vec![(S::Dim, format!("  {f}"))])
+                .collect();
             if fits.len() > 6 {
                 out.push(vec![(S::Dim, "  and more".into())]);
             }
@@ -2772,12 +3493,21 @@ impl App {
                     Some(what) => format!("  · has changed: {}", clean(what)),
                     None => String::new(),
                 };
-                let row = vec![(S::Plain, "  ".to_string()), (S::Plain, r.name.clone()), (S::Dim, now)];
+                let row = vec![
+                    (S::Plain, "  ".to_string()),
+                    (S::Plain, r.name.clone()),
+                    (S::Dim, now),
+                ];
                 let mut rows = vec![if i == pick { selected(row, false) } else { row }];
                 // Never truncated, because the provider and billing are essential for the decision.
-                let about =
-                    vec![(if r.trouble.is_some() { S::Bad } else { S::Dim }, clean(&r.about).replace('\n', " "))];
-                for l in wrap_row(&about, self.term.w.saturating_sub(5)).into_iter().filter(|_| !r.about.is_empty()) {
+                let about = vec![(
+                    if r.trouble.is_some() { S::Bad } else { S::Dim },
+                    clean(&r.about).replace('\n', " "),
+                )];
+                for l in wrap_row(&about, self.term.w.saturating_sub(5))
+                    .into_iter()
+                    .filter(|_| !r.about.is_empty())
+                {
                     rows.push([vec![(S::Plain, "    ".to_string())], l].concat());
                 }
                 all.push(rows);
@@ -2785,7 +3515,13 @@ impl App {
             // Show as many rows as fit, always including the selected one.
             let most = (self.term.h / 2).max(3);
             let mut from = 0;
-            while from < pick && all[from..=pick.min(all.len() - 1)].iter().map(Vec::len).sum::<usize>() > most {
+            while from < pick
+                && all[from..=pick.min(all.len() - 1)]
+                    .iter()
+                    .map(Vec::len)
+                    .sum::<usize>()
+                    > most
+            {
                 from += 1;
             }
             let (count, mut out) = (all.len(), Vec::new());
@@ -2798,11 +3534,20 @@ impl App {
                 shown += 1;
             }
             if from > 0 || shown < count {
-                out.push(vec![(S::Dim, format!("  {} more · ↑ ↓, or type a part of a name", count - (shown - from)))]);
+                out.push(vec![(
+                    S::Dim,
+                    format!(
+                        "  {} more · ↑ ↓, or type a part of a name",
+                        count - (shown - from)
+                    ),
+                )]);
             }
             return out;
         }
-        if let Some(query) = line.strip_prefix("/search ").filter(|q| !q.trim().is_empty()) {
+        if let Some(query) = line
+            .strip_prefix("/search ")
+            .filter(|q| !q.trim().is_empty())
+        {
             let found = self.found(query);
             let most = (self.term.h / 3).clamp(3, 9);
             let at = self.chosen(&found);
@@ -2812,14 +3557,25 @@ impl App {
                 .enumerate()
                 .skip(from)
                 .take(most)
-                .map(|(i, (r, _))| if Some(i) == at { selected(r.clone(), false) } else { r.clone() })
+                .map(|(i, (r, _))| {
+                    if Some(i) == at {
+                        selected(r.clone(), false)
+                    } else {
+                        r.clone()
+                    }
+                })
                 .collect();
             if found.len() > from + most {
-                out.push(vec![(S::Dim, format!("  {} more", found.len() - from - most))]);
+                out.push(vec![(
+                    S::Dim,
+                    format!("  {} more", found.len() - from - most),
+                )]);
             }
             return out;
         }
-        let Some(word) = self.bare_command() else { return Vec::new() };
+        let Some(word) = self.bare_command() else {
+            return Vec::new();
+        };
         let fits = self.matching_commands(word);
         let most = (self.term.h / 3).clamp(3, 12);
         let at = self.selected_command(word, &fits);
@@ -2827,28 +3583,54 @@ impl App {
         // Show the complete description of the only match.
         if let [v] = fits[..] {
             let head = format!("  {:<20} ", head(v));
-            let rows = wrap_row(&vec![(S::Dim, v.does.to_string())], self.term.w.saturating_sub(head.len()).max(20));
+            let rows = wrap_row(
+                &vec![(S::Dim, v.does.to_string())],
+                self.term.w.saturating_sub(head.len()).max(20),
+            );
             let blank = " ".repeat(head.len());
-            let row =
-                |(i, r): (usize, Row)| [vec![(S::Plain, if i == 0 { &head } else { &blank }.clone())], r].concat();
+            let row = |(i, r): (usize, Row)| {
+                [
+                    vec![(S::Plain, if i == 0 { &head } else { &blank }.clone())],
+                    r,
+                ]
+                .concat()
+            };
             return rows.into_iter().enumerate().map(row).collect();
         }
         let from = (at + 1).saturating_sub(most);
-        let widest = fits.iter().map(|v| head(v).len()).max().unwrap_or(0).clamp(18, 26);
+        let widest = fits
+            .iter()
+            .map(|v| head(v).len())
+            .max()
+            .unwrap_or(0)
+            .clamp(18, 26);
         let row = |(i, v): (usize, &&Verb)| {
             let head = head(v);
             let pad = widest.saturating_sub(head.len()) + 2;
             let room = self.term.w.saturating_sub(head.len() + pad + 3);
-            let row = vec![(S::Plain, "  ".into()), (S::Plain, head), (S::Dim, " ".repeat(pad) + &cut(v.does, room))];
+            let row = vec![
+                (S::Plain, "  ".into()),
+                (S::Plain, head),
+                (S::Dim, " ".repeat(pad) + &cut(v.does, room)),
+            ];
             if i == at {
                 selected(row, false)
             } else {
                 row
             }
         };
-        let mut out: Vec<Row> = fits.iter().enumerate().skip(from).take(most).map(row).collect();
+        let mut out: Vec<Row> = fits
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(most)
+            .map(row)
+            .collect();
         if fits.len() > most {
-            out.push(vec![(S::Dim, format!("  {} of {} · ↑ ↓, or type more of it", at + 1, fits.len()))]);
+            out.push(vec![(
+                S::Dim,
+                format!("  {} of {} · ↑ ↓, or type more of it", at + 1, fits.len()),
+            )]);
         }
         out
     }
@@ -2860,27 +3642,45 @@ impl App {
 
     /// The number of rows for a menu. It never covers all of the page to which it applies.
     fn menu_room(&self) -> usize {
-        (self.term.h * 3 / 4).clamp(6, 34).min(self.term.h.saturating_sub(2))
+        (self.term.h * 3 / 4)
+            .clamp(6, 34)
+            .min(self.term.h.saturating_sub(2))
     }
 
     fn bottom(&self) -> (Vec<Row>, (usize, usize)) {
         if let Some(m) = self.menus.last() {
             let (rows, cur) = m.rows(self.term.w, self.menu_room(), self.note.as_deref());
-            let mut out = if self.term.h >= 12 { vec![self.separator()] } else { Vec::new() };
+            let mut out = if self.term.h >= 12 {
+                vec![self.separator()]
+            } else {
+                Vec::new()
+            };
             let at = (out.len() + cur.0, cur.1);
             out.extend(rows);
             return (out, at);
         }
-        let mut out = if self.separator_shows_context() || (self.term.h >= 8 && !self.is_conversation()) {
-            vec![self.separator()]
-        } else {
-            Vec::new()
-        };
+        let mut out =
+            if self.separator_shows_context() || (self.term.h >= 8 && !self.is_conversation()) {
+                vec![self.separator()]
+            } else {
+                Vec::new()
+            };
         out.extend(self.palette());
-        let prompt = self.place().who().and_then(|w| self.m.get(w)).map_or(S::Bold, |a| S::YarnBold(a.color));
-        let mut editor = self.drafts.get(&self.draft_key()).cloned().unwrap_or_default();
-        if let Some(a) =
-            self.place().who().and_then(|w| self.m.get(w)).filter(|a| editor.text.is_empty() && !a.draft.is_empty())
+        let prompt = self
+            .place()
+            .who()
+            .and_then(|w| self.m.get(w))
+            .map_or(S::Bold, |a| S::YarnBold(a.color));
+        let mut editor = self
+            .drafts
+            .get(&self.draft_key())
+            .cloned()
+            .unwrap_or_default();
+        if let Some(a) = self
+            .place()
+            .who()
+            .and_then(|w| self.m.get(w))
+            .filter(|a| editor.text.is_empty() && !a.draft.is_empty())
         {
             editor.set(&a.draft);
         }
@@ -2892,11 +3692,19 @@ impl App {
         }
         // The input line is displayed only when it has focus.
         if self.typing() {
-            let (rows, cur) = editor.rows(self.term.w, (self.term.h / 3).max(1), prompt, &self.placeholder());
+            let (rows, cur) = editor.rows(
+                self.term.w,
+                (self.term.h / 3).max(1),
+                prompt,
+                &self.placeholder(),
+            );
             at = (out.len() + cur.0, cur.1);
             out.extend(rows);
         }
-        let hint = self.note.clone().unwrap_or_else(|| self.available_action(false).1);
+        let hint = self
+            .note
+            .clone()
+            .unwrap_or_else(|| self.available_action(false).1);
         let style = if self.note.is_some() { S::Bold } else { S::Dim };
         let mut hint = wrap_row(&vec![(style, clean(&hint).replace('\n', " "))], self.room());
         // The age of the data is less important than the available actions.
@@ -2910,7 +3718,11 @@ impl App {
             row.extend(r);
             out.push(row);
         }
-        out.extend(self.status_line().into_iter().map(|r| [vec![(S::Plain, "  ".to_string())], r].concat()));
+        out.extend(
+            self.status_line()
+                .into_iter()
+                .map(|r| [vec![(S::Plain, "  ".to_string())], r].concat()),
+        );
         (out, at)
     }
 
@@ -2960,7 +3772,11 @@ impl App {
         }
         // Report the problem of the selected model first. A missing sign-in for a different one is
         // irrelevant.
-        let command = if let Some(Remedy::Run(command)) = remedy { command } else { "config" };
+        let command = if let Some(Remedy::Run(command)) = remedy {
+            command
+        } else {
+            "config"
+        };
         format!("run skein {command} in the shell, then press Enter here")
     }
 
@@ -2978,7 +3794,10 @@ impl App {
         if self.term.h < 8 {
             return Vec::new();
         }
-        let starts = matches!(self.available_action(false).0, EnterAction::Act(Act::Start { .. }));
+        let starts = matches!(
+            self.available_action(false).0,
+            EnterAction::Act(Act::Start { .. })
+        );
         if let Some(a) = self.model_of().filter(|_| !starts) {
             return view::status_line(&self.m, a, w, rows, self.separator_shows_context());
         }
@@ -2987,14 +3806,29 @@ impl App {
             return Vec::new();
         }
         if let Some(lack) = self.world.start_problem() {
-            return vec![vec![(S::Dim, cut(&format!("not ready: {}", self.describe_remedy(lack.remedy)), w))]];
+            return vec![vec![(
+                S::Dim,
+                cut(
+                    &format!("not ready: {}", self.describe_remedy(lack.remedy)),
+                    w,
+                ),
+            )]];
         }
         let new = self.world.routes("").into_iter().find(|r| r.goes_by);
         let begins = |r: Choice| {
-            let folder = self.world.folder().map_or(String::new(), |f| format!(" in {f}"));
-            let role = self.world.role().map_or(String::new(), |r| format!(" · role {r}"));
+            let folder = self
+                .world
+                .folder()
+                .map_or(String::new(), |f| format!(" in {f}"));
+            let role = self
+                .world
+                .role()
+                .map_or(String::new(), |r| format!(" · role {r}"));
             // The model and billing come first, in case the line is truncated.
-            wrap_row(&vec![(S::Dim, format!("{}{role} · a new thread{folder}", r.brief))], w)
+            wrap_row(
+                &vec![(S::Dim, format!("{}{role} · a new thread{folder}", r.brief))],
+                w,
+            )
         };
         let mut out = new.map_or(Vec::new(), begins);
         out.truncate(rows);
@@ -3005,17 +3839,27 @@ impl App {
     /// user.
     fn settle_selection(&mut self) {
         let Some(page) = self.page() else { return };
-        let asking = self.m.asks().first().map(|a| a.who.split('/').next().unwrap_or("").to_string());
+        let asking = self
+            .m
+            .asks()
+            .first()
+            .map(|a| a.who.split('/').next().unwrap_or("").to_string());
         let desk = matches!(self.place(), Place::Desk);
         let h = self.height_of(&page);
-        let Some(s) = self.stack.last_mut() else { return };
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
         let heads = Self::selectable_entries(&page);
         if s.sel.is_some() && heads.iter().any(|(_, t)| Some(*t) == s.sel.as_ref()) {
             return;
         }
-        let first =
-            page.iter().find(|l| desk && matches!((&l.to, &asking), (Some(Target::Talk(w)), Some(a)) if w == a));
-        let last = page.iter().rev().find(|l| (desk || matches!(s.place, Place::Turns(_))) && l.to.is_some());
+        let first = page.iter().find(|l| {
+            desk && matches!((&l.to, &asking), (Some(Target::Talk(w)), Some(a)) if w == a)
+        });
+        let last = page
+            .iter()
+            .rev()
+            .find(|l| (desk || matches!(s.place, Place::Turns(_))) && l.to.is_some());
         s.sel = first.or(last).and_then(|l| l.to.clone());
         // In text, prefer the first cited line, then the first file, then command output and adjacent turns.
         let code = |line: bool| {
@@ -3024,10 +3868,16 @@ impl App {
         let file = code(true).or_else(|| code(false));
         // Command output is displayed from the beginning, not from the first reference in it.
         if matches!(s.place, Place::Detail(..)) {
-            s.sel = heads.iter().find(|(i, _)| (s.scroll..s.scroll + h).contains(i)).map(|x| x.1.clone());
+            s.sel = heads
+                .iter()
+                .find(|(i, _)| (s.scroll..s.scroll + h).contains(i))
+                .map(|x| x.1.clone());
             return;
         }
-        s.sel = s.sel.take().or_else(|| file.or(heads.first()).map(|x| x.1.clone()));
+        s.sel = s
+            .sel
+            .take()
+            .or_else(|| file.or(heads.first()).map(|x| x.1.clone()));
         self.show_selected();
     }
 
@@ -3048,9 +3898,12 @@ impl App {
         self.follow_moved_citation();
         self.settle_selection();
         // Treat the initial selection like one made by the user.
-        if let (None, Some(q)) =
-            (&self.selected_result, self.line().strip_prefix("/search ").filter(|q| !q.trim().is_empty()))
-        {
+        if let (None, Some(q)) = (
+            &self.selected_result,
+            self.line()
+                .strip_prefix("/search ")
+                .filter(|q| !q.trim().is_empty()),
+        ) {
             self.selected_result = self.found(q).into_iter().next().map(|x| x.1);
         }
         self.settle_hint();
@@ -3063,7 +3916,10 @@ impl App {
             m.blocked_reason = closed;
         }
         if self.term.w < 16 || self.term.h < 6 {
-            return self.term.draw(&[vec![(S::Plain, "The window is too small.".into())]], (1, 0));
+            return self.term.draw(
+                &[vec![(S::Plain, "The window is too small.".into())]],
+                (1, 0),
+            );
         }
         self.m.now = now();
         match self.place().clone() {
@@ -3085,28 +3941,42 @@ impl App {
         let h = self.height_of(&page);
         // The fixed rows at the top cover content that is out of sight, but aren't part of it.
         let pin = self.fixed_rows(h).min(page.len());
-        let Some(s) = self.stack.last_mut() else { return };
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
         s.scroll = s.scroll.min(page.len().saturating_sub(h));
         // Count threads in the list, and rows on other pages.
         let list = s.place == Place::Desk;
         let n = |rows: &[view::Line]| match list {
-            true => rows.iter().filter(|l| !l.tail && matches!(l.to, Some(Target::Talk(_)))).count(),
+            true => rows
+                .iter()
+                .filter(|l| !l.tail && matches!(l.to, Some(Target::Talk(_))))
+                .count(),
             false => rows.len(),
         };
         let more = [
             (n(&page[pin..(s.scroll + pin).min(page.len())]), "above"),
             (n(&page[(s.scroll + h).min(page.len())..]), "below"),
         ];
-        let more: Vec<String> = more.iter().filter(|m| m.0 > 0).map(|(n, side)| format!("{n} {side}")).collect();
+        let more: Vec<String> = more
+            .iter()
+            .filter(|m| m.0 > 0)
+            .map(|(n, side)| format!("{n} {side}"))
+            .collect();
         self.scroll_status = more.join(" · ");
         let (bottom, cur) = self.bottom();
-        let Some(s) = self.stack.last_mut() else { return };
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
         let to = s.scroll + h;
         let (scroll, sel, words) = (s.scroll, s.sel.clone(), s.search_text.clone());
         if let Place::Question(w) = &s.place {
             if let Some(q) = self.m.get(w).and_then(|a| a.ask.as_ref()) {
                 // Count only rows without a gap, because skipped ones have not been read.
-                let seen = self.question_rows_shown.entry(format!("{q:?}")).or_default();
+                let seen = self
+                    .question_rows_shown
+                    .entry(format!("{q:?}"))
+                    .or_default();
                 if scroll <= *seen {
                     *seen = to.max(*seen);
                 }
@@ -3114,7 +3984,10 @@ impl App {
         }
         let mut rows: Vec<Row> = Vec::new();
         let pin = if scroll > 0 { self.fixed_rows(h) } else { 0 };
-        let shown: Vec<&view::Line> = page[..pin].iter().chain(page.iter().skip(scroll + pin).take(h - pin)).collect();
+        let shown: Vec<&view::Line> = page[..pin]
+            .iter()
+            .chain(page.iter().skip(scroll + pin).take(h - pin))
+            .collect();
         let hits = words.as_ref().map(|w| find_matches(&shown, w));
         for (n, l) in shown.into_iter().enumerate() {
             let mut row = l.row.clone();
@@ -3133,9 +4006,16 @@ impl App {
         }
         rows.resize(h, Row::new());
         // Place the cursor where the focus is: on the selected entry or on the input line.
-        let here = rows.iter().position(|r| r.iter().any(|x| x.0 == S::Here)).unwrap_or(h.saturating_sub(1));
+        let here = rows
+            .iter()
+            .position(|r| r.iter().any(|x| x.0 == S::Here))
+            .unwrap_or(h.saturating_sub(1));
         let on_page = !self.typing() && self.page_search.is_none() && self.menus.is_empty();
-        let at = if on_page { (here, 0) } else { (rows.len() + cur.0, cur.1) };
+        let at = if on_page {
+            (here, 0)
+        } else {
+            (rows.len() + cur.0, cur.1)
+        };
         rows.extend(bottom);
         self.term.draw(&rows, at);
     }
@@ -3150,7 +4030,12 @@ impl App {
         match &mut self.goose.dogs {
             None if quiet => self.goose.dogs = Some((t, None)),
             None => {
-                self.goose.next = Some(self.goose.next.unwrap_or(Ms::MAX).min(self.goose.key + wait));
+                self.goose.next = Some(
+                    self.goose
+                        .next
+                        .unwrap_or(Ms::MAX)
+                        .min(self.goose.key + wait),
+                );
                 return None;
             }
             // If the user leaves again, they lie down where they are.
@@ -3160,7 +4045,10 @@ impl App {
         let (since, awake) = self.goose.dogs?;
         let look = dogs::scene(t - since, awake.map(|a| t - a), w, yarn, since / 1000);
         let again = awake.is_some().then_some(self.goose.key + wait);
-        self.goose.next = [look.next.map(|n| t + n), again].into_iter().flatten().min();
+        self.goose.next = [look.next.map(|n| t + n), again]
+            .into_iter()
+            .flatten()
+            .min();
         Some(look.rows)
     }
 
@@ -3223,7 +4111,12 @@ impl App {
             if self.last_thread.is_some() {
                 lines.push(Row::new());
             }
-            lines.extend(view::head(&self.m, a, a.route.split(" · ").next().unwrap_or(""), w));
+            lines.extend(view::head(
+                &self.m,
+                a,
+                a.route.split(" · ").next().unwrap_or(""),
+                w,
+            ));
             let turns = a.turns();
             from = turns.last().copied().unwrap_or(0);
             // Print as many earlier entries as fit in the window.
@@ -3236,7 +4129,12 @@ impl App {
             }
             // An open question takes precedence over later output.
             if a.ask.is_some() {
-                from = from.min(a.entries.iter().rposition(|(_, e)| matches!(e, Entry::Ask(_))).unwrap_or(from));
+                from = from.min(
+                    a.entries
+                        .iter()
+                        .rposition(|(_, e)| matches!(e, Entry::Ask(_)))
+                        .unwrap_or(from),
+                );
             }
             if from > 0 {
                 lines.push(Row::new());
@@ -3256,8 +4154,11 @@ impl App {
         }
         // Warn about outdated references when a conversation is reopened. In a thread without a recorded
         // directory, they can't be checked.
-        let gone =
-            if opened && a.folder.is_some() && !a.busy() { view::missing_references(a, from) } else { Vec::new() };
+        let gone = if opened && a.folder.is_some() && !a.busy() {
+            view::missing_references(a, from)
+        } else {
+            Vec::new()
+        };
         while from < a.entries.len() && done(&a.entries[from].1) {
             // Consecutive file reads are combined into one line when the last one is known.
             let n = view::span(a, from);
@@ -3274,10 +4175,12 @@ impl App {
                 lines.append(&mut self.unfinished);
                 lines.push(vec![(
                     S::Bad,
-                    "  … the response was interrupted here. This text is not stored in the thread.".into(),
+                    "  … the response was interrupted here. This text is not stored in the thread."
+                        .into(),
                 )]);
             }
-            if matches!(&a.entries[from].1, Entry::Ask(q) if a.ask.as_ref().is_some_and(|o| o.id == q.id)) {
+            if matches!(&a.entries[from].1, Entry::Ask(q) if a.ask.as_ref().is_some_and(|o| o.id == q.id))
+            {
                 asks = full_question(a).map(|q| (q, lines.len()));
             }
             let skip = match &a.entries[from].1 {
@@ -3293,7 +4196,11 @@ impl App {
             let t = match &gone[..] {
                 [one] => format!("This source has changed since it was cited: {one}. See /refs."),
                 all => {
-                    let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
+                    let more = if all.len() > 3 {
+                        format!(" and {} more", all.len() - 3)
+                    } else {
+                        String::new()
+                    };
                     let first = all[..all.len().min(3)].join(", ");
                     format!("These sources have changed since they were cited: {first}{more}. See /refs.")
                 }
@@ -3310,10 +4217,17 @@ impl App {
             // Complete lines are moved to the scrollback. The incomplete one remains here.
             let whole = crate::text::settled(t);
             if whole.len() > self.streamed {
-                lines.extend(view::written(whole, w).into_iter().skip(rows_of_prefix(t, self.streamed, w)));
+                lines.extend(view::written(whole, w).into_iter().skip(rows_of_prefix(
+                    t,
+                    self.streamed,
+                    w,
+                )));
                 self.streamed = whole.len();
             }
-            let rest: Vec<Row> = view::written(t, w).into_iter().skip(rows_of_prefix(t, self.streamed, w)).collect();
+            let rest: Vec<Row> = view::written(t, w)
+                .into_iter()
+                .skip(rows_of_prefix(t, self.streamed, w))
+                .collect();
             self.unfinished = rest.clone();
             let most = (self.term.h / 2).max(2);
             let skip = rest.len().saturating_sub(most);
@@ -3323,10 +4237,17 @@ impl App {
         let look = match a.state {
             _ if !self.goose.here || w < 40 => None,
             // If there are no automatic updates, Gossamer doesn't react to anything.
-            State::Working if a.looked.is_none() => {
-                Some(goose::at_work(t, a.last, a.pulse, a.partial.is_some(), self.goose.honk, a.color))
+            State::Working if a.looked.is_none() => Some(goose::at_work(
+                t,
+                a.last,
+                a.pulse,
+                a.partial.is_some(),
+                self.goose.honk,
+                a.color,
+            )),
+            _ if t < self.goose.honk => {
+                Some(goose::at_work(t, t, 0, false, self.goose.honk, a.color))
             }
-            _ if t < self.goose.honk => Some(goose::at_work(t, t, 0, false, self.goose.honk, a.color)),
             _ if t < self.goose.flourish => Some(goose::flourish(t, self.goose.flourish, a.color)),
             _ => None,
         };
@@ -3334,20 +4255,34 @@ impl App {
         self.goose.next = look.as_ref().and_then(|l| l.next);
         // The user may be reading, so the dogs wait longer here. They never appear while a thread is working
         // or has a question.
-        let (idle, yarn, who) = (!a.busy() && a.ask.is_none() && look.is_none(), a.color, a.who.clone());
+        let (idle, yarn, who) = (
+            !a.busy() && a.ask.is_none() && look.is_none(),
+            a.color,
+            a.who.clone(),
+        );
         if idle {
             if let Some(dogs) = self.update_dogs(600_000, yarn) {
                 live.extend(dogs);
             }
         }
         let Some(a) = self.m.get(&who) else { return };
-        live.extend(view::now_rows(&self.m, a, w, self.term.h / 3, look.map(|l| l.rows)));
+        live.extend(view::now_rows(
+            &self.m,
+            a,
+            w,
+            self.term.h / 3,
+            look.map(|l| l.rows),
+        ));
         if self.separator_shows_context() && (a.busy() || !a.pending.is_empty()) {
             live.push(Row::new());
         }
         // Count the rows as displayed at this width.
         let after = lines.split_off(asks.as_ref().map_or(0, |a| a.1));
-        let within = |rows: Vec<Row>| rows.into_iter().flat_map(|r| crate::text::within(r, w)).collect::<Vec<Row>>();
+        let within = |rows: Vec<Row>| {
+            rows.into_iter()
+                .flat_map(|r| crate::text::within(r, w))
+                .collect::<Vec<Row>>()
+        };
         let (mut lines, after) = (within(lines), within(after));
         if let Some((q, _)) = asks {
             self.visible_question = Some((q, 0));
@@ -3374,17 +4309,25 @@ impl App {
 
 /// The number of characters, which doesn't depend on wrapping.
 fn count_characters(l: &view::Line) -> usize {
-    l.row.iter().flat_map(|x| x.1.chars()).filter(|c| !c.is_whitespace()).count()
+    l.row
+        .iter()
+        .flat_map(|x| x.1.chars())
+        .filter(|c| !c.is_whitespace())
+        .count()
 }
 
 /// The number of rows that the first part of an answer occupies at this width.
 fn rows_of_prefix(text: &str, part: usize, w: usize) -> usize {
-    text.get(..part).filter(|t| !t.is_empty()).map_or(0, |t| view::written(t, w).len())
+    text.get(..part)
+        .filter(|t| !t.is_empty())
+        .map_or(0, |t| view::written(t, w).len())
 }
 
 /// The model name being typed after `/with`, and the text before it.
 fn with_argument(line: &str) -> Option<(&str, &str)> {
-    let names = line.strip_prefix("/with ").filter(|n| !n.contains(char::is_whitespace))?;
+    let names = line
+        .strip_prefix("/with ")
+        .filter(|n| !n.contains(char::is_whitespace))?;
     let part = names.rsplit(',').next().unwrap_or("");
     Some((&line[..line.len() - part.len()], part))
 }
@@ -3404,7 +4347,9 @@ fn full_question(a: &Agent) -> Option<String> {
 
 /// Place Gossamer on the left and text on the right.
 fn next_to_goose(mut goose: Vec<Row>, words: Vec<Row>) -> Vec<Row> {
-    goose.iter_mut().for_each(|row| row.truncate(goose::WIDE + 1));
+    goose
+        .iter_mut()
+        .for_each(|row| row.truncate(goose::WIDE + 1));
     view::columns(goose, words, goose::WIDE + 3)
 }
 
@@ -3413,16 +4358,28 @@ fn find_matches(rows: &[&view::Line], words: &str) -> Vec<Vec<std::ops::Range<us
     let small = |l: &&view::Line| {
         let text: String = l.row.iter().map(|x| x.1.as_str()).collect();
         // The length of some letters changes with their case, and the positions would then be wrong.
-        Some(text.to_lowercase()).filter(|s| s.len() == text.len()).unwrap_or_default()
+        Some(text.to_lowercase())
+            .filter(|s| s.len() == text.len())
+            .unwrap_or_default()
     };
     let texts: Vec<String> = rows.iter().map(small).collect();
-    let mut hits: Vec<Vec<_>> =
-        texts.iter().map(|t| t.match_indices(words).map(|(i, _)| i..i + words.len()).collect()).collect();
+    let mut hits: Vec<Vec<_>> = texts
+        .iter()
+        .map(|t| {
+            t.match_indices(words)
+                .map(|(i, _)| i..i + words.len())
+                .collect()
+        })
+        .collect();
     for (n, pair) in texts.windows(2).enumerate() {
         let (above, below) = (pair[0].trim_end(), pair[1].trim_start());
         for (i, _) in words.match_indices(' ') {
             let (start, rest) = (&words[..i], &words[i + 1..]);
-            if !start.is_empty() && !rest.is_empty() && above.ends_with(start) && below.starts_with(rest) {
+            if !start.is_empty()
+                && !rest.is_empty()
+                && above.ends_with(start)
+                && below.starts_with(rest)
+            {
                 let at = pair[1].len() - below.len();
                 hits[n].push(above.len() - start.len()..above.len());
                 hits[n + 1].push(at..at + rest.len());
@@ -3437,7 +4394,11 @@ fn highlight_matches(row: Row, hits: &[std::ops::Range<usize>]) -> Row {
     let (mut out, mut at) = (Row::new(), 0);
     for (s, t) in row {
         for c in t.chars() {
-            let s = if hits.iter().any(|h| h.contains(&at)) { S::Found } else { s };
+            let s = if hits.iter().any(|h| h.contains(&at)) {
+                S::Found
+            } else {
+                s
+            };
             at += c.len_utf8();
             match out.last_mut() {
                 Some((ls, lt)) if *ls == s => lt.push(c),
@@ -3460,9 +4421,15 @@ fn selected(mut row: Row, source: bool) -> Row {
     let mut out: Row = vec![(S::Bold, "›".into())];
     let mut named = false;
     for (i, (s, t)) in row.into_iter().enumerate() {
-        let t = if i == 0 { t.strip_prefix(' ').unwrap_or(&t).to_string() } else { t };
+        let t = if i == 0 {
+            t.strip_prefix(' ').unwrap_or(&t).to_string()
+        } else {
+            t
+        };
         let word = t.trim();
-        let name = !named && width(word) > 1 && matches!(s, S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_));
+        let name = !named
+            && width(word) > 1
+            && matches!(s, S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_));
         if name {
             named = true;
             let at = t.find(word).unwrap_or(0);
@@ -3486,7 +4453,10 @@ fn copy(text: &str) -> String {
                 .stderr(std::process::Stdio::null())
                 .spawn();
             if let Ok(mut c) = child {
-                let ok = c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+                let ok = c
+                    .stdin
+                    .take()
+                    .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
                 if ok && c.wait().is_ok_and(|s| s.success()) {
                     return "Copied.".into();
                 }
@@ -3497,9 +4467,15 @@ fn copy(text: &str) -> String {
     const B: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in text.as_bytes().chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
-            out.push(if i <= c.len() { B[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+            out.push(if i <= c.len() {
+                B[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
         }
     }
     print!("\x1b]52;c;{out}\x07");

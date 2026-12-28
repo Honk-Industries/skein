@@ -25,14 +25,18 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
     if let (Some(name), true) = (g.operands.first(), g.has("-e")) {
         return edit(&config, name, g.value("-r"), &here);
     }
-    if let (Some(name), true) = (g.operands.first(), !changes.is_empty() || g.value("-r").is_some()) {
+    if let (Some(name), true) = (
+        g.operands.first(),
+        !changes.is_empty() || g.value("-r").is_some(),
+    ) {
         return set(&config, name, g.value("-r"), changes, &here);
     }
     if g.has("-e") || g.value("-r").is_some() || !changes.is_empty() {
         return Err(Fail::from("-e, -r and -s require the name of a role").hint("skein role -h"));
     }
     if let Some(name) = g.operands.first() {
-        let role = role::open(&config, name, &here).map_err(|e| Fail::from(e).hint("skein role"))?;
+        let role =
+            role::open(&config, name, &here).map_err(|e| Fail::from(e).hint("skein role"))?;
         let rows = facts(&config, name, &role, &here);
         if g.has("-j") {
             let prompt = role.system_prompt.as_deref().unwrap_or("");
@@ -46,12 +50,21 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
         for (what, is) in rows {
             say(&format!("{what:9}{}\n", one_line(&is)))?;
         }
-        let prompt = role.system_prompt.map_or("no prompt".into(), |t| voice::clean(&t));
-        return say(&format!("{:9}{}\n", "prompt", prompt.replace('\n', "\n         ")))
-            .map(|()| 0)
-            .map_err(Fail::from);
+        let prompt = role
+            .system_prompt
+            .map_or("no prompt".into(), |t| voice::clean(&t));
+        return say(&format!(
+            "{:9}{}\n",
+            "prompt",
+            prompt.replace('\n', "\n         ")
+        ))
+        .map(|()| 0)
+        .map_err(Fail::from);
     }
-    let all: Vec<_> = role::all(&config, &here).into_iter().map(|n| (role::open(&config, &n, &here), n)).collect();
+    let all: Vec<_> = role::all(&config, &here)
+        .into_iter()
+        .map(|n| (role::open(&config, &n, &here), n))
+        .collect();
     if g.has("-j") {
         let usual = role::default_role(&config, &here);
         let one = |(role, name): &(Result<Role, String>, String)| {
@@ -62,11 +75,16 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
                 "reach": ok.map(|r| one_line(&brief_reach(r))), "files": ok.map(Files::of), "web": ok.is_some_and(Role::helpers_can_go_online)})
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
-        return say(&format!("{}\n", json!({"skein_role": 1, "roles": rows}))).map(|()| 0).map_err(Fail::from);
+        return say(&format!("{}\n", json!({"skein_role": 1, "roles": rows})))
+            .map(|()| 0)
+            .map_err(Fail::from);
     }
     let wide = all.iter().map(|(_, name)| name.len()).max().unwrap_or(0);
     for (role, name) in &all {
-        let what = role.as_ref().map_or_else(|e| format!("not usable: {}", plain(e)), |r| r.summary(&config, &here));
+        let what = role.as_ref().map_or_else(
+            |e| format!("not usable: {}", plain(e)),
+            |r| r.summary(&config, &here),
+        );
         say(&format!("{:wide$}  {}\n", one_line(name), one_line(&what)))?;
     }
     Ok(0)
@@ -76,9 +94,30 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
 /// file.
 fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    out.extend(role.about.as_ref().map(|a| ("for", if role.from == From::Project { quoted(a) } else { a.clone() })));
-    let files = role.files.iter().map(|f| short(f)).collect::<Vec<_>>().join(", ");
-    out.push(("from", [role.origin(), files].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ")));
+    out.extend(role.about.as_ref().map(|a| {
+        (
+            "for",
+            if role.from == From::Project {
+                quoted(a)
+            } else {
+                a.clone()
+            },
+        )
+    }));
+    let files = role
+        .files
+        .iter()
+        .map(|f| short(f))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push((
+        "from",
+        [role.origin(), files]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(": "),
+    ));
     let mut known: Option<SkeinConfig> = None;
     let mut spends = false;
     let mut routes = Vec::new();
@@ -95,9 +134,16 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 }
                 words
             }
-            Err(e) => format!("not usable: {}", plain(&route_problem(&config.join("routes"), route, e))),
+            Err(e) => format!(
+                "not usable: {}",
+                plain(&route_problem(&config.join("routes"), route, e))
+            ),
         };
-        let first = if routes.is_empty() { " · the default" } else { "" };
+        let first = if routes.is_empty() {
+            " · the default"
+        } else {
+            ""
+        };
         routes.push(("model", format!("{route}: {words}{first}")));
     }
     let Some(cfg) = known else {
@@ -110,14 +156,25 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             out.push((
                 "files",
                 reach(
-                    &v.read.iter().map(|f| short(Path::new(f))).collect::<Vec<_>>(),
-                    &v.write.iter().map(|f| short(Path::new(f))).collect::<Vec<_>>(),
+                    &v.read
+                        .iter()
+                        .map(|f| short(Path::new(f)))
+                        .collect::<Vec<_>>(),
+                    &v.write
+                        .iter()
+                        .map(|f| short(Path::new(f)))
+                        .collect::<Vec<_>>(),
                 ),
             ));
             let stuck = role
                 .blocked_reason(config, here)
-                .map_or(String::new(), |why| format!("not available here: {why}; otherwise "));
-            out.push(("commands", format!("{stuck}no network access, timeout {} s", v.timeout_seconds)));
+                .map_or(String::new(), |why| {
+                    format!("not available here: {why}; otherwise ")
+                });
+            out.push((
+                "commands",
+                format!("{stuck}no network access, timeout {} s", v.timeout_seconds),
+            ));
         }
         None => out.push(("files", "no file access, no commands".into())),
     }
@@ -130,16 +187,28 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     if cfg.view.is_some() {
         turn += &format!(", {} commands", limits.max_tool_calls);
     }
-    out.push(("a turn", format!("{turn} or {} minutes", limits.max_wall_seconds.div_ceil(60))));
+    out.push((
+        "a turn",
+        format!("{turn} or {} minutes", limits.max_wall_seconds.div_ceil(60)),
+    ));
     if role.can_start_helpers() {
         // The helpers available with the default route. With another route, that route is available as well.
-        let of_first = role::settings(config, name, None, here).map(|(c, _)| c.helpers).unwrap_or_default();
-        let on = of_first.iter().map(|o| o.route.as_str()).collect::<Vec<_>>().join(", ");
+        let of_first = role::settings(config, name, None, here)
+            .map(|(c, _)| c.helpers)
+            .unwrap_or_default();
+        let on = of_first
+            .iter()
+            .map(|o| o.route.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         out.push((
             "helpers",
             match on.is_empty() || limits.max_helper_requests == 0 {
                 true => "none".into(),
-                false => format!("on {on}, {} requests per turn in total", limits.max_helper_requests),
+                false => format!(
+                    "on {on}, {} requests per turn in total",
+                    limits.max_helper_requests
+                ),
             },
         ));
     }
@@ -167,8 +236,17 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         },
     ));
     if spends || cfg.search.is_some() {
-        let stop = cfg.stop.as_ref().map_or(("1.00", "5.00"), |s| (&s.warn_usd, &s.stop_usd));
-        out.push(("money", format!("a thread warns at ${} and stops at ${}, based on an estimate", stop.0, stop.1)));
+        let stop = cfg
+            .stop
+            .as_ref()
+            .map_or(("1.00", "5.00"), |s| (&s.warn_usd, &s.stop_usd));
+        out.push((
+            "money",
+            format!(
+                "a thread warns at ${} and stops at ${}, based on an estimate",
+                stop.0, stop.1
+            ),
+        ));
     }
     out
 }
@@ -180,10 +258,25 @@ fn quoted(words: &str) -> String {
 
 /// The purpose of a role, for a line in a list.
 fn purpose(r: &Role) -> Option<String> {
-    let first = |t: &String| t.trim().split_inclusive(['.', '\n']).next().unwrap_or("").trim().to_string();
-    let words = r.about.clone().or(r.system_prompt.as_ref().map(first)).filter(|w| !w.is_empty())?;
+    let first = |t: &String| {
+        t.trim()
+            .split_inclusive(['.', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let words = r
+        .about
+        .clone()
+        .or(r.system_prompt.as_ref().map(first))
+        .filter(|w| !w.is_empty())?;
     let words = one_line(&words).to_string();
-    Some(if r.from == From::Project { quoted(&words) } else { words })
+    Some(if r.from == From::Project {
+        quoted(&words)
+    } else {
+        words
+    })
 }
 
 /// The access of a role to files.
@@ -216,7 +309,11 @@ fn brief_reach(r: &Role) -> String {
         Files::ChangeElsewhere => "changes some files",
         Files::Read => "reads files",
     };
-    let out = if r.helpers_can_go_online() { ", the web" } else { "" };
+    let out = if r.helpers_can_go_online() {
+        ", the web"
+    } else {
+        ""
+    };
     format!("{files}{out}")
 }
 
@@ -231,9 +328,15 @@ fn services(config: &Path) -> Vec<String> {
 fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     let (view, limits, stop, helpers) = role.parts();
     let mut out = Vec::new();
-    let mut row = |group: &str, key: &str, label: &str, is: String, all: Vec<(String, String, bool)>| {
-        let all: Vec<Value> =
-            all.into_iter().map(|(v, means, on)| json!({"value": v, "means": one_line(&means), "on": on})).collect();
+    let mut row = |group: &str,
+                   key: &str,
+                   label: &str,
+                   is: String,
+                   all: Vec<(String, String, bool)>| {
+        let all: Vec<Value> = all
+            .into_iter()
+            .map(|(v, means, on)| json!({"value": v, "means": one_line(&means), "on": on}))
+            .collect();
         let many = key == "routes";
         out.push(
             json!({"group": group, "key": key, "label": label, "is": one_line(&is), "choices": all, "many": many}),
@@ -249,7 +352,11 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         role.reach(),
         vec![
             (s("none"), s("no file access, no commands"), view.is_none()),
-            (s("read"), s("commands can read this directory, but not change it"), view.is_some() && !writes),
+            (
+                s("read"),
+                s("commands can read this directory, but not change it"),
+                view.is_some() && !writes,
+            ),
             (
                 s("change"),
                 s("commands can also change files in this directory. Each turn can be undone"),
@@ -263,7 +370,10 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         "web",
         "the web",
         s(if role.web { yes } else { "no access" }),
-        vec![(s("off"), s("no web access"), !role.web), (s("on"), s(yes), role.web)],
+        vec![
+            (s("off"), s("no web access"), !role.web),
+            (s("on"), s(yes), role.web),
+        ],
     );
     let has = services(config);
     if !has.is_empty() || role.search.is_some() {
@@ -271,55 +381,92 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         all.extend(has.into_iter().map(|n| {
             let on = role.search.as_ref() == Some(&n);
             let who = role::search_file(config, &n).map_or(n.clone(), |x| x.recipient());
-            (n, format!("helpers can search with {who}, which receives their queries"), on)
+            (
+                n,
+                format!("helpers can search with {who}, which receives their queries"),
+                on,
+            )
         }));
-        let is = role.search.as_ref().map_or("none".into(), |n| format!("helpers can search with {n}"));
+        let is = role
+            .search
+            .as_ref()
+            .map_or("none".into(), |n| format!("helpers can search with {n}"));
         row("Permissions", "search", "search", is, all);
     }
     // All configured routes, starting with those of the role in their order.
     let words = |n: &String| match role::route_file(config, n) {
         Some(r) => {
-            let price = r.price.as_ref().filter(|_| r.spends_money()).map(|p| format!(" · {}", p.words()));
+            let price = r
+                .price
+                .as_ref()
+                .filter(|_| r.spends_money())
+                .map(|p| format!(" · {}", p.words()));
             voice::route(&Route::of(n.clone(), &r)) + &price.unwrap_or_default()
         }
         None => "its route file can't be read".into(),
     };
-    let more = crate::setup::names(&config.join("routes")).into_iter().filter(|n| !role.routes.contains(n));
+    let more = crate::setup::names(&config.join("routes"))
+        .into_iter()
+        .filter(|n| !role.routes.contains(n));
     let all: Vec<String> = role.routes.iter().cloned().chain(more).collect();
     row(
         "Models",
         "routes",
         "models",
         role.routes.join(", "),
-        all.iter().map(|n| (n.clone(), words(n), role.routes.contains(n))).collect(),
+        all.iter()
+            .map(|n| (n.clone(), words(n), role.routes.contains(n)))
+            .collect(),
     );
     row(
         "Models",
         "default",
         "the default model",
         role.routes.first().cloned().unwrap_or_default(),
-        role.routes.iter().enumerate().map(|(i, n)| (n.clone(), words(n), i == 0)).collect(),
+        role.routes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.clone(), words(n), i == 0))
+            .collect(),
     );
-    let mut efforts = vec![(s("default"), s("as set in the route"), role.effort.is_none())];
-    efforts.extend(EFFORTS.iter().map(|e| (s(e), String::new(), role.effort.as_deref() == Some(e))));
+    let mut efforts = vec![(
+        s("default"),
+        s("as set in the route"),
+        role.effort.is_none(),
+    )];
+    efforts.extend(
+        EFFORTS
+            .iter()
+            .map(|e| (s(e), String::new(), role.effort.as_deref() == Some(e))),
+    );
     row(
         "Models",
         "effort",
         "effort",
-        role.effort.as_ref().map_or("as set in the route".into(), |e| format!("{e}, if the model supports it")),
+        role.effort
+            .as_ref()
+            .map_or("as set in the route".into(), |e| {
+                format!("{e}, if the model supports it")
+            }),
         efforts,
     );
     if role.can_start_helpers() {
         let auto = "the thread's model, plus all subscription and local models of this role";
         let mut all = vec![
             (s("auto"), s(auto), helpers.is_none()),
-            (s("none"), s("the model can't start helpers"), helpers.is_some_and(<[String]>::is_empty)),
+            (
+                s("none"),
+                s("the model can't start helpers"),
+                helpers.is_some_and(<[String]>::is_empty),
+            ),
         ];
-        all.extend(
-            role.routes
-                .iter()
-                .map(|n| (n.clone(), format!("only {}", words(n)), helpers == Some(std::slice::from_ref(n)))),
-        );
+        all.extend(role.routes.iter().map(|n| {
+            (
+                n.clone(),
+                format!("only {}", words(n)),
+                helpers == Some(std::slice::from_ref(n)),
+            )
+        }));
         let is = match helpers {
             None => s(auto),
             Some([]) => s("none"),
@@ -333,55 +480,124 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         of.push(now);
         of.sort_unstable();
         of.dedup();
-        of.into_iter().map(|n| (n.to_string(), format!("{n} {unit}"), n == now)).collect()
+        of.into_iter()
+            .map(|n| (n.to_string(), format!("{n} {unit}"), n == now))
+            .collect()
     };
     let minutes = limits.max_wall_seconds.div_ceil(60);
     let mut turn = |key: &str, label: &str, now: u64, of: &[u64], unit: &str| {
-        row("Turn limits", key, label, format!("after {now} {unit}"), numbers(of, now, unit));
+        row(
+            "Turn limits",
+            key,
+            label,
+            format!("after {now} {unit}"),
+            numbers(of, now, unit),
+        );
     };
-    turn("minutes", "time", minutes, &[5, 10, 30, 60, 120, 480], "minutes");
-    turn("requests", "requests", limits.max_requests.into(), &[10, 20, 40, 80, 200], "requests");
+    turn(
+        "minutes",
+        "time",
+        minutes,
+        &[5, 10, 30, 60, 120, 480],
+        "minutes",
+    );
+    turn(
+        "requests",
+        "requests",
+        limits.max_requests.into(),
+        &[10, 20, 40, 80, 200],
+        "requests",
+    );
     if view.is_some() {
-        turn("commands", "commands", limits.max_tool_calls.into(), &[20, 40, 80, 200, 500], "commands");
+        turn(
+            "commands",
+            "commands",
+            limits.max_tool_calls.into(),
+            &[20, 40, 80, 200, 500],
+            "commands",
+        );
     }
-    if role.routes.iter().filter_map(|n| role::route_file(config, n)).any(|r| r.spends_money()) {
+    if role
+        .routes
+        .iter()
+        .filter_map(|n| role::route_file(config, n))
+        .any(|r| r.spends_money())
+    {
         let money = |of: &[&str], now: &String, what: &str| {
             let mut of: Vec<String> = of.iter().map(|n| s(n)).collect();
             if !of.contains(now) {
                 of.push(now.clone());
             }
-            of.sort_by(|a, b| a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse().unwrap_or(0.0)));
+            of.sort_by(|a, b| {
+                a.parse::<f64>()
+                    .unwrap_or(0.0)
+                    .total_cmp(&b.parse().unwrap_or(0.0))
+            });
             of.into_iter()
-                .map(|n| (n.clone(), format!("{what} at ${n}, based on an estimate"), n == *now))
+                .map(|n| {
+                    (
+                        n.clone(),
+                        format!("{what} at ${n}, based on an estimate"),
+                        n == *now,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let group = "Spending";
         let is = |what: &str, n: &String| format!("at ${n}, based on an estimate{what}");
         let all = money(&["0.10", "0.50", "1.00", "5.00"], &stop.warn_usd, "warns");
         row(group, "warn", "warns", is("", &stop.warn_usd), all);
-        let all = money(&["0.50", "1.00", "5.00", "10.00", "20.00"], &stop.stop_usd, "stops");
-        row(group, "stop", "stops", is(". Only a limit on the provider's key is a real cap", &stop.stop_usd), all);
+        let all = money(
+            &["0.50", "1.00", "5.00", "10.00", "20.00"],
+            &stop.stop_usd,
+            "stops",
+        );
+        row(
+            group,
+            "stop",
+            "stops",
+            is(
+                ". Only a limit on the provider's key is a real cap",
+                &stop.stop_usd,
+            ),
+            all,
+        );
     }
     // Mark the choices that would extend the role's permissions. This is determined by comparing the
     // resulting roles, not inferred from the setting.
     let own = fs::read_to_string(config.join(format!("roles/{name}.json")));
     let own = own.unwrap_or_else(|_| initial_settings(name));
     for r in &mut out {
-        let (key, many) = (r["key"].as_str().unwrap_or("").to_string(), r["many"] == true);
+        let (key, many) = (
+            r["key"].as_str().unwrap_or("").to_string(),
+            r["many"] == true,
+        );
         for c in r["choices"].as_array_mut().into_iter().flatten() {
             let value = c["value"].as_str().unwrap_or("").to_string();
             let wanted = match (many, c["on"] == true) {
                 (false, true) => continue,
                 (false, false) => value,
                 // Selecting one of several values removes it or adds it at the end. The others are unchanged.
-                (true, true) => role.routes.iter().filter(|n| **n != value).cloned().collect::<Vec<_>>().join(","),
+                (true, true) => role
+                    .routes
+                    .iter()
+                    .filter(|n| **n != value)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(","),
                 (true, false) => format!("{},{value}", role.routes.join(",")),
             };
             // If the effect can't be determined here, it is reported when the change is applied.
-            let then =
-                with_setting(config, name, &own, &key, &wanted).and_then(|t| role::preview(config, name, &t, None));
-            let gains = then.map_or(Vec::new(), |then| additional_permissions(config, role, &then));
-            c["grows"] = if gains.is_empty() { Value::Null } else { json!(one_line(&gains.join("; "))) };
+            let then = with_setting(config, name, &own, &key, &wanted)
+                .and_then(|t| role::preview(config, name, &t, None));
+            let gains = then.map_or(Vec::new(), |then| {
+                additional_permissions(config, role, &then)
+            });
+            c["grows"] = if gains.is_empty() {
+                Value::Null
+            } else {
+                json!(one_line(&gains.join("; ")))
+            };
         }
     }
     out
@@ -391,17 +607,33 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
 fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> {
     let mut out = Vec::new();
     let ((had, was, stop, _), (view, limits, stops, _)) = (old.parts(), new.parts());
-    let place = |f: &String| if f == "." { "this directory".into() } else { short(Path::new(f)) };
+    let place = |f: &String| {
+        if f == "." {
+            "this directory".into()
+        } else {
+            short(Path::new(f))
+        }
+    };
     let files = |v: Option<&skein::config::ViewConfig>, all: bool| -> Vec<String> {
         let read = v.iter().filter(|_| all).flat_map(|v| &v.read);
-        v.iter().flat_map(|v| &v.write).chain(read).map(place).collect()
+        v.iter()
+            .flat_map(|v| &v.write)
+            .chain(read)
+            .map(place)
+            .collect()
     };
     let new_ones = |all: bool| {
         let known = files(had, all);
-        files(view, all).into_iter().filter(|f| !known.contains(f)).collect::<Vec<_>>()
+        files(view, all)
+            .into_iter()
+            .filter(|f| !known.contains(f))
+            .collect::<Vec<_>>()
     };
     let writes = new_ones(false);
-    let reads: Vec<String> = new_ones(true).into_iter().filter(|f| !writes.contains(f)).collect();
+    let reads: Vec<String> = new_ones(true)
+        .into_iter()
+        .filter(|f| !writes.contains(f))
+        .collect();
     if !reads.is_empty() {
         out.push(format!("commands can read {}", reads.join(", ")));
     }
@@ -411,9 +643,15 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     if new.web && !old.web {
         out.push("helpers can read public pages, without access to your files".into());
     }
-    if let Some(n) = new.search.as_ref().filter(|n| old.search.as_ref() != Some(n)) {
+    if let Some(n) = new
+        .search
+        .as_ref()
+        .filter(|n| old.search.as_ref() != Some(n))
+    {
         let who = role::search_file(config, n).map_or(n.clone(), |x| x.recipient());
-        out.push(format!("helpers can search with {who}, which receives their queries"));
+        out.push(format!(
+            "helpers can search with {who}, which receives their queries"
+        ));
     }
     let words = |n: &String| {
         let words = role::route_file(config, n).map(|r| voice::route(&Route::of(n.clone(), &r)));
@@ -421,50 +659,93 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     };
     let paid = |n: &String| role::route_file(config, n).is_some_and(|r| r.spends_money());
     for n in new.routes.iter().filter(|n| !old.routes.contains(n)) {
-        out.push(format!("the contents of its threads can be sent to {}", words(n)));
+        out.push(format!(
+            "the contents of its threads can be sent to {}",
+            words(n)
+        ));
     }
-    if let Some(n) = new.routes.first().filter(|n| old.routes.first() != Some(n) && paid(n)) {
+    if let Some(n) = new
+        .routes
+        .first()
+        .filter(|n| old.routes.first() != Some(n) && paid(n))
+    {
         out.push(format!("{n}, which is metered, becomes the default model"));
     }
     let mut helps: Vec<String> = Vec::new();
     for own in new.routes.iter().filter(|n| old.routes.contains(n)) {
         let before = old.paid_helpers(config, own);
-        helps.extend(new.paid_helpers(config, own).into_iter().filter(|n| !before.contains(n)));
+        helps.extend(
+            new.paid_helpers(config, own)
+                .into_iter()
+                .filter(|n| !before.contains(n)),
+        );
     }
     helps.sort();
     helps.dedup();
     if !helps.is_empty() {
-        out.push(format!("helpers can use {}, which is metered", helps.join(", ")));
+        out.push(format!(
+            "helpers can use {}, which is metered",
+            helps.join(", ")
+        ));
     }
     let mut longer = |now: u64, then: u64, unit: &str| {
         if then > now {
             out.push(format!("a turn can take {then} {unit} instead of {now}"));
         }
     };
-    longer(was.max_wall_seconds.div_ceil(60), limits.max_wall_seconds.div_ceil(60), "minutes");
-    longer(was.max_requests.into(), limits.max_requests.into(), "requests");
-    longer(was.max_tool_calls.into(), limits.max_tool_calls.into(), "commands");
+    longer(
+        was.max_wall_seconds.div_ceil(60),
+        limits.max_wall_seconds.div_ceil(60),
+        "minutes",
+    );
+    longer(
+        was.max_requests.into(),
+        limits.max_requests.into(),
+        "requests",
+    );
+    longer(
+        was.max_tool_calls.into(),
+        limits.max_tool_calls.into(),
+        "commands",
+    );
     let more = |a: &str, b: &str| b.parse::<f64>().unwrap_or(0.0) > a.parse::<f64>().unwrap_or(0.0);
     if more(&stop.warn_usd, &stops.warn_usd) {
-        out.push(format!("a thread warns at ${} instead of ${}", stops.warn_usd, stop.warn_usd));
+        out.push(format!(
+            "a thread warns at ${} instead of ${}",
+            stops.warn_usd, stop.warn_usd
+        ));
     }
     if more(&stop.stop_usd, &stops.stop_usd) {
-        out.push(format!("a thread stops at ${} instead of ${}, based on an estimate", stops.stop_usd, stop.stop_usd));
+        out.push(format!(
+            "a thread stops at ${} instead of ${}, based on an estimate",
+            stops.stop_usd, stop.stop_usd
+        ));
     }
     out
 }
 
 /// Change settings of a user role. A built-in role is first copied to the user's roles, and a missing one is
 /// created from the role named by `like`. Everything is validated before anything is written.
-fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: &Path) -> Result<i32, Fail> {
+fn set(
+    config: &Path,
+    name: &str,
+    like: Option<&str>,
+    changes: &[String],
+    here: &Path,
+) -> Result<i32, Fail> {
     check_name("role", name)?;
     let folder = config.join("roles");
-    let (json, md) = (folder.join(format!("{name}.json")), folder.join(format!("{name}.md")));
+    let (json, md) = (
+        folder.join(format!("{name}.json")),
+        folder.join(format!("{name}.md")),
+    );
     let old = fs::read_to_string(&json).ok();
     let mut words = fs::read_to_string(&md).ok();
     let is_own = old.is_some() || words.is_some();
     if is_own && like.is_some() {
-        return Err(format!("role {name} already exists; -r can only be used to create a role").into());
+        return Err(
+            format!("role {name} already exists; -r can only be used to create a role").into(),
+        );
     }
     let is_there = role::open(config, name, here).map(|r| r.from);
     let mut new_words = false;
@@ -482,11 +763,16 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
             new_words = words.is_some();
             initial_settings(name)
         }
-        (None, Ok(_)) => return Err(format!("role {name} already exists; choose another name").into()),
+        (None, Ok(_)) => {
+            return Err(format!("role {name} already exists; choose another name").into())
+        }
         (None, Err(e)) => {
-            let like = like.ok_or_else(|| Fail::from(e).hint(format!("skein role -r {PLAIN} {name}")))?;
+            let like =
+                like.ok_or_else(|| Fail::from(e).hint(format!("skein role -r {PLAIN} {name}")))?;
             if !folder.join(format!("{like}.json")).exists() {
-                return Err(Fail::from(format!("{like:?} is not one of your roles")).hint("skein role"));
+                return Err(
+                    Fail::from(format!("{like:?} is not one of your roles")).hint("skein role")
+                );
             }
             // If the source role itself inherits, copy its settings, because they can be more restrictive
             // than those of its parent.
@@ -502,18 +788,21 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
     };
     let mut text = before.clone();
     for change in changes {
-        let (key, value) = change
-            .split_once('=')
-            .ok_or_else(|| Fail::from(format!("expected setting=value, not {change:?}")).hint("skein role -h"))?;
-        text = with_setting(config, name, &text, key, value).map_err(|e| Fail::from(format!("role {name:?}: {e}")))?;
+        let (key, value) = change.split_once('=').ok_or_else(|| {
+            Fail::from(format!("expected setting=value, not {change:?}")).hint("skein role -h")
+        })?;
+        text = with_setting(config, name, &text, key, value)
+            .map_err(|e| Fail::from(format!("role {name:?}: {e}")))?;
     }
     if text == before && is_own {
         return check(config, name, here);
     }
     role::try_out(config, name, &text, words.clone(), here)?;
     if let Some((other, why)) = role::role_broken_by(config, name, &text, here) {
-        return Err(Fail::from(format!("role {other} inherits from {name} and would no longer be usable: {why}"))
-            .hint(format!("skein role {other}")));
+        return Err(Fail::from(format!(
+            "role {other} inherits from {name} and would no longer be usable: {why}"
+        ))
+        .hint(format!("skein role {other}")));
     }
     private_folder(&folder)?;
     if let Some(words) = words.filter(|_| new_words) {
@@ -527,14 +816,31 @@ fn set(config: &Path, name: &str, like: Option<&str>, changes: &[String], here: 
 }
 
 /// The contents of the role's file with one setting changed.
-fn with_setting(config: &Path, name: &str, text: &str, key: &str, value: &str) -> Result<String, String> {
-    let own: Value = serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))?;
-    let from = own["like"].as_str().map(|l| config.join(format!("roles/{l}.json")));
-    let there = from.and_then(|f| fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok());
+fn with_setting(
+    config: &Path,
+    name: &str,
+    text: &str,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    let own: Value =
+        serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))?;
+    let from = own["like"]
+        .as_str()
+        .map(|l| config.join(format!("roles/{l}.json")));
+    let there = from
+        .and_then(|f| fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok());
     let there: Value = there.unwrap_or_default();
     // The effective value, whether it is defined here or inherited.
     let now = |k: &str| own.get(k).unwrap_or(&there[k]).clone();
-    let list = |v: &str| v.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let list = |v: &str| {
+        v.split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
     let known = |n: &String| match role::route_file(config, n) {
         Some(_) => Ok(()),
         None => Err(format!("route {n:?} doesn't exist or can't be read")),
@@ -549,7 +855,11 @@ fn with_setting(config: &Path, name: &str, text: &str, key: &str, value: &str) -
         all.insert(field.into(), new);
         (object.to_string(), Value::Object(all))
     };
-    let count = || value.parse::<u64>().map_err(|_| format!("{key} must be a number, not {value:?}"));
+    let count = || {
+        value
+            .parse::<u64>()
+            .map_err(|_| format!("{key} must be a number, not {value:?}"))
+    };
     let (field, new) = match key {
         "files" => {
             let mut view = now("view").as_object().cloned().unwrap_or_default();
@@ -621,8 +931,9 @@ fn with_setting(config: &Path, name: &str, text: &str, key: &str, value: &str) -
             ))
         }
     };
-    crate::add::with_value(text, &field, &new)
-        .ok_or(format!("{name}.json has a structure that can only be changed in an editor"))
+    crate::add::with_value(text, &field, &new).ok_or(format!(
+        "{name}.json has a structure that can only be changed in an editor"
+    ))
 }
 
 /// The settings of a role that only inherits.
@@ -689,8 +1000,13 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
 /// Find the editor in the same way as Git. The variable can contain options, so it is run by a shell.
 fn open(file: &Path) -> Result<(), Fail> {
     let set = |v| std::env::var(v).ok().filter(|e| !e.trim().is_empty());
-    let editor = set("VISUAL").or_else(|| set("EDITOR")).unwrap_or_else(|| "vi".into());
-    let done = Command::new("/bin/sh").args(["-c", &format!("{editor} \"$1\""), "sh"]).arg(file).status();
+    let editor = set("VISUAL")
+        .or_else(|| set("EDITOR"))
+        .unwrap_or_else(|| "vi".into());
+    let done = Command::new("/bin/sh")
+        .args(["-c", &format!("{editor} \"$1\""), "sh"])
+        .arg(file)
+        .status();
     match done {
         Ok(s) if s.success() => Ok(()),
         _ => Err(format!("the editor {editor:?} failed").into()),
@@ -701,5 +1017,10 @@ fn open(file: &Path) -> Result<(), Fail> {
 fn check(config: &Path, name: &str, here: &Path) -> Result<i32, Fail> {
     let role = role::open(config, name, here)?;
     role::settings(config, name, None, here)?;
-    say(&format!("{name}  {}\n", one_line(&role.summary(config, here)))).map(|()| 0).map_err(Fail::from)
+    say(&format!(
+        "{name}  {}\n",
+        one_line(&role.summary(config, here))
+    ))
+    .map(|()| 0)
+    .map_err(Fail::from)
 }

@@ -12,7 +12,9 @@ pub struct Hit {
 }
 
 const MAX_BYTES: usize = 40_000_000;
-const KINDS: [&str; 14] = ["rs", "py", "c", "h", "md", "toml", "sh", "js", "ts", "tsx", "swift", "go", "rb", "txt"];
+const KINDS: [&str; 14] = [
+    "rs", "py", "c", "h", "md", "toml", "sh", "js", "ts", "tsx", "swift", "go", "rb", "txt",
+];
 
 struct Folder {
     texts: Vec<(String, Lines)>,
@@ -23,9 +25,15 @@ struct Folder {
 fn folder() -> &'static Folder {
     static FOLDER: OnceLock<Folder> = OnceLock::new();
     FOLDER.get_or_init(|| {
-        let mut f = Folder { texts: Vec::new(), skipped: 0 };
+        let mut f = Folder {
+            texts: Vec::new(),
+            skipped: 0,
+        };
         let mut left = MAX_BYTES;
-        for n in code::all().iter().filter(|n| n.rsplit('.').next().is_some_and(|k| KINDS.contains(&k))) {
+        for n in code::all()
+            .iter()
+            .filter(|n| n.rsplit('.').next().is_some_and(|k| KINDS.contains(&k)))
+        {
             let lines = code::read(n).and_then(|l| {
                 left = left.checked_sub(l.iter().map(String::len).sum())?;
                 Some(l)
@@ -61,20 +69,41 @@ pub fn words(question: &str) -> Vec<String> {
 pub fn search(words: &[String]) -> (Vec<Hit>, usize, usize) {
     let (mut hits, mut seen, mut in_files) = (Vec::<(f64, Hit)>::new(), 0, 0);
     let texts = &folder().texts;
-    let count = |w: &str| texts.iter().flat_map(|t| t.1.iter()).filter(|l| l.to_lowercase().contains(w)).count();
-    let weight: Vec<f64> = words.iter().map(|w| 1.0 / (1.0 + count(w) as f64).ln_1p()).collect();
+    let count = |w: &str| {
+        texts
+            .iter()
+            .flat_map(|t| t.1.iter())
+            .filter(|l| l.to_lowercase().contains(w))
+            .count()
+    };
+    let weight: Vec<f64> = words
+        .iter()
+        .map(|w| 1.0 / (1.0 + count(w) as f64).ln_1p())
+        .collect();
     for (f, lines) in texts {
         let mut any = false;
         for (i, l) in lines.iter().enumerate() {
             let low = l.to_lowercase();
-            let mut score: f64 = words.iter().zip(&weight).filter(|(w, _)| low.contains(w.as_str())).map(|x| x.1).sum();
+            let mut score: f64 = words
+                .iter()
+                .zip(&weight)
+                .filter(|(w, _)| low.contains(w.as_str()))
+                .map(|x| x.1)
+                .sum();
             if score > 0.0 {
                 seen += 1;
                 any = true;
                 if f.ends_with(".md") {
                     score *= 0.6;
                 }
-                hits.push((score, Hit { path: f.to_string(), line: i + 1, text: l.clone() }));
+                hits.push((
+                    score,
+                    Hit {
+                        path: f.to_string(),
+                        line: i + 1,
+                        text: l.clone(),
+                    },
+                ));
             }
         }
         in_files += usize::from(any);

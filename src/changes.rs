@@ -11,7 +11,9 @@
 //! programs while a command is running are attributed to the command.
 
 use crate::config::ViewConfig;
-use crate::durability::{durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock};
+use crate::durability::{
+    durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock,
+};
 use crate::exec::{is_hidden, End, View, PATH};
 use crate::helpers;
 use crate::http_client::ReplyStatus;
@@ -95,16 +97,22 @@ struct Disk {
 
 impl Disk {
     fn new(folders: &[String]) -> Self {
-        Self { folders: folders.iter().map(PathBuf::from).collect(), known: HashMap::new() }
+        Self {
+            folders: folders.iter().map(PathBuf::from).collect(),
+            known: HashMap::new(),
+        }
     }
 
     fn names(&mut self, folder: &Path) -> io::Result<Option<&HashMap<OsString, u64>>> {
         if !self.known.contains_key(folder) {
-            let is_folder = none_if_unresolvable(fs::symlink_metadata(folder))?.is_some_and(|m| m.is_dir());
+            let is_folder =
+                none_if_unresolvable(fs::symlink_metadata(folder))?.is_some_and(|m| m.is_dir());
             let names = match is_folder {
-                true => {
-                    Some(fs::read_dir(folder)?.map(|e| e.map(|e| (e.file_name(), e.ino()))).collect::<Result<_, _>>()?)
-                }
+                true => Some(
+                    fs::read_dir(folder)?
+                        .map(|e| e.map(|e| (e.file_name(), e.ino())))
+                        .collect::<Result<_, _>>()?,
+                ),
                 false => None,
             };
             self.known.insert(folder.to_path_buf(), names);
@@ -117,14 +125,25 @@ impl Disk {
         if self.folders.iter().any(|f| f == path) {
             return Ok(Some(path.to_path_buf()));
         }
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Ok(None) };
-        let Some(parent) = self.spelled(parent)? else { return Ok(None) };
-        let Some(names) = self.names(&parent)? else { return Ok(None) };
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        let Some(parent) = self.spelled(parent)? else {
+            return Ok(None);
+        };
+        let Some(names) = self.names(&parent)? else {
+            return Ok(None);
+        };
         if names.contains_key(name) {
             return Ok(Some(parent.join(name)));
         }
-        let Some(m) = none_if_unresolvable(fs::symlink_metadata(parent.join(name)))? else { return Ok(None) };
-        Ok(names.iter().find(|(_, ino)| **ino == m.ino()).map(|(n, _)| parent.join(n)))
+        let Some(m) = none_if_unresolvable(fs::symlink_metadata(parent.join(name)))? else {
+            return Ok(None);
+        };
+        Ok(names
+            .iter()
+            .find(|(_, ino)| **ino == m.ino())
+            .map(|(n, _)| parent.join(n)))
     }
 }
 
@@ -132,7 +151,14 @@ impl Disk {
 /// directory, or its symlinks form a loop.
 fn none_if_unresolvable<T>(got: io::Result<T>) -> io::Result<Option<T>> {
     match got {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => Ok(None),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+            ) =>
+        {
+            Ok(None)
+        }
         got => got.map(Some),
     }
 }
@@ -141,7 +167,10 @@ impl Stamp {
     /// The state of a regular file or symlink with exactly this name. Returns an error if it can't be
     /// determined.
     fn of(path: &str, disk: &mut Disk) -> io::Result<Option<Self>> {
-        if disk.spelled(Path::new(path))?.is_none_or(|p| p != Path::new(path)) {
+        if disk
+            .spelled(Path::new(path))?
+            .is_none_or(|p| p != Path::new(path))
+        {
             return Ok(None);
         }
         Self::at(path)
@@ -149,7 +178,9 @@ impl Stamp {
 
     /// The state of whatever the system finds at this path, regardless of spelling.
     fn at(path: &str) -> io::Result<Option<Self>> {
-        let Some(m) = none_if_unresolvable(fs::symlink_metadata(path))? else { return Ok(None) };
+        let Some(m) = none_if_unresolvable(fs::symlink_metadata(path))? else {
+            return Ok(None);
+        };
         let kind = m.file_type();
         Ok((kind.is_file() || kind.is_symlink()).then(|| Self {
             ino: m.ino(),
@@ -165,7 +196,9 @@ impl Stamp {
 
     fn content(&self, path: &Path) -> Option<Vec<u8>> {
         match self.is_link() {
-            true => fs::read_link(path).ok().map(|l| l.into_os_string().into_vec()),
+            true => fs::read_link(path)
+                .ok()
+                .map(|l| l.into_os_string().into_vec()),
             false if self.len > MAX_STORED_BYTES => None,
             false => fs::read(path).ok(),
         }
@@ -228,15 +261,24 @@ fn reader(folders: &[String]) -> Result<View, String> {
 }
 
 /// For small files, most of the time is spent waiting for the disk, so four threads work in parallel.
-fn in_parallel<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
+fn in_parallel<T: Sync, R: Send>(
+    all: &[T],
+    work: impl Fn(&T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
     const MIN_PER_THREAD: usize = 64;
     let share = all.len().div_ceil(4).max(MIN_PER_THREAD);
     let done: Result<Vec<Vec<R>>, String> = std::thread::scope(|s| {
         let work = &work;
-        let workers: Vec<_> = all.chunks(share).map(|some| s.spawn(move || some.iter().map(work).collect())).collect();
+        let workers: Vec<_> = all
+            .chunks(share)
+            .map(|some| s.spawn(move || some.iter().map(work).collect()))
+            .collect();
         workers
             .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err("a copy operation did not complete".into())))
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("a copy operation did not complete".into()))
+            })
             .collect()
     });
     Ok(done?.into_iter().flatten().collect())
@@ -256,7 +298,13 @@ struct Found {
 
 impl Before {
     fn with(thread: PathBuf, list: List, view: View) -> Self {
-        Self { thread, list, view, copied: BTreeMap::new(), not_copied: BTreeSet::new() }
+        Self {
+            thread,
+            list,
+            view,
+            copied: BTreeMap::new(),
+            not_copied: BTreeSet::new(),
+        }
     }
 
     /// The copies are made by `update_copies`.
@@ -264,8 +312,14 @@ impl Before {
         let view = reader(folders)?;
         let copies = thread.join(COPIES);
         let bad = |e: std::io::Error| format!("{}: {e}", copies.display());
-        fs::DirBuilder::new().mode(0o700).create(&copies).map_err(bad)?;
-        let list = List { folders: folders.to_vec(), ..List::default() };
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&copies)
+            .map_err(bad)?;
+        let list = List {
+            folders: folders.to_vec(),
+            ..List::default()
+        };
         Ok(Self::with(thread.to_path_buf(), list, view))
     }
 
@@ -295,10 +349,16 @@ impl Before {
             // in the directory are already tracked here, or a command could use it to hide changes.
             let is_followed = |f: &str| {
                 let folder = format!("{folder}/{}", &f[2..]);
-                self.list.files.range(folder.clone()..).next().is_some_and(|known| known.0.starts_with(&folder))
+                self.list
+                    .files
+                    .range(folder.clone()..)
+                    .next()
+                    .is_some_and(|known| known.0.starts_with(&folder))
             };
             let tag = |name: &str| {
-                let folder = name.strip_suffix("CACHEDIR.TAG").filter(|f| f.ends_with('/') && *f != "./");
+                let folder = name
+                    .strip_suffix("CACHEDIR.TAG")
+                    .filter(|f| f.ends_with('/') && *f != "./");
                 folder.filter(|f| !is_followed(f)).map(str::to_string)
             };
             // Only `find` begins each name with `./`.
@@ -314,7 +374,12 @@ impl Before {
                     _ => {
                         let path = Path::new(&folder).join(name.strip_prefix("./").unwrap_or(name));
                         if let Some(f) = again.iter().find(|f| name.starts_with(f.as_str())) {
-                            ignored.insert(Path::new(&folder).join(&f[2..]).to_string_lossy().into_owned());
+                            ignored.insert(
+                                Path::new(&folder)
+                                    .join(&f[2..])
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
                             continue;
                         }
                         // `.gitignore` files are always tracked. Otherwise, one could hide itself and other
@@ -345,7 +410,11 @@ impl Before {
         }
         files.extend(self.list.files.keys().cloned());
         // An ignored directory covers everything inside it.
-        let folders: Vec<String> = ignored.iter().filter(|i| i.ends_with('/')).cloned().collect();
+        let folders: Vec<String> = ignored
+            .iter()
+            .filter(|i| i.ends_with('/'))
+            .cloned()
+            .collect();
         ignored.retain(|i| !folders.iter().any(|f| i != f && i.starts_with(f.as_str())));
         files.retain(|f| !is_hidden(Path::new(f)));
         Ok((files, ignored))
@@ -383,7 +452,9 @@ impl Before {
                 self.list.next += 1;
             }
         }
-        let cloned = in_parallel(&new, |(path, number)| self.copy_one(path, *number, clone_file))?;
+        let cloned = in_parallel(&new, |(path, number)| {
+            self.copy_one(path, *number, clone_file)
+        })?;
         let mut rest = Vec::new();
         for ((path, number), made) in new.into_iter().zip(cloned) {
             match made {
@@ -431,7 +502,9 @@ impl Before {
         if news {
             let list = serde_json::to_vec(&self.list).map_err(|e| e.to_string())?;
             let new = file.with_extension("new");
-            fs::write(&new, list).and_then(|()| fs::rename(&new, &file)).map_err(|e| format!("{LIST}: {e}"))?;
+            fs::write(&new, list)
+                .and_then(|()| fs::rename(&new, &file))
+                .map_err(|e| format!("{LIST}: {e}"))?;
         }
         Ok(missing)
     }
@@ -446,16 +519,22 @@ impl Before {
         copy: impl Fn(&str, &Path) -> io::Result<bool>,
     ) -> Result<Option<(Stamp, bool)>, String> {
         let bad = |e: io::Error| format!("can't copy {path}: {e}");
-        let Some(now) = Stamp::at(path).map_err(bad)? else { return Ok(None) };
+        let Some(now) = Stamp::at(path).map_err(bad)? else {
+            return Ok(None);
+        };
         let to = self.copy(number);
         let made = match now.is_link() {
-            true => fs::read_link(path).and_then(|l| symlink(l, &to)).map(|()| true),
+            true => fs::read_link(path)
+                .and_then(|l| symlink(l, &to))
+                .map(|()| true),
             false => copy(path, &to),
         };
         match made {
             // Commands can't read the file either, but they could replace it.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some((now, true))),
-            other => Ok(none_if_unresolvable(other).map_err(bad)?.map(|copied| (now, copied))),
+            other => Ok(none_if_unresolvable(other)
+                .map_err(bad)?
+                .map(|copied| (now, copied))),
         }
     }
 
@@ -467,7 +546,9 @@ impl Before {
         let mut last = None;
         for _ in 0..MAX_ATTEMPTS {
             let made = self.copy_one(path, number, |from, to| fs::copy(from, to).map(|_| true))?;
-            let Some((stamp, _)) = made else { return Ok(None) };
+            let Some((stamp, _)) = made else {
+                return Ok(None);
+            };
             let now = Stamp::at(path).map_err(|e| format!("can't copy {path}: {e}"))?;
             if now.as_ref() == Some(&stamp) && stamp.len <= MAX_STORED_BYTES {
                 return Ok(Some((stamp, true)));
@@ -487,7 +568,8 @@ impl Before {
         for path in files {
             let old = self.list.files.get(&path);
             // The file already existed and is no longer ignored, so it wasn't created by the command.
-            let was_ignored = |i: &String| path == *i || i.ends_with('/') && path.starts_with(i.as_str());
+            let was_ignored =
+                |i: &String| path == *i || i.ends_with('/') && path.starts_with(i.as_str());
             if old.is_none() && self.list.ignored.iter().any(was_ignored) {
                 continue;
             }
@@ -509,16 +591,33 @@ impl Before {
                     continue;
                 }
             }
-            let keep = |of: Option<(&Stamp, Option<Vec<u8>>)>| -> Result<Option<SavedFile>, String> {
-                let Some((stamp, content)) = of else { return Ok(None) };
-                let kept = content.map(|c| stage_blob(&self.thread, &c)).transpose();
-                let kept = kept.map_err(|e| format!("can't store {path}: {e}"))?;
-                let len = kept.as_ref().map_or(stamp.len, |k| k.1);
-                Ok(Some(SavedFile { blob: kept.map(|k| k.0), len, mode: stamp.mode }))
-            };
+            let keep =
+                |of: Option<(&Stamp, Option<Vec<u8>>)>| -> Result<Option<SavedFile>, String> {
+                    let Some((stamp, content)) = of else {
+                        return Ok(None);
+                    };
+                    let kept = content.map(|c| stage_blob(&self.thread, &c)).transpose();
+                    let kept = kept.map_err(|e| format!("can't store {path}: {e}"))?;
+                    let len = kept.as_ref().map_or(stamp.len, |k| k.1);
+                    Ok(Some(SavedFile {
+                        blob: kept.map(|k| k.0),
+                        len,
+                        mode: stamp.mode,
+                    }))
+                };
             let (before, after) = (keep(was)?, keep(is)?);
-            let mut change = Change { path, before, after, added: 0, removed: 0, patch: String::new() };
-            let long = [&change.before, &change.after].into_iter().flatten().any(|k| k.len > MAX_COMPARED_BYTES);
+            let mut change = Change {
+                path,
+                before,
+                after,
+                added: 0,
+                removed: 0,
+                patch: String::new(),
+            };
+            let long = [&change.before, &change.after]
+                .into_iter()
+                .flatten()
+                .any(|k| k.len > MAX_COMPARED_BYTES);
             if long || room == 0 {
                 change.patch = MORE.into();
                 out.push(change);
@@ -538,8 +637,14 @@ impl Before {
             out.push(change);
         }
         // The directory doesn't exist if no content has been stored in this thread.
-        if out.iter().flat_map(|c| [&c.before, &c.after]).flatten().any(|k| k.blob.is_some()) {
-            durable_sync_dir(&self.thread.join("blobs")).map_err(|e| format!("can't store the changes: {e}"))?;
+        if out
+            .iter()
+            .flat_map(|c| [&c.before, &c.after])
+            .flatten()
+            .any(|k| k.blob.is_some())
+        {
+            durable_sync_dir(&self.thread.join("blobs"))
+                .map_err(|e| format!("can't store the changes: {e}"))?;
         }
         // A path that is tracked, or a directory that contains a tracked file, already existed.
         // Git writes a slash after the name of a directory.
@@ -547,14 +652,22 @@ impl Before {
             let next = self.list.files.range(new.clone()..).next();
             next.is_some_and(|f| f.0 == new || (new.ends_with('/') && f.0.starts_with(new)))
         };
-        let mut new: Vec<String> =
-            ignored.into_iter().filter(|i| !self.list.ignored.contains(i) && !known(i)).collect();
+        let mut new: Vec<String> = ignored
+            .into_iter()
+            .filter(|i| !self.list.ignored.contains(i) && !known(i))
+            .collect();
         new.retain(|i| !is_hidden(Path::new(i)));
         let is_gone = |i: &&String| {
-            none_if_unresolvable(fs::symlink_metadata(i.trim_end_matches('/'))).is_ok_and(|m| m.is_none())
+            none_if_unresolvable(fs::symlink_metadata(i.trim_end_matches('/')))
+                .is_ok_and(|m| m.is_none())
         };
         let lost = self.list.ignored.iter().filter(is_gone).cloned().collect();
-        Ok(Found { files: out, doubt, ignored: new, lost })
+        Ok(Found {
+            files: out,
+            doubt,
+            ignored: new,
+            lost,
+        })
     }
 }
 
@@ -579,10 +692,20 @@ fn clone_file(_: &str, _: &Path) -> io::Result<bool> {
 
 /// The output of `diff -u` for a file that was created or deleted.
 fn whole(sign: char, text: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(text).ok().filter(|t| !t.is_empty() && !t.contains('\0'))?;
+    let text = std::str::from_utf8(text)
+        .ok()
+        .filter(|t| !t.is_empty() && !t.contains('\0'))?;
     let lines: Vec<&str> = text.split_terminator('\n').collect();
-    let range = if lines.len() == 1 { "1".into() } else { format!("1,{}", lines.len()) };
-    let mut out = if sign == '+' { format!("@@ -0,0 +{range} @@\n") } else { format!("@@ -{range} +0,0 @@\n") };
+    let range = if lines.len() == 1 {
+        "1".into()
+    } else {
+        format!("1,{}", lines.len())
+    };
+    let mut out = if sign == '+' {
+        format!("@@ -0,0 +{range} @@\n")
+    } else {
+        format!("@@ -{range} +0,0 @@\n")
+    };
     lines.iter().for_each(|l| out += &format!("{sign}{l}\n"));
     if !text.ends_with('\n') {
         out += "\\ No newline at end of file\n";
@@ -600,7 +723,9 @@ impl Change {
     /// Why undo can't restore the file, if its earlier content is unknown.
     fn why_not_restorable(&self) -> Option<&'static str> {
         match &self.before {
-            Some(k) if k.blob.is_none() && k.len > MAX_STORED_BYTES => Some("was too large to be stored"),
+            Some(k) if k.blob.is_none() && k.len > MAX_STORED_BYTES => {
+                Some("was too large to be stored")
+            }
             Some(k) if k.blob.is_none() => Some("could not be copied before the command"),
             _ => None,
         }
@@ -609,10 +734,13 @@ impl Change {
     /// A patch in the format of `diff -u`, with the path relative to `folder`.
     pub fn unified(&self, thread: &Path, folder: &str) -> String {
         // A line break in the file name would add lines to the patch.
-        let name = relative_path(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
+        let name =
+            relative_path(&self.path, Path::new(folder)).replace(|c: char| c.is_control(), "?");
         let name = name.trim_start_matches('/');
-        let side =
-            |k: &Option<SavedFile>, s: &str| k.as_ref().map_or("/dev/null".to_string(), |_| format!("{s}/{name}"));
+        let side = |k: &Option<SavedFile>, s: &str| {
+            k.as_ref()
+                .map_or("/dev/null".to_string(), |_| format!("{s}/{name}"))
+        };
         let (a, b) = (side(&self.before, "a"), side(&self.after, "b"));
         let file = |k: &Option<SavedFile>| match k {
             None => Some(PathBuf::from("/dev/null")),
@@ -628,8 +756,14 @@ impl Change {
         }
         if let (Some(from), Some(to)) = (file(&self.before), file(&self.after)) {
             let mut diff = Command::new("/usr/bin/diff");
-            let done = diff.args(["-u", "-L", &a, "-L", &b]).args([from, to]).stdin(Stdio::null()).output();
-            let out = done.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let done = diff
+                .args(["-u", "-L", &a, "-L", &b])
+                .args([from, to])
+                .stdin(Stdio::null())
+                .output();
+            let out = done
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
             if out.starts_with("--- ") {
                 return out;
             }
@@ -647,13 +781,20 @@ impl Change {
 
 /// A path relative to a directory.
 fn relative_path(path: &str, folder: &Path) -> String {
-    Path::new(path).strip_prefix(folder).unwrap_or(Path::new(path)).to_string_lossy().into_owned()
+    Path::new(path)
+        .strip_prefix(folder)
+        .unwrap_or(Path::new(path))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Threads that change files in the same directory, or in one of its subdirectories, take turns. The
 /// directory itself is locked exclusively and its parents are locked shared. Returns `None` if another thread
 /// still holds a conflicting lock at the time `until`.
-fn lock_folders(folders: &[String], until: Option<Instant>) -> Result<Option<Vec<ExclusiveLock>>, String> {
+fn lock_folders(
+    folders: &[String],
+    until: Option<Instant>,
+) -> Result<Option<Vec<ExclusiveLock>>, String> {
     let mut all: BTreeMap<&Path, bool> = BTreeMap::new();
     for folder in folders {
         for up in Path::new(folder).ancestors().skip(1) {
@@ -667,7 +808,9 @@ fn lock_folders(folders: &[String], until: Option<Instant>) -> Result<Option<Vec
         loop {
             match ExclusiveLock::try_folder(folder, alone) {
                 Ok(Some(lock)) => break held.push(lock),
-                Ok(None) if until.is_none_or(|u| Instant::now() >= u) || is_cancelled() => return Ok(None),
+                Ok(None) if until.is_none_or(|u| Instant::now() >= u) || is_cancelled() => {
+                    return Ok(None)
+                }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                 // A directory that the user can't read isn't one they work in.
                 Err(_) if !alone => break,
@@ -699,7 +842,12 @@ pub fn run_and_record<T>(
         Some(held) => held,
         // The command detects the cancellation itself and doesn't run.
         None if is_cancelled() => return Ok((run().0, None)),
-        None => return Err("timed out waiting for another thread that is changing files in this directory".into()),
+        None => {
+            return Err(
+                "timed out waiting for another thread that is changing files in this directory"
+                    .into(),
+            )
+        }
     };
     let b = match before {
         Some(b) => b,
@@ -715,26 +863,57 @@ pub fn run_and_record<T>(
         j.append(Record::NotCopied { files, bytes })?;
     }
     // Used for recovery if Skein is killed: the command starts now, not when it was requested.
-    let list = j.dir().map(|d| d.join(COPIES).join(LIST)).and_then(|l| fs::File::options().write(true).open(l).ok());
+    let list = j
+        .dir()
+        .map(|d| d.join(COPIES).join(LIST))
+        .and_then(|l| fs::File::options().write(true).open(l).ok());
     let _ = list.map(|l| l.set_modified(std::time::SystemTime::now()));
     let (done, doubt) = run();
     // The command has run, so errors from here on don't affect its result.
-    let trouble = before.as_ref().map_or(Ok(()), |b| record(b, j, id.to_string(), None, doubt));
-    Ok((done, trouble.err().map(|e| format!("changes_not_kept: {e}"))))
+    let trouble = before
+        .as_ref()
+        .map_or(Ok(()), |b| record(b, j, id.to_string(), None, doubt));
+    Ok((
+        done,
+        trouble.err().map(|e| format!("changes_not_kept: {e}")),
+    ))
 }
 
-fn record(b: &Before, j: &mut Journal, id: String, until: Option<i64>, doubt: Option<String>) -> Result<(), String> {
+fn record(
+    b: &Before,
+    j: &mut Journal,
+    id: String,
+    until: Option<i64>,
+    doubt: Option<String>,
+) -> Result<(), String> {
     match b.changes(until) {
-        Ok(Found { files, doubt: unsure, ignored, lost }) => match doubt.or(unsure) {
+        Ok(Found {
+            files,
+            doubt: unsure,
+            ignored,
+            lost,
+        }) => match doubt.or(unsure) {
             None if files.is_empty() && ignored.is_empty() && lost.is_empty() => Ok(()),
             // Skein was killed, but nothing has changed.
             Some(_) if until.is_some() && files.is_empty() => Ok(()),
-            doubt => j.append(Record::Changed { id, files, doubt, ignored, lost }),
+            doubt => j.append(Record::Changed {
+                id,
+                files,
+                doubt,
+                ignored,
+                lost,
+            }),
         },
         Err(e) => {
             let doubt = Some(format!("can't determine what a command changed: {e}"));
-            j.append(Record::Changed { id, files: Vec::new(), doubt, ignored: Vec::new(), lost: Vec::new() })
-                .and(Err(e))
+            j.append(Record::Changed {
+                id,
+                files: Vec::new(),
+                doubt,
+                ignored: Vec::new(),
+                lost: Vec::new(),
+            })
+            .and(Err(e))
         }
     }
 }
@@ -743,25 +922,42 @@ fn record(b: &Before, j: &mut Journal, id: String, until: Option<i64>, doubt: Op
 pub fn recover(j: &mut Journal) -> Result<(), String> {
     const KILLED: &str =
         "Skein was killed while a command was running, so changes made shortly afterwards may not be its own";
-    let Some(thread) = j.dir().map(Path::to_path_buf) else { return Ok(()) };
+    let Some(thread) = j.dir().map(Path::to_path_buf) else {
+        return Ok(());
+    };
     let copies = thread.join(COPIES);
     if fs::symlink_metadata(&copies).is_err() {
         return Ok(());
     }
-    let list = fs::read(copies.join(LIST)).ok().and_then(|l| serde_json::from_slice::<List>(&l).ok());
-    let known = |id: &str| j.thread().records.iter().any(|r| matches!(r, Record::Changed { id: i, .. } if i == id));
+    let list = fs::read(copies.join(LIST))
+        .ok()
+        .and_then(|l| serde_json::from_slice::<List>(&l).ok());
+    let known = |id: &str| {
+        j.thread()
+            .records
+            .iter()
+            .any(|r| matches!(r, Record::Changed { id: i, .. } if i == id))
+    };
     let open = j.thread().open_command().filter(|(id, _)| !known(id));
     if let (Some(list), Some((id, at))) = (list, open) {
         // A command runs for at most ten minutes, but may have waited for the directory first. A helper is
         // active as long as it writes to its journal.
         let written = |f: &Path| fs::metadata(f).map_or(0, |m| m.mtime());
-        let of_helpers = helpers::helper_dirs(&thread).into_iter().map(|h| written(&h.join(FILE)));
+        let of_helpers = helpers::helper_dirs(&thread)
+            .into_iter()
+            .map(|h| written(&h.join(FILE)));
         let last = of_helpers.fold(written(&copies.join(LIST)), i64::max);
         let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
         match reader(&list.folders) {
             // If the comparison fails, `record` stores that the changes are unknown, and the thread can
             // continue.
-            Ok(view) => drop(record(&Before::with(thread, list, view), j, id, until, Some(KILLED.into()))),
+            Ok(view) => drop(record(
+                &Before::with(thread, list, view),
+                j,
+                id,
+                until,
+                Some(KILLED.into()),
+            )),
             Err(e) => j.append(Record::Changed {
                 id,
                 files: Vec::new(),
@@ -807,7 +1003,11 @@ fn first_words(text: &str) -> String {
     for word in text.split_whitespace() {
         if out.chars().count() + word.chars().count() > 27 {
             // A longer word is a path or an address.
-            let begin = if out.is_empty() { word.chars().take(27).collect() } else { String::new() };
+            let begin = if out.is_empty() {
+                word.chars().take(27).collect()
+            } else {
+                String::new()
+            };
             return out + &begin + " …";
         }
         out += if out.is_empty() { "" } else { " " };
@@ -836,18 +1036,37 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
     let mut answered = false;
     for r in records {
         match r {
-            Record::Receipt { outcome: Outcome::Model(m), .. } => {
+            Record::Receipt {
+                outcome: Outcome::Model(m),
+                ..
+            } => {
                 answered = m.status == ReplyStatus::Completed && m.tool_calls.is_empty();
             }
             // Messages sent while the thread is working belong to the same turn.
             Record::Say { note, text, by, .. } if note.is_none() || answered => {
-                turns.push(Turn { asked: text, for_lead: *by == Some(Speaker::Lead), ..Turn::default() });
+                turns.push(Turn {
+                    asked: text,
+                    for_lead: *by == Some(Speaker::Lead),
+                    ..Turn::default()
+                });
             }
             Record::Terms(t) => writes = &t.writes,
-            Record::Changed { id, files, doubt, ignored, lost } => {
-                let Some(turn) = turns.last_mut() else { continue };
+            Record::Changed {
+                id,
+                files,
+                doubt,
+                ignored,
+                lost,
+            } => {
+                let Some(turn) = turns.last_mut() else {
+                    continue;
+                };
                 turn.commands.push(id.clone());
-                let new: Vec<_> = writes.iter().filter(|w| !turn.writes.contains(w)).cloned().collect();
+                let new: Vec<_> = writes
+                    .iter()
+                    .filter(|w| !turn.writes.contains(w))
+                    .cloned()
+                    .collect();
                 turn.writes.extend(new);
                 turn.ignored.extend_from_slice(ignored);
                 turn.lost.extend_from_slice(lost);
@@ -866,9 +1085,13 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                         let name = relative_path(&f.path, folder);
                         let what = match &f.before {
                             Some(SavedFile { blob: None, .. }) => {
-                                format!("{name} was not copied between two commands that changed it")
+                                format!(
+                                    "{name} was not copied between two commands that changed it"
+                                )
                             }
-                            _ => format!("{name} was also modified by something else in the meantime"),
+                            _ => format!(
+                                "{name} was also modified by something else in the meantime"
+                            ),
                         };
                         turn.doubt.get_or_insert(what);
                     }
@@ -877,7 +1100,8 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     known.removed += f.removed;
                 }
                 // A file that ends up in its original state counts as unchanged, if both states are known.
-                turn.files.retain(|_, c| c.before != c.after || c.why_not_restorable().is_some());
+                turn.files
+                    .retain(|_, c| c.before != c.after || c.why_not_restorable().is_some());
             }
             Record::Undone { .. } => {
                 while let Some(turn) = turns.pop() {
@@ -891,7 +1115,11 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
             _ => {}
         }
     }
-    let later = turns.iter().rev().take_while(|t| is_empty(t)).find_map(|t| t.doubt.clone());
+    let later = turns
+        .iter()
+        .rev()
+        .take_while(|t| is_empty(t))
+        .find_map(|t| t.doubt.clone());
     let left = turns.into_iter().rev().find(|t| !is_empty(t));
     let is_undone = left.is_none();
     left.or(undone).map(|t| Work {
@@ -920,8 +1148,14 @@ enum Now {
 
 fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
     let now = Stamp::of(&c.path, disk)?;
-    let other = now.is_none() && disk.spelled(Path::new(&c.path))?.is_some_and(|p| p == Path::new(&c.path));
-    let digest = now.as_ref().and_then(|s| s.content(Path::new(&c.path))).map(|b| sha256_hex(&b));
+    let other = now.is_none()
+        && disk
+            .spelled(Path::new(&c.path))?
+            .is_some_and(|p| p == Path::new(&c.path));
+    let digest = now
+        .as_ref()
+        .and_then(|s| s.content(Path::new(&c.path)))
+        .map(|b| sha256_hex(&b));
     let is = |k: &Option<SavedFile>| match (k, &now) {
         (None, None) => !other,
         (Some(k), Some(s)) => k.mode == s.mode && k.blob.is_some() && k.blob == digest,
@@ -939,7 +1173,13 @@ fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
 impl Work {
     /// The first file whose earlier content is unknown, and why.
     fn not_restorable(&self, folder: &Path) -> Option<String> {
-        self.files.iter().find_map(|c| Some(format!("{} {}", relative_path(&c.path, folder), c.why_not_restorable()?)))
+        self.files.iter().find_map(|c| {
+            Some(format!(
+                "{} {}",
+                relative_path(&c.path, folder),
+                c.why_not_restorable()?
+            ))
+        })
     }
 
     /// Whether the changes are still in place, based on the current files and not on the journal.
@@ -959,21 +1199,31 @@ impl Work {
             _ if self.undone => "undone, but the files have been modified since".into(),
             Some(doubt) => format!("undo is not possible: {doubt}"),
             None if self.not_restorable(folder).is_some() => {
-                format!("undo is not possible: {}", self.not_restorable(folder).unwrap_or_default())
+                format!(
+                    "undo is not possible: {}",
+                    self.not_restorable(folder).unwrap_or_default()
+                )
             }
             None if all_back => "no longer in place: the files are in their previous state".into(),
             None if !other.is_empty() => {
-                format!("undo is not possible, because these files have been modified since: {}", other.join(", "))
+                format!(
+                    "undo is not possible, because these files have been modified since: {}",
+                    other.join(", ")
+                )
             }
             None if !back.is_empty() => {
-                format!("in place, except for files that are already in their previous state: {}", back.join(", "))
+                format!(
+                    "in place, except for files that are already in their previous state: {}",
+                    back.join(", ")
+                )
             }
             None => "in place: undo can revert all of it".into(),
         }
     }
 }
 
-pub const FOR_LEAD: &str = "changes that a helper made for its lead can only be undone in the lead's thread";
+pub const FOR_LEAD: &str =
+    "changes that a helper made for its lead can only be undone in the lead's thread";
 
 /// Restore the files to their state before the last turn that changed any. Nothing is changed unless all
 /// files are still as the turn left them and no other process is known to have modified them. If interrupted,
@@ -982,7 +1232,10 @@ pub const FOR_LEAD: &str = "changes that a helper made for its lead can only be 
 pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     recover(j)?;
     let thread = j.dir().ok_or("this thread is not stored")?.to_path_buf();
-    let folder = j.thread().terms().map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
+    let folder = j
+        .thread()
+        .terms()
+        .map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
     let work = last_changes(&j.thread().records, &folder).filter(|w| !w.undone);
     let work = work.ok_or("there are no changes left to undo in this thread")?;
     if work.for_lead {
@@ -1003,7 +1256,11 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         let name = relative_path(&c.path, &folder);
         let now = match now(c, &mut disk) {
             Err(e) => return refuse(format!("{name}: {e}")),
-            Ok((Now::Folder, _)) => return refuse(format!("{name} is now a directory; move it away and try again")),
+            Ok((Now::Folder, _)) => {
+                return refuse(format!(
+                    "{name} is now a directory; move it away and try again"
+                ))
+            }
             Ok((Now::Other, _)) => return refuse(format!("{name} has been modified since")),
             Ok((Now::AsBefore, _)) => {
                 done.push(format!("already in previous state: {name}"));
@@ -1014,7 +1271,9 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         };
         let content = match &c.before {
             None => None,
-            Some(SavedFile { blob: Some(b), len, .. }) => Some(verify_blob_readonly(&thread, b, *len)?),
+            Some(SavedFile {
+                blob: Some(b), len, ..
+            }) => Some(verify_blob_readonly(&thread, b, *len)?),
             Some(_) => return refuse(format!("the earlier content of {name} was not stored")),
         };
         todo.push((name, c, now, content));
@@ -1027,7 +1286,11 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
     todo.sort_by_key(|t| t.3.is_some());
     let mut left = todo.into_iter();
     while let Some((name, c, was, content)) = left.next() {
-        let what = if content.is_some() { "restored" } else { "removed" };
+        let what = if content.is_some() {
+            "restored"
+        } else {
+            "removed"
+        };
         // Check the file once more immediately before changing it.
         let result = match Stamp::at(&c.path) {
             Ok(now) if now == was => restore_file(c, content).map_err(|e| e.to_string()),
@@ -1038,7 +1301,9 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
             if back.is_empty() {
                 return refuse(format!("{name}: {e}"));
             }
-            let rest: Vec<_> = std::iter::once(name.clone()).chain(left.map(|l| l.0)).collect();
+            let rest: Vec<_> = std::iter::once(name.clone())
+                .chain(left.map(|l| l.0))
+                .collect();
             return Err(format!(
                 "undo is incomplete. {name}: {e}. Restored: {}. Remaining: {}. Run undo again to continue",
                 back.join(", "),
@@ -1049,23 +1314,36 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         back.push(name);
     }
     let files = work.files.iter().map(|c| c.path.clone()).collect();
-    j.append(Record::Undone { files, asked: work.asked.clone(), commands: work.commands.clone() })?;
+    j.append(Record::Undone {
+        files,
+        asked: work.asked.clone(),
+        commands: work.commands.clone(),
+    })?;
     Ok((work, done))
 }
 
 fn restore_file(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
     let path = Path::new(&c.path);
-    let (Some(kept), Some(content)) = (&c.before, content) else { return fs::remove_file(path) };
+    let (Some(kept), Some(content)) = (&c.before, content) else {
+        return fs::remove_file(path);
+    };
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     if parent.canonicalize()? != parent {
-        return Err(io::Error::other("a symbolic link now points to another directory"));
+        return Err(io::Error::other(
+            "a symbolic link now points to another directory",
+        ));
     }
-    let new = parent.join(format!(".skein-{}", random_hex().map_err(io::Error::other)?));
+    let new = parent.join(format!(
+        ".skein-{}",
+        random_hex().map_err(io::Error::other)?
+    ));
     let made = match kept.mode & libc::S_IFMT as u32 == LINK {
         true => symlink(std::ffi::OsStr::from_bytes(&content), &new),
-        false => fs::write(&new, content)
-            .and_then(|()| fs::set_permissions(&new, fs::Permissions::from_mode(kept.mode & 0o777))),
+        false => fs::write(&new, content).and_then(|()| {
+            fs::set_permissions(&new, fs::Permissions::from_mode(kept.mode & 0o777))
+        }),
     };
-    made.and_then(|()| fs::rename(&new, path)).inspect_err(|_| drop(fs::remove_file(&new)))
+    made.and_then(|()| fs::rename(&new, path))
+        .inspect_err(|_| drop(fs::remove_file(&new)))
 }

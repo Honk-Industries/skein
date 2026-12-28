@@ -18,7 +18,12 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
     let prompt = value("--prompt");
     let go = prompt.map_or(Go::Resend, Go::Say);
     let cfg = SkeinConfig::load_from_path(Path::new(value("--config").ok_or("no --config")?))?;
@@ -27,13 +32,23 @@ fn run() -> Result<(), String> {
     }
     let thread = value("--thread").map(Path::new);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let anchors =
-        thread.map(|_| home.map(|h| h.join(".local/state/skein/anchors")).ok_or("HOME is not set")).transpose()?;
+    let anchors = thread
+        .map(|_| {
+            home.map(|h| h.join(".local/state/skein/anchors"))
+                .ok_or("HOME is not set")
+        })
+        .transpose()?;
     let op = value("--op-id").map_or_else(|| format!("op-{}", std::process::id()), str::to_string);
     let crash = CrashStep::parse(value("--crash-step").unwrap_or("none"))?;
     let cancel = CancelBoundary::parse(value("--cancel-at").unwrap_or("none"))?;
-    let extras = Extras { anchors: anchors.as_deref(), ..Extras::default() };
+    let extras = Extras {
+        anchors: anchors.as_deref(),
+        ..Extras::default()
+    };
     let outcome = execute(&cfg, &op, go, thread, crash, cancel, extras)?;
-    println!("{}", serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+    );
     Ok(())
 }

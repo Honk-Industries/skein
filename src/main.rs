@@ -26,7 +26,9 @@ struct Command {
 
 impl Command {
     fn line(&self) -> String {
-        format!("skein {} {}", self.name, self.usage).trim_end().to_string()
+        format!("skein {} {}", self.name, self.usage)
+            .trim_end()
+            .to_string()
     }
 }
 
@@ -202,7 +204,10 @@ impl Given {
                     let again = known.contains(&format!("{name}+").as_str());
                     if again || known.contains(&format!("{name}:").as_str()) {
                         let value = match rest {
-                            "" => args.next().filter(|v| v.len() < 2 || !v.starts_with('-')).cloned(),
+                            "" => args
+                                .next()
+                                .filter(|v| v.len() < 2 || !v.starts_with('-'))
+                                .cloned(),
                             _ => Some(rest.to_string()),
                         };
                         let value = value.ok_or_else(|| format!("option {name} needs a value"))?;
@@ -213,7 +218,8 @@ impl Given {
                         }
                         break;
                     }
-                    if !known.contains(&name.as_str()) && !["-h", "--help"].contains(&name.as_str()) {
+                    if !known.contains(&name.as_str()) && !["-h", "--help"].contains(&name.as_str())
+                    {
                         return Err(format!("unknown option {arg}"));
                     }
                     out.on.insert(name);
@@ -228,7 +234,10 @@ impl Given {
 }
 
 fn usage() -> String {
-    let all: String = COMMANDS.iter().map(|c| format!("       {}\n", c.line())).collect();
+    let all: String = COMMANDS
+        .iter()
+        .map(|c| format!("       {}\n", c.line()))
+        .collect();
     format!("usage: skein [-hV]\n{all}See skein(1).\n")
 }
 
@@ -236,14 +245,27 @@ fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
     let help = |error: String| Fail::from(error).hint(format!("skein {} -h", c.name));
     let given = Given::read(args, c.options).map_err(help)?;
     if given.has("-h") || given.has("--help") {
-        return voice::say(&format!("usage: {}\n", c.line())).map(|()| 0).map_err(Into::into);
+        return voice::say(&format!("usage: {}\n", c.line()))
+            .map(|()| 0)
+            .map_err(Into::into);
     }
     let least = c.takes.len() - c.optional_operands;
     if !(least..=c.takes.len()).contains(&given.operands.len()) {
-        let takes = if given.operands.len() < least { &c.takes[..least] } else { c.takes };
-        let takes = if takes.is_empty() { "nothing".to_string() } else { takes.join(" and ") };
-        let quotes =
-            if given.operands.len() > c.takes.len() && c.takes.contains(&"a question") { ", in quotes" } else { "" };
+        let takes = if given.operands.len() < least {
+            &c.takes[..least]
+        } else {
+            c.takes
+        };
+        let takes = if takes.is_empty() {
+            "nothing".to_string()
+        } else {
+            takes.join(" and ")
+        };
+        let quotes = if given.operands.len() > c.takes.len() && c.takes.contains(&"a question") {
+            ", in quotes"
+        } else {
+            ""
+        };
         return Err(help(format!("{} takes {takes}{quotes}", c.name)));
     }
     (c.run)(&given)
@@ -278,7 +300,10 @@ fn suggested_command(word: &str) -> Option<&'static str> {
                     || x.get(1..).is_some_and(|x| y.get(1..) == Some(x))
                     || matches!((x, y), ([p, q, r @ ..], [s, t, u @ ..]) if p == t && q == s && r == u)
             };
-            let mut fits = COMMANDS.iter().map(|c| c.name).filter(|name| word.len() > 2 && near(name));
+            let mut fits = COMMANDS
+                .iter()
+                .map(|c| c.name)
+                .filter(|name| word.len() > 2 && near(name));
             return fits.next().filter(|_| fits.next().is_none());
         }
     };
@@ -288,17 +313,24 @@ fn suggested_command(word: &str) -> Option<&'static str> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
-        None if desk::is_for_a_person() => setup::begin(&Given::default()).and_then(|()| desk::app(&[])),
+        None if desk::is_for_a_person() => {
+            setup::begin(&Given::default()).and_then(|()| desk::app(&[]))
+        }
         None => Err(Fail::from("the application needs a terminal").hint("skein -h")),
         Some("-h" | "--help") => voice::say(&usage()).map(|()| 0).map_err(Into::into),
-        Some("-V") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n")).map(|()| 0).map_err(Into::into),
+        Some("-V") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n"))
+            .map(|()| 0)
+            .map_err(Into::into),
         // Used by Skein to start a helper. The job is read from standard input.
         Some("--helper") => ask::help(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),
-            None if word.starts_with('-') => Err(Fail::from(format!("unknown option {word}")).hint("skein -h")),
+            None if word.starts_with('-') => {
+                Err(Fail::from(format!("unknown option {word}")).hint("skein -h"))
+            }
             None => {
-                let meant = suggested_command(word).map_or("skein -h".into(), |name| format!("skein {name} -h"));
+                let meant = suggested_command(word)
+                    .map_or("skein -h".into(), |name| format!("skein {name} -h"));
                 Err(Fail::from(format!("unknown command {word:?}")).hint(meant))
             }
         },

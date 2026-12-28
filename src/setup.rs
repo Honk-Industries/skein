@@ -24,14 +24,23 @@ use std::process::Command;
 fn installed_claude() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = home().ok().map(|h| h.join(".local/bin"));
-    std::env::split_paths(&path).chain(usual).map(|dir| dir.join("claude")).find(|p| p.is_absolute() && p.is_file())
+    std::env::split_paths(&path)
+        .chain(usual)
+        .map(|dir| dir.join("claude"))
+        .find(|p| p.is_absolute() && p.is_file())
 }
 
 /// The names of all roles or routes in a directory.
 pub fn names(folder: &Path) -> Vec<String> {
-    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    let files = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
     let json = files.filter(|p| p.extension().is_some_and(|e| e == "json"));
-    let mut names: Vec<String> = json.filter_map(|p| Some(p.file_stem()?.to_str()?.to_string())).collect();
+    let mut names: Vec<String> = json
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
     names.sort();
     names
 }
@@ -42,13 +51,26 @@ pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("{}: {e}", short(file)));
     // Preserve symlinks: the target is replaced and keeps its permissions. If the user can't write to the
     // target, the change fails.
-    let to = if before.is_some() { file.canonicalize().map_err(bad)? } else { file.to_path_buf() };
-    let old = before.map(|_| fs::OpenOptions::new().write(true).open(&to).and_then(|f| f.metadata()));
+    let to = if before.is_some() {
+        file.canonicalize().map_err(bad)?
+    } else {
+        file.to_path_buf()
+    };
+    let old = before.map(|_| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&to)
+            .and_then(|f| f.metadata())
+    });
     let old = old.transpose().map_err(bad)?;
     let name = to.file_name().unwrap_or_default().to_string_lossy();
     let part = to.with_file_name(format!(".{name}.{}.part", random_hex()?));
     let written = || {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
         if let Some(old) = &old {
             f.set_permissions(old.permissions())?;
         }
@@ -56,9 +78,11 @@ pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
         f.sync_all()
     };
     let moved = || match before {
-        Some(before) if fs::read_to_string(&to).map_err(bad)? != before => {
-            Err(format!("{} was modified by another process, so nothing was written; try again", short(file)).into())
-        }
+        Some(before) if fs::read_to_string(&to).map_err(bad)? != before => Err(format!(
+            "{} was modified by another process, so nothing was written; try again",
+            short(file)
+        )
+        .into()),
         Some(_) => fs::rename(&part, &to).map_err(bad),
         // Unlike a rename, this fails if the file already exists.
         None => fs::hard_link(&part, &to).map_err(bad),
@@ -76,14 +100,21 @@ pub fn write_new(config: &Path, file: &str, content: &Value) -> Result<(), Fail>
     }
     if let Err(e) = save(&config.join(file), &format!("{text}\n"), None) {
         // Another process may have created the file at the same time.
-        return if config.join(file).symlink_metadata().is_ok() { Ok(()) } else { Err(e) };
+        return if config.join(file).symlink_metadata().is_ok() {
+            Ok(())
+        } else {
+            Err(e)
+        };
     }
     say(&format!("new: {}\n", short(&config.join(file)))).map_err(Fail::from)
 }
 
 /// Create a directory that only the user can access.
 pub fn private_folder(folder: &Path) -> Result<(), Fail> {
-    let made = fs::DirBuilder::new().recursive(true).mode(0o700).create(folder);
+    let made = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder);
     made.map_err(|e| format!("create {}: {e}", folder.display()).into())
 }
 
@@ -116,7 +147,9 @@ pub fn read_route(routes: &Path, name: &str) -> Value {
 
 /// Whether the sign-in file of a ChatGPT route exists. Always true for other routes.
 fn signed_in(route: &Value) -> bool {
-    let file = route["credential_file"].as_str().filter(|_| route["billing"] == "subscription");
+    let file = route["credential_file"]
+        .as_str()
+        .filter(|_| route["billing"] == "subscription");
     file.is_none_or(|f| Path::new(f).is_file())
 }
 
@@ -124,7 +157,11 @@ fn signed_in(route: &Value) -> bool {
 pub fn route_problem(routes: &Path, route: &str, why: String) -> String {
     if signed_in(&read_route(routes, route)) {
         // The row in which this is displayed already names the route.
-        events::reworded(&why, |w| w.strip_prefix(&format!("route {route:?}: ")).unwrap_or(w).to_string())
+        events::reworded(&why, |w| {
+            w.strip_prefix(&format!("route {route:?}: "))
+                .unwrap_or(w)
+                .to_string()
+        })
     } else {
         SIGN_IN.into()
     }
@@ -139,43 +176,70 @@ fn ask_to_confirm(question: &str) -> Result<bool, Fail> {
     unsafe { libc::tcflush(0, libc::TCIFLUSH) };
     say(&format!("{question} [y/N] "))?;
     let mut line = Vec::new();
-    std::io::stdin().lock().read_until(b'\n', &mut line).map_err(|e| format!("standard input: {e}"))?;
-    Ok(matches!(line.to_ascii_lowercase().as_slice(), b"y\n" | b"yes\n"))
+    std::io::stdin()
+        .lock()
+        .read_until(b'\n', &mut line)
+        .map_err(|e| format!("standard input: {e}"))?;
+    Ok(matches!(
+        line.to_ascii_lowercase().as_slice(),
+        b"y\n" | b"yes\n"
+    ))
 }
 
 /// The sign-in used by a subscription route. Routes with the same sign-in belong to the same subscription.
 fn sign_in(route: &Value) -> Option<&str> {
     let on_a_plan = route["billing"] == "subscription";
-    route["claude_code"].as_str().or(route["credential_file"].as_str()).filter(|_| on_a_plan)
+    route["claude_code"]
+        .as_str()
+        .or(route["credential_file"].as_str())
+        .filter(|_| on_a_plan)
 }
 
 /// The sort order for routes: the default model of each subscription first, other routes last.
 fn route_order(route: &Value) -> usize {
-    SUBSCRIPTION_MODELS.iter().position(|m| route["model"] == m.1).unwrap_or(SUBSCRIPTION_MODELS.len())
+    SUBSCRIPTION_MODELS
+        .iter()
+        .position(|m| route["model"] == m.1)
+        .unwrap_or(SUBSCRIPTION_MODELS.len())
 }
 
 /// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing route for that
 /// subscription.
-pub fn plan_route(config: &Path, model: &str, context: u64, reuse_settings: bool) -> Result<Value, Fail> {
+pub fn plan_route(
+    config: &Path,
+    model: &str,
+    context: u64,
+    reuse_settings: bool,
+) -> Result<Value, Fail> {
     let (routes, is_claude) = (config.join("routes"), model.starts_with("claude-"));
-    let mut existing: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
-    existing.retain(|r| reuse_settings && sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
+    let mut existing: Vec<Value> = names(&routes)
+        .iter()
+        .map(|r| read_route(&routes, r))
+        .collect();
+    existing.retain(|r| {
+        reuse_settings && sign_in(r).is_some() && r["claude_code"].is_string() == is_claude
+    });
     existing.sort_by_key(|r| r["credits_blocked_on"].as_str().and_then(day).is_none());
     let mut route = match existing.into_iter().next() {
         Some(mut route) => {
             route["model"] = json!(model);
             if let Some(all) = route.as_object_mut() {
-                ["reasoning_effort", "expected_response_model", "price"].iter().for_each(|n| drop(all.remove(*n)));
+                ["reasoning_effort", "expected_response_model", "price"]
+                    .iter()
+                    .for_each(|n| drop(all.remove(*n)));
             }
             route
         }
         None if is_claude => {
-            let program = installed_claude().ok_or("Claude Code is not installed; see claude.com/claude-code")?;
+            let program = installed_claude()
+                .ok_or("Claude Code is not installed; see claude.com/claude-code")?;
             json!({"base_url": claude_code::BASE_URL, "model": model, "billing": "subscription",
                 "claude_code": program, "timeout_seconds": 600, "credits_blocked_on": DATE})
         }
-        None => json!({"base_url": "https://api.openai.com/v1", "model": model, "billing": "subscription",
-            "stream": true, "credential_file": config.join("chatgpt.json"), "credits_blocked_on": DATE}),
+        None => {
+            json!({"base_url": "https://api.openai.com/v1", "model": model, "billing": "subscription",
+            "stream": true, "credential_file": config.join("chatgpt.json"), "credits_blocked_on": DATE})
+        }
     };
     route["efforts"] = json!(claude_code::EFFORTS);
     route["context_tokens"] = json!(context);
@@ -194,7 +258,9 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
         if route["credits_blocked_on"].as_str().and_then(day).is_some() || !signed_in(&route) {
             continue;
         }
-        let Some(plan) = sign_in(&route) else { continue };
+        let Some(plan) = sign_in(&route) else {
+            continue;
+        };
         match asked.iter_mut().find(|(p, _)| p == plan) {
             Some((_, its)) => its.push(name),
             None => asked.push((plan.to_string(), vec![name])),
@@ -203,7 +269,8 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     for (_, its) in asked {
         let file = |name: &String| routes.join(format!("{name}.json"));
         let read = |name: &String| {
-            fs::read_to_string(file(name)).map_err(|e| Fail::from(format!("{}: {e}", short(&file(name)))))
+            fs::read_to_string(file(name))
+                .map_err(|e| Fail::from(format!("{}: {e}", short(&file(name)))))
         };
         let before = its.iter().map(read).collect::<Result<Vec<_>, _>>()?;
         let question = if read_route(routes, &its[0])["claude_code"].is_string() {
@@ -228,7 +295,12 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
         }
         for (name, text) in its.iter().zip(before) {
             let new = with_value(&text, "credits_blocked_on", &json!(today()));
-            if let Err(e) = change(&file(name), &text, new, "write the day into credits_blocked_on") {
+            if let Err(e) = change(
+                &file(name),
+                &text,
+                new,
+                "write the day into credits_blocked_on",
+            ) {
                 eprintln!("{e}");
             }
         }
@@ -258,7 +330,11 @@ pub fn may_change(config: &Path) -> bool {
         let text = fs::read_to_string(roles.join(format!("{name}.json"))).unwrap_or_default();
         serde_json::from_str(&text).unwrap_or_default()
     };
-    names(&roles).iter().any(|r| role(r)["view"]["write"].as_array().is_some_and(|w| !w.is_empty()))
+    names(&roles).iter().any(|r| {
+        role(r)["view"]["write"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty())
+    })
 }
 
 /// `skein config`: create missing settings, ask for the necessary confirmations, and print for each route
@@ -269,24 +345,38 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     for folder in [&roles, &routes] {
         private_folder(folder)?;
     }
-    let text = |name: &String| fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
+    let text =
+        |name: &String| fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
     let first = names(&roles).is_empty();
     let chatgpt = config.join("chatgpt.json");
     // All subscription models that don't have a route yet.
     for (is_claude, sign, wanted) in [
-        (true, "\"claude_code\"", installed_claude().is_some() && exec::SANDBOX_AVAILABLE),
+        (
+            true,
+            "\"claude_code\"",
+            installed_claude().is_some() && exec::SANDBOX_AVAILABLE,
+        ),
         (false, "chatgpt.json", first || chatgpt.is_file()),
     ] {
         if wanted && !names(&routes).iter().any(|r| text(r).contains(sign)) {
-            for (name, model, context, _) in
-                SUBSCRIPTION_MODELS.iter().filter(|m| m.1.starts_with("claude-") == is_claude)
+            for (name, model, context, _) in SUBSCRIPTION_MODELS
+                .iter()
+                .filter(|m| m.1.starts_with("claude-") == is_claude)
             {
-                write_new(&config, &format!("routes/{name}.json"), &plan_route(&config, model, *context, false)?)?;
+                write_new(
+                    &config,
+                    &format!("routes/{name}.json"),
+                    &plan_route(&config, model, *context, false)?,
+                )?;
             }
         }
     }
     let key = config.join("openrouter.key");
-    let through = || names(&routes).into_iter().find(|r| text(r).contains("openrouter.ai"));
+    let through = || {
+        names(&routes)
+            .into_iter()
+            .find(|r| text(r).contains("openrouter.ai"))
+    };
     if key.is_file() && through().is_none() {
         // The route names one provider, without a fallback. The price is stored with its date.
         let route = json!({"base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-5.6",
@@ -337,10 +427,16 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
         if let Ok(routes) = role::routes(&config, "look", Path::new("/")) {
             // The directories in the home directory in which build tools store dependencies.
             let mut read = vec![".".to_string()];
-            read.extend([".cargo/registry", ".local/share/mise/installs"].iter().filter_map(|f| {
-                let folder = home().ok()?.join(f);
-                folder.is_dir().then(|| folder.to_str().map(str::to_string))?
-            }));
+            read.extend(
+                [".cargo/registry", ".local/share/mise/installs"]
+                    .iter()
+                    .filter_map(|f| {
+                        let folder = home().ok()?.join(f);
+                        folder
+                            .is_dir()
+                            .then(|| folder.to_str().map(str::to_string))?
+                    }),
+            );
             let role = json!({"routes": routes, "view": {"read": read, "write": ["."], "timeout_seconds": 300},
                 "system_prompt": "Implement the requested change in the files, without unrelated modifications. If the directory has an AGENTS.md, read it first. Read a file before you change it, and review the result. Build and test it if that is possible without network access. At the end, report what you changed and what you could not verify.",
                 "limits": {"max_requests": 40, "max_tool_calls": 80, "max_wall_seconds": 1800}});
@@ -373,7 +469,8 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             };
             let trouble = settings.and_then(|(cfg, _)| find_files(&cfg)).err();
             usable |= trouble.is_none();
-            let trouble = trouble.map(|e| one_line(plain(&route_problem(&routes, &route, e))).to_string());
+            let trouble =
+                trouble.map(|e| one_line(plain(&route_problem(&routes, &route, e))).to_string());
             let state = trouble.map_or(ready.to_string(), |e| format!("not usable: {e}"));
             match found.iter_mut().find(|f| (&f.0, &f.1) == (&route, &state)) {
                 Some(f) => f.2.push(role.clone()),
@@ -396,14 +493,27 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
     let mut unnamed = names(&routes);
     unnamed.retain(|r| !found.iter().any(|f| f.0 == *r));
     if let Some(one) = unnamed.first() {
-        say(&format!("no role allows {} yet; to add it to look: skein add -r look {one}\n", unnamed.join(", ")))?;
+        say(&format!(
+            "no role allows {} yet; to add it to look: skein add -r look {one}\n",
+            unnamed.join(", ")
+        ))?;
     }
     for (plan, is_claude) in [("Claude", true), ("ChatGPT", false)] {
-        let existing: Vec<Value> = names(&routes).iter().map(|r| read_route(&routes, r)).collect();
-        let its = existing.iter().filter(|r| sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
+        let existing: Vec<Value> = names(&routes)
+            .iter()
+            .map(|r| read_route(&routes, r))
+            .collect();
+        let its = existing
+            .iter()
+            .filter(|r| sign_in(r).is_some() && r["claude_code"].is_string() == is_claude);
         let its: Vec<&Value> = its.collect();
-        let more = SUBSCRIPTION_MODELS.iter().filter(|m| m.1.starts_with("claude-") == is_claude);
-        let more: Vec<&str> = more.filter(|m| !its.iter().any(|r| r["model"] == m.1)).map(|m| m.0).collect();
+        let more = SUBSCRIPTION_MODELS
+            .iter()
+            .filter(|m| m.1.starts_with("claude-") == is_claude);
+        let more: Vec<&str> = more
+            .filter(|m| !its.iter().any(|r| r["model"] == m.1))
+            .map(|m| m.0)
+            .collect();
         if let Some(one) = more.first().filter(|_| !its.is_empty()) {
             say(&format!(
                 "also included in your {plan} subscription: {}; to add one: skein add {one}\n",
@@ -418,7 +528,9 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
 fn read_secret(prompt: &str) -> Result<String, Fail> {
     let mut line = String::new();
     if !std::io::stdin().is_terminal() {
-        std::io::stdin().read_line(&mut line).map_err(|e| format!("standard input: {e}"))?;
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("standard input: {e}"))?;
         return Ok(line.trim().to_string());
     }
     hidden(prompt)
@@ -441,7 +553,11 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
         return Err(format!("read the key: {}", std::io::Error::last_os_error()).into());
     }
     let text = std::ffi::CStr::from_bytes_until_nul(&buf).map_err(|e| e.to_string())?;
-    Ok(text.to_str().map_err(|_| "this is not a valid key")?.trim().to_string())
+    Ok(text
+        .to_str()
+        .map_err(|_| "this is not a valid key")?
+        .trim()
+        .to_string())
 }
 
 /// Read a line from the terminal without echo, on systems that lack `readpassphrase`. Ctrl-C ends the input
@@ -467,13 +583,19 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
             eprint!("{prompt}");
             n = libc::read(0, buf.as_mut_ptr().cast(), buf.len());
         }
-        let read = if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) };
+        let read = if n < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(n as usize)
+        };
         libc::tcsetattr(0, libc::TCSAFLUSH, &was);
         eprintln!();
         libc::sigprocmask(libc::SIG_SETMASK, &blocked, std::ptr::null_mut());
         read
     };
-    let line = std::str::from_utf8(&buf[..read.map_err(bad)?]).map_err(|_| "this is not a valid key")?.trim();
+    let line = std::str::from_utf8(&buf[..read.map_err(bad)?])
+        .map_err(|_| "this is not a valid key")?
+        .trim();
     match line.bytes().any(|b| b.is_ascii_control()) {
         true => Err("nothing was saved".into()),
         false => Ok(line.to_string()),
@@ -484,16 +606,22 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
 pub fn login(g: &Given) -> Result<i32, Fail> {
     let mut program = match g.operands[0].as_str() {
         "claude" => {
-            let mut c =
-                Command::new(installed_claude().ok_or("Claude Code is not installed; see claude.com/claude-code")?);
+            let mut c = Command::new(
+                installed_claude()
+                    .ok_or("Claude Code is not installed; see claude.com/claude-code")?,
+            );
             c.args(["auth", "login", "--claudeai"]);
             c
         }
         "chatgpt" => {
-            let own = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| e.to_string())?;
+            let own = std::env::current_exe()
+                .and_then(|p| p.canonicalize())
+                .map_err(|e| e.to_string())?;
             let beside = own.with_file_name("skein-login");
             if !beside.is_file() {
-                return Err(format!("login/skein-login is not installed as {}", beside.display()).into());
+                return Err(
+                    format!("login/skein-login is not installed as {}", beside.display()).into(),
+                );
             }
             Command::new(beside)
         }
@@ -501,16 +629,27 @@ pub fn login(g: &Given) -> Result<i32, Fail> {
             let folder = home()?.join(".config/skein");
             private_folder(&folder)?;
             let file = folder.join("openrouter.key");
-            let file = file.to_str().ok_or("the path of the home directory is not valid UTF-8")?;
-            save_key(file, &read_secret("OpenRouter key, from openrouter.ai/settings/keys: ")?)?;
+            let file = file
+                .to_str()
+                .ok_or("the path of the home directory is not valid UTF-8")?;
+            save_key(
+                file,
+                &read_secret("OpenRouter key, from openrouter.ai/settings/keys: ")?,
+            )?;
             say(&format!("saved in {}\n", short(Path::new(file))))?;
             // Create a route for the key and print the status.
             config(g)?;
             return Ok(0);
         }
-        other => return Err(format!("unknown service {other:?}; use claude, chatgpt or openrouter").into()),
+        other => {
+            return Err(
+                format!("unknown service {other:?}; use claude, chatgpt or openrouter").into(),
+            )
+        }
     };
-    let done = program.status().map_err(|e| format!("start the sign-in: {e}"))?;
+    let done = program
+        .status()
+        .map_err(|e| format!("start the sign-in: {e}"))?;
     if !done.success() {
         return Ok(1);
     }

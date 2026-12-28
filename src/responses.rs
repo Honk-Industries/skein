@@ -41,15 +41,22 @@ fn message(role: &str, text: &str) -> Value {
 /// to the model that generated it. Other models receive its text and tool calls.
 pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> {
     // Newer models cache developer messages but not `instructions`.
-    let mut out: Vec<Value> = system.filter(|s| !s.is_empty()).map(|s| message("developer", s)).into_iter().collect();
+    let mut out: Vec<Value> = system
+        .filter(|s| !s.is_empty())
+        .map(|s| message("developer", s))
+        .into_iter()
+        .collect();
     for turn in turns {
         match turn {
             Turn::User(text, []) => out.push(message("user", text)),
             Turn::User(text, pictures) => {
                 let words = |t: &str| json!({"type": "input_text", "text": t});
-                let shown = pictures
-                    .iter()
-                    .flat_map(|p| [words(&p.label()), json!({"type": "input_image", "image_url": p.url()})]);
+                let shown = pictures.iter().flat_map(|p| {
+                    [
+                        words(&p.label()),
+                        json!({"type": "input_image", "image_url": p.url()}),
+                    ]
+                });
                 let all: Vec<Value> = shown.chain([words(text)]).collect();
                 out.push(json!({"type": "message", "role": "user", "content": all}));
             }
@@ -69,9 +76,9 @@ pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> 
                         "name": c.function.name, "arguments": c.function.arguments})
                 }));
             }
-            Turn::Answer(call, content) => {
-                out.push(json!({"type": "function_call_output", "call_id": call.id, "output": content}))
-            }
+            Turn::Answer(call, content) => out.push(
+                json!({"type": "function_call_output", "call_id": call.id, "output": content}),
+            ),
         }
     }
     out
@@ -87,7 +94,11 @@ pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
         cut.unwrap_or_else(|| "the stream ended without a final event".to_string()),
     );
     let (mut partial, mut items) = (String::new(), Vec::new());
-    for data in raw.lines().filter_map(|l| l.trim().strip_prefix("data:")).map(str::trim) {
+    for data in raw
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("data:"))
+        .map(str::trim)
+    {
         if data == "[DONE]" {
             continue;
         }
@@ -111,7 +122,12 @@ pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
     reply
 }
 
-fn event(ev: &Value, reply: &mut ModelReply, partial: &mut String, items: &mut Vec<Value>) -> Result<(), String> {
+fn event(
+    ev: &Value,
+    reply: &mut ModelReply,
+    partial: &mut String,
+    items: &mut Vec<Value>,
+) -> Result<(), String> {
     let response = &ev["response"];
     keep_first(&mut reply.response_model, &response["model"], "model")?;
     keep_first(&mut reply.response_id, &response["id"], "response id")?;
@@ -128,17 +144,27 @@ fn event(ev: &Value, reply: &mut ModelReply, partial: &mut String, items: &mut V
         reply.reasoning_tokens = usage["output_tokens_details"]["reasoning_tokens"].as_u64();
     }
     match ev["type"].as_str() {
-        Some("response.output_text.delta") => partial.push_str(optional_str(&ev["delta"], "text delta")?),
+        Some("response.output_text.delta") => {
+            partial.push_str(optional_str(&ev["delta"], "text delta")?)
+        }
         Some("response.output_item.done") if reply.status == ReplyStatus::Completed => {
             return Err("invalid response: an item followed the final event".to_string())
         }
         Some("response.output_item.done") => items.push(ev["item"].clone()),
         Some("response.failed") => return Err(explain(&response["error"])),
         Some("response.incomplete") => {
-            let why = response["incomplete_details"]["reason"].as_str().unwrap_or("no reason given");
+            let why = response["incomplete_details"]["reason"]
+                .as_str()
+                .unwrap_or("no reason given");
             return Err(format!("the response was truncated: {why}"));
         }
-        Some("error") => return Err(explain(if ev["error"].is_object() { &ev["error"] } else { ev })),
+        Some("error") => {
+            return Err(explain(if ev["error"].is_object() {
+                &ev["error"]
+            } else {
+                ev
+            }))
+        }
         Some("response.completed") => {
             if reply.status == ReplyStatus::Completed {
                 return Err("invalid response: it contains two final events".to_string());
@@ -167,7 +193,10 @@ fn take_output(reply: &mut ModelReply, output: Vec<Value>) -> Result<(), String>
             Some("reasoning") => {}
             Some("message") => {
                 let mut text = String::new();
-                for part in item["content"].as_array().ok_or("invalid response: a message has no content")? {
+                for part in item["content"]
+                    .as_array()
+                    .ok_or("invalid response: a message has no content")?
+                {
                     text += match part["type"].as_str() {
                         Some("output_text") => optional_str(&part["text"], "text")?,
                         Some("refusal") => optional_str(&part["refusal"], "refusal")?,
@@ -177,8 +206,14 @@ fn take_output(reply: &mut ModelReply, output: Vec<Value>) -> Result<(), String>
                 texts.push(text);
             }
             Some("function_call") => {
-                if !matches!(optional_str(&item["namespace"], "namespace")?, "" | NAMESPACE) {
-                    return Err(format!("invalid tool call: unknown namespace {}", item["namespace"]));
+                if !matches!(
+                    optional_str(&item["namespace"], "namespace")?,
+                    "" | NAMESPACE
+                ) {
+                    return Err(format!(
+                        "invalid tool call: unknown namespace {}",
+                        item["namespace"]
+                    ));
                 }
                 calls.push(json!({"id": item["call_id"], "type": "function",
                     "function": {"name": item["name"], "arguments": item["arguments"]}}));
@@ -207,7 +242,8 @@ pub fn explain_http(status: u16, raw: &str) -> String {
     }
 }
 
-const SIGN_IN: &str = "OpenAI rejected the sign-in or its permissions; sign in again with: skein login chatgpt, and \
+const SIGN_IN: &str =
+    "OpenAI rejected the sign-in or its permissions; sign in again with: skein login chatgpt, and \
                        allow use of the subscription";
 const TEMPORARY: &str =
     "OpenAI was unable to check the subscription. This is a temporary error and doesn't mean that a limit was \
@@ -215,18 +251,26 @@ const TEMPORARY: &str =
 
 fn explain(error: &Value) -> String {
     let code = error["code"].as_str().unwrap_or("no code");
-    let text: String = error["message"].as_str().unwrap_or("").chars().take(400).collect();
+    let text: String = error["message"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(400)
+        .collect();
     let hint = match code {
         "subscription_sharing_usage_limit_exceeded" => {
             "a subscription, workspace or app limit was reached; OpenAI doesn't specify which. \
              See https://chatgpt.com/settings/usage"
         }
-        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => TEMPORARY,
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
+            TEMPORARY
+        }
         "subscription_sharing_user_not_eligible" => "this account can't use its subscription here",
         "subscription_sharing_invalid_user"
         | "chatpass_v2_scope_not_authorized"
         | "chatpass_v2_invalid_authorization_context" => SIGN_IN,
-        "subscription_sharing_unsupported_capability" | "subscription_sharing_route_not_supported" => {
+        "subscription_sharing_unsupported_capability"
+        | "subscription_sharing_route_not_supported" => {
             "Skein sent a request that this route doesn't support; retrying won't help"
         }
         _ => return format!("provider error {code}: {text}"),

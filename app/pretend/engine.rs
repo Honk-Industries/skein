@@ -36,7 +36,11 @@ impl Pretend {
         let path = dir.join("world.json");
         let at = |e: std::io::Error| format!("{}: {e}", dir.display());
         if !path.exists() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(at)?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(at)?;
             // The simulated work started three hours ago, so there is something to return to.
             let t0 = now() - script::TIME_BEFORE_START;
             let v = json!({"t0": t0});
@@ -45,17 +49,26 @@ impl Pretend {
         }
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(at)?)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut world =
-            Self { dir, t0: v["t0"].as_u64().ok_or("world.json has no start time")?, did: Vec::new(), recorded: None };
+        let mut world = Self {
+            dir,
+            t0: v["t0"].as_u64().ok_or("world.json has no start time")?,
+            did: Vec::new(),
+            recorded: None,
+        };
         world.reload()?;
         Ok(world)
     }
 
     pub fn reload(&mut self) -> Result<(), String> {
-        let text = std::fs::read_to_string(self.file()).map_err(|e| format!("{}: {e}", self.file().display()))?;
+        let text = std::fs::read_to_string(self.file())
+            .map_err(|e| format!("{}: {e}", self.file().display()))?;
         let mut ids = std::collections::HashSet::new();
         let mut did = Vec::new();
-        for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        for (i, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
             // An unreadable record may be a stop or an answer, so never continue without it.
             let d = decode(line).ok_or_else(|| {
                 format!(
@@ -75,14 +88,21 @@ impl Pretend {
     /// Write each line with a single call, so that two interfaces can act concurrently.
     fn write(&mut self, act: Act) -> Result<PerformedAct, String> {
         let at = now().max(self.did.last().map_or(0, |d| d.at + 1));
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let did = PerformedAct { at, id: format!("{:x}-{:x}", nanos, std::process::id()), act };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let did = PerformedAct {
+            at,
+            id: format!("{:x}-{:x}", nanos, std::process::id()),
+            act,
+        };
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .mode(0o600)
             .open(self.file())
             .map_err(|e| format!("{}: {e}", self.file().display()))?;
-        f.write_all((encode(&did) + "\n").as_bytes()).map_err(|e| e.to_string())?;
+        f.write_all((encode(&did) + "\n").as_bytes())
+            .map_err(|e| e.to_string())?;
         self.reload()?;
         Ok(did)
     }
@@ -91,7 +111,11 @@ impl Pretend {
 /// The script uses billionths of a dollar, Skein trillionths.
 pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
     for e in &mut all {
-        if let Ev::Reply { cost: Cost::Settled(n), .. } = &mut e.ev {
+        if let Ev::Reply {
+            cost: Cost::Settled(n),
+            ..
+        } = &mut e.ev
+        {
             *n *= 1000;
         }
     }
@@ -101,7 +125,10 @@ pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
 impl World for Pretend {
     /// Return the recorded events and the remaining simulated events, assuming no further user input.
     fn events(&self) -> Vec<Event> {
-        let mut all = self.recorded.clone().unwrap_or_else(|| exact(script::play(self)));
+        let mut all = self
+            .recorded
+            .clone()
+            .unwrap_or_else(|| exact(script::play(self)));
         all.sort_by_key(|e| e.at);
         all
     }
@@ -123,7 +150,10 @@ impl World for Pretend {
     }
 
     fn refuses(&self, act: &Act) -> Option<String> {
-        let own = matches!(act, Act::Seen { .. } | Act::Name { .. } | Act::PutAway { .. });
+        let own = matches!(
+            act,
+            Act::Seen { .. } | Act::Name { .. } | Act::PutAway { .. }
+        );
         (self.recorded.is_some() && !own)
             .then(|| "This is a recording of a real thread. Nothing can be sent to it.".into())
     }
@@ -135,15 +165,21 @@ impl World for Pretend {
 
     fn routes(&self, who: &str) -> Vec<Choice> {
         let all = script::ROUTES.iter().filter(|_| !who.is_empty());
-        all.map(|r| Choice { name: r.to_string(), new_provider: Some("Its provider".into()), ..Choice::default() })
-            .collect()
+        all.map(|r| Choice {
+            name: r.to_string(),
+            new_provider: Some("Its provider".into()),
+            ..Choice::default()
+        })
+        .collect()
     }
 }
 
 fn encode(d: &PerformedAct) -> String {
     let mut v = match &d.act {
         Act::Start { name, text, .. } => json!({"do": "start", "name": name, "text": text}),
-        Act::Tell { who, text, after, .. } => json!({"do": "tell", "who": who, "text": text, "after": after}),
+        Act::Tell {
+            who, text, after, ..
+        } => json!({"do": "tell", "who": who, "text": text, "after": after}),
         Act::Untell { id } => json!({"do": "untell", "of": id}),
         Act::Hurry { who } => json!({"do": "hurry", "who": who}),
         Act::Route { who, route, .. } => json!({"do": "route", "who": who, "text": route}),
@@ -151,7 +187,9 @@ fn encode(d: &PerformedAct) -> String {
         Act::Effort { who, level } => json!({"do": "effort", "who": who, "text": level}),
         Act::Stop { who } => json!({"do": "stop", "who": who}),
         Act::Again { who } => json!({"do": "again", "who": who}),
-        Act::Answer { id, pick, words } => json!({"do": "answer", "of": id, "pick": pick, "text": words}),
+        Act::Answer { id, pick, words } => {
+            json!({"do": "answer", "of": id, "pick": pick, "text": words})
+        }
         Act::Seen { who } => json!({"do": "seen", "who": who}),
         Act::Name { who, name } => json!({"do": "name", "who": who, "name": name}),
         Act::Fork { who, name, .. } => json!({"do": "fork", "who": who, "name": name}),
@@ -169,24 +207,55 @@ fn decode(line: &str) -> Option<PerformedAct> {
     let v: Value = serde_json::from_str(line).ok()?;
     let s = |k: &str| v[k].as_str().map(str::to_string);
     let act = match v["do"].as_str()? {
-        "start" => Act::Start { name: s("name")?, text: s("text")?, with: Vec::new() },
-        "tell" => Act::Tell { who: s("who")?, text: s("text")?, after: v["after"].as_bool()?, with: Vec::new() },
+        "start" => Act::Start {
+            name: s("name")?,
+            text: s("text")?,
+            with: Vec::new(),
+        },
+        "tell" => Act::Tell {
+            who: s("who")?,
+            text: s("text")?,
+            after: v["after"].as_bool()?,
+            with: Vec::new(),
+        },
         "untell" => Act::Untell { id: s("of")? },
         "hurry" => Act::Hurry { who: s("who")? },
-        "route" => Act::Route { who: s("who")?, route: s("text")?, effort: None },
+        "route" => Act::Route {
+            who: s("who")?,
+            route: s("text")?,
+            effort: None,
+        },
         "role" => Act::Role { role: s("text")? },
-        "effort" => Act::Effort { who: s("who")?, level: s("text")? },
+        "effort" => Act::Effort {
+            who: s("who")?,
+            level: s("text")?,
+        },
         "stop" => Act::Stop { who: s("who")? },
         "again" => Act::Again { who: s("who")? },
-        "answer" => Act::Answer { id: s("of")?, pick: v["pick"].as_u64().map(|n| n as usize), words: s("text")? },
+        "answer" => Act::Answer {
+            id: s("of")?,
+            pick: v["pick"].as_u64().map(|n| n as usize),
+            words: s("text")?,
+        },
         "seen" => Act::Seen { who: s("who")? },
-        "name" => Act::Name { who: s("who")?, name: s("name")? },
-        "fork" => Act::Fork { who: s("who")?, name: s("name")?, role: None },
+        "name" => Act::Name {
+            who: s("who")?,
+            name: s("name")?,
+        },
+        "fork" => Act::Fork {
+            who: s("who")?,
+            name: s("name")?,
+            role: None,
+        },
         "put-away" => Act::PutAway { who: s("who")? },
         "rm" => Act::Remove { who: s("who")? },
         "undo" => Act::Undo { who: s("who")? },
         "shorten" => Act::Shorten { who: s("who")? },
         _ => return None,
     };
-    Some(PerformedAct { at: v["at"].as_u64()?, id: s("id")?, act })
+    Some(PerformedAct {
+        at: v["at"].as_u64()?,
+        id: s("id")?,
+        act,
+    })
 }

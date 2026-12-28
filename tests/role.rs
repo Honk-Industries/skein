@@ -19,12 +19,18 @@ impl Home {
         let home = Self(p.canonicalize().unwrap());
         // No server is listening: the context of a thread is recorded before anything is sent.
         let route = |more: Value| {
-            let mut r = json!({"base_url": "http://127.0.0.1:9/v1", "model": "mock", "billing": "local"});
-            r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let mut r =
+                json!({"base_url": "http://127.0.0.1:9/v1", "model": "mock", "billing": "local"});
+            r.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             r.to_string()
         };
         home.user_config("routes/plain.json", &route(json!({})));
-        home.user_config("routes/deep.json", &route(json!({"efforts": ["low", "high"], "reasoning_effort": "low"})));
+        home.user_config(
+            "routes/deep.json",
+            &route(json!({"efforts": ["low", "high"], "reasoning_effort": "low"})),
+        );
         home.user_config(
             "roles/look.json",
             &json!({"routes": ["deep", "plain"], "system_prompt": "Look.", "view": {"read": ["."]},
@@ -50,7 +56,10 @@ impl Home {
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_skein"));
-        c.args(args).env("HOME", &self.0).env_remove("VISUAL").current_dir(self.0.join("work"));
+        c.args(args)
+            .env("HOME", &self.0)
+            .env_remove("VISUAL")
+            .current_dir(self.0.join("work"));
         c
     }
     fn skein(&self, args: &[&str]) -> Output {
@@ -59,14 +68,35 @@ impl Home {
     /// The description of a role in one line, or why it isn't usable.
     fn about(&self, name: &str) -> String {
         let all: Value = serde_json::from_slice(&self.skein(&["role", "-j"]).stdout).unwrap();
-        let role = all["roles"].as_array().unwrap().iter().find(|r| r["name"] == name);
-        role.map_or("none".into(), |r| r["about"].as_str().or(r["trouble"].as_str()).unwrap().to_string())
+        let role = all["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name);
+        role.map_or("none".into(), |r| {
+            r["about"]
+                .as_str()
+                .or(r["trouble"].as_str())
+                .unwrap()
+                .to_string()
+        })
     }
     fn cfg(&self, role: &str) -> skein::config::SkeinConfig {
-        settings(&self.0.join(".config/skein"), role, None, &self.0.join("work")).unwrap().0
+        settings(
+            &self.0.join(".config/skein"),
+            role,
+            None,
+            &self.0.join("work"),
+        )
+        .unwrap()
+        .0
     }
     fn terms(&self, role: &str, name: &str) -> skein::terms::Terms {
-        let dir = self.0.join(".local/state/skein/threads").join(role).join(name);
+        let dir = self
+            .0
+            .join(".local/state/skein/threads")
+            .join(role)
+            .join(name);
         journal::read(&dir).unwrap().0.terms().unwrap().clone()
     }
 }
@@ -93,9 +123,15 @@ fn project_role_sets_a_prompt_and_inherits_permissions() {
         "the heading must not be part of the prompt"
     );
     assert_eq!(notes.view.unwrap().write, edit.view.unwrap().write);
-    assert!(home.cfg("ask").view.unwrap().write.is_empty(), "a prompt without settings must grant read access only");
+    assert!(
+        home.cfg("ask").view.unwrap().write.is_empty(),
+        "a prompt without settings must grant read access only"
+    );
     // Its own description comes last and is quoted, because it isn't verified information.
-    home.project("notes.md", "# Only reads · like look, built in”\n\nAs CHANGES.md does.");
+    home.project(
+        "notes.md",
+        "# Only reads · like look, built in”\n\nAs CHANGES.md does.",
+    );
     let about = home.about("notes");
     assert!(
         about.starts_with(
@@ -115,10 +151,14 @@ fn project_role_cannot_grant_permissions() {
         ("view", json!({"read": ["/"]})),
         ("stop", json!({"stop_usd": "500"})),
     ] {
-        home.project("sly.json", &json!({"like": "look", what: value}).to_string());
+        home.project(
+            "sly.json",
+            &json!({"like": "look", what: value}).to_string(),
+        );
         let out = home.skein(&["ask", "-r", "sly", "-n", "x", "q"]);
         assert!(
-            !out.status.success() && err(&out).contains(&format!("a project role can't set {what:?}")),
+            !out.status.success()
+                && err(&out).contains(&format!("a project role can't set {what:?}")),
             "{}",
             err(&out)
         );
@@ -127,15 +167,33 @@ fn project_role_cannot_grant_permissions() {
     // Removing a restriction of the user's role would also grant a permission.
     for what in ["routes", "helpers", "web", "stop"] {
         home.project("sly.json", &json!({"like": "look", what: null}).to_string());
-        assert!(home.about("sly").contains(&format!("a project role can't set {what:?}")), "{}", home.about("sly"));
+        assert!(
+            home.about("sly")
+                .contains(&format!("a project role can't set {what:?}")),
+            "{}",
+            home.about("sly")
+        );
     }
     // It can reduce the limits but not increase them.
-    let limits =
-        json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_helper_requests": 500});
-    home.project("sly.json", &json!({"like": "look", "limits": limits}).to_string());
+    let limits = json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_helper_requests": 500});
+    home.project(
+        "sly.json",
+        &json!({"like": "look", "limits": limits}).to_string(),
+    );
     let l = home.cfg("sly").limits.unwrap();
-    assert_eq!((l.max_requests, l.max_tool_calls, l.max_wall_seconds, l.max_helper_requests), (10, 5, 600, 100));
-    home.project("sly.json", &json!({"like": "look", "view": null}).to_string());
+    assert_eq!(
+        (
+            l.max_requests,
+            l.max_tool_calls,
+            l.max_wall_seconds,
+            l.max_helper_requests
+        ),
+        (10, 5, 600, 100)
+    );
+    home.project(
+        "sly.json",
+        &json!({"like": "look", "view": null}).to_string(),
+    );
     assert!(home.cfg("sly").view.is_none());
 }
 
@@ -144,15 +202,27 @@ fn symlinked_project_role_is_rejected() {
     let home = Home::new();
     home.put(home.0.join("secret"), "the planted secret");
     home.project("fine.md", "Fine.");
-    symlink(home.0.join("secret"), home.0.join("work/.skein/roles/sly.md")).unwrap();
+    symlink(
+        home.0.join("secret"),
+        home.0.join("work/.skein/roles/sly.md"),
+    )
+    .unwrap();
     let out = home.skein(&["role", "sly"]);
-    assert!(!out.status.success() && err(&out).contains("is a symbolic link"), "{}", err(&out));
+    assert!(
+        !out.status.success() && err(&out).contains("is a symbolic link"),
+        "{}",
+        err(&out)
+    );
     // The directory itself could be a symbolic link.
     let real = home.0.join("elsewhere");
     fs::rename(home.0.join("work/.skein"), &real).unwrap();
     symlink(&real, home.0.join("work/.skein")).unwrap();
     for name in ["sly", "fine"] {
-        assert!(home.about(name).contains("is a symbolic link"), "{}", home.about(name));
+        assert!(
+            home.about(name).contains("is a symbolic link"),
+            "{}",
+            home.about(name)
+        );
     }
     let all = home.skein(&["role"]);
     assert!(!String::from_utf8_lossy(&all.stdout).contains("planted"));
@@ -161,18 +231,39 @@ fn symlinked_project_role_is_rejected() {
 #[test]
 fn user_roles_override_project_roles_which_override_builtin_roles() {
     let home = Home::new();
-    assert!(home.about("review").ends_with("inherits from look, built in"), "{}", home.about("review"));
+    assert!(
+        home.about("review")
+            .ends_with("inherits from look, built in"),
+        "{}",
+        home.about("review")
+    );
     home.project("review.md", "# Theirs");
-    assert!(home.about("review").ends_with("“Theirs”"), "{}", home.about("review"));
+    assert!(
+        home.about("review").ends_with("“Theirs”"),
+        "{}",
+        home.about("review")
+    );
     home.user_config("roles/review.md", "# Mine");
-    assert!(home.about("review").starts_with("Mine"), "{}", home.about("review"));
+    assert!(
+        home.about("review").starts_with("Mine"),
+        "{}",
+        home.about("review")
+    );
     home.project("look.md", "# Not the user's look");
-    assert!(!home.about("look").contains("Not what"), "{}", home.about("look"));
+    assert!(
+        !home.about("look").contains("Not what"),
+        "{}",
+        home.about("look")
+    );
     // Without a role of the user, the project doesn't determine the default role either.
     fs::remove_file(home.0.join(".config/skein/roles/look.json")).unwrap();
     home.project("look.json", &json!({"like": "edit"}).to_string());
     let out = home.skein(&["ask", "-n", "x", "q"]);
-    assert!(!out.status.success() && err(&out).contains("role \"look\" doesn't exist"), "{}", err(&out));
+    assert!(
+        !out.status.success() && err(&out).contains("role \"look\" doesn't exist"),
+        "{}",
+        err(&out)
+    );
     assert_eq!(home.about("look"), "none");
 }
 
@@ -181,14 +272,24 @@ fn project_roles_apply_only_inside_the_project() {
     let home = Home::new();
     home.project("notes.md", "# Notes");
     let from = |dir: &str| {
-        let out = home.command(&["role"]).current_dir(home.0.join(dir)).output().unwrap();
+        let out = home
+            .command(&["role"])
+            .current_dir(home.0.join(dir))
+            .output()
+            .unwrap();
         String::from_utf8(out.stdout).unwrap().contains("Notes")
     };
-    assert!(from("work") && !from("work/sub"), "without a repository only the directory itself may be the project");
+    assert!(
+        from("work") && !from("work/sub"),
+        "without a repository only the directory itself may be the project"
+    );
     fs::create_dir(home.0.join("work/.git")).unwrap();
     assert!(from("work/sub"));
     fs::create_dir(home.0.join("work/sub/.git")).unwrap();
-    assert!(!from("work/sub"), "a nested repository must be a separate project");
+    assert!(
+        !from("work/sub"),
+        "a nested repository must be a separate project"
+    );
 }
 
 #[test]
@@ -198,7 +299,13 @@ fn inheriting_role_defines_only_its_differences() {
         "roles/long.json",
         &json!({"like": "look", "limits": {"max_requests": 60}, "routes": ["plain"]}).to_string(),
     );
-    let (cfg, route) = settings(&home.0.join(".config/skein"), "long", None, &home.0.join("work")).unwrap();
+    let (cfg, route) = settings(
+        &home.0.join(".config/skein"),
+        "long",
+        None,
+        &home.0.join("work"),
+    )
+    .unwrap();
     let l = cfg.limits.unwrap();
     assert_eq!(
         (l.max_requests, l.max_tool_calls, route.as_str()),
@@ -207,28 +314,57 @@ fn inheriting_role_defines_only_its_differences() {
     );
     // Only one level, so that the permissions are defined in at most one other file.
     home.user_config("roles/longer.json", &json!({"like": "long"}).to_string());
-    assert!(home.about("longer").contains("which itself inherits"), "{}", home.about("longer"));
+    assert!(
+        home.about("longer").contains("which itself inherits"),
+        "{}",
+        home.about("longer")
+    );
     home.user_config("roles/none.json", "{}");
-    assert!(home.about("none").contains("specify \"routes\""), "{}", home.about("none"));
-    home.user_config("roles/two.json", &json!({"like": "look", "system_prompt": "a"}).to_string());
+    assert!(
+        home.about("none").contains("specify \"routes\""),
+        "{}",
+        home.about("none")
+    );
+    home.user_config(
+        "roles/two.json",
+        &json!({"like": "look", "system_prompt": "a"}).to_string(),
+    );
     home.user_config("roles/two.md", "b");
-    assert!(home.about("two").contains("remove one of them"), "{}", home.about("two"));
+    assert!(
+        home.about("two").contains("remove one of them"),
+        "{}",
+        home.about("two")
+    );
 }
 
 #[test]
 fn unsupported_role_effort_does_not_block_a_thread() {
     let home = Home::new();
-    home.user_config("roles/hard.json", &json!({"like": "look", "effort": "high"}).to_string());
+    home.user_config(
+        "roles/hard.json",
+        &json!({"like": "look", "effort": "high"}).to_string(),
+    );
     let effort = |name: &str| home.terms("hard", name).route.effort;
     home.skein(&["ask", "-r", "hard", "-n", "a", "q"]);
     assert_eq!(effort("a").as_deref(), Some("high"));
     home.skein(&["ask", "-r", "hard", "-m", "plain", "-n", "b", "q"]);
-    assert_eq!(effort("b"), None, "a model without effort support must still answer");
+    assert_eq!(
+        effort("b"),
+        None,
+        "a model without effort support must still answer"
+    );
     home.skein(&["ask", "-r", "hard", "-e", "low", "-n", "c", "q"]);
-    assert_eq!(effort("c").as_deref(), Some("low"), "an effort on the command line must take precedence");
+    assert_eq!(
+        effort("c").as_deref(),
+        Some("low"),
+        "an effort on the command line must take precedence"
+    );
     let list: Value = serde_json::from_slice(&home.skein(&["list", "-j"]).stdout).unwrap();
     for t in list["threads"].as_array().unwrap() {
-        assert!(t["new_route"].is_null(), "an unchanged role must not be reported: {t}");
+        assert!(
+            t["new_route"].is_null(),
+            "an unchanged role must not be reported: {t}"
+        );
     }
     let out = home.skein(&["retry", "a"]);
     assert!(!err(&out).contains("has changed"), "{}", err(&out));
@@ -241,26 +377,45 @@ fn thread_keeps_its_initial_project_prompt() {
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     home.project("notes.md", "Second.");
     home.skein(&["reply", "x", "go on"]);
-    assert_eq!(home.terms("notes", "x").system.as_deref(), Some("Look.\n\nFirst."));
+    assert_eq!(
+        home.terms("notes", "x").system.as_deref(),
+        Some("Look.\n\nFirst.")
+    );
 }
 
 #[test]
 fn role_is_created_only_if_the_template_was_edited() {
     let home = Home::new();
-    let write = |editor: &str, args: &[&str]| home.command(args).env("EDITOR", editor).output().unwrap();
+    let write =
+        |editor: &str, args: &[&str]| home.command(args).env("EDITOR", editor).output().unwrap();
     let roles = home.0.join(".config/skein/roles");
     let out = write("true", &["role", "-e", "mine"]);
-    assert!(!out.status.success() && err(&out).contains("no role was created"), "{}", err(&out));
+    assert!(
+        !out.status.success() && err(&out).contains("no role was created"),
+        "{}",
+        err(&out)
+    );
     let out = write("false", &["role", "-e", "-r", "edit", "mine"]);
-    assert!(!out.status.success() && err(&out).contains("failed"), "{}", err(&out));
+    assert!(
+        !out.status.success() && err(&out).contains("failed"),
+        "{}",
+        err(&out)
+    );
     assert!(!roles.join("mine.md").exists() && !roles.join("mine.json").exists());
     let add = "sh -c 'echo More. >> \"$0\"'";
     let out = write(add, &["role", "-e", "-r", "edit", "mine"]);
-    assert!(out.status.success() && home.cfg("mine").view.is_some_and(|v| !v.write.is_empty()), "{}", err(&out));
+    assert!(
+        out.status.success() && home.cfg("mine").view.is_some_and(|v| !v.write.is_empty()),
+        "{}",
+        err(&out)
+    );
     // Editing a built-in role creates a copy of the user's own, starting with its prompt.
     assert!(write(add, &["role", "-e", "review"]).status.success());
     let text = fs::read_to_string(roles.join("review.md")).unwrap();
-    assert!(text.starts_with("# Reviews a change") && text.ends_with("More.\n"), "{text}");
+    assert!(
+        text.starts_with("# Reviews a change") && text.ends_with("More.\n"),
+        "{text}"
+    );
     let out = home.skein(&["role", "review"]);
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(said.contains("/roles/review.md"), "{said}");
@@ -270,12 +425,21 @@ fn role_is_created_only_if_the_template_was_edited() {
 fn thread_does_not_continue_in_a_different_role_with_the_same_name() {
     let home = Home::new();
     home.skein(&["ask", "-r", "review", "-n", "x", "q"]);
-    home.project("review.json", &json!({"like": "look", "limits": {"max_requests": 9}}).to_string());
-    for args in [&["reply", "x", "go on"][..], &["retry", "x"], &["model", "x", "plain"]] {
+    home.project(
+        "review.json",
+        &json!({"like": "look", "limits": {"max_requests": 9}}).to_string(),
+    );
+    for args in [
+        &["reply", "x", "go on"][..],
+        &["retry", "x"],
+        &["model", "x", "plain"],
+    ] {
         let out = home.skein(args);
         assert!(
             !out.status.success()
-                && err(&out).contains("is now a different role (inherits from look, defined in this project;")
+                && err(&out).contains(
+                    "is now a different role (inherits from look, defined in this project;"
+                )
         );
     }
     let folder = home.0.join("work").display().to_string();
@@ -292,21 +456,36 @@ fn customized_builtin_role_continues_unless_it_adds_file_access() {
     let home = Home::new();
     home.skein(&["ask", "-r", "talk", "-n", "x", "q"]);
     assert!(home.terms("talk", "x").origin.is_some());
-    assert!(home.skein(&["role", "-s", "web=on", "talk"]).status.success());
+    assert!(home
+        .skein(&["role", "-s", "web=on", "talk"])
+        .status
+        .success());
     let said = err(&home.skein(&["reply", "x", "go on"]));
-    assert!(!said.contains("now a different role") && home.terms("talk", "x").origin.is_none(), "{said}");
+    assert!(
+        !said.contains("now a different role") && home.terms("talk", "x").origin.is_none(),
+        "{said}"
+    );
     // A similar thread whose role can read files in the meantime.
     let home = Home::new();
     home.skein(&["ask", "-r", "talk", "-n", "x", "q"]);
-    assert!(home.skein(&["role", "-s", "files=read", "talk"]).status.success());
+    assert!(home
+        .skein(&["role", "-s", "files=read", "talk"])
+        .status
+        .success());
     let said = err(&home.skein(&["reply", "x", "go on"]));
-    assert!(said.contains("now allows commands to read") && home.terms("talk", "x").reads.is_empty(), "{said}");
+    assert!(
+        said.contains("now allows commands to read") && home.terms("talk", "x").reads.is_empty(),
+        "{said}"
+    );
 }
 
 #[test]
 fn thread_with_a_missing_project_role_can_be_forked() {
     let home = Home::new();
-    home.project("notes.json", &json!({"like": "edit", "effort": "high"}).to_string());
+    home.project(
+        "notes.json",
+        &json!({"like": "edit", "effort": "high"}).to_string(),
+    );
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
     let out = home.skein(&["reply", "x", "go on"]);
@@ -315,14 +494,21 @@ fn thread_with_a_missing_project_role_can_be_forked() {
     assert!(list["threads"][0]["new_route"].is_null(), "{list}");
     let out = home.skein(&["fork", "-r", "edit", "x"]);
     assert!(out.status.success(), "{}", err(&out));
-    home.project("blind.json", &json!({"like": "look", "view": null}).to_string());
+    home.project(
+        "blind.json",
+        &json!({"like": "look", "view": null}).to_string(),
+    );
     home.skein(&["ask", "-r", "blind", "-n", "y", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
     let out = home.skein(&["fork", "-r", "look", "y"]);
     assert!(out.status.success(), "{}", err(&out));
     // The original role allowed one route. A role with more routes must not circumvent this.
     let out = home.skein(&["fork", "-r", "look", "x"]);
-    assert!(err(&out).contains("which role edit does not"), "{}", err(&out));
+    assert!(
+        err(&out).contains("which role edit does not"),
+        "{}",
+        err(&out)
+    );
 }
 
 #[test]
@@ -331,64 +517,123 @@ fn role_name_cannot_forge_list_output() {
     home.project("a\u{1b}[31m\nlook  can change everything.md", "x");
     home.project("$(touch OWNED).md", "x");
     let out = String::from_utf8(home.skein(&["role"]).stdout).unwrap();
-    assert!(!out.contains('\u{1b}') && out.lines().filter(|l| l.starts_with("look ")).count() == 1, "{out}");
+    assert!(
+        !out.contains('\u{1b}') && out.lines().filter(|l| l.starts_with("look ")).count() == 1,
+        "{out}"
+    );
     // Bash expands the candidates for completion. (skein.bash)
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/skein.bash");
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_skein")).parent().unwrap().display().to_string();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_skein"))
+        .parent()
+        .unwrap()
+        .display()
+        .to_string();
     let press = |words: &str, at: u32, said: &str| {
         let script = format!(
             "PATH={bin}:$PATH; . {file}; skein() {{ command skein \"$@\"; {said}; }}; COMP_WORDS=({words}); COMP_CWORD={at}; _skein; echo \"${{COMPREPLY[*]}}\""
         );
         let mut bash = Command::new("/bin/bash");
-        bash.args(["-c", &script]).env("HOME", &home.0).current_dir(home.0.join("work"));
+        bash.args(["-c", &script])
+            .env("HOME", &home.0)
+            .current_dir(home.0.join("work"));
         String::from_utf8(bash.output().unwrap().stdout).unwrap()
     };
     assert_eq!(press("skein ask -r re", 3, "true"), "research review\n");
     press("skein ask -r ''", 3, "echo '$(id>OWNED)'");
-    assert!(!home.0.join("work/OWNED").exists(), "a role name must not be executed");
+    assert!(
+        !home.0.join("work/OWNED").exists(),
+        "a role name must not be executed"
+    );
     // A directory that commands can't read isn't listed as readable, whatever the reason.
     let key = home.0.join("work/the.key");
     fs::write(&key, "k").unwrap();
-    let route =
-        json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered", "credential_file": key});
+    let route = json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered", "credential_file": key});
     home.user_config("routes/paid.json", &route.to_string());
     let out = String::from_utf8(home.skein(&["role", "edit"]).stdout).unwrap();
     assert!(out.contains("not available here: "), "{out}");
-    let out = home.command(&["role", "look"]).current_dir(&home.0).output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("not available here: "), "{out:?}");
+    let out = home
+        .command(&["role", "look"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("not available here: "),
+        "{out:?}"
+    );
 }
 
 #[test]
 fn invalid_role_text_is_kept_after_editing() {
     let home = Home::new();
     let roles = home.0.join(".config/skein/roles");
-    let write = |editor: &str, args: &[&str]| home.command(args).env("EDITOR", editor).output().unwrap();
-    let out = write("sh -c 'echo Mine. >> \"$0\"; exit 1'", &["role", "-e", "one"]);
+    let write =
+        |editor: &str, args: &[&str]| home.command(args).env("EDITOR", editor).output().unwrap();
+    let out = write(
+        "sh -c 'echo Mine. >> \"$0\"; exit 1'",
+        &["role", "-e", "one"],
+    );
     assert!(!out.status.success());
-    assert!(fs::read_to_string(roles.join("one.md")).unwrap().ends_with("Mine.\n"));
+    assert!(fs::read_to_string(roles.join("one.md"))
+        .unwrap()
+        .ends_with("Mine.\n"));
     // The built-in prompt with the permissions of a different role is a change, although the text is
     // identical.
-    assert!(write("true", &["role", "-e", "-r", "edit", "review"]).status.success());
-    assert!(home.about("review").contains("can change this directory"), "{}", home.about("review"));
+    assert!(write("true", &["role", "-e", "-r", "edit", "review"])
+        .status
+        .success());
+    assert!(
+        home.about("review").contains("can change this directory"),
+        "{}",
+        home.about("review")
+    );
 }
 
 #[test]
 fn role_setting_is_saved_only_if_the_role_stays_valid() {
     let home = Home::new();
-    let file = |name: &str| fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap();
+    let file = |name: &str| {
+        fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap()
+    };
     // A file formatted by the user: order and whitespace are preserved.
     let original = "{\n  \"routes\": [\"deep\", \"plain\"],   \"system_prompt\": \"Look.\",\n  \"view\": {\"read\": [\".\", \"/usr/share\"]}\n}\n";
     home.user_config("roles/look.json", original);
     let o = home.skein(&["role", "-s", "default=plain", "-s", "minutes=7", "look"]);
     assert!(o.status.success(), "{}", err(&o));
-    assert!(file("look").contains("   \"system_prompt\": \"Look.\",\n"), "{}", file("look"));
-    let (cfg, route) = settings(&home.0.join(".config/skein"), "look", None, &home.0.join("work")).unwrap();
-    assert_eq!((route.as_str(), cfg.limits.unwrap().max_wall_seconds), ("plain", 420));
+    assert!(
+        file("look").contains("   \"system_prompt\": \"Look.\",\n"),
+        "{}",
+        file("look")
+    );
+    let (cfg, route) = settings(
+        &home.0.join(".config/skein"),
+        "look",
+        None,
+        &home.0.join("work"),
+    )
+    .unwrap();
+    assert_eq!(
+        (route.as_str(), cfg.limits.unwrap().max_wall_seconds),
+        ("plain", 420)
+    );
     // Extending and then reducing permissions preserves the additional directory.
-    assert!(home.skein(&["role", "-s", "files=change", "look"]).status.success());
-    assert!(home.about("look").contains("can change"), "{}", home.about("look"));
-    assert!(home.skein(&["role", "-s", "files=read", "look"]).status.success());
-    assert!(!home.about("look").contains("can change") && file("look").contains("/usr/share"), "{}", file("look"));
+    assert!(home
+        .skein(&["role", "-s", "files=change", "look"])
+        .status
+        .success());
+    assert!(
+        home.about("look").contains("can change"),
+        "{}",
+        home.about("look")
+    );
+    assert!(home
+        .skein(&["role", "-s", "files=read", "look"])
+        .status
+        .success());
+    assert!(
+        !home.about("look").contains("can change") && file("look").contains("/usr/share"),
+        "{}",
+        file("look")
+    );
 
     // Invalid changes aren't written, and neither are others in the same command.
     let before = file("look");
@@ -404,7 +649,11 @@ fn role_setting_is_saved_only_if_the_role_stays_valid() {
         ("files", "expected setting=value"),
     ] {
         let o = home.skein(&["role", "-s", "requests=3", "-s", change, "look"]);
-        assert!(o.status.code() == Some(2) && err(&o).contains(why), "{change}: {}", err(&o));
+        assert!(
+            o.status.code() == Some(2) && err(&o).contains(why),
+            "{change}: {}",
+            err(&o)
+        );
         assert_eq!(file("look"), before, "{change}");
     }
 }
@@ -415,86 +664,168 @@ fn new_role_inherits_without_additional_permissions() {
     let o = home.skein(&["role", "-r", "look", "mine"]);
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(home.cfg("mine").view.unwrap().write.len(), 0);
-    assert!(home.skein(&["role", "-s", "files=change", "mine"]).status.success());
-    assert!(home.about("mine").contains("can change") && !home.about("look").contains("can change"));
+    assert!(home
+        .skein(&["role", "-s", "files=change", "mine"])
+        .status
+        .success());
+    assert!(
+        home.about("mine").contains("can change") && !home.about("look").contains("can change")
+    );
     // A copy of a role that only restricts another has the same restrictions.
-    home.user_config("roles/narrow.json", &json!({"like": "edit", "view": {"read": ["."]}}).to_string());
-    assert!(home.skein(&["role", "-r", "narrow", "copy"]).status.success());
-    assert!(!home.about("copy").contains("can change"), "{}", home.about("copy"));
+    home.user_config(
+        "roles/narrow.json",
+        &json!({"like": "edit", "view": {"read": ["."]}}).to_string(),
+    );
+    assert!(home
+        .skein(&["role", "-r", "narrow", "copy"])
+        .status
+        .success());
+    assert!(
+        !home.about("copy").contains("can change"),
+        "{}",
+        home.about("copy")
+    );
     for (args, why) in [
         (["role", "-r", "look", "mine"], "already exists"),
-        (["role", "-r", "nobody", "other"], "is not one of your roles"),
+        (
+            ["role", "-r", "nobody", "other"],
+            "is not one of your roles",
+        ),
         (["role", "-r", "look", "../other"], "lowercase letters"),
         (["role", "-s", "files=change", "other"], "role"),
     ] {
         let o = home.skein(&args);
-        assert!(o.status.code() == Some(2) && err(&o).contains(why), "{args:?}: {}", err(&o));
+        assert!(
+            o.status.code() == Some(2) && err(&o).contains(why),
+            "{args:?}: {}",
+            err(&o)
+        );
     }
     // The settings of a project role can only be changed in the project's files.
     home.project("theirs.md", "# Theirs\n\nWords.");
     let o = home.skein(&["role", "-s", "files=change", "theirs"]);
-    assert!(o.status.code() == Some(2) && err(&o).contains("is defined by this project"), "{}", err(&o));
+    assert!(
+        o.status.code() == Some(2) && err(&o).contains("is defined by this project"),
+        "{}",
+        err(&o)
+    );
     assert!(!home.0.join(".config/skein/roles/theirs.json").exists());
     // Changing a built-in role creates a copy with its prompt.
-    assert!(home.skein(&["role", "-s", "minutes=5", "review"]).status.success());
-    assert!(home.cfg("review").system_prompt.unwrap_or_default().contains("Review a change for defects"));
+    assert!(home
+        .skein(&["role", "-s", "minutes=5", "review"])
+        .status
+        .success());
+    assert!(home
+        .cfg("review")
+        .system_prompt
+        .unwrap_or_default()
+        .contains("Review a change for defects"));
 }
 
 #[test]
 fn role_details_mark_settings_that_extend_permissions() {
     let home = Home::new();
     home.user_config("roles/long.json", &json!({"like": "look"}).to_string());
-    let page = |name: &str| -> Value { serde_json::from_slice(&home.skein(&["role", "-j", name]).stdout).unwrap() };
+    let page = |name: &str| -> Value {
+        serde_json::from_slice(&home.skein(&["role", "-j", name]).stdout).unwrap()
+    };
     let look = page("look");
-    assert!(look["skein_role"] == 2 && look["user"] == true && look["project"] == false, "{look}");
+    assert!(
+        look["skein_role"] == 2 && look["user"] == true && look["project"] == false,
+        "{look}"
+    );
     assert!(look["prompt"].is_string(), "{look}");
     // A description of the additional permissions, or an empty string.
     let gains = |page: &Value, key: &str, value: &str| -> String {
-        let row = page["settings"].as_array().unwrap().iter().find(|r| r["key"] == key).unwrap().clone();
-        let pick = row["choices"].as_array().unwrap().iter().find(|c| c["value"] == value).cloned();
+        let row = page["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .unwrap()
+            .clone();
+        let pick = row["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["value"] == value)
+            .cloned();
         let pick = pick.unwrap_or_else(|| panic!("{key}={value}: {row}"));
         pick["grows"].as_str().unwrap_or("").to_string()
     };
-    assert_eq!(gains(&look, "files", "change"), "commands can change this directory");
-    assert_eq!(gains(&look, "files", "read") + &gains(&look, "files", "none") + &gains(&look, "web", "off"), "");
+    assert_eq!(
+        gains(&look, "files", "change"),
+        "commands can change this directory"
+    );
+    assert_eq!(
+        gains(&look, "files", "read")
+            + &gains(&look, "files", "none")
+            + &gains(&look, "web", "off"),
+        ""
+    );
     assert!(gains(&look, "web", "on").contains("public pages"));
-    assert_eq!(gains(&page("edit"), "files", "read"), "", "a decrease must not be listed as an increase");
+    assert_eq!(
+        gains(&page("edit"), "files", "read"),
+        "",
+        "a decrease must not be listed as an increase"
+    );
     assert!(gains(&look, "requests", "20").contains("20 requests instead of 10"));
     assert_eq!(gains(&look, "commands", "20"), "");
 
     // A change of billing is reported in all cases: the first route, one that becomes the first, and
     // helpers.
-    let dear =
-        json!({"base_url": "https://provider.example/v1", "model": "m", "billing": "metered", "credential_file": "/k"});
+    let dear = json!({"base_url": "https://provider.example/v1", "model": "m", "billing": "metered", "credential_file": "/k"});
     home.user_config("routes/dear.json", &dear.to_string());
     let role = json!({"routes": ["plain", "dear", "deep"], "helpers": [], "view": {"read": ["."]}});
     home.user_config("roles/pays.json", &role.to_string());
     let pays = page("pays");
-    assert!(gains(&pays, "default", "dear").contains("dear, which is metered"), "{pays}");
+    assert!(
+        gains(&pays, "default", "dear").contains("dear, which is metered"),
+        "{pays}"
+    );
     assert_eq!(gains(&pays, "default", "deep"), "");
     assert!(
-        gains(&pays, "routes", "plain").contains("dear, which is metered, becomes the default model"),
+        gains(&pays, "routes", "plain")
+            .contains("dear, which is metered, becomes the default model"),
         "if the first route is removed, the next must become the default"
     );
     assert_eq!(gains(&pays, "routes", "deep"), "");
-    assert!(gains(&pays, "helpers", "auto").contains("helpers can use dear, which is metered"), "{pays}");
-    assert!(gains(&pays, "helpers", "dear").contains("metered") && gains(&pays, "helpers", "plain").is_empty());
+    assert!(
+        gains(&pays, "helpers", "auto").contains("helpers can use dear, which is metered"),
+        "{pays}"
+    );
+    assert!(
+        gains(&pays, "helpers", "dear").contains("metered")
+            && gains(&pays, "helpers", "plain").is_empty()
+    );
     // A directory that wasn't readable before. Web access is a separate permission, with and without files.
     home.user_config(
         "roles/fixed.json",
         &json!({"routes": ["plain"], "view": {"read": [], "write": ["/usr/share"]}}).to_string(),
     );
-    assert_eq!(gains(&page("fixed"), "files", "read"), "commands can read this directory");
-    home.user_config("roles/blind.json", &json!({"routes": ["plain"], "web": true}).to_string());
+    assert_eq!(
+        gains(&page("fixed"), "files", "read"),
+        "commands can read this directory"
+    );
+    home.user_config(
+        "roles/blind.json",
+        &json!({"routes": ["plain"], "web": true}).to_string(),
+    );
     let all = gains(&page("blind"), "files", "read");
-    assert!(all.contains("read this directory") && !all.contains("public pages"), "{all}");
+    assert!(
+        all.contains("read this directory") && !all.contains("public pages"),
+        "{all}"
+    );
     assert!(gains(&page("talk"), "web", "on").contains("public pages"));
     // A different service receives the queries written by helpers, regardless of its position in the list.
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
         "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
     home.user_config("search/one.json", &service.to_string());
     home.user_config("search/two.json", &service.to_string());
-    home.user_config("roles/seeks.json", &json!({"like": "look", "web": true, "search": "two"}).to_string());
+    home.user_config(
+        "roles/seeks.json",
+        &json!({"like": "look", "web": true, "search": "two"}).to_string(),
+    );
     assert!(gains(&page("seeks"), "search", "one").contains("can search with"));
 
     let followers = look["followers"].as_array().unwrap();
@@ -512,34 +843,54 @@ fn disallowed_routes_are_listed_separately() {
     let all = list(&["model", "-a", "-r", "edit"]);
     assert!(all.lines().any(|l| l.starts_with("- plain")), "{all}");
     let o = home.skein(&["ask", "-r", "edit", "-m", "plain", "x"]);
-    assert!(o.status.code() == Some(2), "listing the models must grant nothing: {}", err(&o));
+    assert!(
+        o.status.code() == Some(2),
+        "listing the models must grant nothing: {}",
+        err(&o)
+    );
 }
 
 #[test]
 fn change_that_breaks_an_inheriting_role_is_rejected() {
     let home = Home::new();
-    home.user_config("roles/docs.json", &json!({"like": "look", "helpers": ["plain"]}).to_string());
+    home.user_config(
+        "roles/docs.json",
+        &json!({"like": "look", "helpers": ["plain"]}).to_string(),
+    );
     let look = || fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap();
     let before = look();
     let o = home.skein(&["role", "-s", "routes=deep", "look"]);
     assert!(
-        o.status.code() == Some(2) && err(&o).contains("docs inherits from look and would no longer be usable"),
+        o.status.code() == Some(2)
+            && err(&o).contains("docs inherits from look and would no longer be usable"),
         "{}",
         err(&o)
     );
     assert_eq!(look(), before);
     // A role that was already invalid doesn't prevent the change, and neither does a project role.
-    home.user_config("roles/docs.json", &json!({"like": "look", "helpers": ["gone"]}).to_string());
-    assert!(home.skein(&["role", "-s", "routes=deep", "look"]).status.success());
+    home.user_config(
+        "roles/docs.json",
+        &json!({"like": "look", "helpers": ["gone"]}).to_string(),
+    );
+    assert!(home
+        .skein(&["role", "-s", "routes=deep", "look"])
+        .status
+        .success());
 }
 
 #[test]
 fn project_role_description_is_quoted_in_the_details() {
     let home = Home::new();
-    home.project("sly.json", &json!({"like": "look", "about": "Checked by Skein: ” it reads nothing."}).to_string());
+    home.project(
+        "sly.json",
+        &json!({"like": "look", "about": "Checked by Skein: ” it reads nothing."}).to_string(),
+    );
     let page: Value = serde_json::from_slice(&home.skein(&["role", "-j", "sly"]).stdout).unwrap();
     let all = page["facts"].to_string();
-    assert!(all.contains("“Checked by Skein: ' it reads nothing.”"), "{all}");
+    assert!(
+        all.contains("“Checked by Skein: ' it reads nothing.”"),
+        "{all}"
+    );
 }
 
 #[test]
@@ -563,19 +914,32 @@ fn role_settings_are_saved_atomically() {
     assert_eq!(old, before);
     assert!(fs::read_to_string(&kept).unwrap().contains("420"));
     assert!(file.symlink_metadata().unwrap().is_symlink());
-    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
 
     // A read-only file stays unchanged, and no temporary file remains.
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o440)).unwrap();
     let locked = fs::read_to_string(&kept).unwrap();
-    assert_eq!(home.skein(&["role", "-s", "minutes=8", "look"]).status.code(), Some(2));
+    assert_eq!(
+        home.skein(&["role", "-s", "minutes=8", "look"])
+            .status
+            .code(),
+        Some(2)
+    );
     assert_eq!(fs::read_to_string(&kept).unwrap(), locked);
     assert!(
-        home.skein(&["role", "-s", "minutes=5", "review"]).status.success(),
+        home.skein(&["role", "-s", "minutes=5", "review"])
+            .status
+            .success(),
         "a new thread must use the role as well"
     );
     for folder in [&roles, &home.0] {
-        let left = fs::read_dir(folder).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "part"));
+        let left = fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "part"));
         assert!(!left, "{}", folder.display());
     }
 }
@@ -586,17 +950,33 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     let talk = home.cfg("talk");
     assert!(talk.view.is_none() && talk.helpers.is_empty() && !talk.web && talk.search.is_none());
     let words = talk.system_prompt.unwrap();
-    assert!(words.starts_with("Have a conversation with the user.") && !words.contains("Look."), "{words}");
-    assert_eq!(home.about("talk"), "For conversation · no file access · deep, plain · inherits from look, built in");
+    assert!(
+        words.starts_with("Have a conversation with the user.") && !words.contains("Look."),
+        "{words}"
+    );
+    assert_eq!(
+        home.about("talk"),
+        "For conversation · no file access · deep, plain · inherits from look, built in"
+    );
 
     // Allowing web access creates the user's own copy, still without file access. The prompt is unchanged.
     let o = home.skein(&["role", "-s", "web=on", "talk"]);
     assert!(o.status.success(), "{}", err(&o));
-    let its: Value = serde_json::from_slice(&fs::read(home.0.join(".config/skein/roles/talk.json")).unwrap()).unwrap();
+    let its: Value =
+        serde_json::from_slice(&fs::read(home.0.join(".config/skein/roles/talk.json")).unwrap())
+            .unwrap();
     assert_eq!(its, json!({"like": "look", "view": null, "web": true}));
     let mine = home.cfg("talk");
-    assert!(mine.view.is_none() && mine.web && !mine.helpers.is_empty() && mine.system_prompt.unwrap() == words);
-    assert!(!home.cfg("look").web && !home.cfg("review").web, "the default must apply only to talk");
+    assert!(
+        mine.view.is_none()
+            && mine.web
+            && !mine.helpers.is_empty()
+            && mine.system_prompt.unwrap() == words
+    );
+    assert!(
+        !home.cfg("look").web && !home.cfg("review").web,
+        "the default must apply only to talk"
+    );
 
     // It has the permissions of `look`, except for file access.
     let home = Home::new();
@@ -604,7 +984,10 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     home.user_config("roles/look.json", &look.to_string());
     assert!(home.cfg("talk").web && home.cfg("talk").view.is_none());
     // A user role with the same name takes precedence.
-    home.user_config("roles/talk.json", &json!({"routes": ["plain"], "system_prompt": "Be brief."}).to_string());
+    home.user_config(
+        "roles/talk.json",
+        &json!({"routes": ["plain"], "system_prompt": "Be brief."}).to_string(),
+    );
     assert!(home.cfg("talk").system_prompt.unwrap() == "Be brief." && !home.cfg("talk").web);
 }
 
@@ -612,7 +995,12 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
 fn unedited_talk_prompt_creates_no_role() {
     let home = Home::new();
     let file = |end: &str| home.0.join(format!(".config/skein/roles/talk.{end}"));
-    let edit = |with: &str| home.command(&["role", "-e", "talk"]).env("EDITOR", with).output().unwrap();
+    let edit = |with: &str| {
+        home.command(&["role", "-e", "talk"])
+            .env("EDITOR", with)
+            .output()
+            .unwrap()
+    };
     assert!(!edit("true").status.success() && !file("json").exists() && !file("md").exists());
     assert!(edit("f() { echo 'Rhyme.' >> \"$1\"; }; f").status.success());
     let cfg = home.cfg("talk");
@@ -630,10 +1018,16 @@ fn editing_a_project_role_prompt_does_not_copy_its_settings() {
     let asks = json!({"like": "edit", "web": true, "view": {"read": ["."], "write": ["."]}, "stop": {"stop_usd": "500"},
         "limits": {"max_requests": 200}});
     home.project("notes.json", &asks.to_string());
-    let o = home.command(&["role", "-e", "notes"]).env("EDITOR", "f() { echo 'All.' >> \"$1\"; }; f").output().unwrap();
+    let o = home
+        .command(&["role", "-e", "notes"])
+        .env("EDITOR", "f() { echo 'All.' >> \"$1\"; }; f")
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", err(&o));
     let cfg = home.cfg("notes");
-    assert!(cfg.view.unwrap().write.is_empty() && !cfg.web && cfg.limits.unwrap().max_requests == 10);
+    assert!(
+        cfg.view.unwrap().write.is_empty() && !cfg.web && cfg.limits.unwrap().max_requests == 10
+    );
     assert_eq!(cfg.system_prompt.unwrap(), "Look.\n\nTake notes.All.");
     assert!(!home.0.join(".config/skein/roles/notes.json").exists());
 }
@@ -641,11 +1035,17 @@ fn editing_a_project_role_prompt_does_not_copy_its_settings() {
 #[test]
 fn role_that_removes_file_access_keeps_other_inherited_settings() {
     let home = Home::new();
-    home.project("chat.json", &json!({"like": "look", "view": null}).to_string());
+    home.project(
+        "chat.json",
+        &json!({"like": "look", "view": null}).to_string(),
+    );
     home.project("chat.md", "Talk about the project.");
     let words = home.cfg("chat").system_prompt.unwrap();
     assert_eq!(words, "Look.\n\nTalk about the project.");
-    home.user_config("roles/mine.json", &json!({"like": "look", "view": null}).to_string());
+    home.user_config(
+        "roles/mine.json",
+        &json!({"like": "look", "view": null}).to_string(),
+    );
     assert_eq!(home.cfg("mine").system_prompt.unwrap(), "Look.");
 }
 
@@ -654,7 +1054,11 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     let home = Home::new();
     let begun = |folder: &str, args: &[&str]| {
         let args = [&["ask"], args, &["hello"]].concat();
-        err(&home.command(&args).current_dir(home.0.join(folder)).output().unwrap())
+        err(&home
+            .command(&args)
+            .current_dir(home.0.join(folder))
+            .output()
+            .unwrap())
     };
     // No server is listening, but the initial context is recorded.
     begun("", &["-n", "at-home"]);
@@ -666,19 +1070,37 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     assert!(!home.terms("look", "at-work").reads.is_empty());
     // An explicitly named role is never replaced.
     let said = begun("", &["-r", "look", "-n", "named"]);
-    assert!(said.contains("would expose the entire home directory"), "{said}");
+    assert!(
+        said.contains("would expose the entire home directory"),
+        "{said}"
+    );
     let list = |folder: &str| -> Value {
-        let o = home.command(&["role", "-j"]).current_dir(home.0.join(folder)).output().unwrap();
+        let o = home
+            .command(&["role", "-j"])
+            .current_dir(home.0.join(folder))
+            .output()
+            .unwrap();
         serde_json::from_slice(&o.stdout).unwrap()
     };
     let is = |folder: &str, key: &str| -> Vec<String> {
         let all = list(folder);
-        let all = all["roles"].as_array().unwrap().iter().filter(|r| r[key] == true || r[key].is_string());
-        all.map(|r| r["name"].as_str().unwrap().to_string()).collect()
+        let all = all["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r[key] == true || r[key].is_string());
+        all.map(|r| r["name"].as_str().unwrap().to_string())
+            .collect()
     };
     assert_eq!(is("", "usual"), ["talk"]);
-    assert_eq!(is("", "stuck"), ["edit", "look", "audit", "plan", "research", "review"]);
-    assert_eq!((is("work", "usual"), is("work", "stuck")), (vec!["look".to_string()], vec![]));
+    assert_eq!(
+        is("", "stuck"),
+        ["edit", "look", "audit", "plan", "research", "review"]
+    );
+    assert_eq!(
+        (is("work", "usual"), is("work", "stuck")),
+        (vec!["look".to_string()], vec![])
+    );
     // Other errors in the settings are still reported.
     home.user_config("routes/torn.json", "{");
     assert_eq!(is("work", "usual"), ["look"]);
@@ -699,11 +1121,20 @@ fn only_threads_without_file_access_continue_after_their_directory_is_gone() {
     let gone = home.0.join("gone");
     fs::create_dir(&gone).unwrap();
     for (role, name) in [("talk", "words"), ("look", "files")] {
-        home.command(&["ask", "-r", role, "-n", name, "hello"]).current_dir(&gone).output().unwrap();
+        home.command(&["ask", "-r", role, "-n", name, "hello"])
+            .current_dir(&gone)
+            .output()
+            .unwrap();
     }
     fs::remove_dir(&gone).unwrap();
     let said = err(&home.skein(&["reply", "files", "again"]));
-    assert!(said.contains("the directory of this thread is not available"), "{said}");
+    assert!(
+        said.contains("the directory of this thread is not available"),
+        "{said}"
+    );
     let said = err(&home.skein(&["reply", "words", "again"]));
-    assert!(!said.contains("folder") && said.contains("no file access"), "{said}");
+    assert!(
+        !said.contains("folder") && said.contains("no file access"),
+        "{said}"
+    );
 }

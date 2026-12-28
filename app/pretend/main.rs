@@ -69,7 +69,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         "read" => {
             let mut text = String::new();
             match rest.first() {
-                Some(&"-") | None => std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?,
+                Some(&"-") | None => std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?,
                 Some(f) => std::fs::read_to_string(f)
                     .map(|t| {
                         text = t;
@@ -81,7 +83,9 @@ fn run(args: &[String]) -> Result<i32, String> {
             return Ok(0);
         }
         "refs" if rest.first() == Some(&"--file") => {
-            let [_, f] = rest.as_slice() else { return Err("refs --file takes one file".into()) };
+            let [_, f] = rest.as_slice() else {
+                return Err("refs --file takes one file".into());
+            };
             let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
             let (rows, sound) = file::refs(&text, w)?;
             show(rows);
@@ -89,9 +93,15 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         "real" => {
             let (speed, files) = match rest.as_slice() {
-                ["--play", n, files @ ..] => {
-                    (Some(n.parse::<u64>().ok().filter(|n| *n > 0).ok_or("--play takes a speed of 1 or more")?), files)
-                }
+                ["--play", n, files @ ..] => (
+                    Some(
+                        n.parse::<u64>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("--play takes a speed of 1 or more")?,
+                    ),
+                    files,
+                ),
                 files => (None, files),
             };
             if files.is_empty() {
@@ -104,7 +114,11 @@ fn run(args: &[String]) -> Result<i32, String> {
                 last = std::path::Path::new(f)
                     .file_stem()
                     .map_or("thread".into(), |s| name::slug(&s.to_string_lossy(), 24));
-                all.extend(file::events(&text, &last, speed.map(|s| (now(), s))).map_err(|e| format!("{f}: {e}"))?.0);
+                all.extend(
+                    file::events(&text, &last, speed.map(|s| (now(), s)))
+                        .map_err(|e| format!("{f}: {e}"))?
+                        .0,
+                );
             }
             // Separate data, so that the main demo data isn't changed.
             let mut world = Pretend::open(Pretend::default_dir().join("real"))?;
@@ -137,7 +151,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         _ => {}
     }
     let mut world = Pretend::open(Pretend::default_dir())?;
-    let interface = matches!(word, "" | "desk" | "open") || (word == "ask" && std::io::stdout().is_terminal());
+    let interface =
+        matches!(word, "" | "desk" | "open") || (word == "ask" && std::io::stdout().is_terminal());
     if !interface {
         code::wait();
     }
@@ -154,7 +169,9 @@ fn run(args: &[String]) -> Result<i32, String> {
     };
     let alone = |n: usize| {
         if rest.len() > n {
-            Err(format!("{word}: too much was given. See: skein-pretend help"))
+            Err(format!(
+                "{word}: too much was given. See: skein-pretend help"
+            ))
         } else {
             Ok(())
         }
@@ -175,7 +192,11 @@ fn run(args: &[String]) -> Result<i32, String> {
                 .chain((2..).map(|i| format!("{base}-{i}")))
                 .find(|n| !taken(n))
                 .unwrap_or(base);
-            world.act(Act::Start { name: name.clone(), text, with: Vec::new() })?;
+            world.act(Act::Start {
+                name: name.clone(),
+                text,
+                with: Vec::new(),
+            })?;
             if word == "new" {
                 println!("{name} is at work. Come back with: skein-pretend open {name}");
             } else if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -241,7 +262,11 @@ fn run(args: &[String]) -> Result<i32, String> {
                 if inside.is_empty() {
                     format!("{} has no open question", a.name)
                 } else {
-                    format!("{} itself asks nothing; its helper does: {}", a.name, inside.join(", "))
+                    format!(
+                        "{} itself asks nothing; its helper does: {}",
+                        a.name,
+                        inside.join(", ")
+                    )
                 }
             })?;
             // A decision contains a code for the displayed text, so that a decision can't be made without having
@@ -257,7 +282,11 @@ fn run(args: &[String]) -> Result<i32, String> {
             let digits = rest[1].bytes().all(|b| b.is_ascii_digit());
             if !digits {
                 let text = words(1)?;
-                world.act(Act::Answer { id: q.id.clone(), pick: None, words: text })?;
+                world.act(Act::Answer {
+                    id: q.id.clone(),
+                    pick: None,
+                    words: text,
+                })?;
                 println!(
                     "{}",
                     if model::accepts_text_answer(q) {
@@ -273,7 +302,13 @@ fn run(args: &[String]) -> Result<i32, String> {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .filter(|n| *n < q.choices.len())
-                .ok_or_else(|| format!("there is no {} to choose; there are {}", rest[1], q.choices.len()))?;
+                .ok_or_else(|| {
+                    format!(
+                        "there is no {} to choose; there are {}",
+                        rest[1],
+                        q.choices.len()
+                    )
+                })?;
             if rest.get(2) != Some(&seal.as_str())
                 || rest.len() > 3
                 || std::fs::read_to_string(&shown).ok() != Some(all)
@@ -284,7 +319,11 @@ fn run(args: &[String]) -> Result<i32, String> {
                 ));
             }
             let (id, choice) = (q.id.clone(), q.choices[pick].0.clone());
-            world.act(Act::Answer { id: id.clone(), pick: Some(pick), words: String::new() })?;
+            world.act(Act::Answer {
+                id: id.clone(),
+                pick: Some(pick),
+                words: String::new(),
+            })?;
             // Reported only once confirmed, because a different process may have been first.
             let settled = world.events().iter().find_map(|e| match &e.ev {
                 Ev::Answered { id: i, text, .. } if *i == id => Some(text.clone()),
@@ -307,7 +346,12 @@ fn run(args: &[String]) -> Result<i32, String> {
                 "goes on with this now"
             };
             println!("{} {when}.", a.name);
-            world.act(Act::Tell { who: a.who.clone(), text, after: word == "later", with: Vec::new() })?;
+            world.act(Act::Tell {
+                who: a.who.clone(),
+                text,
+                after: word == "later",
+                with: Vec::new(),
+            })?;
         }
         "stop" => {
             alone(1)?;
@@ -317,7 +361,10 @@ fn run(args: &[String]) -> Result<i32, String> {
             }
             world.act(Act::Stop { who: a.who.clone() })?;
             let m = model(&world);
-            println!("{} is stopped. What is done is kept.", m.get(&a.who).map_or("It", |a| a.name.as_str()));
+            println!(
+                "{} is stopped. What is done is kept.",
+                m.get(&a.who).map_or("It", |a| a.name.as_str())
+            );
         }
         "again" => {
             alone(1)?;
@@ -346,16 +393,25 @@ fn run(args: &[String]) -> Result<i32, String> {
             if m.agents.iter().any(|x| x.name == new || x.who == new) {
                 return Err(format!("{new} is taken"));
             }
-            world.act(Act::Name { who: a.who.clone(), name: new.clone() })?;
+            world.act(Act::Name {
+                who: a.who.clone(),
+                name: new.clone(),
+            })?;
             println!("{} is now {new}.", a.name);
         }
-        other => return Err(format!("there is no command {other:?}. See: skein-pretend help")),
+        other => {
+            return Err(format!(
+                "there is no command {other:?}. See: skein-pretend help"
+            ))
+        }
     }
     Ok(0)
 }
 
 fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    s.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// A short code below a question, which confirms that it was read.
@@ -372,7 +428,9 @@ fn watch(mut world: Pretend, who: &str, w: usize) -> Result<i32, String> {
         let events = world.events();
         let m = Model::build(&world, &events, now());
         let a = m.get(who).ok_or("it is gone")?;
-        while printed < a.entries.len() && !matches!(a.entries[printed].1, Entry::Tool { end: None, .. }) {
+        while printed < a.entries.len()
+            && !matches!(a.entries[printed].1, Entry::Tool { end: None, .. })
+        {
             show(view::entry_rows(a, printed, w));
             printed += view::span(a, printed);
         }
@@ -381,7 +439,12 @@ fn watch(mut world: Pretend, who: &str, w: usize) -> Result<i32, String> {
             for x in asks.iter().filter(|x| x.who != a.who) {
                 show([vec![
                     (S::Need, format!("? {} needs you: ", x.short())),
-                    (S::Plain, x.ask.as_ref().map_or(String::new(), |q| text::one_line(&q.title))),
+                    (
+                        S::Plain,
+                        x.ask
+                            .as_ref()
+                            .map_or(String::new(), |q| text::one_line(&q.title)),
+                    ),
                 ]]);
             }
             return Ok(if !asks.is_empty() {
@@ -392,9 +455,19 @@ fn watch(mut world: Pretend, who: &str, w: usize) -> Result<i32, String> {
                 1
             });
         }
-        let next = events.iter().map(|e| e.at).find(|&t| t > m.now).filter(|&t| t < u64::MAX / 4);
-        let ms = next.map_or(-1, |t| t.saturating_sub(now()).clamp(50, i32::MAX as u64) as i32);
-        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let next = events
+            .iter()
+            .map(|e| e.at)
+            .find(|&t| t > m.now)
+            .filter(|&t| t < u64::MAX / 4);
+        let ms = next.map_or(-1, |t| {
+            t.saturating_sub(now()).clamp(50, i32::MAX as u64) as i32
+        });
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         if unsafe { libc::poll(&mut p, 1, ms) } > 0 {
             term::drain(fd);
         }

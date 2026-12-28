@@ -64,7 +64,9 @@ pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
 /// Open a file only if it is a regular file. A symbolic link could lead elsewhere, and opening a named pipe
 /// would block.
 pub fn plain_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
-    let file = how.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let file = how
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
     match file.metadata()?.is_file() {
         true => Ok(file),
         false => Err(io::Error::other("not a regular file")),
@@ -78,7 +80,9 @@ pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     let m = file.metadata()?;
     match m.nlink() <= 1 && m.uid() == unsafe { libc::geteuid() } {
         true => Ok(file),
-        false => Err(io::Error::other("the file has additional hard links or belongs to another user")),
+        false => Err(io::Error::other(
+            "the file has additional hard links or belongs to another user",
+        )),
     }
 }
 
@@ -126,7 +130,9 @@ pub fn hold(file: &File) -> io::Result<()> {
 
 /// The process that acquired the lock with `hold`. Must not be called by that process itself.
 pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
-    Ok(conflicting_lock(path, own_file)?.map(|l| l.l_pid).filter(|&p| p > 0))
+    Ok(conflicting_lock(path, own_file)?
+        .map(|l| l.l_pid)
+        .filter(|&p| p > 0))
 }
 
 /// On Linux, the two types of locks are independent, but both are listed in `/proc/locks`.
@@ -136,7 +142,12 @@ pub fn is_locked(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         other => other?,
     };
-    listed(&fs::read_to_string("/proc/locks")?, libc::major(m.dev()), libc::minor(m.dev()), m.ino())
+    listed(
+        &fs::read_to_string("/proc/locks")?,
+        libc::major(m.dev()),
+        libc::minor(m.dev()),
+        m.ino(),
+    )
 }
 
 /// Parse a line such as `1: FLOCK  ADVISORY  WRITE 1234 08:01:5678 0 EOF`. Some file systems report a
@@ -145,9 +156,15 @@ pub fn is_locked(path: &Path) -> io::Result<bool> {
 fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
     let mut elsewhere = false;
     for line in locks.lines().filter(|l| l.contains(" FLOCK ")) {
-        let Some(file) = line.split_whitespace().find(|w| w.matches(':').count() == 2) else { continue };
+        let Some(file) = line
+            .split_whitespace()
+            .find(|w| w.matches(':').count() == 2)
+        else {
+            continue;
+        };
         let mut parts = file.split(':');
-        let device = [parts.next(), parts.next()].map(|p| p.and_then(|p| u32::from_str_radix(p, 16).ok()));
+        let device =
+            [parts.next(), parts.next()].map(|p| p.and_then(|p| u32::from_str_radix(p, 16).ok()));
         if parts.next().and_then(|p| p.parse().ok()) == Some(inode) {
             if device == [Some(major), Some(minor)] {
                 return Ok(true);
@@ -156,7 +173,9 @@ fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
         }
     }
     if elsewhere {
-        Err(io::Error::other("a lock is listed for this inode on a different device"))
+        Err(io::Error::other(
+            "a lock is listed for this inode on a different device",
+        ))
     } else {
         Ok(false)
     }
@@ -199,14 +218,23 @@ impl ExclusiveLock {
     /// Whether the locked file is still the one at this path.
     pub fn is(&self, path: &Path) -> bool {
         let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
-        self._file.metadata().is_ok_and(|a| fs::symlink_metadata(path).is_ok_and(|b| same(a, b)))
+        self._file
+            .metadata()
+            .is_ok_and(|a| fs::symlink_metadata(path).is_ok_and(|b| same(a, b)))
     }
 
     fn lock(lock_path: &Path, how: libc::c_int) -> io::Result<Self> {
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = own_file(lock_path, OpenOptions::new().create(true).truncate(false).read(true).write(true))?;
+        let file = own_file(
+            lock_path,
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true),
+        )?;
         match unsafe { libc::flock(file.as_raw_fd(), how) } {
             0 => Ok(Self { _file: file }),
             _ => Err(io::Error::last_os_error()),
@@ -241,7 +269,9 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// 16 random bytes in hexadecimal.
 pub fn random_hex() -> Result<String, String> {
     let mut b = [0u8; 16];
-    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("read /dev/urandom: {e}"))?;
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| format!("read /dev/urandom: {e}"))?;
     Ok(hex_encode(&b))
 }
 
@@ -255,13 +285,19 @@ pub fn publish_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> 
 
 /// Store one of several blobs. They are durable after a single `durable_sync_dir` of their directory.
 pub fn stage_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
-    store_blob(base_dir, bytes, |file| match unsafe { libc::fsync(file.as_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+    store_blob(base_dir, bytes, |file| {
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     })
 }
 
-fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) -> io::Result<(String, u64)> {
+fn store_blob(
+    base_dir: &Path,
+    bytes: &[u8],
+    sync: fn(&File) -> io::Result<()>,
+) -> io::Result<(String, u64)> {
     let blobs_dir = base_dir.join("blobs");
     fs::create_dir_all(&blobs_dir)?;
     if !fs::symlink_metadata(&blobs_dir)?.is_dir() {
@@ -285,7 +321,14 @@ fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) 
     let tmp_name = format!(".tmp.{}.{}", std::process::id(), &digest[..16]);
     let tmp_path = blobs_dir.join(tmp_name);
     {
-        let mut f = plain_file(&tmp_path, OpenOptions::new().create(true).truncate(true).write(true).mode(0o600))?;
+        let mut f = plain_file(
+            &tmp_path,
+            OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600),
+        )?;
         f.write_all(bytes)?;
         sync(&f)?;
     }
@@ -293,7 +336,10 @@ fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) 
     let check_bytes = fs::read(&tmp_path)?;
     if sha256_hex(&check_bytes) != digest {
         let _ = fs::remove_file(&tmp_path);
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "staged blob digest mismatch before rename"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "staged blob digest mismatch before rename",
+        ));
     }
 
     fs::rename(&tmp_path, &final_path)?;
@@ -301,12 +347,17 @@ fn store_blob(base_dir: &Path, bytes: &[u8], sync: fn(&File) -> io::Result<()>) 
 }
 
 /// Read a blob and verify its length and digest, without modifying anything.
-pub fn verify_blob_readonly(base_dir: &Path, expected_sha: &str, expected_len: u64) -> Result<Vec<u8>, String> {
+pub fn verify_blob_readonly(
+    base_dir: &Path,
+    expected_sha: &str,
+    expected_len: u64,
+) -> Result<Vec<u8>, String> {
     if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("invalid blob sha256: {expected_sha:?}"));
     }
     let p = base_dir.join("blobs").join(expected_sha);
-    let f = plain_file(&p, OpenOptions::new().read(true)).map_err(|e| format!("dangling blob {expected_sha}: {e}"))?;
+    let f = plain_file(&p, OpenOptions::new().read(true))
+        .map_err(|e| format!("dangling blob {expected_sha}: {e}"))?;
     let mut buf = Vec::new();
     f.take(expected_len.saturating_add(1))
         .read_to_end(&mut buf)
@@ -315,12 +366,18 @@ pub fn verify_blob_readonly(base_dir: &Path, expected_sha: &str, expected_len: u
         return Err(format!(
             "blob length mismatch for {expected_sha}: expected {expected_len}, got {}{}",
             buf.len(),
-            if buf.len() as u64 > expected_len { " or more" } else { "" }
+            if buf.len() as u64 > expected_len {
+                " or more"
+            } else {
+                ""
+            }
         ));
     }
     let actual = sha256_hex(&buf);
     if actual != expected_sha {
-        return Err(format!("blob digest mismatch: expected {expected_sha}, got {actual}"));
+        return Err(format!(
+            "blob digest mismatch: expected {expected_sha}, got {actual}"
+        ));
     }
     Ok(buf)
 }
@@ -333,8 +390,14 @@ mod tests {
     fn lock_listing_matches_device_and_inode() {
         let list = "1: POSIX  ADVISORY  WRITE 11 08:01:77 0 EOF\n2: FLOCK  ADVISORY  WRITE 12 fd:0a:5678 0 EOF\n";
         assert!(listed(list, 0xfd, 0x0a, 5678).unwrap());
-        assert!(!listed(list, 0x08, 0x01, 77).unwrap(), "a different type of lock");
+        assert!(
+            !listed(list, 0x08, 0x01, 77).unwrap(),
+            "a different type of lock"
+        );
         assert!(!listed(list, 0xfd, 0x0a, 567).unwrap());
-        assert!(listed(list, 0x08, 0x01, 5678).is_err(), "the state can't be determined");
+        assert!(
+            listed(list, 0x08, 0x01, 5678).is_err(),
+            "the state can't be determined"
+        );
     }
 }

@@ -39,7 +39,10 @@ const MIN_REQUESTS: u32 = 2;
 
 /// The directory of the lead, if the thread in `dir` is a helper.
 pub fn lead(dir: &Path) -> Option<&Path> {
-    let lead = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == FOLDER))?.parent()?;
+    let lead = dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == FOLDER))?
+        .parent()?;
     // The parent directory can also be that of a role.
     lead.join(journal::FILE).is_file().then_some(lead)
 }
@@ -50,7 +53,11 @@ pub fn place(lead: &Path, name: &str) -> PathBuf {
 
 /// The directories of a thread's helpers, sorted by name.
 pub fn helper_dirs(lead: &Path) -> Vec<PathBuf> {
-    let all = fs::read_dir(lead.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path());
+    let all = fs::read_dir(lead.join(FOLDER))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
     let mut all: Vec<PathBuf> = all.filter(|p| p.is_dir()).collect();
     all.sort();
     all
@@ -64,15 +71,23 @@ pub fn lead_and_helpers(dir: &Path) -> Vec<PathBuf> {
 
 /// The name of a helper, including that of its lead.
 pub fn qualified_name(dir: &Path) -> String {
-    let name = |d: &Path| d.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    let name = |d: &Path| {
+        d.file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+    };
     lead(dir).map_or_else(|| name(dir), |l| format!("{}/{}", name(l), name(dir)))
 }
 
 /// Whether the lead is starting a helper with this name that has not recorded anything yet.
 pub fn is_starting(lead: &Path, name: &str) -> bool {
-    let Ok((t, _)) = journal::read(lead) else { return false };
-    let Some((sent, at)) = t.open_call() else { return false };
-    let named = sent.name == NAME && read(&sent.arguments).is_ok_and(|all| all.iter().any(|a| a.name == name));
+    let Ok((t, _)) = journal::read(lead) else {
+        return false;
+    };
+    let Some((sent, at)) = t.open_call() else {
+        return false;
+    };
+    let named = sent.name == NAME
+        && read(&sent.arguments).is_ok_and(|all| all.iter().any(|a| a.name == name));
     if !named || !follow::at_work(lead).unwrap_or(false) {
         return false;
     }
@@ -110,7 +125,11 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
     if cfg.helpers.is_empty() {
         return None;
     }
-    let models: Vec<String> = cfg.helpers.iter().map(|o| format!("{}: {}", o.route, o.words)).collect();
+    let models: Vec<String> = cfg
+        .helpers
+        .iter()
+        .map(|o| format!("{}: {}", o.route, o.words))
+        .collect();
     let names: Vec<&str> = cfg.helpers.iter().map(|o| o.route.as_str()).collect();
     let writes = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
     // Without file access, helpers can only be used for the web.
@@ -141,7 +160,10 @@ pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
     }
     if cfg.web {
         let (found, none) = if cfg.search.is_some() {
-            (", pages that it finds if it can also search,", "there are no such addresses")
+            (
+                ", pages that it finds if it can also search,",
+                "there are no such addresses",
+            )
         } else {
             ("", "the user wrote no address")
         };
@@ -225,12 +247,18 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
     );
     // Only messages sent during the turn can follow the request. A new question replaces it.
     let said = open.filter_map(|(i, r)| match r {
-        Record::Say { text, piped, note, with, .. } => {
-            (note.is_none() || !with.is_empty()).then_some((i, text, piped, with))
-        }
+        Record::Say {
+            text,
+            piped,
+            note,
+            with,
+            ..
+        } => (note.is_none() || !with.is_empty()).then_some((i, text, piped, with)),
         _ => None,
     });
-    let Some((i, question, piped, with)) = said.into_iter().next() else { return Vec::new() };
+    let Some((i, question, piped, with)) = said.into_iter().next() else {
+        return Vec::new();
+    };
     let mut after = &records[i + 1..];
     loop {
         if journal::first_sent(after).is_some_and(|(_, t)| t.is_none_or(|t| t.ran)) {
@@ -247,11 +275,17 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
         // this task.
         let fits = |name: &String| {
             let there = place(dir, name);
-            let own = || journal::read(&there).ok().and_then(|(t, _)| t.terms().cloned());
+            let own = || {
+                journal::read(&there)
+                    .ok()
+                    .and_then(|(t, _)| t.terms().cloned())
+            };
             name != USER
                 && !out.iter().any(|a| a.name == *name)
                 && (!there.exists()
-                    || own().is_some_and(|t| t.route.name == route && t.writes.is_empty() && !t.outside()))
+                    || own().is_some_and(|t| {
+                        t.route.name == route && t.writes.is_empty() && !t.outside()
+                    }))
         };
         let short: String = route.chars().take(MAX_ROUTE_NAME).collect();
         let names = std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}")));
@@ -261,7 +295,11 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
             task: task.unwrap_or(question).to_string(),
             model: Some(route.to_string()),
             effort: None,
-            give: if task.is_none() && piped.is_some() { vec![USER.to_string()] } else { Vec::new() },
+            give: if task.is_none() && piped.is_some() {
+                vec![USER.to_string()]
+            } else {
+                Vec::new()
+            },
             changes: false,
             web: None,
             search: None,
@@ -279,7 +317,10 @@ pub(crate) fn results_with_question(call: &ToolCall, back: &str, question: &str)
                    this conversation. They can be wrong: check what matters.]"
         .to_string();
     if all.is_empty() {
-        out += &format!("\nThey brought nothing back: {}", v["error"].as_str().unwrap_or("nothing is on record"));
+        out += &format!(
+            "\nThey brought nothing back: {}",
+            v["error"].as_str().unwrap_or("nothing is on record")
+        );
     }
     for b in &all {
         let task = sent.iter().find(|a| a.name == b.name && a.task != question);
@@ -291,8 +332,17 @@ pub(crate) fn results_with_question(call: &ToolCall, back: &str, question: &str)
                 format!("{}: {why}\n{}", b.state, last.as_deref().unwrap_or(""))
             }
         };
-        let cut = b.omitted_bytes.map_or(String::new(), |n| format!("\n[{n} bytes more were left out]"));
-        out += &format!("\n\n{}", part("helper", &format!(" name={:?}", b.name), &format!("{task}{said}{cut}")));
+        let cut = b.omitted_bytes.map_or(String::new(), |n| {
+            format!("\n[{n} bytes more were left out]")
+        });
+        out += &format!(
+            "\n\n{}",
+            part(
+                "helper",
+                &format!(" name={:?}", b.name),
+                &format!("{task}{said}{cut}")
+            )
+        );
     }
     out
 }
@@ -305,7 +355,9 @@ pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
         helpers: Vec<Assignment>,
     }
     validate_no_duplicate_json_keys(arguments)?;
-    serde_json::from_str::<Args>(arguments).map(|a| a.helpers).map_err(|e| e.to_string())
+    serde_json::from_str::<Args>(arguments)
+        .map(|a| a.helpers)
+        .map_err(|e| e.to_string())
 }
 
 // ---- starting helpers ----
@@ -415,12 +467,22 @@ impl Lead<'_> {
             if (a.web.is_none() || a.search.is_none()) && dir.join(journal::FILE).is_file() {
                 let (t, _) = journal::read(&dir)?;
                 a.web = a.web.or(Some(t.terms().is_some_and(|t| t.web)));
-                a.search = a.search.or(Some(t.terms().is_some_and(|t| t.search.is_some())));
+                a.search = a
+                    .search
+                    .or(Some(t.terms().is_some_and(|t| t.search.is_some())));
             }
-            if a.web == Some(true) && a.search.is_none() && self.cfg.search.is_some() && !self.by_user {
-                return Err(format!("say whether {:?} may search too: \"search\": true, or false", a.name));
+            if a.web == Some(true)
+                && a.search.is_none()
+                && self.cfg.search.is_some()
+                && !self.by_user
+            {
+                return Err(format!(
+                    "say whether {:?} may search too: \"search\": true, or false",
+                    a.name
+                ));
             }
-            if a.web.is_none() && self.cfg.web && !self.by_user && !web::written(&a.task).is_empty() {
+            if a.web.is_none() && self.cfg.web && !self.by_user && !web::written(&a.task).is_empty()
+            {
                 return Err(format!(
                     "the task of {:?} names a web address, and without \"web\": true it has no network. Say true, or \
                      false if it is to look for that address in the files",
@@ -429,7 +491,10 @@ impl Lead<'_> {
             }
         }
         if self.cfg.view.is_none() {
-            if let Some(a) = all.iter().find(|a| a.web != Some(true) && a.search != Some(true)) {
+            if let Some(a) = all
+                .iter()
+                .find(|a| a.web != Some(true) && a.search != Some(true))
+            {
                 let ways = match (self.cfg.web, self.cfg.search.is_some()) {
                     (true, true) => "\"web\": true or \"search\": true, or both",
                     (true, false) => "\"web\": true",
@@ -444,7 +509,9 @@ impl Lead<'_> {
         if n > 1 && all.iter().any(|a| a.changes) {
             return Err("one that changes files is sent alone".into());
         }
-        if all.iter().any(|a| a.changes) && self.cfg.view.as_ref().is_none_or(|v| v.write.is_empty()) {
+        if all.iter().any(|a| a.changes)
+            && self.cfg.view.as_ref().is_none_or(|v| v.write.is_empty())
+        {
             return Err("you can change no files here, and neither can a helper".into());
         }
         if all.iter().any(|a| a.web == Some(true)) && !self.cfg.web {
@@ -453,11 +520,17 @@ impl Lead<'_> {
         if all.iter().any(|a| a.search == Some(true)) && self.cfg.search.is_none() {
             return Err("the role sends no helpers to search (\"search\" in its file)".into());
         }
-        if all.iter().any(|a| (a.web == Some(true) || a.search == Some(true)) && a.changes) {
+        if all
+            .iter()
+            .any(|a| (a.web == Some(true) || a.search == Some(true)) && a.changes)
+        {
             return Err("one that reads the web or searches has none of the files here, so it can change none".into());
         }
-        let offers =
-            if all.iter().any(|a| a.web == Some(true)) { web::user_addresses(self.thread) } else { Vec::new() };
+        let offers = if all.iter().any(|a| a.web == Some(true)) {
+            web::user_addresses(self.thread)
+        } else {
+            Vec::new()
+        };
         let limits = self.cfg.limits.clone().unwrap_or_default();
         if limits.max_requests < MIN_REQUESTS {
             return Err(format!(
@@ -483,12 +556,19 @@ impl Lead<'_> {
                 if self.searches == 1 { "1 is".to_string() } else { format!("{} are", self.searches) }
             ));
         }
-        let seen = if searching > 0 { words::private_source(self.thread) } else { None };
+        let seen = if searching > 0 {
+            words::private_source(self.thread)
+        } else {
+            None
+        };
         let seconds = self.left.as_secs();
         if seconds < MIN_SECONDS {
             return Err("too little time is left in this turn; go on without helpers".into());
         }
-        let terms = self.thread.terms().ok_or("this thread does not say what it may read")?;
+        let terms = self
+            .thread
+            .terms()
+            .ok_or("this thread does not say what it may read")?;
         let role = self.thread.role().ok_or("this thread belongs to no role")?;
         let mut out: Vec<HelperJob> = Vec::new();
         for a in all {
@@ -507,7 +587,9 @@ impl Lead<'_> {
             if let Some(what) = seen.filter(|_| searches_too) {
                 // Paraphrased information would pass any check of the text, so the origin of the text is what
                 // counts.
-                if !words::is_quoted_from_user(self.thread, &a.task) || a.give.iter().any(|g| g != USER) {
+                if !words::is_quoted_from_user(self.thread, &a.task)
+                    || a.give.iter().any(|g| g != USER)
+                {
                     return Err(format!(
                         "you have seen {what}, so what you write yourself does not go to {:?}, which searches: its task \
                          has to be words of the user, in a row and to the letter, with nothing given but \"user\". If \
@@ -528,10 +610,13 @@ impl Lead<'_> {
                     ));
                 }
             }
-            let offered = |r: &String| self.by_user || self.cfg.helpers.iter().any(|o| o.route == *r);
+            let offered =
+                |r: &String| self.by_user || self.cfg.helpers.iter().any(|o| o.route == *r);
             let route = if dir.join(journal::FILE).is_file() {
                 let (t, _) = journal::read(&dir)?;
-                let own = t.terms().ok_or_else(|| format!("helper {:?} cannot go on", a.name))?;
+                let own = t
+                    .terms()
+                    .ok_or_else(|| format!("helper {:?} cannot go on", a.name))?;
                 if a.model.as_ref().is_some_and(|m| *m != own.route.name) {
                     // Changing the model would require sending it the entire thread.
                     return Err(format!(
@@ -546,7 +631,10 @@ impl Lead<'_> {
                         (false, true) => "only searches, and sees no files",
                         (false, false) => "reads files, and not the web",
                     };
-                    return Err(format!("helper {:?} {is}; for anything else send a new one", a.name));
+                    return Err(format!(
+                        "helper {:?} {is}; for anything else send a new one",
+                        a.name
+                    ));
                 }
                 if let (Some(was), Some(now)) = (&own.search, &self.cfg.search) {
                     if !now.is(was) {
@@ -559,8 +647,15 @@ impl Lead<'_> {
                     }
                 }
                 if a.changes == own.writes.is_empty() && !own.outside() {
-                    let may = if a.changes { "can only read" } else { "may change files" };
-                    return Err(format!("helper {:?} {may}; for anything else send a new one", a.name));
+                    let may = if a.changes {
+                        "can only read"
+                    } else {
+                        "may change files"
+                    };
+                    return Err(format!(
+                        "helper {:?} {may}; for anything else send a new one",
+                        a.name
+                    ));
                 }
                 if !offered(&own.route.name) {
                     return Err(format!(
@@ -579,8 +674,12 @@ impl Lead<'_> {
                 }
                 let route = a.model.clone().filter(|m| !m.is_empty());
                 if let Some(other) = route.as_ref().filter(|r| !offered(r)) {
-                    let all: Vec<&str> = self.cfg.helpers.iter().map(|o| o.route.as_str()).collect();
-                    return Err(format!("there is no model {other:?} for helpers, only: {}", all.join(", ")));
+                    let all: Vec<&str> =
+                        self.cfg.helpers.iter().map(|o| o.route.as_str()).collect();
+                    return Err(format!(
+                        "there is no model {other:?} for helpers, only: {}",
+                        all.join(", ")
+                    ));
                 }
                 let own = Some(&terms.route.name).filter(|r| offered(r));
                 route.or(own.or(self.cfg.helpers.first().map(|o| &o.route)).cloned())
@@ -645,7 +744,9 @@ impl Lead<'_> {
 fn part(tag: &str, more: &str, words: &str) -> String {
     let words = ["</", "<user", "<stdin", "<helper"]
         .iter()
-        .fold(words.to_string(), |w, t| w.replace(t, &format!("<\\{}", &t[1..])));
+        .fold(words.to_string(), |w, t| {
+            w.replace(t, &format!("<\\{}", &t[1..]))
+        });
     format!("<{tag}{more}>\n{words}\n</{tag}>")
 }
 
@@ -655,7 +756,10 @@ fn answer(records: &[Record]) -> Option<&str> {
         .iter()
         .rev()
         .find_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Model(m), .. } => Some(m),
+            Record::Receipt {
+                outcome: Outcome::Model(m),
+                ..
+            } => Some(m),
             _ => None,
         })
         .filter(|m| m.status == ReplyStatus::Completed && m.tool_calls.is_empty())
@@ -702,7 +806,12 @@ fn start(job: &HelperJob) -> Result<Child, String> {
         // `WNOWAIT` leaves the process unreaped, so its ID stays reserved until its exit has been recorded
         // here.
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        while libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) != 0
+        while libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT,
+        ) != 0
             && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
         {}
         wake();
@@ -718,7 +827,13 @@ pub fn send(jobs: &[HelperJob]) -> (ToolResult, u32, u32) {
         .iter()
         .map(|job| {
             let dir = place(&job.lead, &job.name);
-            Sent { job, before: records(&dir), dir, child: start(job), code: None }
+            Sent {
+                job,
+                before: records(&dir),
+                dir,
+                child: start(job),
+                code: None,
+            }
         })
         .collect();
     let most = Duration::from_secs(jobs.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
@@ -767,15 +882,35 @@ pub fn send(jobs: &[HelperJob]) -> (ToolResult, u32, u32) {
     };
     let ran = back.iter().any(|b| b.state != NOT_SENT);
     let content = json!({"helpers": back}).to_string();
-    let (requests, searches) = (back.iter().map(|b| b.requests).sum(), back.iter().map(|b| b.searches).sum());
-    (ToolResult { ran, error, content, used: None }, requests, searches)
+    let (requests, searches) = (
+        back.iter().map(|b| b.requests).sum(),
+        back.iter().map(|b| b.searches).sum(),
+    );
+    (
+        ToolResult {
+            ran,
+            error,
+            content,
+            used: None,
+        },
+        requests,
+        searches,
+    )
 }
 
 /// Whether the helper is renewing a sign-in, which takes at most 30 seconds. Interrupting it could invalidate
 /// the sign-in.
 fn is_renewing_sign_in(dir: &Path) -> bool {
-    let last = journal::read(dir).ok().and_then(|(t, _)| t.records.last().cloned());
-    matches!(last, Some(Record::Intent { effect: Effect::Renewal { .. }, .. }))
+    let last = journal::read(dir)
+        .ok()
+        .and_then(|(t, _)| t.records.last().cloned());
+    matches!(
+        last,
+        Some(Record::Intent {
+            effect: Effect::Renewal { .. },
+            ..
+        })
+    )
 }
 
 const NOT_SENT: &str = "not sent";
@@ -801,7 +936,10 @@ fn result(s: &mut Sent) -> HelperResult {
     match &mut s.child {
         Err(e) => said.clone_from(e),
         Ok(child) => {
-            let _ = child.stderr.take().map(|e| e.take(4096).read_to_string(&mut said));
+            let _ = child
+                .stderr
+                .take()
+                .map(|e| e.take(4096).read_to_string(&mut said));
         }
     }
     // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating system.
@@ -817,22 +955,48 @@ fn result(s: &mut Sent) -> HelperResult {
         }
     };
     let new = &t.records[s.before..];
-    let is_begun = new.iter().any(|r| matches!(r, Record::Say { by: Some(Speaker::Lead), .. }));
+    let is_begun = new.iter().any(|r| {
+        matches!(
+            r,
+            Record::Say {
+                by: Some(Speaker::Lead),
+                ..
+            }
+        )
+    });
     if !is_begun {
         back.why = Some(said);
         return back;
     }
     back.model = t.terms().map_or(String::new(), |t| t.route.model.clone());
-    back.requests = new.iter().filter(|r| matches!(r, Record::Intent { effect: Effect::Model(_), .. })).count() as u32;
+    back.requests = new
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Model(_),
+                    ..
+                }
+            )
+        })
+        .count() as u32;
     back.cost = cost(new, &t);
     back.searched = search::sent_queries(new);
     back.searches = Spend::of_records(new, &t).map_or(0, |s| s.searches);
     let ending = events::ending(&t);
     back.state = ending.state.into();
     // The text is read by the model, for which "you" would refer to itself.
-    back.why = if ending.by_user { Some("the user stopped it".into()) } else { ending.why };
+    back.why = if ending.by_user {
+        Some("the user stopped it".into())
+    } else {
+        ending.why
+    };
     let last = new.iter().rev().find_map(|r| match r {
-        Record::Receipt { outcome: Outcome::Model(m), .. } if !m.text.trim().is_empty() => Some(m.text.trim()),
+        Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } if !m.text.trim().is_empty() => Some(m.text.trim()),
         _ => None,
     });
     if t.terms().is_some_and(|t| t.outside()) {
@@ -863,7 +1027,18 @@ fn cost(new: &[Record], t: &Thread) -> String {
         parts.push(spend.settled.to_string());
     }
     if spend.unknown > 0 {
-        let asked = new.iter().filter(|r| matches!(r, Record::Intent { effect: Effect::Model(_), .. })).count();
+        let asked = new
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Record::Intent {
+                        effect: Effect::Model(_),
+                        ..
+                    }
+                )
+            })
+            .count();
         parts.push(match asked == spend.unknown as usize {
             true => "unknown cost".into(),
             false => format!("{} at unknown cost", spend.unknown),
@@ -872,7 +1047,9 @@ fn cost(new: &[Record], t: &Thread) -> String {
     // `skein cost` explains that search prices are not reported, so it isn't repeated in every row.
     let searches = (spend.searches > 0).then(|| crate::spend::searches(spend.searches));
     if parts.is_empty() {
-        let plan = t.terms().is_some_and(|t| t.route.billing == crate::config::Billing::Subscription);
+        let plan = t
+            .terms()
+            .is_some_and(|t| t.route.billing == crate::config::Billing::Subscription);
         parts.push(if plan { "on a plan" } else { "$0" }.into());
     }
     parts.extend(searches);

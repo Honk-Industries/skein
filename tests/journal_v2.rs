@@ -31,7 +31,10 @@ fn execute_run(
     cancel: CancelBoundary,
 ) -> Result<RunOutcome, String> {
     let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras { anchors: anchors.as_deref(), ..Extras::default() };
+    let extras = Extras {
+        anchors: anchors.as_deref(),
+        ..Extras::default()
+    };
     execute(cfg, op_id, go, thread, crash, cancel, extras)
 }
 
@@ -65,10 +68,18 @@ fn serve(replies: Vec<String>) -> (String, Arc<Mutex<Vec<Value>>>) {
                 let n = s.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&buf).into_owned();
-                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
                 let len = head
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
                     .unwrap_or(0usize);
                 if body.len() >= len {
                     break body.to_string();
@@ -108,8 +119,7 @@ fn calls(calls: &[(&str, &str, &str)]) -> String {
 
 /// The policy checks and rejections work on every platform. Only a permitted read requires macOS.
 fn config_json(url: &str, ws: &Path) -> String {
-    let mut v =
-        json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}, "system_prompt": "Be brief."});
+    let mut v = json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}, "system_prompt": "Be brief."});
     if cfg!(target_os = "macos") {
         v["view"] = json!({"read": [ws]});
         v["limits"] = json!({"max_requests": 4, "max_tool_calls": 4});
@@ -125,7 +135,14 @@ fn go(cfg: &SkeinConfig, op: &str, go: Go, thread: &Path) -> Result<String, Stri
     // A process started by a different test holds copies of all open locks until it has started.
     let began = std::time::Instant::now();
     loop {
-        let done = execute_run(cfg, op, go, Some(thread), CrashStep::None, CancelBoundary::None);
+        let done = execute_run(
+            cfg,
+            op,
+            go,
+            Some(thread),
+            CrashStep::None,
+            CancelBoundary::None,
+        );
         let locked = matches!(&done, Err(e) if e.starts_with("writer_locked"));
         if !locked || began.elapsed().as_secs() >= 2 {
             return done.map(|o| o.assistant_text);
@@ -166,7 +183,11 @@ fn assert_rebuilds(dir: &Path) -> usize {
     let (t, _) = journal::read(dir).unwrap();
     let mut n = 0;
     for (i, r) in t.records.iter().enumerate() {
-        if let Record::Intent { effect: Effect::Model(m), .. } = r {
+        if let Record::Intent {
+            effect: Effect::Model(m),
+            ..
+        } = r
+        {
             let body = journal::rebuild_request(&t.records, i).unwrap();
             assert_eq!(sha256_hex(&body), m.request_sha256, "record {i}");
             n += 1;
@@ -182,8 +203,11 @@ fn recorded(dir: &Dir) -> (PathBuf, SkeinConfig, Arc<Mutex<Vec<Value>>>) {
     fs::write(ws.join("notes.txt"), "the notes").unwrap();
     let good = json!({"command": "cat notes.txt"}).to_string();
     let missing = json!({"command": "cat nope.txt"}).to_string();
-    let (url, seen) =
-        serve(vec![says("hello"), calls(&[("c1", "exec", &good), ("c2", "exec", &missing)]), says("done")]);
+    let (url, seen) = serve(vec![
+        says("hello"),
+        calls(&[("c1", "exec", &good), ("c2", "exec", &missing)]),
+        says("done"),
+    ]);
     let cfg = config(&url, &ws);
     let thread = dir.0.join("thread");
     run(&cfg, "a", "hi", &thread).unwrap();
@@ -205,23 +229,39 @@ fn thread_continues_after_truncation_at_any_record() {
         let before = seen.lock().unwrap().len();
         // Without a message, it continues or reports that there is nothing to do, without sending anything.
         let (t, _) = journal::read(&cut).unwrap();
-        let unanswered = matches!(t.records.last(), Some(Record::Intent { effect: Effect::Model(_), .. }));
+        let unanswered = matches!(
+            t.records.last(),
+            Some(Record::Intent {
+                effect: Effect::Model(_),
+                ..
+            })
+        );
         assert_eq!(t.last_call_unanswered(), unanswered, "cut after record {n}");
         let stops = t.next() == Next::Wait;
         fs::write(cut.join("writer.lock"), "").unwrap();
         let resumed = go(&cfg, "resume", Go::Resend, &cut);
         assert_eq!(resumed.is_err(), stops, "cut after record {n}: {resumed:?}");
-        assert_eq!(seen.lock().unwrap().len() == before, stops, "cut after record {n}");
+        assert_eq!(
+            seen.lock().unwrap().len() == before,
+            stops,
+            "cut after record {n}"
+        );
         // With a message: always.
         run(&cfg, "next", "go on", &cut).unwrap_or_else(|e| panic!("cut after {n}: {e}"));
-        assert!(fs::read(cut.join("journal.hlog")).unwrap().starts_with(&log[..*end]));
+        assert!(fs::read(cut.join("journal.hlog"))
+            .unwrap()
+            .starts_with(&log[..*end]));
         assert_rebuilds(&cut);
         // Every tool call shown to the model is immediately followed by exactly one result.
         let sent = seen.lock().unwrap().last().unwrap().clone();
         let messages = sent["messages"].as_array().unwrap().clone();
         for (i, m) in messages.iter().enumerate() {
             for (k, c) in m["tool_calls"].as_array().into_iter().flatten().enumerate() {
-                assert_eq!(messages[i + 1 + k]["tool_call_id"], c["id"], "cut after record {n}");
+                assert_eq!(
+                    messages[i + 1 + k]["tool_call_id"],
+                    c["id"],
+                    "cut after record {n}"
+                );
             }
         }
     }
@@ -239,10 +279,16 @@ fn truncation_at_any_byte_never_invents_a_record() {
     for end in last + 1..log.len() {
         fs::write(cut.join("journal.hlog"), &log[..end]).unwrap();
         let (t, tail) = journal::read(&cut).unwrap();
-        assert!(matches!(tail, Tail::Torn { offset, .. } if offset == last as u64), "byte {end}");
+        assert!(
+            matches!(tail, Tail::Torn { offset, .. } if offset == last as u64),
+            "byte {end}"
+        );
         assert_eq!(t.records, whole[..whole.len() - 1], "byte {end}");
     }
-    assert_eq!(journal::recover(&cut).unwrap(), (log.len() - 1 - last) as u64);
+    assert_eq!(
+        journal::recover(&cut).unwrap(),
+        (log.len() - 1 - last) as u64
+    );
     assert_eq!(journal::read(&cut).unwrap().1, Tail::Clean);
 }
 
@@ -263,7 +309,10 @@ fn changed_byte_is_always_detected() {
             Err(_) => {}
             other => panic!("corruption of byte {at} was not detected: {other:?}"),
         }
-        assert!(journal::recover(&thread).is_err(), "byte {at}: a corrupt journal must not be truncated");
+        assert!(
+            journal::recover(&thread).is_err(),
+            "byte {at}: a corrupt journal must not be truncated"
+        );
         assert_eq!(fs::read(thread.join("journal.hlog")).unwrap(), bad);
     }
 }
@@ -275,10 +324,16 @@ fn requests_are_rebuilt_exactly_and_tool_errors_reach_the_model() {
     let sent = seen.lock().unwrap().clone();
     assert_eq!(assert_rebuilds(&thread), sent.len());
     if cfg!(target_os = "macos") {
-        assert!(fs::read_dir(thread.join("blobs")).unwrap().count() > 0, "a large record must be stored as a blob");
+        assert!(
+            fs::read_dir(thread.join("blobs")).unwrap().count() > 0,
+            "a large record must be stored as a blob"
+        );
         let messages = sent.last().unwrap()["messages"].as_array().unwrap();
-        let answers: Vec<&str> =
-            messages.iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap()).collect();
+        let answers: Vec<&str> = messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
         assert!(answers[0].contains("the notes"));
         assert!(answers[1].contains("No such file"), "{}", answers[1]);
     }
@@ -290,21 +345,33 @@ fn unusable_response_keeps_its_cost_and_the_thread_continues() {
                        "usage": {"prompt_tokens": 9, "completion_tokens": 0, "cost": "0.0001"}});
     let error = json!({"error": {"message": "overloaded"}, "usage": {"cost": "0.0001"}});
     let twins = calls(&[("same", "read", "{}"), ("same", "read", "{}")]);
-    for (reply, known) in
-        [(empty.to_string(), true), (error.to_string(), true), (twins, true), ("<html>oops</html>".into(), false)]
-    {
+    for (reply, known) in [
+        (empty.to_string(), true),
+        (error.to_string(), true),
+        (twins, true),
+        ("<html>oops</html>".into(), false),
+    ] {
         let dir = Dir::new();
         let (url, _) = serve(vec![reply.clone(), says("fine now")]);
         let cfg = config(&url, &dir.0);
         let thread = dir.0.join("thread");
         assert!(run(&cfg, "a", "hi", &thread).is_err());
         let (t, _) = journal::read(&thread).unwrap();
-        let Some(Record::Receipt { outcome: Outcome::Model(m), .. }) = t.records.last() else {
+        let Some(Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        }) = t.records.last()
+        else {
             panic!("no receipt for {reply}")
         };
         assert_eq!(m.status, ReplyStatus::Failed);
         assert_eq!(m.raw, reply, "the reply must be stored as received");
-        assert_eq!(matches!(m.billing, BillingOutcome::Settled { .. }), known, "{:?}", m.billing);
+        assert_eq!(
+            matches!(m.billing, BillingOutcome::Settled { .. }),
+            known,
+            "{:?}",
+            m.billing
+        );
         assert_eq!(run(&cfg, "b", "again", &thread).unwrap(), "fine now");
     }
 }
@@ -326,8 +393,15 @@ fn second_ctrl_c_ends_a_stuck_request() {
     write_cfg(&format!("http://{}/v1", stuck.local_addr().unwrap()));
     let thread = dir.0.join("thread");
     let skein = |prompt: &str| {
-        let mut c = Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"));
-        c.args(["--config", file.to_str().unwrap(), "--prompt", prompt, "--thread"]);
+        let mut c =
+            Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"));
+        c.args([
+            "--config",
+            file.to_str().unwrap(),
+            "--prompt",
+            prompt,
+            "--thread",
+        ]);
         c.arg(&thread).env("HOME", &dir.0);
         c
     };
@@ -354,7 +428,9 @@ fn only_one_writer_and_reading_is_side_effect_free() {
     journal::export(&thread).unwrap();
     assert_eq!(before, tree(&thread));
     let _writer = Journal::open(&thread).unwrap();
-    assert!(run(&cfg, "x", "hi", &thread).unwrap_err().contains("writer_locked"));
+    assert!(run(&cfg, "x", "hi", &thread)
+        .unwrap_err()
+        .contains("writer_locked"));
 }
 
 #[test]
@@ -366,7 +442,12 @@ fn oversized_record_is_rejected_before_writing() {
     let orphan = Record::Receipt {
         id: "nobody".into(),
         duration_ms: 0,
-        outcome: Outcome::Tool(journal::ToolResult { ran: true, error: None, content: "x".into(), used: None }),
+        outcome: Outcome::Tool(journal::ToolResult {
+            ran: true,
+            error: None,
+            content: "x".into(),
+            used: None,
+        }),
     };
     assert!(j.append(orphan).is_err());
     assert_eq!(fs::read(path.join("journal.hlog")).unwrap(), before);
@@ -387,18 +468,29 @@ fn version_1_threads_are_read_only() {
     let before = tree(&thread);
 
     let out = journal::export(&thread).unwrap();
-    assert_eq!((out["format"].as_u64(), out["tail"].as_str()), (Some(1), Some("clean")));
+    assert_eq!(
+        (out["format"].as_u64(), out["tail"].as_str()),
+        (Some(1), Some("clean"))
+    );
     let records = out["records"].as_array().unwrap();
     assert_eq!(records.len(), 12);
     let text = |i: usize| records[i]["payload"].as_str().unwrap();
     assert_eq!((text(6), text(7)), ("read the notes", "answer 2"));
     assert_eq!(text(10), "long prompt ".repeat(3000));
-    assert_eq!(records[1]["payload"]["billing"]["kind"], records[5]["payload"]["billing"]["kind"]);
+    assert_eq!(
+        records[1]["payload"]["billing"]["kind"],
+        records[5]["payload"]["billing"]["kind"]
+    );
 
     let refused = Journal::open(&thread).err().unwrap();
     assert!(refused.contains("is read-only"), "{refused}");
     let skein = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_skein")).args(args).arg(&thread).env("HOME", &dir.0).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_skein"))
+            .args(args)
+            .arg(&thread)
+            .env("HOME", &dir.0)
+            .output()
+            .unwrap()
     };
     assert_eq!(
         serde_json::from_slice::<Value>(&skein(&["show", "-j"]).stdout).unwrap(),
@@ -407,7 +499,8 @@ fn version_1_threads_are_read_only() {
     );
     let text = skein(&["show"]);
     assert!(
-        text.status.code() == Some(2) && String::from_utf8_lossy(&text.stderr).contains("try: skein show -j /"),
+        text.status.code() == Some(2)
+            && String::from_utf8_lossy(&text.stderr).contains("try: skein show -j /"),
         "{text:?}"
     );
     assert_eq!(before, tree(&thread));
@@ -429,7 +522,11 @@ fn version_1_threads_are_read_only() {
         "HLOG1 13 x:receipt tool_rec",
         "HLOG1 13 x:receipt tool_receipt x - 0",
     ] {
-        fs::write(thread.join("thread.hlog"), [&raw[..], torn.as_bytes()].concat()).unwrap();
+        fs::write(
+            thread.join("thread.hlog"),
+            [&raw[..], torn.as_bytes()].concat(),
+        )
+        .unwrap();
         let (events, tail) = v1::read(&thread).unwrap();
         assert_eq!(events.len(), 12, "{torn}");
         assert!(matches!(tail, Tail::Torn { .. }), "{torn}: {tail:?}");
@@ -444,7 +541,11 @@ fn repair_fails_if_an_earlier_record_is_unusable() {
         let (mut out, mut prev) = (String::new(), "0".repeat(64));
         for (i, p) in payloads.iter().enumerate() {
             let sha = sha256_hex(format!("{magic}|{}|{prev}|{p}", i + 1).as_bytes());
-            out += &format!("{magic} {} {} {prev} {sha}\n{p}\nEND {sha}\n", i + 1, p.len());
+            out += &format!(
+                "{magic} {} {} {prev} {sha}\n{p}\nEND {sha}\n",
+                i + 1,
+                p.len()
+            );
             prev = sha;
         }
         out + &format!("{magic} {} ", payloads.len() + 1)
@@ -454,11 +555,21 @@ fn repair_fails_if_an_earlier_record_is_unusable() {
     let bytes = log("HJNL2", &garbage);
     fs::write(dir.0.join("journal.hlog"), &bytes).unwrap();
     assert!(journal::recover(&dir.0).is_err());
-    assert_eq!(fs::read_to_string(dir.0.join("journal.hlog")).unwrap(), bytes);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("journal.hlog")).unwrap(),
+        bytes
+    );
 }
 
 /// Every file below a directory, with its content.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let all = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
-    all.flat_map(|p| if p.is_dir() { tree(&p) } else { BTreeMap::from([(p.clone(), fs::read(p).unwrap())]) }).collect()
+    all.flat_map(|p| {
+        if p.is_dir() {
+            tree(&p)
+        } else {
+            BTreeMap::from([(p.clone(), fs::read(p).unwrap())])
+        }
+    })
+    .collect()
 }

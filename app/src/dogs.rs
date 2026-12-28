@@ -247,8 +247,10 @@ impl Stage {
             let y = Self::H - art.len() + r;
             for (c, b) in line.bytes().enumerate().filter(|(_, b)| *b != b'.') {
                 let c = if turned { line.len() - 1 - c } else { c };
-                if let Some(at) =
-                    x.checked_add_unsigned(c).and_then(|x| usize::try_from(x).ok()).filter(|x| *x < self.w)
+                if let Some(at) = x
+                    .checked_add_unsigned(c)
+                    .and_then(|x| usize::try_from(x).ok())
+                    .filter(|x| *x < self.w)
                 {
                     self.dots[y * self.w + at] = b;
                 }
@@ -260,9 +262,13 @@ impl Stage {
         let dot = |x: usize, y: usize| shade(self.dots[y * self.w + x], yarn);
         (0..Self::H / 2)
             .map(|r| {
-                let end =
-                    (0..self.w).rev().find(|&x| dot(x, 2 * r) != 0 || dot(x, 2 * r + 1) != 0).map_or(0, |x| x + 1);
-                (0..end).map(|x| (S::Pixel(dot(x, 2 * r), dot(x, 2 * r + 1)), " ".to_string())).collect()
+                let end = (0..self.w)
+                    .rev()
+                    .find(|&x| dot(x, 2 * r) != 0 || dot(x, 2 * r + 1) != 0)
+                    .map_or(0, |x| x + 1);
+                (0..end)
+                    .map(|x| (S::Pixel(dot(x, 2 * r), dot(x, 2 * r + 1)), " ".to_string()))
+                    .collect()
             })
             .collect()
     }
@@ -278,7 +284,10 @@ fn walk(t: Ms, from: isize, to: isize, takes: Ms) -> isize {
 /// bothered Wayne, sleeps on his back.
 pub fn scene(t: Ms, awake: Option<Ms>, w: usize, yarn: u8, day: u64) -> Look {
     let w = w.min(100);
-    let mut stage = Stage { w, dots: vec![b'.'; w * Stage::H] };
+    let mut stage = Stage {
+        w,
+        dots: vec![b'.'; w * Stage::H],
+    };
     stage.put(SLEEP, 0, false);
     if let Some(since) = awake.filter(|_| t >= SETTLED) {
         // Frank is beside himself, both ears up, then all tongue. Wayne takes a moment, then raises
@@ -289,14 +298,21 @@ pub fn scene(t: Ms, awake: Option<Ms>, w: usize, yarn: u8, day: u64) -> Look {
             0..=2_399 => FRANK_UP,
             _ => FRANK_GRINS,
         };
-        stage.put(if since < 700 { WAYNE_DOWN } else { WAYNE_TILT }, WAYNES_PLACE + 2, false);
+        stage.put(
+            if since < 700 { WAYNE_DOWN } else { WAYNE_TILT },
+            WAYNES_PLACE + 2,
+            false,
+        );
         stage.put(frank, FRANKS_PLACE - 4, false);
         let next = match since {
             0..=2_399 => Some(240 - since % 240),
             2_400..=3_599 => Some(3_600 - since),
             _ => None,
         };
-        return Look { rows: stage.rows(yarn), next };
+        return Look {
+            rows: stage.rows(yarn),
+            next,
+        };
     }
     let legs = |every: Ms| (t / every).is_multiple_of(2);
     let (door, far) = (w as isize, w as isize - 19);
@@ -304,10 +320,17 @@ pub fn scene(t: Ms, awake: Option<Ms>, w: usize, yarn: u8, day: u64) -> Look {
     let bothers = !day.is_multiple_of(3);
     if t >= SETTLED && day % 3 != 2 {
         stage.put(TOGETHER, wp, false);
-        return Look { rows: stage.rows(yarn), next: None };
+        return Look {
+            rows: stage.rows(yarn),
+            next: None,
+        };
     }
     // Wayne takes his time, says hello to the goose, and is easily talked into playing.
-    let amble = if legs(260) { WAYNE_WALK_1 } else { WAYNE_WALK_2 };
+    let amble = if legs(260) {
+        WAYNE_WALK_1
+    } else {
+        WAYNE_WALK_2
+    };
     let (wayne, x, turned) = match t {
         0..=1_199 => (amble, door, false),
         1_200..=6_599 => (amble, walk(t - 1_200, door, wp - 1, 5_400), false),
@@ -315,13 +338,21 @@ pub fn scene(t: Ms, awake: Option<Ms>, w: usize, yarn: u8, day: u64) -> Look {
         8_200..=11_699 => (amble, wp, true),
         11_700..=13_099 => (amble, walk(t - 11_700, wp, far - 20, 1_400), true),
         13_100..=14_799 => (amble, walk(t - 13_100, far - 20, wp, 1_700), false),
-        16_800..=18_599 if bothers => (if legs(700) { WAYNE_DOWN } else { WAYNE_TILT }, wp + 2, false),
+        16_800..=18_599 if bothers => (
+            if legs(700) { WAYNE_DOWN } else { WAYNE_TILT },
+            wp + 2,
+            false,
+        ),
         14_800..=15_999 => (WAYNE_YAWNS, wp, false),
         _ => (WAYNE_ASLEEP, wp, false),
     };
     stage.put(wayne, x, turned);
     // Frank does not take his time.
-    let trot = if legs(140) { FRANK_TROT_1 } else { FRANK_TROT_2 };
+    let trot = if legs(140) {
+        FRANK_TROT_1
+    } else {
+        FRANK_TROT_2
+    };
     let (frank, x, turned) = match t {
         0..=1_799 => (trot, walk(t, door, fp - 3, 1_800), false),
         1_800..=3_199 => (FRANK_SITS, fp - 3, false),
@@ -336,12 +367,27 @@ pub fn scene(t: Ms, awake: Option<Ms>, w: usize, yarn: u8, day: u64) -> Look {
         // Round and round, as one must before lying down.
         14_600..=16_799 => (trot, fp, (t / 300) % 2 == 1),
         // Is Wayne asleep? He should be asked.
-        16_800..=18_599 if bothers => (if legs(420) { FRANK_BOWS } else { FRANK_SITS }, fp - 2, false),
+        16_800..=18_599 if bothers => (
+            if legs(420) { FRANK_BOWS } else { FRANK_SITS },
+            fp - 2,
+            false,
+        ),
         16_800..=17_999 => (trot, fp, (t / 300) % 2 == 1),
         18_000..=18_599 => (FRANK_YAWNS, fp, false),
         18_600..=SETTLED => (FRANK_YAWNS, fp, false),
-        _ => (if day % 6 == 2 { FRANK_SPRAWLS } else { FRANK_ASLEEP_BACK }, fp, false),
+        _ => (
+            if day % 6 == 2 {
+                FRANK_SPRAWLS
+            } else {
+                FRANK_ASLEEP_BACK
+            },
+            fp,
+            false,
+        ),
     };
     stage.put(frank, x, turned);
-    Look { rows: stage.rows(yarn), next: (t < SETTLED).then_some(TICK) }
+    Look {
+        rows: stage.rows(yarn),
+        next: (t < SETTLED).then_some(TICK),
+    }
 }

@@ -48,18 +48,38 @@ fn bad(e: std::io::Error) -> String {
 /// Store a message and return its ID.
 pub fn leave(dir: &Path, note: &Note) -> Result<String, String> {
     let to = folder(dir);
-    DirBuilder::new().recursive(true).mode(0o700).create(&to).map_err(bad)?;
-    let id = format!("{:013}-{}", UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()), random_hex()?);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&to)
+        .map_err(bad)?;
+    let id = format!(
+        "{:013}-{}",
+        UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()),
+        random_hex()?
+    );
     let part = to.join(format!("{id}.part"));
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part).map_err(bad)?;
-    f.write_all(serde_json::to_string(note).map_err(|e| e.to_string())?.as_bytes()).map_err(bad)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&part)
+        .map_err(bad)?;
+    f.write_all(
+        serde_json::to_string(note)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    )
+    .map_err(bad)?;
     fs::rename(&part, to.join(&id)).map_err(bad)?;
     Ok(id)
 }
 
 fn names(dir: &Path) -> Vec<String> {
     let all = fs::read_dir(folder(dir)).into_iter().flatten().flatten();
-    let mut all: Vec<String> = all.filter_map(|e| e.file_name().into_string().ok()).collect();
+    let mut all: Vec<String> = all
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     all.sort();
     all
 }
@@ -113,8 +133,12 @@ pub fn recover(dir: &Path, t: &Thread) -> Result<(), String> {
     let at = folder(dir);
     for name in names(dir) {
         if let Some(id) = name.strip_suffix(".taken") {
-            if t.has_note(id) { fs::remove_file(at.join(&name)) } else { fs::rename(at.join(&name), at.join(id)) }
-                .map_err(bad)?;
+            if t.has_note(id) {
+                fs::remove_file(at.join(&name))
+            } else {
+                fs::rename(at.join(&name), at.join(id))
+            }
+            .map_err(bad)?;
         }
     }
     Ok(())

@@ -60,10 +60,20 @@ pub struct Address(String);
 impl Address {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = |why: &str| Err(format!("not opened: {why}"));
-        if raw.len() > MAX_ADDRESS_BYTES || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
-            return bad("an address that is too long, or with a blank, a backslash or a control character");
+        if raw.len() > MAX_ADDRESS_BYTES
+            || raw
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        {
+            return bad(
+                "an address that is too long, or with a blank, a backslash or a control character",
+            );
         }
-        let after = |scheme: &str| raw.get(..scheme.len()).filter(|s| s.eq_ignore_ascii_case(scheme)).map(str::len);
+        let after = |scheme: &str| {
+            raw.get(..scheme.len())
+                .filter(|s| s.eq_ignore_ascii_case(scheme))
+                .map(str::len)
+        };
         let Some(at) = after("https://").or_else(|| after("http://")) else {
             return bad("only https addresses are");
         };
@@ -72,7 +82,10 @@ impl Address {
         if site.contains('@') {
             return bad("an address with a name before its site");
         }
-        let site = site.strip_suffix(if at == 8 { ":443" } else { ":80" }).unwrap_or(site).to_ascii_lowercase();
+        let site = site
+            .strip_suffix(if at == 8 { ":443" } else { ":80" })
+            .unwrap_or(site)
+            .to_ascii_lowercase();
         let site = site.strip_suffix('.').unwrap_or(&site);
         check_site(site).map_err(|e| format!("not opened: {e}"))?;
         let path = path.split('#').next().unwrap_or("");
@@ -87,7 +100,10 @@ impl Address {
     /// Resolve a link on this page. `None` if it can't be opened or refers to the same page.
     fn join(&self, link: &str) -> Option<Self> {
         let link = link.trim();
-        let whole = link.split(['/', '?', '#']).next().is_some_and(|s| s.contains(':'));
+        let whole = link
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|s| s.contains(':'));
         let (site, path) = self.0.split_at(8 + self.site().len());
         let path = path.split('?').next().unwrap_or("/");
         let to = match link.as_bytes().first()? {
@@ -119,20 +135,38 @@ impl Address {
 /// Accept only public domain names in ASCII. An IP address doesn't identify the owner of a site, and
 /// characters of other scripts can look like ASCII letters.
 fn check_site(site: &str) -> Result<(), String> {
-    const OWN: [&str; 9] = ["local", "localhost", "localdomain", "internal", "intranet", "lan", "home", "corp", "arpa"];
+    const OWN: [&str; 9] = [
+        "local",
+        "localhost",
+        "localdomain",
+        "internal",
+        "intranet",
+        "lan",
+        "home",
+        "corp",
+        "arpa",
+    ];
     let plain = |l: &str| {
         (1..=63).contains(&l.len())
-            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
     };
     let labels: Vec<&str> = site.split('.').collect();
     let last = labels.last().copied().unwrap_or("");
     if site.contains(':') {
         return Err("another port than the usual one".into());
     }
-    if site.len() > 253 || !labels.iter().all(|l| plain(l)) || labels.iter().any(|l| l.starts_with("xn--")) {
+    if site.len() > 253
+        || !labels.iter().all(|l| plain(l))
+        || labels.iter().any(|l| l.starts_with("xn--"))
+    {
         return Err("a site whose name is not in plain letters".into());
     }
-    if labels.len() < 2 || last.len() < 2 || !last.bytes().all(|b| b.is_ascii_lowercase()) || OWN.contains(&last) {
+    if labels.len() < 2
+        || last.len() < 2
+        || !last.bytes().all(|b| b.is_ascii_lowercase())
+        || OWN.contains(&last)
+    {
         return Err("a number or a name of this network, not of a public site".into());
     }
     Ok(())
@@ -179,17 +213,28 @@ pub fn written(text: &str) -> Vec<Address> {
         let rest = &text[at..];
         let before = text[..at].chars().next_back();
         let is_one = rest.starts_with("https://") || rest.starts_with("http://");
-        if !is_one || before.is_some_and(char::is_alphanumeric) || at < end && matches!(before, Some('/' | '=')) {
+        if !is_one
+            || before.is_some_and(char::is_alphanumeric)
+            || at < end && matches!(before, Some('/' | '='))
+        {
             continue;
         }
-        let ends = |c: char| c.is_whitespace() || c.is_control() || "<>\"'`|\\⟦⟧“”„‘’«»".contains(c);
-        let long = (0..=rest.len().min(MAX_ADDRESS_BYTES + 1)).rev().find(|i| rest.is_char_boundary(*i)).unwrap_or(0);
+        let ends =
+            |c: char| c.is_whitespace() || c.is_control() || "<>\"'`|\\⟦⟧“”„‘’«»".contains(c);
+        let long = (0..=rest.len().min(MAX_ADDRESS_BYTES + 1))
+            .rev()
+            .find(|i| rest.is_char_boundary(*i))
+            .unwrap_or(0);
         let mut address = rest[..long].split(ends).next().unwrap_or("");
         address = address.split(",http").next().unwrap_or(address);
         end = at + address.len();
         // A closing bracket at the end belongs to the sentence, unless the address contains the opening one.
         let count = |c: char| address.matches(c).count() as i64;
-        let mut open = [count('(') - count(')'), count('[') - count(']'), count('{') - count('}')];
+        let mut open = [
+            count('(') - count(')'),
+            count('[') - count(']'),
+            count('{') - count('}'),
+        ];
         while let Some(last) = address.chars().next_back() {
             match ")]}".find(last) {
                 Some(kind) if open[kind] < 0 => open[kind] += 1,
@@ -211,7 +256,11 @@ pub fn written(text: &str) -> Vec<Address> {
 
 /// The addresses that a thread can open, in the order of their numbers, starting at 1.
 pub(crate) fn known(t: &Thread) -> Vec<&str> {
-    t.records.iter().flat_map(new_in).map(String::as_str).collect()
+    t.records
+        .iter()
+        .flat_map(new_in)
+        .map(String::as_str)
+        .collect()
 }
 
 /// The addresses that are numbered by a record.
@@ -232,7 +281,12 @@ pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a s
 
 /// The addresses in a message that a web helper may open, if the user wrote them in this thread or in that of
 /// its lead. Only new addresses are returned.
-pub(crate) fn new_user_addresses(t: &Thread, by: Option<Speaker>, text: &str, of_lead: &[String]) -> Vec<String> {
+pub(crate) fn new_user_addresses(
+    t: &Thread,
+    by: Option<Speaker>,
+    text: &str,
+    of_lead: &[String],
+) -> Vec<String> {
     if !t.terms().is_some_and(|t| t.web) {
         return Vec::new();
     }
@@ -240,14 +294,21 @@ pub(crate) fn new_user_addresses(t: &Thread, by: Option<Speaker>, text: &str, of
     let own = if own { written(text) } else { Vec::new() }.into_iter();
     let all = own.chain(of_lead.iter().filter_map(|a| Address::parse(a).ok()));
     let known = known(t);
-    all.map(|a| a.0).filter(|a| !known.contains(&a.as_str())).collect()
+    all.map(|a| a.0)
+        .filter(|a| !known.contains(&a.as_str()))
+        .collect()
 }
 
 /// The addresses that the user wrote in this thread. Piped input is not included.
 pub(crate) fn user_addresses(t: &Thread) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in &t.records {
-        if let Record::Say { text, by: None | Some(Speaker::Owner), .. } = r {
+        if let Record::Say {
+            text,
+            by: None | Some(Speaker::Owner),
+            ..
+        } = r
+        {
             let new = written(text).into_iter().map(|a| a.0);
             new.for_each(|a| {
                 out.retain(|o| *o != a);
@@ -261,7 +322,11 @@ pub(crate) fn user_addresses(t: &Thread) -> Vec<String> {
 /// The text that informs a helper of these addresses. `before`: the number of addresses already numbered.
 pub(crate) fn describe_addresses(offers: &[String], before: usize) -> String {
     let [a, b] = page::MARKS;
-    let all = offers.iter().enumerate().map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1)).collect::<String>();
+    let all = offers
+        .iter()
+        .enumerate()
+        .map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1))
+        .collect::<String>();
     format!("[from Skein: the user wrote these addresses, and you can open them]{all}")
 }
 
@@ -276,8 +341,18 @@ pub struct Links {
 
 impl Links {
     pub fn new(page: Address, known: Vec<String>) -> Self {
-        let numbers = known.iter().enumerate().map(|(i, k)| (k.clone(), i + 1)).collect();
-        Self { base: page.clone(), page, numbers, known, new: Vec::new() }
+        let numbers = known
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.clone(), i + 1))
+            .collect();
+        Self {
+            base: page.clone(),
+            page,
+            numbers,
+            known,
+            new: Vec::new(),
+        }
     }
 
     pub(crate) fn based_on(&mut self, link: &str) {
@@ -299,7 +374,11 @@ impl Links {
     }
 
     fn of(&self, n: usize) -> &str {
-        self.known.iter().chain(&self.new).nth(n - 1).map_or("", String::as_str)
+        self.known
+            .iter()
+            .chain(&self.new)
+            .nth(n - 1)
+            .map_or("", String::as_str)
     }
 }
 
@@ -311,7 +390,10 @@ pub fn is_public(ip: IpAddr) -> bool {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
             !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation())
-                && !matches!((a, b, c), (0 | 224.., ..) | (100, 64..=127, _) | (198, 18 | 19, _))
+                && !matches!(
+                    (a, b, c),
+                    (0 | 224.., ..) | (100, 64..=127, _) | (198, 18 | 19, _)
+                )
                 && !matches!((a, b, c), (192, 0, 0) | (192, 88, 99))
         }
         IpAddr::V6(ip) => {
@@ -336,11 +418,17 @@ pub fn is_public(ip: IpAddr) -> bool {
 fn resolve(site: &str) -> Result<Vec<SocketAddr>, String> {
     let all = match pretend().map(|p| p.numbers(site)) {
         Some(all) => all,
-        None => (site, 443).to_socket_addrs().map_err(|e| format!("{site} was not found: {e}"))?.collect(),
+        None => (site, 443)
+            .to_socket_addrs()
+            .map_err(|e| format!("{site} was not found: {e}"))?
+            .collect(),
     };
     match all.iter().find(|a| !is_public(a.ip())) {
         _ if all.is_empty() => Err(format!("{site} was not found")),
-        Some(a) => Err(format!("not opened: {site} leads to {}, which is no public address", a.ip())),
+        Some(a) => Err(format!(
+            "not opened: {site} leads to {}, which is no public address",
+            a.ip()
+        )),
         None => Ok(all),
     }
 }
@@ -354,7 +442,10 @@ struct Pretend {
 #[cfg(debug_assertions)]
 fn pretend() -> Option<Pretend> {
     let v: Value = serde_json::from_str(&std::env::var("SKEIN_PRETEND_WEB").ok()?).ok()?;
-    Some(Pretend { at: v["at"].as_str()?.parse().ok()?, names: v["names"].clone() })
+    Some(Pretend {
+        at: v["at"].as_str()?.parse().ok()?,
+        names: v["names"].clone(),
+    })
 }
 
 #[cfg(not(debug_assertions))]
@@ -368,9 +459,21 @@ impl Pretend {
         static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let own = json!(["93.184.215.14"]);
-        let all = self.names.get(site).unwrap_or(&own).as_array().cloned().unwrap_or_default();
-        let all = all.get(n % all.len().max(1)).and_then(Value::as_array).cloned().unwrap_or(all);
-        all.iter().filter_map(|ip| Some(SocketAddr::new(ip.as_str()?.parse().ok()?, 443))).collect()
+        let all = self
+            .names
+            .get(site)
+            .unwrap_or(&own)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let all = all
+            .get(n % all.len().max(1))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or(all);
+        all.iter()
+            .filter_map(|ip| Some(SocketAddr::new(ip.as_str()?.parse().ok()?, 443)))
+            .collect()
     }
 }
 
@@ -401,7 +504,10 @@ struct Reply {
 
 /// The URL and the client for one request to a public address, and the IP addresses of its site. The client
 /// connects only to these addresses, which were checked, without resolving the name again.
-fn pinned_client(address: &Address, time: Duration) -> Result<(String, ureq::Agent, Vec<SocketAddr>), String> {
+fn pinned_client(
+    address: &Address,
+    time: Duration,
+) -> Result<(String, ureq::Agent, Vec<SocketAddr>), String> {
     let numbers = resolve(address.site())?;
     let (url, to) = match pretend() {
         Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
@@ -423,29 +529,47 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     let mut request = agent
         .get(&url)
         .set("User-Agent", "Mozilla/5.0 (compatible; skein)")
-        .set("Accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.1");
+        .set(
+            "Accept",
+            "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.1",
+        );
     if pretend().is_some() {
         request = request.set("X-Number", &numbers[0].ip().to_string());
     }
     let reply = match request.call() {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         // The error message can contain the address, which is already known.
-        Err(ureq::Error::Transport(t)) => return Err(format!("{site} did not answer: {}", t.kind())),
+        Err(ureq::Error::Transport(t)) => {
+            return Err(format!("{site} did not answer: {}", t.kind()))
+        }
     };
-    let head = |name: &str| reply.header(name).map(|v| v.chars().filter(|c| !c.is_control()).take(2000).collect());
-    if head("Content-Encoding").is_some_and(|e: String| !e.is_empty() && !e.eq_ignore_ascii_case("identity")) {
-        return Err(format!("{site} sent the page packed, which it was not asked for"));
+    let head = |name: &str| {
+        reply
+            .header(name)
+            .map(|v| v.chars().filter(|c| !c.is_control()).take(2000).collect())
+    };
+    if head("Content-Encoding")
+        .is_some_and(|e: String| !e.is_empty() && !e.eq_ignore_ascii_case("identity"))
+    {
+        return Err(format!(
+            "{site} sent the page packed, which it was not asked for"
+        ));
     }
     let mut out = Reply {
         status: reply.status(),
         to: head("Location"),
         wait: head("Retry-After").and_then(|w: String| w.trim().parse().ok()),
-        kind: head("Content-Type").unwrap_or_default().to_ascii_lowercase(),
+        kind: head("Content-Type")
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
         dated: head("Last-Modified"),
         body: Vec::new(),
     };
     if (200..300).contains(&out.status) {
-        let read = reply.into_reader().take(MAX_PAGE_BYTES + 1).read_to_end(&mut out.body);
+        let read = reply
+            .into_reader()
+            .take(MAX_PAGE_BYTES + 1)
+            .read_to_end(&mut out.body);
         read.map_err(|e| format!("{site} broke off: {e}"))?;
     }
     Ok(out)
@@ -466,17 +590,32 @@ pub(crate) fn post(
     let address = Address::parse(url).map_err(|e| (false, e))?;
     let site = address.site();
     let (url, agent, _) = pinned_client(&address, left).map_err(|e| (false, e))?;
-    let request = agent.post(&url).set("Content-Type", "application/json").set("User-Agent", "skein").set(name, key);
+    let request = agent
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "skein")
+        .set(name, key);
     let reply = match request.send_bytes(body.to_string().as_bytes()) {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => {
-            let sent = !matches!(t.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed);
+            let sent = !matches!(
+                t.kind(),
+                ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
+            );
             return Err((sent, format!("{site} did not answer: {}", t.kind())));
         }
     };
-    let (status, wait) = (reply.status(), reply.header("Retry-After").and_then(|w| w.trim().parse().ok()));
+    let (status, wait) = (
+        reply.status(),
+        reply
+            .header("Retry-After")
+            .and_then(|w| w.trim().parse().ok()),
+    );
     let mut raw = Vec::new();
-    let read = reply.into_reader().take(largest as u64 + 1).read_to_end(&mut raw);
+    let read = reply
+        .into_reader()
+        .take(largest as u64 + 1)
+        .read_to_end(&mut raw);
     read.map_err(|e| (true, format!("{site} broke off: {}", e.kind())))?;
     if raw.len() > largest {
         return Err((true, format!("{site} sent more than {largest} bytes")));
@@ -502,11 +641,20 @@ impl PageCache {
         for _ in 0..100 {
             // If the directory isn't in use, its contents were left behind by a process that was killed.
             sweep(&dir).map_err(bad)?;
-            DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(bad)?;
-            let here = ExclusiveLock::try_folder(&dir, false).or_else(none_if_missing).map_err(bad)?;
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(bad)?;
+            let here = ExclusiveLock::try_folder(&dir, false)
+                .or_else(none_if_missing)
+                .map_err(bad)?;
             // Another process may be deleting the directory or may just have done so.
             if let Some(here) = here.filter(|h| h.is(&dir)) {
-                return Ok(Self { dir, here: Some(here) });
+                return Ok(Self {
+                    dir,
+                    here: Some(here),
+                });
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -582,24 +730,45 @@ impl PageCache {
             }
             way.push(at.0.clone());
             let r = self.ask(&at, until)?;
-            let to = r.to.as_deref().filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308));
-            let to = to.map(|to| at.join(to).ok_or("it leads to nothing that can be opened")).transpose()?;
-            let elsewhere =
-                to.as_ref().filter(|t| t.normalized_host() != address.normalized_host()).map(|t| t.0.clone());
+            let to =
+                r.to.as_deref()
+                    .filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308));
+            let to = to
+                .map(|to| at.join(to).ok_or("it leads to nothing that can be opened"))
+                .transpose()?;
+            let elsewhere = to
+                .as_ref()
+                .filter(|t| t.normalized_host() != address.normalized_host())
+                .map(|t| t.0.clone());
             match to {
                 Some(to) if elsewhere.is_none() => {
                     at = to;
                     continue;
                 }
-                None if !(200..300).contains(&r.status) => return Err(format!("HTTP {}", r.status)),
+                None if !(200..300).contains(&r.status) => {
+                    return Err(format!("HTTP {}", r.status))
+                }
                 _ => {}
             }
             let cut = r.body.len() as u64 > MAX_PAGE_BYTES;
-            let mut got = FetchedPage { way, at: now_ms(), kind: r.kind, dated: r.dated, elsewhere, cut, body: r.body };
+            let mut got = FetchedPage {
+                way,
+                at: now_ms(),
+                kind: r.kind,
+                dated: r.dated,
+                elsewhere,
+                cut,
+                body: r.body,
+            };
             got.body.truncate(MAX_PAGE_BYTES as usize);
             if got.way.len() > 1 {
-                let _ =
-                    write(&here, &FetchedPage { way: got.way.last().cloned().into_iter().collect(), ..got.clone() });
+                let _ = write(
+                    &here,
+                    &FetchedPage {
+                        way: got.way.last().cloned().into_iter().collect(),
+                        ..got.clone()
+                    },
+                );
             }
             return Ok(got);
         }
@@ -608,7 +777,10 @@ impl PageCache {
 
     /// The file that records until when no requests are sent to this site.
     fn until(&self, address: &Address) -> PathBuf {
-        self.dir.join(format!("{}-until", &sha256_hex(address.normalized_host().as_bytes())[..32]))
+        self.dir.join(format!(
+            "{}-until",
+            &sha256_hex(address.normalized_host().as_bytes())[..32]
+        ))
     }
 
     /// Acquire one of the request slots of a site, preferably a free one.
@@ -631,11 +803,17 @@ impl PageCache {
         let (until, silent) = (self.until(address), self.dir.join(format!("{site}-silent")));
         let now = now_ms() / 1000;
         if let Some((why, till)) = blocked_until(&until) {
-            return Err(format!("{why} for {}; go on with other pages", crate::engine::counted(till - now, "second")));
+            return Err(format!(
+                "{why} for {}; go on with other pages",
+                crate::engine::counted(till - now, "second")
+            ));
         }
         let leave = |why: String, seconds: u64| {
             block_until(&until, now_ms() / 1000 + seconds, &why);
-            format!("{why} for {}; go on with other pages", crate::engine::counted(seconds, "second"))
+            format!(
+                "{why} for {}; go on with other pages",
+                crate::engine::counted(seconds, "second")
+            )
         };
         let began = Instant::now();
         let reply = match ask(address, by.saturating_duration_since(began)) {
@@ -643,7 +821,13 @@ impl PageCache {
             Err(e) if began.elapsed() < REQUEST_TIMEOUT => return Err(e),
             Err(e) if silent.exists() => {
                 let _ = fs::remove_file(&silent);
-                leave(format!("{} did not answer twice in a row, and is left alone", address.site()), FAILURE_DELAY);
+                leave(
+                    format!(
+                        "{} did not answer twice in a row, and is left alone",
+                        address.site()
+                    ),
+                    FAILURE_DELAY,
+                );
                 return Err(e);
             }
             Err(e) => {
@@ -654,7 +838,10 @@ impl PageCache {
         let _ = fs::remove_file(&silent);
         if matches!(reply.status, 429 | 503) {
             let wait = reply.wait.unwrap_or(FAILURE_DELAY).clamp(1, MAX_SITE_DELAY);
-            return Err(leave(format!("{} asks to be left alone", address.site()), wait));
+            return Err(leave(
+                format!("{} asks to be left alone", address.site()),
+                wait,
+            ));
         }
         Ok(reply)
     }
@@ -689,14 +876,22 @@ fn none_if_missing<T>(e: io::Error) -> io::Result<Option<T>> {
 
 /// Delete a page directory that isn't in use, and the directories registered in it.
 fn sweep(dir: &Path) -> io::Result<()> {
-    let Some(_alone) = ExclusiveLock::try_folder(dir, true).or_else(none_if_missing)?.filter(|h| h.is(dir)) else {
+    let Some(_alone) = ExclusiveLock::try_folder(dir, true)
+        .or_else(none_if_missing)?
+        .filter(|h| h.is(dir))
+    else {
         return Ok(());
     };
     let temp = fs::canonicalize(std::env::temp_dir())?;
-    for e in fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("skein-")) {
+    for e in fs::read_dir(dir)?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("skein-"))
+    {
         // Use the name of the entry instead of trusting the target of the link.
         let folder = temp.join(e.file_name());
-        if fs::read_link(e.path()).is_ok_and(|to| to == folder) && folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        if fs::read_link(e.path()).is_ok_and(|to| to == folder)
+            && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
             drop(PrivateFolder(folder));
         }
     }
@@ -705,7 +900,15 @@ fn sweep(dir: &Path) -> io::Result<()> {
 
 fn write(file: &Path, got: &FetchedPage) -> io::Result<()> {
     let new = file.with_extension("new");
-    fs::write(&new, [serde_json::to_vec(&(got.body.len(), got))?.as_slice(), b"\n", &got.body].concat())?;
+    fs::write(
+        &new,
+        [
+            serde_json::to_vec(&(got.body.len(), got))?.as_slice(),
+            b"\n",
+            &got.body,
+        ]
+        .concat(),
+    )?;
     fs::rename(new, file)
 }
 
@@ -770,24 +973,54 @@ pub(crate) fn open(
         if let Some(e) = &error {
             content["error"] = json!(e);
         }
-        ToolResult { ran, error, content: content.to_string(), used: None }
+        ToolResult {
+            ran,
+            error,
+            content: content.to_string(),
+            used: None,
+        }
     };
     let args: Args = match serde_json::from_str(&call.function.arguments) {
         Ok(args) => args,
-        Err(e) => return (said(false, Some(format!("invalid_tool_arguments: {e}")), json!({})), None),
+        Err(e) => {
+            return (
+                said(
+                    false,
+                    Some(format!("invalid_tool_arguments: {e}")),
+                    json!({}),
+                ),
+                None,
+            )
+        }
     };
     let known = known(t);
-    let Some(Ok(address)) = args.number.checked_sub(1).and_then(|n| known.get(n)).map(|a| Address::parse(a)) else {
-        let error = format!("there is no number {}: they go from 1 to {}", args.number, known.len());
+    let Some(Ok(address)) = args
+        .number
+        .checked_sub(1)
+        .and_then(|n| known.get(n))
+        .map(|a| Address::parse(a))
+    else {
+        let error = format!(
+            "there is no number {}: they go from 1 to {}",
+            args.number,
+            known.len()
+        );
         return (said(false, Some(error), json!({})), None);
     };
-    let (page_cache, to, time) = (Arc::clone(page_cache), address.clone(), PAGE_TIMEOUT.min(left));
+    let (page_cache, to, time) = (
+        Arc::clone(page_cache),
+        address.clone(),
+        PAGE_TIMEOUT.min(left),
+    );
     let began = Instant::now();
     let until = began + time;
     let (got, shared) = match interrupt::run_cancellable(move || page_cache.get(&to, until), time) {
         Ok(Ok(got)) => got,
         Err(e) if left > PAGE_TIMEOUT && e.starts_with("timed_out") => {
-            let error = format!("{} is slow, and others wait for it too; go on with other pages", address.site());
+            let error = format!(
+                "{} is slow, and others wait for it too; go on with other pages",
+                address.site()
+            );
             return (said(true, Some(error), json!({"address": address.0})), None);
         }
         Ok(Err(e)) | Err(e) => return (said(true, Some(e), json!({"address": address.0})), None),
@@ -813,11 +1046,21 @@ pub(crate) fn open(
     if let Some(to) = &got.elsewhere {
         let mut links = Links::new(page, known);
         let Some(n) = links.number(to) else {
-            return (said(true, Some("it leads to another site, which cannot be opened".into()), json!({})), None);
+            return (
+                said(
+                    true,
+                    Some("it leads to another site, which cannot be opened".into()),
+                    json!({}),
+                ),
+                None,
+            );
         };
         let content = json!({"output": format!("Nothing was read: this leads to another site, {a}{n}{b} {to}\nOpen \
             that number if you want it.")});
-        return (said(true, None, content), Some(record(page::Text::default(), links.new, &got)));
+        return (
+            said(true, None, content),
+            Some(record(page::Text::default(), links.new, &got)),
+        );
     }
     let wanted = task(t).to_string() + " " + args.look_for.as_deref().unwrap_or("");
     let from = page.clone();
@@ -835,14 +1078,22 @@ pub(crate) fn open(
         "read": utc(got.at),
         "output": output,
     });
-    let mut more = |key: &str, v: Option<String>| v.into_iter().for_each(|v| content[key] = json!(v));
+    let mut more =
+        |key: &str, v: Option<String>| v.into_iter().for_each(|v| content[key] = json!(v));
     more("title", text.title.clone());
     more("site_dates_it", got.dated.clone());
     more("headings", Some(headings).filter(|o| !o.is_empty()));
-    more("missing", got.cut.then(|| format!("all after the first {MAX_PAGE_BYTES} bytes: it is a larger page")));
+    more(
+        "missing",
+        got.cut
+            .then(|| format!("all after the first {MAX_PAGE_BYTES} bytes: it is a larger page")),
+    );
     let mut doubt = Vec::new();
     if text.text.len() < 400 && got.body.len() > 8 * text.text.len() + 1000 {
-        doubt.push("there is hardly any text in it: perhaps scripts make this page, and none was run".to_string());
+        doubt.push(
+            "there is hardly any text in it: perhaps scripts make this page, and none was run"
+                .to_string(),
+        );
     }
     // For large directories, GitHub includes only some of the names in the HTML and the complete list as data
     // for scripts.
@@ -866,29 +1117,48 @@ pub(crate) fn open(
     labels.dedup_by_key(|l| l.0);
     let rest = std::mem::take(&mut text.rest);
     if !rest.is_empty() {
-        content["around_it"] = json!("menus and other text outside of its main part are at the end of its file");
-        text.text.push_str("\n\nOutside of the main part of the page:\n");
+        content["around_it"] =
+            json!("menus and other text outside of its main part are at the end of its file");
+        text.text
+            .push_str("\n\nOutside of the main part of the page:\n");
         text.text.push_str(&rest);
     }
     if !labels.is_empty() {
-        content["links"] = json!(format!("{} in it, listed at the end of its file", labels.len()));
+        content["links"] = json!(format!(
+            "{} in it, listed at the end of its file",
+            labels.len()
+        ));
         text.text.push_str("\n\nWhere the links lead:\n");
         let line = |(n, label): &(usize, String)| {
             let label: String = label.chars().take(200).collect();
-            format!("{a}{n}{b} {} {label}", links.of(*n)).trim_end().to_string()
+            format!("{a}{n}{b} {} {label}", links.of(*n))
+                .trim_end()
+                .to_string()
         };
-        text.text.push_str(&labels.iter().map(line).collect::<Vec<_>>().join("\n"));
+        text.text
+            .push_str(&labels.iter().map(line).collect::<Vec<_>>().join("\n"));
     }
-    (said(true, None, content), Some(record(text, links.new, &got)))
+    (
+        said(true, None, content),
+        Some(record(text, links.new, &got)),
+    )
 }
 
 /// The page as text, its links, the relevant excerpts and its headings.
 type AsRead = (page::Text, Links, String, String);
 
-fn read_it(got: &FetchedPage, from: Address, known: Vec<String>, wanted: &str) -> Result<AsRead, String> {
+fn read_it(
+    got: &FetchedPage,
+    from: Address,
+    known: Vec<String>,
+    wanted: &str,
+) -> Result<AsRead, String> {
     let mut links = Links::new(from, known);
     let text = as_text(got, &mut links)?;
-    let (shown, headings) = (page::passages(&text.text, wanted, MAX_EXCERPT_BYTES), page::outline(&text.text));
+    let (shown, headings) = (
+        page::passages(&text.text, wanted, MAX_EXCERPT_BYTES),
+        page::outline(&text.text),
+    );
     Ok((text, links, shown, headings))
 }
 
@@ -904,33 +1174,60 @@ fn task(t: &Thread) -> &str {
 /// The characters that browsers use for 0x80 to 0x9F, regardless of the declared Western encoding. Without
 /// them, a dash between two numbers would be lost, for example.
 const WINDOWS: [char; 32] = [
-    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’',
-    '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
 /// Convert a page to text. This uses only the stored bytes and content type, and has no network access.
 fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
     let kind = got.kind.split(';').next().unwrap_or("").trim();
-    let begins = String::from_utf8_lossy(&got.body[..got.body.len().min(2048)]).to_ascii_lowercase();
+    let begins =
+        String::from_utf8_lossy(&got.body[..got.body.len().min(2048)]).to_ascii_lowercase();
     let is_html = match kind {
         "" => begins.contains("<html") || begins.contains("<!doctype html"),
         _ => kind == "text/html" || kind == "application/xhtml+xml",
     };
-    let names = ["json", "xml", "yaml", "toml", "javascript", "x-sh", "sql", "x-ndjson"];
+    let names = [
+        "json",
+        "xml",
+        "yaml",
+        "toml",
+        "javascript",
+        "x-sh",
+        "sql",
+        "x-ndjson",
+    ];
     let of_text = kind.is_empty()
         || kind.starts_with("text/")
-        || kind
-            .strip_prefix("application/")
-            .is_some_and(|k| names.iter().any(|n| k == *n || k.ends_with(&format!("+{n}"))));
+        || kind.strip_prefix("application/").is_some_and(|k| {
+            names
+                .iter()
+                .any(|n| k == *n || k.ends_with(&format!("+{n}")))
+        });
     if !of_text && !is_html || got.body.contains(&0) && !is_html {
         return Err(match of_text {
             true => "it holds bytes that are not text".to_string(),
-            false => format!("it is no page of text but {}", if kind.is_empty() { "something else" } else { kind }),
+            false => format!(
+                "it is no page of text but {}",
+                if kind.is_empty() {
+                    "something else"
+                } else {
+                    kind
+                }
+            ),
         });
     }
-    let said = |s: &str| s.split("charset=").nth(1).map(|c| c.trim_start_matches(['"', '\'']).to_string());
-    let charset = said(&got.kind).or_else(|| said(&begins).filter(|_| is_html)).unwrap_or_default();
-    let western = ["iso-8859-1", "windows-1252", "latin1", "iso-8859-15"].iter().any(|w| charset.starts_with(w));
+    let said = |s: &str| {
+        s.split("charset=")
+            .nth(1)
+            .map(|c| c.trim_start_matches(['"', '\'']).to_string())
+    };
+    let charset = said(&got.kind)
+        .or_else(|| said(&begins).filter(|_| is_html))
+        .unwrap_or_default();
+    let western = ["iso-8859-1", "windows-1252", "latin1", "iso-8859-15"]
+        .iter()
+        .any(|w| charset.starts_with(w));
     let words = match std::str::from_utf8(&got.body) {
         Err(_) if western => {
             let one = |b: &u8| match b {
@@ -942,13 +1239,24 @@ fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
         }
         _ => String::from_utf8_lossy(&got.body),
     };
-    Ok(if is_html { page::html(&words, links) } else { page::other(&words, links) })
+    Ok(if is_html {
+        page::html(&words, links)
+    } else {
+        page::other(&words, links)
+    })
 }
 
 pub(crate) fn utc(unix_ms: u64) -> String {
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::gmtime_r(&((unix_ms / 1000) as _), &mut t) };
-    format!("{}-{:02}-{:02} {:02}:{:02} UTC", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02} UTC",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min
+    )
 }
 
 // ---- page files, for commands and for the lead ----
@@ -960,8 +1268,10 @@ pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
             fs::write(folder.join(format!("{number}.txt")), format!("{text}\n"))
                 .map_err(|e| format!("keep a page: {e}"))
         }
-        Record::Search { number, text, .. } => fs::write(folder.join(format!("s{number}.txt")), format!("{text}\n"))
-            .map_err(|e| format!("keep what a search brought: {e}")),
+        Record::Search { number, text, .. } => {
+            fs::write(folder.join(format!("s{number}.txt")), format!("{text}\n"))
+                .map_err(|e| format!("keep what a search brought: {e}"))
+        }
         _ => Ok(()),
     }
 }
@@ -970,14 +1280,40 @@ pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
 /// The line numbers are those the helper saw.
 pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a str)> {
     records.iter().rev().find_map(|r| match r {
-        Record::Page { number, way, read_at, text, title, .. }
-            if !text.is_empty() && file == format!("{number}.txt") =>
-        {
-            let title = title.as_deref().map_or(String::new(), |t| format!("{t} · "));
-            Some(([way.last()?.clone(), format!("{title}as it was {}", utc(*read_at))], text.as_str()))
+        Record::Page {
+            number,
+            way,
+            read_at,
+            text,
+            title,
+            ..
+        } if !text.is_empty() && file == format!("{number}.txt") => {
+            let title = title
+                .as_deref()
+                .map_or(String::new(), |t| format!("{t} · "));
+            Some((
+                [
+                    way.last()?.clone(),
+                    format!("{title}as it was {}", utc(*read_at)),
+                ],
+                text.as_str(),
+            ))
         }
-        Record::Search { number, by, queries, asked_at, text, .. } if file == format!("s{number}.txt") => Some((
-            [queries.join(" · "), format!("what {by} showed of pages, none of them opened, {}", utc(*asked_at))],
+        Record::Search {
+            number,
+            by,
+            queries,
+            asked_at,
+            text,
+            ..
+        } if file == format!("s{number}.txt") => Some((
+            [
+                queries.join(" · "),
+                format!(
+                    "what {by} showed of pages, none of them opened, {}",
+                    utc(*asked_at)
+                ),
+            ],
             text.as_str(),
         )),
         _ => None,
@@ -1003,10 +1339,21 @@ pub struct Cited {
 pub fn cited(line: &str) -> Cited {
     match line.split_once(" is ") {
         Some((file, rest)) if file.ends_with(".txt") => {
-            let address = rest.split_once(", read ").map(|r| r.0.to_string()).filter(|a| !a.is_empty());
-            Cited { file: Some(file.into()), address, wrong: None }
+            let address = rest
+                .split_once(", read ")
+                .map(|r| r.0.to_string())
+                .filter(|a| !a.is_empty());
+            Cited {
+                file: Some(file.into()),
+                address,
+                wrong: None,
+            }
         }
-        _ => Cited { file: None, address: None, wrong: Some(line.into()) },
+        _ => Cited {
+            file: None,
+            address: None,
+            wrong: Some(line.into()),
+        },
     }
 }
 
@@ -1017,39 +1364,59 @@ pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
     for (at, _) in answer.match_indices(".txt") {
         let before = &answer[..at];
         let digits = before.len() - before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-        let Ok(number) = before[before.len() - digits..].parse::<u64>() else { continue };
+        let Ok(number) = before[before.len() - digits..].parse::<u64>() else {
+            continue;
+        };
         // A search result is not the page itself, and the reader of the answer has to be able to tell the
         // difference.
         let ahead = &before[..before.len() - digits];
-        let searched = ahead.ends_with('s') && !ahead[..ahead.len() - 1].ends_with(char::is_alphanumeric);
+        let searched =
+            ahead.ends_with('s') && !ahead[..ahead.len() - 1].ends_with(char::is_alphanumeric);
         if searched {
             let by = records.iter().find_map(|r| match r {
-                Record::Search { number: n, by, asked_at, .. } if *n == number => {
-                    Some(format!("what {by} showed of pages, asked {}; no page that was opened", utc(*asked_at)))
-                }
+                Record::Search {
+                    number: n,
+                    by,
+                    asked_at,
+                    ..
+                } if *n == number => Some(format!(
+                    "what {by} showed of pages, asked {}; no page that was opened",
+                    utc(*asked_at)
+                )),
                 _ => None,
             });
-            let said = by.map_or(format!("s{number}.txt: it made no such search"), |b| format!("s{number}.txt is {b}"));
+            let said = by.map_or(format!("s{number}.txt: it made no such search"), |b| {
+                format!("s{number}.txt is {b}")
+            });
             if !out.contains(&said) {
                 out.push(said);
             }
             continue;
         }
         let page = records.iter().rev().find_map(|r| match r {
-            Record::Page { number: n, way, read_at, text, .. } if *n == number && !text.is_empty() => {
-                Some((way, read_at, text))
-            }
+            Record::Page {
+                number: n,
+                way,
+                read_at,
+                text,
+                ..
+            } if *n == number && !text.is_empty() => Some((way, read_at, text)),
             _ => None,
         });
         let line = answer[at + 4..].strip_prefix(':').unwrap_or("");
-        let line = line[..line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len()].parse::<usize>();
+        let line = line[..line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
+            .parse::<usize>();
         let said = match (page, line) {
             (None, _) => format!("{number}.txt: it opened no such page"),
             (Some((_, _, text)), Ok(line)) if line == 0 || line > text.lines().count() => {
                 format!("{number}.txt:{line}: that page has no such line")
             }
             (Some((way, at, _)), _) => {
-                format!("{number}.txt is {}, read {}", way.last().map_or("", String::as_str), utc(*at))
+                format!(
+                    "{number}.txt is {}, read {}",
+                    way.last().map_or("", String::as_str),
+                    utc(*at)
+                )
             }
         };
         if !out.contains(&said) {

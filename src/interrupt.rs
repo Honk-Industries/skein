@@ -54,7 +54,10 @@ fn prepare() -> Result<(), String> {
     }
     let mut fds = [0; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(format!("failed to create a pipe: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "failed to create a pipe: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     for (fd, slot) in fds.into_iter().zip(&WAKE) {
         unsafe {
@@ -68,7 +71,11 @@ fn prepare() -> Result<(), String> {
 
 fn wait(ms: libc::c_int) {
     let fd = WAKE[0].load(Ordering::SeqCst);
-    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     unsafe {
         libc::poll(&mut p, 1, ms);
         let mut taken = [0u8; 16];
@@ -129,17 +136,30 @@ pub(crate) fn send_cancellable(
 ) -> ModelReply {
     // The request has just been recorded, which takes some time, so check for cancellation again.
     if is_cancelled() {
-        return ModelReply::not_sent("stopped_by_owner: you stopped it before anything was sent".to_string());
+        return ModelReply::not_sent(
+            "stopped_by_owner: you stopped it before anything was sent".to_string(),
+        );
     }
     if let Err(e) = prepare() {
         return ModelReply::not_sent(format!("nothing was sent: {e}"));
     }
     let so_far = live.text();
     let (tx, rx) = std::sync::mpsc::channel();
-    let (route, key, session) = (cfg.route.clone(), api_key.map(str::to_string), session.to_string());
+    let (route, key, session) = (
+        cfg.route.clone(),
+        api_key.map(str::to_string),
+        session.to_string(),
+    );
     std::thread::spawn(move || {
-        let _ =
-            tx.send(dispatch(&route, key.as_deref(), &session, &body, sane, timeout, &mut |l| live.process_line(l)));
+        let _ = tx.send(dispatch(
+            &route,
+            key.as_deref(),
+            &session,
+            &body,
+            sane,
+            timeout,
+            &mut |l| live.process_line(l),
+        ));
         wake();
     });
     loop {
@@ -156,7 +176,8 @@ pub(crate) fn send_cancellable(
             }
         }
         if is_cancelled() {
-            let error = "stopped_by_owner: you stopped it while the response was being received".to_string();
+            let error = "stopped_by_owner: you stopped it while the response was being received"
+                .to_string();
             let mut reply = ModelReply::without_reply(
                 ReplyStatus::Incomplete,
                 unknown_cost(Api::of(&cfg.route), plain(&error)),
@@ -165,7 +186,11 @@ pub(crate) fn send_cancellable(
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
                 // The response may have been interrupted in the middle of the key.
-                let safe_length = if reply.text.contains(key) { 0 } else { reply.text.len() - begun(&reply.text, key) };
+                let safe_length = if reply.text.contains(key) {
+                    0
+                } else {
+                    reply.text.len() - begun(&reply.text, key)
+                };
                 reply.text.truncate(safe_length);
             }
             return reply;

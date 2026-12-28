@@ -7,7 +7,9 @@ use std::path::PathBuf;
 pub type Ms = u64;
 
 pub fn now() -> Ms {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as Ms)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as Ms)
 }
 
 /// How a step ended. The text that describes the end is only displayed.

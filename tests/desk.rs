@@ -25,7 +25,10 @@ impl Home {
         Self(p.canonicalize().unwrap())
     }
     fn dir(&self, role: &str, name: &str) -> PathBuf {
-        self.0.join(".local/state/skein/threads").join(role).join(name)
+        self.0
+            .join(".local/state/skein/threads")
+            .join(role)
+            .join(name)
     }
     /// A thread with these records. The writer is released unless it is kept.
     fn thread(&self, role: &str, name: &str, records: Vec<Record>) -> Journal {
@@ -37,7 +40,12 @@ impl Home {
         j
     }
     fn skein(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_skein")).args(args).env("HOME", &self.0).stdin(Stdio::null()).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_skein"))
+            .args(args)
+            .env("HOME", &self.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
     }
     fn data(&self, args: &[&str]) -> Value {
         let o = self.skein(args);
@@ -54,7 +62,9 @@ impl Home {
             .filter(|l| !l.is_empty())
             .map(|l| serde_json::from_slice(l).unwrap())
             .collect();
-        assert!(lines.iter().all(|l| l["v"] == 1 && l["thread"].as_str().unwrap().len() == 32));
+        assert!(lines
+            .iter()
+            .all(|l| l["v"] == 1 && l["thread"].as_str().unwrap().len() == 32));
         let state = lines.pop().unwrap();
         assert_eq!(state["event"], "state");
         (lines, state)
@@ -62,7 +72,12 @@ impl Home {
     fn list(&self) -> BTreeMap<String, Value> {
         let v = self.data(&["list", "-j"]);
         assert_eq!(v["skein_list"], 1);
-        v["threads"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap().to_string(), a.clone())).collect()
+        v["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| (a["name"].as_str().unwrap().to_string(), a.clone()))
+            .collect()
     }
     /// Every file and directory, with its size and modification time.
     fn everything(&self) -> BTreeMap<PathBuf, (u64, SystemTime)> {
@@ -129,25 +144,44 @@ fn request(id: &str) -> Record {
         price: None,
         reserved: PicoUsd::ZERO,
     });
-    Record::Intent { id: id.into(), effect }
+    Record::Intent {
+        id: id.into(),
+        effect,
+    }
 }
 
 fn command(id: &str) -> ToolCall {
     ToolCall {
         id: id.into(),
         kind: "function".into(),
-        function: ToolCallFunction { name: "exec".into(), arguments: r#"{"command":"ls"}"#.into() },
+        function: ToolCallFunction {
+            name: "exec".into(),
+            arguments: r#"{"command":"ls"}"#.into(),
+        },
     }
 }
 
-fn reply(id: &str, status: ReplyStatus, text: &str, tool_calls: Vec<ToolCall>, error: Option<&str>) -> Record {
+fn reply(
+    id: &str,
+    status: ReplyStatus,
+    text: &str,
+    tool_calls: Vec<ToolCall>,
+    error: Option<&str>,
+) -> Record {
     let mut m = ModelReply::without_reply(
         status,
-        BillingOutcome::Unknown { reason: "test".into(), reported_cost_picos: None },
+        BillingOutcome::Unknown {
+            reason: "test".into(),
+            reported_cost_picos: None,
+        },
         String::new(),
     );
     (m.text, m.tool_calls, m.error) = (text.into(), tool_calls, error.map(str::to_string));
-    Record::Receipt { id: id.into(), duration_ms: 5, outcome: Outcome::Model(Box::new(m)) }
+    Record::Receipt {
+        id: id.into(),
+        duration_ms: 5,
+        outcome: Outcome::Model(Box::new(m)),
+    }
 }
 
 fn answer(id: &str, text: &str) -> Record {
@@ -158,21 +192,51 @@ fn answer(id: &str, text: &str) -> Record {
 fn thread_state_is_derived_from_the_journal() {
     let h = Home::new();
     assert!(h.list().is_empty());
-    assert_eq!(h.everything().len(), 0, "viewing an empty list must create no files");
+    assert_eq!(
+        h.everything().len(),
+        0,
+        "viewing an empty list must create no files"
+    );
 
-    let finished =
-        vec![say("first"), request("a"), answer("a", "one"), say("second"), request("b"), answer("b", "two")];
+    let finished = vec![
+        say("first"),
+        request("a"),
+        answer("a", "one"),
+        say("second"),
+        request("b"),
+        answer("b", "two"),
+    ];
     drop(h.thread("look", "finished", finished.clone()));
     drop(h.thread(
         "look",
         "failed",
-        vec![say("q"), request("a"), reply("a", ReplyStatus::Refused, "", vec![], Some("HTTP 503"))],
+        vec![
+            say("q"),
+            request("a"),
+            reply("a", ReplyStatus::Refused, "", vec![], Some("HTTP 503")),
+        ],
     ));
     drop(h.thread("look", "lost-request", vec![say("q"), request("a")]));
-    let tool =
-        vec![say("q"), request("a"), reply("a", ReplyStatus::Completed, "I will look.", vec![command("c")], None)];
+    let tool = vec![
+        say("q"),
+        request("a"),
+        reply(
+            "a",
+            ReplyStatus::Completed,
+            "I will look.",
+            vec![command("c")],
+            None,
+        ),
+    ];
     drop(h.thread("look", "between", tool.clone()));
-    let started = [tool, vec![Record::Intent { id: "t".into(), effect: Effect::Tool(command("c")) }]].concat();
+    let started = [
+        tool,
+        vec![Record::Intent {
+            id: "t".into(),
+            effect: Effect::Tool(command("c")),
+        }],
+    ]
+    .concat();
     drop(h.thread("look", "lost-command", started));
     drop(h.thread("look", "not-asked", vec![]));
     drop(h.thread("look", "torn", finished.clone()));
@@ -191,23 +255,53 @@ fn thread_state_is_derived_from_the_journal() {
 
     let before = h.everything();
     let list = h.list();
-    let state = |n: &str| (list[n]["state"].as_str().unwrap(), list[n]["detail"].as_str().unwrap_or(""));
+    let state = |n: &str| {
+        (
+            list[n]["state"].as_str().unwrap(),
+            list[n]["detail"].as_str().unwrap_or(""),
+        )
+    };
     assert_eq!(state("finished"), ("finished", ""));
-    assert_eq!((&list["finished"]["asked"], &list["finished"]["answer"]), (&json!("first"), &json!("two")));
+    assert_eq!(
+        (&list["finished"]["asked"], &list["finished"]["answer"]),
+        (&json!("first"), &json!("two"))
+    );
     assert_eq!(state("failed"), ("failed", "HTTP 503"));
-    assert!(state("lost-request").0 == "stopped" && state("lost-request").1.starts_with("a request was sent"));
-    assert!(state("lost-command").0 == "stopped" && state("lost-command").1.starts_with("a command was started"));
-    assert_eq!(state("between"), ("stopped", "the thread ended before there was an answer"));
-    assert_eq!(list["between"]["answer"], Value::Null, "text before a tool call must not count as the answer");
-    assert_eq!(state("not-asked"), ("stopped", "the thread contains no question"));
-    assert_eq!((state("torn").0, state("corrupt").0), ("damaged", "damaged"));
+    assert!(
+        state("lost-request").0 == "stopped"
+            && state("lost-request").1.starts_with("a request was sent")
+    );
+    assert!(
+        state("lost-command").0 == "stopped"
+            && state("lost-command").1.starts_with("a command was started")
+    );
+    assert_eq!(
+        state("between"),
+        ("stopped", "the thread ended before there was an answer")
+    );
+    assert_eq!(
+        list["between"]["answer"],
+        Value::Null,
+        "text before a tool call must not count as the answer"
+    );
+    assert_eq!(
+        state("not-asked"),
+        ("stopped", "the thread contains no question")
+    );
+    assert_eq!(
+        (state("torn").0, state("corrupt").0),
+        ("damaged", "damaged")
+    );
     assert_eq!(state("working"), ("working", ""));
     assert_eq!(list.len(), 9);
 
     // The suggested command works as printed. A new question doesn't need one.
     let way = |n: &str| list[n]["go_on"].as_str().unwrap_or("").to_string();
     for name in ["lost-request", "between", "lost-command", "failed"] {
-        assert_eq!((way(name), &list[name]["needs"]), (format!("skein retry {name}"), &Value::Null));
+        assert_eq!(
+            (way(name), &list[name]["needs"]),
+            (format!("skein retry {name}"), &Value::Null)
+        );
     }
     for name in ["finished", "not-asked", "corrupt", "working"] {
         assert_eq!(way(name), "", "{name}");
@@ -220,8 +314,17 @@ fn thread_state_is_derived_from_the_journal() {
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o0)).unwrap();
     let unknown = h.list()["working"].clone();
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(unknown["state"] == "unknown" && unknown["detail"].as_str().unwrap().contains("can't determine"));
-    assert_eq!((&unknown["go_on"], &unknown["needs"]), (&Value::Null, &Value::Null));
+    assert!(
+        unknown["state"] == "unknown"
+            && unknown["detail"]
+                .as_str()
+                .unwrap()
+                .contains("can't determine")
+    );
+    assert_eq!(
+        (&unknown["go_on"], &unknown["needs"]),
+        (&Value::Null, &Value::Null)
+    );
 
     for name in list.keys() {
         let (_, one) = h.events(&["show", "-j", name]);
@@ -229,13 +332,21 @@ fn thread_state_is_derived_from_the_journal() {
             assert_eq!(one[field], list[name][field], "{name}: {field}");
         }
     }
-    assert_eq!(h.everything(), before, "viewing must write nothing, not even a lock file");
+    assert_eq!(
+        h.everything(),
+        before,
+        "viewing must write nothing, not even a lock file"
+    );
 }
 
 #[test]
 fn reading_neither_requires_nor_creates_a_lock_file() {
     let h = Home::new();
-    drop(h.thread("look", "aaaa", vec![say("q"), request("a"), answer("a", "x")]));
+    drop(h.thread(
+        "look",
+        "aaaa",
+        vec![say("q"), request("a"), answer("a", "x")],
+    ));
     let lock = h.dir("look", "aaaa").join("writer.lock");
     fs::remove_file(&lock).unwrap();
     assert_eq!(h.list()["aaaa"]["state"], "finished");
@@ -243,7 +354,10 @@ fn reading_neither_requires_nor_creates_a_lock_file() {
 }
 
 fn kinds(events: &[Value]) -> Vec<&str> {
-    events.iter().map(|e| e["event"].as_str().unwrap()).collect()
+    events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect()
 }
 
 /// The engine interprets the records, and front ends only display the result.
@@ -252,18 +366,35 @@ fn events_report_cost_losses_and_outcome() {
     let h = Home::new();
     let long = "long ".repeat(20_000);
     let plan = |id: &str| {
-        let Record::Intent { effect: Effect::Model(m), .. } = request(id) else { unreachable!() };
+        let Record::Intent {
+            effect: Effect::Model(m),
+            ..
+        } = request(id)
+        else {
+            unreachable!()
+        };
         Record::Intent {
             id: id.into(),
-            effect: Effect::Model(ModelRequest { api: Api::Responses, billing: Some(Billing::Subscription), ..m }),
+            effect: Effect::Model(ModelRequest {
+                api: Api::Responses,
+                billing: Some(Billing::Subscription),
+                ..m
+            }),
         }
     };
     let priced = |id: &str, billing| {
         let mut m = ModelReply::without_reply(ReplyStatus::Completed, billing, String::new());
         (m.text, m.error, m.prompt_tokens) = ("ok".into(), None, Some(7));
-        Record::Receipt { id: id.into(), duration_ms: 5, outcome: Outcome::Model(Box::new(m)) }
+        Record::Receipt {
+            id: id.into(),
+            duration_ms: 5,
+            outcome: Outcome::Model(Box::new(m)),
+        }
     };
-    let tool = |id: &str| Record::Intent { id: id.into(), effect: Effect::Tool(command("c")) };
+    let tool = |id: &str| Record::Intent {
+        id: id.into(),
+        effect: Effect::Tool(command("c")),
+    };
     let ran = Record::Receipt {
         id: "t".into(),
         duration_ms: 0,
@@ -271,7 +402,11 @@ fn events_report_cost_losses_and_outcome() {
             ran: true,
             error: None,
             content: json!({"output": "x\ny", "exit_code": 3, "omitted_bytes": 9}).to_string(),
-            used: Some(journal::Used { user_us: 1_500_000, system_us: 20_000, peak_rss_bytes: None }),
+            used: Some(journal::Used {
+                user_us: 1_500_000,
+                system_us: 20_000,
+                peak_rss_bytes: None,
+            }),
         }),
     };
     drop(h.thread(
@@ -280,11 +415,22 @@ fn events_report_cost_losses_and_outcome() {
         vec![
             say("one"),
             request("a"),
-            reply("a", ReplyStatus::Completed, "I look.", vec![command("c")], None),
+            reply(
+                "a",
+                ReplyStatus::Completed,
+                "I look.",
+                vec![command("c")],
+                None,
+            ),
             tool("t"),
             ran,
             request("b"),
-            priced("b", BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(12).unwrap() }),
+            priced(
+                "b",
+                BillingOutcome::Settled {
+                    cost_picos: PicoUsd::from_picos(12).unwrap(),
+                },
+            ),
             say("two"),
             plan("c"),
             priced("c", BillingOutcome::NotMetered),
@@ -305,42 +451,98 @@ fn events_report_cost_losses_and_outcome() {
     assert_eq!(
         kinds(&events),
         [
-            "began", "terms", "said", "model", "request", "reply", "tool", "tool_end", "request", "reply", "finished",
-            "said", "request", "reply", "finished", "said", "request", "lost", "stopped", "said", "request", "reply",
-            "failed", "said", "request", "reply", "finished", "said", "request", "tool", "lost", "lost", "stopped",
+            "began", "terms", "said", "model", "request", "reply", "tool", "tool_end", "request",
+            "reply", "finished", "said", "request", "reply", "finished", "said", "request", "lost",
+            "stopped", "said", "request", "reply", "failed", "said", "request", "reply",
+            "finished", "said", "request", "tool", "lost", "lost", "stopped",
         ]
     );
-    let of = |kind: &str| events.iter().filter(|e| e["event"] == kind).collect::<Vec<_>>();
+    let of = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e["event"] == kind)
+            .collect::<Vec<_>>()
+    };
     let costs: Vec<&Value> = of("reply").iter().map(|e| &e["cost"]["kind"]).collect();
-    assert_eq!(costs, ["unknown", "settled", "not_metered", "unknown", "unknown"]);
     assert_eq!(
-        (&of("reply")[1]["cost"]["picos"], &of("reply")[1]["tokens_in"], &of("reply")[1]["tokens_out"]),
+        costs,
+        ["unknown", "settled", "not_metered", "unknown", "unknown"]
+    );
+    assert_eq!(
+        (
+            &of("reply")[1]["cost"]["picos"],
+            &of("reply")[1]["tokens_in"],
+            &of("reply")[1]["tokens_out"]
+        ),
         (&json!(12), &json!(7), &Value::Null)
     );
     let payers: Vec<&Value> = of("request").iter().map(|e| &e["payer"]).collect();
     assert_eq!(
         payers,
-        ["not_recorded", "not_recorded", "plan", "plan", "not_recorded", "not_recorded", "not_recorded"]
+        [
+            "not_recorded",
+            "not_recorded",
+            "plan",
+            "plan",
+            "not_recorded",
+            "not_recorded",
+            "not_recorded"
+        ]
     );
     // An unanswered request costs nothing on a subscription but may on other routes. A lost command has no
     // cost.
     let lost: Vec<&Value> = of("lost").iter().map(|e| &e["cost"]).collect();
-    assert_eq!(lost, [&json!({"kind": "not_metered"}), &json!({"kind": "unknown"}), &Value::Null]);
+    assert_eq!(
+        lost,
+        [
+            &json!({"kind": "not_metered"}),
+            &json!({"kind": "unknown"}),
+            &Value::Null
+        ]
+    );
     let end = of("tool_end")[0];
     assert_eq!(
-        (&end["ok"], &end["end"], &end["output"], &end["omitted_bytes"], &end["ms"]),
-        (&json!(false), &json!("exit 3"), &json!("x\ny"), &json!(9), &json!(0))
+        (
+            &end["ok"],
+            &end["end"],
+            &end["output"],
+            &end["omitted_bytes"],
+            &end["ms"]
+        ),
+        (
+            &json!(false),
+            &json!("exit 3"),
+            &json!("x\ny"),
+            &json!(9),
+            &json!(0)
+        )
     );
     // The peak memory of a process is unknown here, which isn't the same as zero.
-    assert_eq!(end["used"], json!({"user_us": 1_500_000, "system_us": 20_000}));
-    assert_eq!(of("reply")[4]["text"], long.as_str(), "files stored beside the journal must be included");
+    assert_eq!(
+        end["used"],
+        json!({"user_us": 1_500_000, "system_us": 20_000})
+    );
+    assert_eq!(
+        of("reply")[4]["text"],
+        long.as_str(),
+        "files stored beside the journal must be included"
+    );
     assert_eq!(of("said")[0]["by"], "owner");
-    assert!(events.iter().filter(|e| e["seq"].is_u64()).all(|e| e["at"].is_u64()), "every record must have a time");
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["seq"].is_u64())
+            .all(|e| e["at"].is_u64()),
+        "every record must have a time"
+    );
     assert!(
         of("lost")[2]["seq"].is_null() && of("stopped")[1]["seq"].is_null(),
         "a value that was not recorded must be absent"
     );
-    assert_eq!((&state["state"], &state["resend"]), (&json!("stopped"), &json!(true)));
+    assert_eq!(
+        (&state["state"], &state["resend"]),
+        (&json!("stopped"), &json!(true))
+    );
 }
 
 /// From before times, speakers and settings were recorded. Missing data isn't invented.
@@ -359,16 +561,28 @@ fn missing_data_in_older_threads_stays_missing() {
     for (i, r) in records.iter().enumerate() {
         let (seq, body) = (i + 1, r.to_string());
         let sha = skein::durability::sha256_hex(format!("HJNL2|{seq}|{prev}|{body}").as_bytes());
-        log += &format!("HJNL2 {seq} {} {prev} {sha}\n{body}\nEND {sha}\n", body.len());
+        log += &format!(
+            "HJNL2 {seq} {} {prev} {sha}\n{body}\nEND {sha}\n",
+            body.len()
+        );
         prev = sha;
     }
     fs::write(dir.join(journal::FILE), &log).unwrap();
     let before = h.everything();
     let (events, state) = h.events(&["show", "-j", "older"]);
-    assert_eq!(kinds(&events), ["began", "said", "model", "request", "lost", "stopped"]);
+    assert_eq!(
+        kinds(&events),
+        ["began", "said", "model", "request", "lost", "stopped"]
+    );
     assert!(events.iter().all(|e| e.get("at").is_none()), "{events:?}");
-    assert_eq!((&events[0]["version"], &events[1]["by"], &state["folder"]), (&Value::Null, &Value::Null, &Value::Null));
-    assert_eq!(events[3]["payer"], "plan", "the image type must come from the recorded format");
+    assert_eq!(
+        (&events[0]["version"], &events[1]["by"], &state["folder"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        events[3]["payer"], "plan",
+        "the image type must come from the recorded format"
+    );
     assert_eq!(
         (&state["needs"], &state["go_on"]),
         (&json!("folder"), &Value::Null),
@@ -380,7 +594,10 @@ fn missing_data_in_older_threads_stays_missing() {
     let fork = h.skein(&["fork", "older"]);
     assert_eq!(String::from_utf8(fork.stdout).unwrap(), "older-2\n");
     let copy = journal::export(&h.dir("look", "older-2")).unwrap();
-    assert_eq!(copy["records"][0]["forked_from"], json!({"thread": "a".repeat(32), "records": 2}));
+    assert_eq!(
+        copy["records"][0]["forked_from"],
+        json!({"thread": "a".repeat(32), "records": 2})
+    );
     assert_eq!(copy["records"][1], records[1]);
     assert!(copy["records"][0]["at"].is_u64());
 }
@@ -393,16 +610,28 @@ fn thread_names_are_scoped_by_role_and_sorted_by_start() {
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
     let v = h.data(&["list", "-j"]);
-    let names: Vec<&str> = v["threads"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = v["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, ["look:bbbb", "dev:bbbb", "aaaa"]);
     assert_eq!(h.events(&["show", "-j", "dev:bbbb"]).1["asked"], "dev");
-    assert_eq!(h.events(&["show", "-j", "aa"]).1["name"], "aaaa", "a unique prefix must identify the thread");
+    assert_eq!(
+        h.events(&["show", "-j", "aa"]).1["name"],
+        "aaaa",
+        "a unique prefix must identify the thread"
+    );
     let o = h.skein(&["stop", "bbbb"]);
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
         "skein: \"bbbb\" is ambiguous: dev:bbbb, look:bbbb; try: skein list\n"
     );
-    assert!(!h.skein(&["show", "-j", "bbbb"]).status.success(), "an ambiguous prefix must not select a thread");
+    assert!(
+        !h.skein(&["show", "-j", "bbbb"]).status.success(),
+        "an ambiguous prefix must not select a thread"
+    );
 }
 
 #[test]
@@ -416,7 +645,10 @@ fn ambiguous_or_invalid_names_are_rejected() {
         &["show", "-j"],
     ] {
         let o = h.skein(args);
-        assert!(o.status.code() == Some(2) && o.stdout.is_empty(), "{args:?}");
+        assert!(
+            o.status.code() == Some(2) && o.stdout.is_empty(),
+            "{args:?}"
+        );
     }
 }
 
@@ -426,14 +658,29 @@ fn list_has_machine_readable_output() {
     let h = Home::new();
     let list = || String::from_utf8(h.skein(&["list"]).stdout).unwrap();
     assert_eq!(list(), "");
-    drop(h.thread("look", "aaaa", vec![say("first\nof \u{1b}[31mtwo"), request("a"), answer("a", "x")]));
+    drop(h.thread(
+        "look",
+        "aaaa",
+        vec![
+            say("first\nof \u{1b}[31mtwo"),
+            request("a"),
+            answer("a", "x"),
+        ],
+    ));
     std::thread::sleep(std::time::Duration::from_millis(3));
     drop(h.thread("look", "longer", vec![say("second")]));
     let all = list();
     let lines: Vec<&str> = all.lines().collect();
     assert_eq!(lines.len(), 2, "{all}");
-    assert!(lines[0].starts_with("aaaa    finished  20") && lines[0].ends_with("  first of \u{fffd}[31mtwo"), "{all}");
-    assert!(lines[1].starts_with("longer  stopped   20") && lines[1].ends_with("  second"), "{all}");
+    assert!(
+        lines[0].starts_with("aaaa    finished  20")
+            && lines[0].ends_with("  first of \u{fffd}[31mtwo"),
+        "{all}"
+    );
+    assert!(
+        lines[1].starts_with("longer  stopped   20") && lines[1].ends_with("  second"),
+        "{all}"
+    );
 }
 
 #[test]
@@ -449,7 +696,10 @@ fn search_covers_all_threads_and_sets_its_exit_code() {
             used: None,
         }),
     };
-    let tool = Record::Intent { id: "t".into(), effect: Effect::Tool(command("c")) };
+    let tool = Record::Intent {
+        id: "t".into(),
+        effect: Effect::Tool(command("c")),
+    };
     drop(h.thread(
         "look",
         "aaaa",
@@ -467,10 +717,16 @@ fn search_covers_all_threads_and_sets_its_exit_code() {
     let o = h.skein(&["search", "NEEDLE"]);
     assert_eq!(
         (o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()),
-        (Some(0), "aaaa: a needle?\naaaa: Needle here\naaaa: needle.\n")
+        (
+            Some(0),
+            "aaaa: a needle?\naaaa: Needle here\naaaa: needle.\n"
+        )
     );
     let o = h.skein(&["search", "zebra"]);
-    assert!(o.status.code() == Some(1) && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
+    assert!(
+        o.status.code() == Some(1) && o.stdout.is_empty() && o.stderr.is_empty(),
+        "{o:?}"
+    );
 }
 
 /// The last answer is written to a file completely or not at all.
@@ -485,16 +741,27 @@ fn last_prints_an_answer_or_fails() {
             "failed",
             [
                 one.clone(),
-                vec![say("r"), request("b"), reply("b", ReplyStatus::Refused, "half an", vec![], Some("busy"))],
+                vec![
+                    say("r"),
+                    request("b"),
+                    reply("b", ReplyStatus::Refused, "half an", vec![], Some("busy")),
+                ],
             ]
             .concat(),
         ),
     );
     drop(h.thread("look", "nothing", vec![]));
-    let _held = h.thread("look", "working", [one, vec![say("r"), request("b")]].concat());
+    let _held = h.thread(
+        "look",
+        "working",
+        [one, vec![say("r"), request("b")]].concat(),
+    );
     let last = |n: &str| h.skein(&["show", "-l", n]);
     let o = last("done");
-    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "One\n\nanswer.\n"));
+    assert_eq!(
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()),
+        (Some(0), "One\n\nanswer.\n")
+    );
     for (name, why) in [
         ("failed", "busy; try: skein retry failed"),
         ("nothing", "contains no question"),
@@ -502,7 +769,9 @@ fn last_prints_an_answer_or_fails() {
     ] {
         let o = last(name);
         assert!(
-            o.status.code() == Some(1) && o.stdout.is_empty() && String::from_utf8_lossy(&o.stderr).contains(why),
+            o.status.code() == Some(1)
+                && o.stdout.is_empty()
+                && String::from_utf8_lossy(&o.stderr).contains(why),
             "{name}: {o:?}"
         );
     }
@@ -512,7 +781,11 @@ fn last_prints_an_answer_or_fails() {
 #[test]
 fn partial_read_of_a_damaged_thread_is_reported() {
     let h = Home::new();
-    drop(h.thread("look", "torn", vec![say("q"), request("a"), answer("a", "Old needle."), say("r")]));
+    drop(h.thread(
+        "look",
+        "torn",
+        vec![say("q"), request("a"), answer("a", "Old needle."), say("r")],
+    ));
     let file = h.dir("look", "torn").join(journal::FILE);
     let whole = fs::read(&file).unwrap();
     fs::write(&file, &whole[..whole.len() - 9]).unwrap();
@@ -521,20 +794,38 @@ fn partial_read_of_a_damaged_thread_is_reported() {
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(o.status.code() == Some(1) && o.stdout.is_empty(), "{o:?}");
         assert!(
-            err.contains("damaged") && err.ends_with("; try: skein show torn\n") && err.lines().count() == 1,
+            err.contains("damaged")
+                && err.ends_with("; try: skein show torn\n")
+                && err.lines().count() == 1,
             "{err}"
         );
     }
     let o = h.skein(&["search", "needle"]);
-    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "torn: Old needle.\n"));
-    assert!(String::from_utf8_lossy(&o.stderr).starts_with("skein: only part of torn was searched: "), "{o:?}");
+    assert_eq!(
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()),
+        (Some(0), "torn: Old needle.\n")
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).starts_with("skein: only part of torn was searched: "),
+        "{o:?}"
+    );
 }
 
 fn paid(id: &str) -> Record {
     match answer(id, "A needle.") {
-        Record::Receipt { id, duration_ms, outcome: Outcome::Model(mut m) } => {
-            m.billing = BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(120_000_000_000).unwrap() };
-            Record::Receipt { id, duration_ms, outcome: Outcome::Model(m) }
+        Record::Receipt {
+            id,
+            duration_ms,
+            outcome: Outcome::Model(mut m),
+        } => {
+            m.billing = BillingOutcome::Settled {
+                cost_picos: PicoUsd::from_picos(120_000_000_000).unwrap(),
+            };
+            Record::Receipt {
+                id,
+                duration_ms,
+                outcome: Outcome::Model(m),
+            }
         }
         r => r,
     }
@@ -543,21 +834,43 @@ fn paid(id: &str) -> Record {
 #[test]
 fn deleting_a_thread_keeps_only_its_cost() {
     let h = Home::new();
-    let talk =
-        || vec![say("Where is the needle?"), request("a"), paid("a"), say("And now?"), request("b"), answer("b", "")];
+    let talk = || {
+        vec![
+            say("Where is the needle?"),
+            request("a"),
+            paid("a"),
+            say("And now?"),
+            request("b"),
+            answer("b", ""),
+        ]
+    };
     let j = h.thread("look", "first", talk());
     let state = h.0.join(".local/state/skein");
     fs::create_dir_all(state.join("drafts")).unwrap();
-    fs::write(state.join("drafts").join(j.thread().id()), "a needle in an unsent draft").unwrap();
+    fs::write(
+        state.join("drafts").join(j.thread().id()),
+        "a needle in an unsent draft",
+    )
+    .unwrap();
     // As in a fork: the same requests again.
-    drop((j, h.thread("look", "second", talk()), h.thread("look", "torn-off", vec![say("never asked")])));
+    drop((
+        j,
+        h.thread("look", "second", talk()),
+        h.thread("look", "torn-off", vec![say("never asked")]),
+    ));
     let cost = || String::from_utf8(h.skein(&["cost"]).stdout).unwrap();
     let before = cost();
-    assert!(before.contains("$0.12") && before.lines().count() == 3, "{before}");
+    assert!(
+        before.contains("$0.12") && before.lines().count() == 3,
+        "{before}"
+    );
 
     let refused = |args: &[&str], why: &str| {
         let (o, all) = (h.skein(args), h.everything());
-        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
+        assert!(
+            !o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why),
+            "{o:?}"
+        );
         assert_eq!(h.list().len(), 3, "{all:?}");
     };
     refused(&["rm", "fir"], "enter the full name: first");
@@ -569,7 +882,10 @@ fn deleting_a_thread_keeps_only_its_cost() {
     let mut bytes = whole.clone();
     bytes[whole.len() / 2] ^= 1;
     fs::write(&file, bytes).unwrap();
-    refused(&["rm", "second"], "to delete it manually, remove this directory: ");
+    refused(
+        &["rm", "second"],
+        "to delete it manually, remove this directory: ",
+    );
     fs::write(&file, whole).unwrap();
 
     for (name, left) in [("first", 2), ("look:second", 1), ("torn-off", 0)] {
@@ -578,7 +894,10 @@ fn deleting_a_thread_keeps_only_its_cost() {
         assert_eq!((h.list().len(), cost()), (left, before.clone()), "{name}");
     }
     for (path, _) in h.everything().iter().filter(|(p, _)| p.is_file()) {
-        assert!(!String::from_utf8_lossy(&fs::read(path).unwrap()).contains("needle"), "{path:?}");
+        assert!(
+            !String::from_utf8_lossy(&fs::read(path).unwrap()).contains("needle"),
+            "{path:?}"
+        );
     }
     assert_eq!(h.skein(&["rm", "first"]).status.code(), Some(2));
 }
@@ -594,14 +913,26 @@ fn deleting_copies_and_forks_does_not_change_the_total_cost() {
     };
     // A fork created during the request, several times, because the order of files varies.
     for n in 0..4 {
-        drop(h.thread("look", &format!("fork{n}"), vec![say("Where?"), request("a")]));
+        drop(h.thread(
+            "look",
+            &format!("fork{n}"),
+            vec![say("Where?"), request("a")],
+        ));
     }
-    drop(h.thread("look", "whole", vec![say("Where?"), request("a"), paid("a")]));
+    drop(h.thread(
+        "look",
+        "whole",
+        vec![say("Where?"), request("a"), paid("a")],
+    ));
     // An outdated copy created manually.
     let mut j = h.thread("look", "new", vec![say("Where?"), request("b"), paid("b")]);
     j.anchor(&state.join("anchors")).unwrap();
     fs::create_dir_all(h.dir("look", "old")).unwrap();
-    fs::copy(h.dir("look", "new").join(journal::FILE), h.dir("look", "old").join(journal::FILE)).unwrap();
+    fs::copy(
+        h.dir("look", "new").join(journal::FILE),
+        h.dir("look", "old").join(journal::FILE),
+    )
+    .unwrap();
     for r in [say("And now?"), request("c"), paid("c")] {
         j.append(r).unwrap();
     }
@@ -611,7 +942,10 @@ fn deleting_copies_and_forks_does_not_change_the_total_cost() {
     fs::write(state.join("drafts").join(&id), "of the new one").unwrap();
 
     let before = cost();
-    assert!(before.0.contains("$0.36") && !before.0.contains("unknown") && before.1, "{before:?}");
+    assert!(
+        before.0.contains("$0.36") && !before.0.contains("unknown") && before.1,
+        "{before:?}"
+    );
     let rm = |name: &str| {
         let o = h.skein(&["rm", name]);
         assert!(o.status.success(), "{o:?}");
@@ -619,7 +953,9 @@ fn deleting_copies_and_forks_does_not_change_the_total_cost() {
     };
     rm("old");
     assert!(state.join("anchors").join(&id).exists() && state.join("drafts").join(&id).exists());
-    ["whole", "fork0", "fork1", "fork2", "fork3", "new"].into_iter().for_each(rm);
+    ["whole", "fork0", "fork1", "fork2", "fork3", "new"]
+        .into_iter()
+        .for_each(rm);
     assert!(!state.join("anchors").join(&id).exists() && !state.join("drafts").join(&id).exists());
 
     // An unreadable file hides only itself.
@@ -659,15 +995,29 @@ fn error_states_whether_the_request_may_be_billed() {
     let refused = |id: &str| {
         let mut m = ModelReply::without_reply(
             ReplyStatus::Refused,
-            BillingOutcome::Unknown { reason: "http_error_503".into(), reported_cost_picos: None },
+            BillingOutcome::Unknown {
+                reason: "http_error_503".into(),
+                reported_cost_picos: None,
+            },
             String::new(),
         );
         m.http_status = Some(503);
-        Record::Receipt { id: id.into(), duration_ms: 5, outcome: Outcome::Model(Box::new(m)) }
+        Record::Receipt {
+            id: id.into(),
+            duration_ms: 5,
+            outcome: Outcome::Model(Box::new(m)),
+        }
     };
     let on = |billing: Billing, url: &str| {
         let t = terms();
-        Record::Terms(Terms { route: Route { base_url: url.into(), billing, ..t.route }, ..t })
+        Record::Terms(Terms {
+            route: Route {
+                base_url: url.into(),
+                billing,
+                ..t.route
+            },
+            ..t
+        })
     };
     let paid = Record::Receipt {
         id: "p".into(),
@@ -675,7 +1025,9 @@ fn error_states_whether_the_request_may_be_billed() {
         outcome: Outcome::Model(Box::new({
             let mut m = ModelReply::without_reply(
                 ReplyStatus::Completed,
-                BillingOutcome::Settled { cost_picos: PicoUsd::from_picos(12).unwrap() },
+                BillingOutcome::Settled {
+                    cost_picos: PicoUsd::from_picos(12).unwrap(),
+                },
                 String::new(),
             );
             (m.text, m.error) = ("ok".into(), None);
@@ -686,16 +1038,63 @@ fn error_states_whether_the_request_may_be_billed() {
     drop(h.thread(
         "look",
         "paid",
-        vec![on(Billing::Metered, host), say("q"), request("p"), paid, say("r"), request("a"), refused("a")],
+        vec![
+            on(Billing::Metered, host),
+            say("q"),
+            request("p"),
+            paid,
+            say("r"),
+            request("a"),
+            refused("a"),
+        ],
     ));
-    drop(h.thread("look", "first", vec![on(Billing::Metered, host), say("q"), request("a"), refused("a")]));
-    drop(h.thread("look", "plan", vec![on(Billing::Subscription, host), say("q"), request("a"), refused("a")]));
+    drop(h.thread(
+        "look",
+        "first",
+        vec![
+            on(Billing::Metered, host),
+            say("q"),
+            request("a"),
+            refused("a"),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "plan",
+        vec![
+            on(Billing::Subscription, host),
+            say("q"),
+            request("a"),
+            refused("a"),
+        ],
+    ));
     let mut for_nothing = refused("a");
-    if let Record::Receipt { outcome: Outcome::Model(m), .. } = &mut for_nothing {
-        m.billing = BillingOutcome::VerifiedZero { reason: "openrouter_charges_no_refusal: HTTP 503".into() };
+    if let Record::Receipt {
+        outcome: Outcome::Model(m),
+        ..
+    } = &mut for_nothing
+    {
+        m.billing = BillingOutcome::VerifiedZero {
+            reason: "openrouter_charges_no_refusal: HTTP 503".into(),
+        };
     }
-    drop(h.thread("look", "free", vec![on(Billing::Metered, host), say("q"), request("a"), for_nothing.clone()]));
-    let lost = vec![on(Billing::Metered, host), say("q"), request("a"), for_nothing, request("b")];
+    drop(h.thread(
+        "look",
+        "free",
+        vec![
+            on(Billing::Metered, host),
+            say("q"),
+            request("a"),
+            for_nothing.clone(),
+        ],
+    ));
+    let lost = vec![
+        on(Billing::Metered, host),
+        say("q"),
+        request("a"),
+        for_nothing,
+        request("b"),
+    ];
     drop(h.thread("look", "lost", lost));
     drop(h.thread("look", "local", vec![say("q"), request("a"), refused("a")]));
     for (name, says) in [
@@ -722,16 +1121,26 @@ fn thread_outside_the_data_directory_can_be_read() {
     let h = Home::new();
     let dir = h.0.join("demo");
     let mut j = Journal::open(&dir).unwrap();
-    [say("q"), request("a"), answer("a", "Still here.")].into_iter().for_each(|r| j.append(r).unwrap());
+    [say("q"), request("a"), answer("a", "Still here.")]
+        .into_iter()
+        .for_each(|r| j.append(r).unwrap());
     drop(j);
     let path = dir.to_str().unwrap();
-    assert_eq!(String::from_utf8(h.skein(&["show", "-l", path]).stdout).unwrap(), "Still here.\n");
-    assert_eq!(kinds(&h.events(&["show", "-j", path]).0), ["began", "said", "model", "request", "reply", "finished"]);
+    assert_eq!(
+        String::from_utf8(h.skein(&["show", "-l", path]).stdout).unwrap(),
+        "Still here.\n"
+    );
+    assert_eq!(
+        kinds(&h.events(&["show", "-j", path]).0),
+        ["began", "said", "model", "request", "reply", "finished"]
+    );
     for args in [&["reply", path, "x"][..], &["retry", path], &["fork", path]] {
         let o = h.skein(args);
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(
-            o.status.code() == Some(2) && err.contains("no role") && err.contains(&format!("try: skein show {path}")),
+            o.status.code() == Some(2)
+                && err.contains("no role")
+                && err.contains(&format!("try: skein show {path}")),
             "{err}"
         );
     }
@@ -741,7 +1150,12 @@ fn thread_outside_the_data_directory_can_be_read() {
 fn closed_pipe_and_missing_application_do_not_crash() {
     let h = Home::new();
     drop(h.thread("look", "aaaa", vec![say(&"x".repeat(300_000))]));
-    for args in [&["list"][..], &["list", "-j"], &["search", "x"], &["show", "-j", "aaaa"]] {
+    for args in [
+        &["list"][..],
+        &["list", "-j"],
+        &["search", "x"],
+        &["show", "-j", "aaaa"],
+    ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_skein"))
             .args(args)
             .env("HOME", &h.0)
@@ -756,7 +1170,11 @@ fn closed_pipe_and_missing_application_do_not_crash() {
 
     let alone = h.0.join("skein");
     fs::copy(env!("CARGO_BIN_EXE_skein"), &alone).unwrap();
-    let o = Command::new(&alone).args(["show", "aaaa"]).env("HOME", &h.0).output().unwrap();
+    let o = Command::new(&alone)
+        .args(["show", "aaaa"])
+        .env("HOME", &h.0)
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("skein-app"));
 }

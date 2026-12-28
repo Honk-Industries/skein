@@ -149,7 +149,9 @@ impl Spend {
     /// bound. `None` if there is no settled cost.
     pub fn estimate(&self) -> Option<u64> {
         (self.unknown == 0 || self.settled_n > 0).then(|| {
-            self.settled.saturating_add(self.unknown.saturating_mul(self.largest)).saturating_add(self.searched)
+            self.settled
+                .saturating_add(self.unknown.saturating_mul(self.largest))
+                .saturating_add(self.searched)
         })
     }
 }
@@ -321,7 +323,9 @@ impl Agent {
     /// The helpers for which it is waiting.
     pub fn waits_for(&self) -> &[Sent] {
         let open = self.entries.iter().rev().find_map(|(_, e)| match e {
-            Entry::Tool { sent, end: None, .. } => Some(sent.as_slice()),
+            Entry::Tool {
+                sent, end: None, ..
+            } => Some(sent.as_slice()),
             _ => None,
         });
         open.unwrap_or_default()
@@ -334,14 +338,21 @@ impl Agent {
     /// The verb and argument of the last step that has not ended.
     fn open_step(&self) -> Option<(&str, &str)> {
         self.entries.iter().rev().find_map(|(_, e)| match e {
-            Entry::Tool { verb, arg, end: None, .. } => Some((verb.as_str(), arg.as_str())),
+            Entry::Tool {
+                verb,
+                arg,
+                end: None,
+                ..
+            } => Some((verb.as_str(), arg.as_str())),
             _ => None,
         })
     }
 
     /// The start of each turn, not including messages sent while the thread was working.
     pub fn turns(&self) -> Vec<usize> {
-        (0..self.entries.len()).filter(|&i| matches!(self.entries[i].1, Entry::You { steer: false, .. })).collect()
+        (0..self.entries.len())
+            .filter(|&i| matches!(self.entries[i].1, Entry::You { steer: false, .. }))
+            .collect()
     }
 
     pub fn last_prose(&self) -> Option<&str> {
@@ -372,10 +383,18 @@ pub struct Model {
 
 impl Model {
     pub fn build(world: &dyn World, events: &[Event], now: Ms) -> Self {
-        let mut m =
-            Self { now, agents: Vec::new(), index: HashMap::new(), silent_at: None, looked: world.refreshed_at() };
+        let mut m = Self {
+            now,
+            agents: Vec::new(),
+            index: HashMap::new(),
+            silent_at: None,
+            looked: world.refreshed_at(),
+        };
         // Recorded events are in the past, even if their time is in the future because the clock was changed.
-        for e in events.iter().take_while(|e| e.at <= now || world.refreshed_at().is_some()) {
+        for e in events
+            .iter()
+            .take_while(|e| e.at <= now || world.refreshed_at().is_some())
+        {
             m.apply(e);
         }
         for d in world.actions().iter().filter(|d| d.at <= now) {
@@ -391,7 +410,8 @@ impl Model {
         for a in &mut m.agents {
             if let Some(f) = world.fact(&a.who) {
                 a.state = State::of(&f.state);
-                (a.detail, a.go_on, a.folder) = (f.detail.clone(), f.go_on.clone(), f.folder.clone());
+                (a.detail, a.go_on, a.folder) =
+                    (f.detail.clone(), f.go_on.clone(), f.folder.clone());
                 a.too_long = f.too_long;
                 (a.here, a.resend, a.away) = (f.here, f.resend, f.away);
                 a.effort_used.clone_from(&f.effort_used);
@@ -428,8 +448,22 @@ impl Model {
     }
 
     fn apply(&mut self, e: &Event) {
-        if let Ev::Open { title, route, reach, blind, lead, timed, .. } = &e.ev {
-            let top = e.who.split('/').next().and_then(|t| self.get(t)).map(|a| a.color);
+        if let Ev::Open {
+            title,
+            route,
+            reach,
+            blind,
+            lead,
+            timed,
+            ..
+        } = &e.ev
+        {
+            let top = e
+                .who
+                .split('/')
+                .next()
+                .and_then(|t| self.get(t))
+                .map(|a| a.color);
             let yarn = top.unwrap_or_else(|| (self.assignments().count() % 7) as u8);
             self.index.insert(e.who.clone(), self.agents.len());
             self.agents.push(Agent {
@@ -445,7 +479,14 @@ impl Model {
                 last: e.at,
                 began: e.at,
                 turn: e.at,
-                entries: vec![(e.at, Entry::You { text: title.clone(), steer: false, lead: *lead })],
+                entries: vec![(
+                    e.at,
+                    Entry::You {
+                        text: title.clone(),
+                        steer: false,
+                        lead: *lead,
+                    },
+                )],
                 ask: None,
                 pending: Vec::new(),
                 partial: None,
@@ -476,7 +517,9 @@ impl Model {
             });
             return;
         }
-        let Some(&i) = self.index.get(&e.who) else { return };
+        let Some(&i) = self.index.get(&e.who) else {
+            return;
+        };
         if let Some(&top) = e.who.split_once('/').and_then(|(t, _)| self.index.get(t)) {
             self.agents[top].pulse += 1;
         }
@@ -507,7 +550,14 @@ impl Model {
             Ev::Heard { id, text, lead } => {
                 a.pending.retain(|p| p.0 != *id);
                 let steer = a.entries.len() > a.turn_from;
-                put(a, Entry::You { text: text.clone(), steer, lead: *lead });
+                put(
+                    a,
+                    Entry::You {
+                        text: text.clone(),
+                        steer,
+                        lead: *lead,
+                    },
+                );
             }
             Ev::Draft(t) => a.draft = t.clone(),
             Ev::Route(r) => {
@@ -515,8 +565,19 @@ impl Model {
                 put(a, Entry::Route(r.clone()));
             }
             Ev::Differs(what) => put(a, Entry::Differs(what.clone())),
-            Ev::Undone { what, of } => put(a, Entry::Undone { what: what.clone(), of: of.clone() }),
-            Ev::Moved { what, now, reach, blind } => {
+            Ev::Undone { what, of } => put(
+                a,
+                Entry::Undone {
+                    what: what.clone(),
+                    of: of.clone(),
+                },
+            ),
+            Ev::Moved {
+                what,
+                now,
+                reach,
+                blind,
+            } => {
                 a.reach.clone_from(reach);
                 a.blind = *blind;
                 put(a, Entry::Moved(what, now.clone()));
@@ -557,8 +618,23 @@ impl Model {
                 });
                 step.into_iter().for_each(|sent| sent.clone_from(all));
             }
-            Ev::ToolEnd { id, end, how, out, cut, ms, used } => {
-                if let Some(Entry::Tool { end: e, out: o, cut: c, ms: m, used: u, .. }) = a
+            Ev::ToolEnd {
+                id,
+                end,
+                how,
+                out,
+                cut,
+                ms,
+                used,
+            } => {
+                if let Some(Entry::Tool {
+                    end: e,
+                    out: o,
+                    cut: c,
+                    ms: m,
+                    used: u,
+                    ..
+                }) = a
                     .entries
                     .iter_mut()
                     .rev()
@@ -579,16 +655,27 @@ impl Model {
                     s.asked.push((id.clone(), *owed));
                 }
             }
-            Ev::Reply { id, cost, tin, cached, written, tout } => {
+            Ev::Reply {
+                id,
+                cost,
+                tin,
+                cached,
+                written,
+                tout,
+            } => {
                 a.partial = None;
                 // Cache usage is displayed only if the cache has been used.
-                let part = tin.filter(|n| *n > 0).and_then(|n| Some((*cached)?.min(n) * 100 / n));
+                let part = tin
+                    .filter(|n| *n > 0)
+                    .and_then(|n| Some((*cached)?.min(n) * 100 / n));
                 if tin.is_some() {
                     a.cache = part.filter(|p| *p > 0 || a.cache.is_some());
                 }
                 for s in [&mut a.spend, &mut a.turn_spend] {
                     // Count each request once, regardless of how many events refer to it.
-                    let Some(i) = s.asked.iter().position(|r| r.0 == *id) else { continue };
+                    let Some(i) = s.asked.iter().position(|r| r.0 == *id) else {
+                        continue;
+                    };
                     s.open -= 1;
                     s.owed -= u64::from(s.asked.remove(i).1);
                     s.tin.add(*tin);
@@ -613,7 +700,13 @@ impl Model {
                 }
             }
             Ev::Lost(what) => put(a, Entry::Lost(what.clone())),
-            Ev::Refused { what, why } => put(a, Entry::Refused { what: what.clone(), why: why.clone() }),
+            Ev::Refused { what, why } => put(
+                a,
+                Entry::Refused {
+                    what: what.clone(),
+                    why: why.clone(),
+                },
+            ),
             Ev::Ask(q) => {
                 a.ask = Some(q.clone());
                 a.asked += 1;
@@ -623,7 +716,13 @@ impl Model {
             Ev::Answered { text, granted, .. } => {
                 a.ask = None;
                 a.waited += at - a.since;
-                put(a, Entry::Answered { text: text.clone(), granted: granted.clone() });
+                put(
+                    a,
+                    Entry::Answered {
+                        text: text.clone(),
+                        granted: granted.clone(),
+                    },
+                );
                 set(a, State::Working);
             }
             Ev::Withdrawn { why, .. } => {
@@ -631,7 +730,13 @@ impl Model {
                 put(a, Entry::Withdrawn(why.clone()));
             }
             Ev::Failed { why, way } => {
-                put(a, Entry::Failed { why: why.clone(), way: way.clone() });
+                put(
+                    a,
+                    Entry::Failed {
+                        why: why.clone(),
+                        way: way.clone(),
+                    },
+                );
                 set(a, State::Failed);
             }
             Ev::Stopped { by_user, why } => {
@@ -649,16 +754,32 @@ impl Model {
                 }
                 a.partial = None;
                 for (_, x) in &mut a.entries {
-                    if let Entry::Tool { end: end @ None, .. } = x {
+                    if let Entry::Tool {
+                        end: end @ None, ..
+                    } = x
+                    {
                         *end = Some(("stopped".into(), How::Failed));
                     }
                 }
-                put(a, Entry::Stopped { by_user: *by_user, why: why.clone() });
+                put(
+                    a,
+                    Entry::Stopped {
+                        by_user: *by_user,
+                        why: why.clone(),
+                    },
+                );
                 set(a, State::Stopped);
             }
             Ev::Done => {
                 let (ms, spend) = (at - a.turn, Box::new(a.turn_spend.clone()));
-                put(a, Entry::End { ms, waited: a.waited, spend });
+                put(
+                    a,
+                    Entry::End {
+                        ms,
+                        waited: a.waited,
+                        spend,
+                    },
+                );
                 set(a, State::Finished);
             }
         }
@@ -692,7 +813,10 @@ impl Model {
     }
 
     pub fn helpers(&self, who: &str) -> Vec<&Agent> {
-        self.agents.iter().filter(|a| a.who.strip_prefix(who).is_some_and(|r| r.starts_with('/'))).collect()
+        self.agents
+            .iter()
+            .filter(|a| a.who.strip_prefix(who).is_some_and(|r| r.starts_with('/')))
+            .collect()
     }
 
     /// The number of failed helpers whose results the lead has not processed yet. Once the lead continues, it
@@ -713,7 +837,8 @@ impl Model {
     /// Whether a thread has been removed from the list. Problems and questions are never removed
     /// automatically.
     pub fn is_earlier(&self, a: &Agent) -> bool {
-        let settled = self.looked.is_none() && a.state == State::Finished && self.asks_of(&a.who).is_empty();
+        let settled =
+            self.looked.is_none() && a.state == State::Finished && self.asks_of(&a.who).is_empty();
         a.away || (settled && a.seen >= a.last && self.now.saturating_sub(a.last) > FOLD_AFTER)
     }
 
@@ -751,16 +876,24 @@ impl Model {
         if let Some(a) = self.agents.iter().find(|a| a.name == text || a.who == text) {
             return Ok(a);
         }
-        let hits: Vec<&Agent> =
-            self.agents.iter().filter(|a| a.name.starts_with(text) || a.who.starts_with(text)).collect();
+        let hits: Vec<&Agent> = self
+            .agents
+            .iter()
+            .filter(|a| a.name.starts_with(text) || a.who.starts_with(text))
+            .collect();
         let tops: Vec<&&Agent> = hits.iter().filter(|a| !a.is_helper()).collect();
-        let helpers: Vec<&Agent> =
-            self.agents.iter().filter(|a| a.is_helper() && a.short().starts_with(text)).collect();
+        let helpers: Vec<&Agent> = self
+            .agents
+            .iter()
+            .filter(|a| a.is_helper() && a.short().starts_with(text))
+            .collect();
         match (tops.as_slice(), hits.as_slice(), helpers.as_slice()) {
             ([one], _, _) => Ok(one),
             ([], [one], _) => Ok(one),
             ([], [], [one]) => Ok(one),
-            ([], [], []) => Err(NotFound::NoMatch(format!("there is no thread named {text:?}"))),
+            ([], [], []) => Err(NotFound::NoMatch(format!(
+                "there is no thread named {text:?}"
+            ))),
             _ => {
                 let all = if hits.is_empty() { &helpers } else { &hits };
                 let some: Vec<&str> = all.iter().take(6).map(|a| a.name.as_str()).collect();

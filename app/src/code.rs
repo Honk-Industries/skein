@@ -39,12 +39,26 @@ pub fn set_base_folder(folder: Option<&str>) {
         return;
     }
     // The recorded directory is already canonical. If the path now leads elsewhere, no files are found.
-    let here = folder
-        .map_or_else(|| std::env::current_dir().and_then(|d| d.canonicalize()).unwrap_or_default(), PathBuf::from);
-    let own = here.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf);
+    let here = folder.map_or_else(
+        || {
+            std::env::current_dir()
+                .and_then(|d| d.canonicalize())
+                .unwrap_or_default()
+        },
+        PathBuf::from,
+    );
+    let own = here
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf);
     let listed = own.is_some();
     let path = own.filter(|_| folder.is_none()).unwrap_or(here);
-    roots.push(Arc::new(Root { of: folder.map(str::to_string), path, listed, files: OnceLock::new() }));
+    roots.push(Arc::new(Root {
+        of: folder.map(str::to_string),
+        path,
+        listed,
+        files: OnceLock::new(),
+    }));
 }
 
 fn root() -> Arc<Root> {
@@ -58,12 +72,16 @@ fn root() -> Arc<Root> {
 /// Whether this is the directory of new threads, so that a listed file belongs to it.
 pub fn starts_in(folder: &str) -> bool {
     let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
-    roots.iter().any(|r| r.of.is_none() && r.path == Path::new(folder))
+    roots
+        .iter()
+        .any(|r| r.of.is_none() && r.path == Path::new(folder))
 }
 
 /// Only regular files inside the directory are accepted, specified by a relative path without `..`.
 pub fn resolve(path: &str) -> Option<PathBuf> {
-    let plain = Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let plain = Path::new(path)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
     if !plain || path.split('/').any(|p| p.starts_with('.')) {
         return None;
     }
@@ -93,8 +111,15 @@ pub fn is_here(path: &str) -> bool {
 
 /// Whether a file that could be opened doesn't exist. For other files, this can't be determined.
 pub fn missing(path: &str) -> bool {
-    let plain = path.split('/').all(|p| !p.is_empty() && !p.starts_with('.'));
-    plain && root().path.join(path).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    let plain = path
+        .split('/')
+        .all(|p| !p.is_empty() && !p.starts_with('.'));
+    plain
+        && root()
+            .path
+            .join(path)
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 type Lines = Arc<Vec<String>>;
@@ -118,7 +143,12 @@ pub fn read(path: &str) -> Option<Lines> {
         return None;
     }
     let text = String::from_utf8_lossy(&std::fs::read(&full).ok()?).into_owned();
-    let lines: Lines = Arc::new(crate::text::clean(&text).lines().map(str::to_string).collect());
+    let lines: Lines = Arc::new(
+        crate::text::clean(&text)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+    );
     seen.insert(full, (stamp.0, stamp.1, lines.clone()));
     Some(lines)
 }
@@ -152,7 +182,9 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
     // A path whose list of lines may continue after a comma and a space.
     let mut open: Option<(String, usize)> = None;
     for whole in text.split(|c| !part(c)).filter(|w| !w.is_empty()) {
-        let word = whole.trim_end_matches(|c| ".:,-–".contains(c)).trim_start_matches(|c| ":,-–".contains(c));
+        let word = whole
+            .trim_end_matches(|c| ".:,-–".contains(c))
+            .trim_start_matches(|c| ":,-–".contains(c));
         let at = offset(word);
         let goes_on = |end: usize| {
             text.get(end..at)
@@ -162,16 +194,23 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
         if let Some((path, _)) = open.take().filter(|o| goes_on(o.1)) {
             // `, 3 of them` isn't a line number. A range is, and so is a number at the end of the list.
             let rest = &text[at + word.len()..];
-            let closed =
-                !rest.starts_with(char::is_whitespace) || !rest.trim_start().starts_with(char::is_alphanumeric);
+            let closed = !rest.starts_with(char::is_whitespace)
+                || !rest.trim_start().starts_with(char::is_alphanumeric);
             if !word.is_empty()
-                && word.chars().all(|c| c.is_ascii_digit() || "-–,".contains(c))
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || "-–,".contains(c))
                 && (closed || word.contains(['-', '–']))
             {
                 for place in word.split(',') {
                     if let Some((line, end)) = lines(place) {
                         out.push((
-                            Ref { path: path.clone(), line, end, file: false },
+                            Ref {
+                                path: path.clone(),
+                                line,
+                                end,
+                                file: false,
+                            },
                             offset(place)..offset(place) + place.len(),
                         ));
                     }
@@ -193,14 +232,30 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
             continue;
         }
         if places.is_empty() {
-            out.push((Ref { path, line: 1, end: 1, file: true }, at..at + word.len()));
+            out.push((
+                Ref {
+                    path,
+                    line: 1,
+                    end: 1,
+                    file: true,
+                },
+                at..at + word.len(),
+            ));
             continue;
         }
         let mut from = at;
         for place in places.split(',') {
             let end_of = offset(place) + place.len();
             if let Some((line, end)) = lines(place) {
-                out.push((Ref { path: path.clone(), line, end, file: false }, from..end_of));
+                out.push((
+                    Ref {
+                        path: path.clone(),
+                        line,
+                        end,
+                        file: false,
+                    },
+                    from..end_of,
+                ));
                 open = Some((path.clone(), end_of));
             }
             from = end_of + 1;
@@ -245,7 +300,11 @@ pub fn named() -> bool {
 
 fn load(root: &Root) -> Folder {
     let (mut names, mut named) = (Vec::new(), true);
-    let mut todo = if root.listed { vec![root.path.clone()] } else { Vec::new() };
+    let mut todo = if root.listed {
+        vec![root.path.clone()]
+    } else {
+        Vec::new()
+    };
     while let Some(dir) = todo.pop() {
         let Ok(entries) = std::fs::read_dir(dir) else {
             named = false;
@@ -253,7 +312,9 @@ fn load(root: &Root) -> Folder {
         };
         for e in entries.flatten() {
             let (name, kind) = (e.file_name().to_string_lossy().into_owned(), e.file_type());
-            if name.starts_with('.') || ["target", "node_modules", "vendor"].contains(&name.as_str()) {
+            if name.starts_with('.')
+                || ["target", "node_modules", "vendor"].contains(&name.as_str())
+            {
                 continue;
             }
             let path = e.path();
@@ -269,16 +330,26 @@ fn load(root: &Root) -> Folder {
         }
     }
     names.sort();
-    Folder { names: Arc::new(names), named }
+    Folder {
+        names: Arc::new(names),
+        named,
+    }
 }
 
 pub fn all() -> Arc<Vec<String>> {
-    root().files.get().map_or_else(Arc::default, |f| Arc::clone(&f.names))
+    root()
+        .files
+        .get()
+        .map_or_else(Arc::default, |f| Arc::clone(&f.names))
 }
 
 /// Completion for a path such as `src/ex`.
 pub fn begin_with(start: &str) -> Vec<String> {
-    all().iter().filter(|f| f.starts_with(start)).cloned().collect()
+    all()
+        .iter()
+        .filter(|f| f.starts_with(start))
+        .cloned()
+        .collect()
 }
 
 /// Completion for `@src/ex`.
@@ -286,7 +357,8 @@ pub fn complete(start: &str) -> Vec<String> {
     all()
         .iter()
         .filter(|f| {
-            f.starts_with(start) || (!start.is_empty() && f.rsplit('/').next().is_some_and(|n| n.starts_with(start)))
+            f.starts_with(start)
+                || (!start.is_empty() && f.rsplit('/').next().is_some_and(|n| n.starts_with(start)))
         })
         .cloned()
         .collect()

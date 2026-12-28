@@ -13,8 +13,14 @@ pub const MAX_WORDINGS: usize = 3;
 pub const KEY: &str = "x-api-key";
 /// The only addresses to which the key is sent, with their data retention policy as published on 2026-12-26.
 const ENDPOINTS: [(&str, &str); 2] = [
-    ("https://eu.parallel.ai/v1/search", "states that it stores neither queries nor results"),
-    ("https://api.parallel.ai/v1/search", "may store queries and results and use them for training"),
+    (
+        "https://eu.parallel.ai/v1/search",
+        "states that it stores neither queries nor results",
+    ),
+    (
+        "https://api.parallel.ai/v1/search",
+        "may store queries and results and use them for training",
+    ),
 ];
 const MODES: [&str; 4] = ["fast", "turbo", "basic", "advanced"];
 /// Requesting more than ten results costs extra.
@@ -23,10 +29,17 @@ const MAX_EXCERPT_CHARS: usize = 12_000;
 
 pub fn check(s: &Service) -> Result<(), String> {
     if !ENDPOINTS.iter().any(|p| p.0 == s.url) {
-        return Err(format!("\"url\" must be {} or {}", ENDPOINTS[0].0, ENDPOINTS[1].0));
+        return Err(format!(
+            "\"url\" must be {} or {}",
+            ENDPOINTS[0].0, ENDPOINTS[1].0
+        ));
     }
     if !MODES.contains(&s.mode.as_str()) {
-        return Err(format!("unknown mode {:?}; use one of: {}", s.mode, MODES.join(", ")));
+        return Err(format!(
+            "unknown mode {:?}; use one of: {}",
+            s.mode,
+            MODES.join(", ")
+        ));
     }
     // The service would reject every request.
     if s.mode == "advanced" && s.url == ENDPOINTS[0].0 {
@@ -78,14 +91,27 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
     }
     let all: Response = serde_json::from_slice(raw).map_err(|e| {
         // Don't include the JSON parser's message, which would quote the response.
-        format!("its reply cannot be read, from line {}, column {}", e.line(), e.column())
+        format!(
+            "its reply cannot be read, from line {}, column {}",
+            e.line(),
+            e.column()
+        )
     })?;
-    let one =
-        |r: SearchResult| Found { url: r.url, title: r.title, dated: r.publish_date, words: r.excerpts.join("\n\n") };
+    let one = |r: SearchResult| Found {
+        url: r.url,
+        title: r.title,
+        dated: r.publish_date,
+        words: r.excerpts.join("\n\n"),
+    };
     Ok(Reply {
         id: all.search_id,
         counted: all.usage,
-        warnings: all.warnings.unwrap_or_default().into_iter().map(|w| w.message).collect(),
+        warnings: all
+            .warnings
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.message)
+            .collect(),
         found: all.results.into_iter().map(one).collect(),
     })
 }
@@ -94,5 +120,8 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
 /// others.
 pub fn why(raw: &[u8]) -> Option<String> {
     let v: Value = serde_json::from_slice(raw).ok()?;
-    v["error"]["message"].as_str().or(v["message"].as_str()).map(str::to_string)
+    v["error"]["message"]
+        .as_str()
+        .or(v["message"].as_str())
+        .map(str::to_string)
 }

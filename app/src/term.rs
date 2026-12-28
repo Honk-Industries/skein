@@ -214,14 +214,22 @@ impl Term {
     /// Process input typed before raw mode was enabled. In this input, Enter is a line feed, which
     /// corresponds to Ctrl-J here. Multiple lines are treated as pasted text and not sent automatically.
     fn typed_ahead(&mut self) {
-        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         if unsafe { libc::poll(&raw mut p, 1, 0) } < 1 {
             return;
         }
         let mut buf = [0u8; 4096];
         let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
         let typed = &mut buf[..n.max(0) as usize];
-        if typed.iter().position(|b| *b == b'\n').is_some_and(|i| i + 1 == typed.len()) {
+        if typed
+            .iter()
+            .position(|b| *b == b'\n')
+            .is_some_and(|i| i + 1 == typed.len())
+        {
             typed[n as usize - 1] = b'\r';
         }
         self.input.extend_from_slice(typed);
@@ -263,8 +271,16 @@ impl Term {
             }
             // A single escape byte is a key press only if no other bytes follow shortly.
             let unfinished = !self.input.is_empty();
-            let timeout = if unfinished { 40 } else { ms.map_or(-1, |m| m.min(i32::MAX as u64) as i32) };
-            let mut p = [0, self.pipe, self.watch].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            let timeout = if unfinished {
+                40
+            } else {
+                ms.map_or(-1, |m| m.min(i32::MAX as u64) as i32)
+            };
+            let mut p = [0, self.pipe, self.watch].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
             let n = unsafe { libc::poll(p.as_mut_ptr(), 3, timeout) };
             if n < 0 {
                 continue;
@@ -305,7 +321,9 @@ impl Term {
             if let Some(i) = got.windows(STOP.len()).position(|w| w == STOP) {
                 self.input = got.split_off(i + STOP.len());
                 got.truncate(i);
-                let text = String::from_utf8_lossy(&got).replace("\r\n", "\n").replace('\r', "\n");
+                let text = String::from_utf8_lossy(&got)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
                 return Some(Key::Paste(text));
             }
             self.pasting = Some(got);
@@ -324,12 +342,21 @@ impl Term {
             },
             0..=0x1f => (Some(Key::Ctrl((b + 0x60) as char)), 1),
             _ => {
-                let end = self.input.iter().position(|b| *b < 0x20 || *b == 0x7f).unwrap_or(self.input.len());
+                let end = self
+                    .input
+                    .iter()
+                    .position(|b| *b < 0x20 || *b == 0x7f)
+                    .unwrap_or(self.input.len());
                 match std::str::from_utf8(&self.input[..end]) {
                     Ok(s) => (Some(Key::Text(s.to_string())), end),
                     Err(e) if e.valid_up_to() > 0 => {
                         let n = e.valid_up_to();
-                        (Some(Key::Text(String::from_utf8_lossy(&self.input[..n]).into_owned())), n)
+                        (
+                            Some(Key::Text(
+                                String::from_utf8_lossy(&self.input[..n]).into_owned(),
+                            )),
+                            n,
+                        )
                     }
                     // The rest of the character hasn't arrived yet.
                     Err(e) if e.error_len().is_none() && !give_up => return None,
@@ -351,7 +378,9 @@ impl Term {
             0x1b => Some((Some(Key::Esc), 1)),
             b'[' | b'O' => {
                 let end = i[2..].iter().position(|b| (0x40..=0x7e).contains(b));
-                let Some(end) = end.map(|e| e + 2) else { return give_up.then_some((None, i.len())) };
+                let Some(end) = end.map(|e| e + 2) else {
+                    return give_up.then_some((None, i.len()));
+                };
                 let key = match (&i[2..end], i[end]) {
                     (b"200", b'~') => {
                         self.input.drain(..=end);
@@ -421,8 +450,12 @@ impl Term {
     /// Draw only the lines that have changed.
     pub fn draw(&mut self, rows: &[Row], cursor: (usize, usize)) {
         self.enter_alt();
-        let new: Vec<String> =
-            (0..self.h).map(|i| rows.get(i).map_or(String::new(), |r| self.look.paint(&fit(r, self.w)))).collect();
+        let new: Vec<String> = (0..self.h)
+            .map(|i| {
+                rows.get(i)
+                    .map_or(String::new(), |r| self.look.paint(&fit(r, self.w)))
+            })
+            .collect();
         // Nothing visible has changed.
         if self.shown == new && self.cursor == cursor {
             self.flush();
@@ -436,7 +469,11 @@ impl Term {
         }
         self.shown = new;
         self.cursor = cursor;
-        self.out += &format!("\x1b[{};{}H\x1b[?25h\x1b[?2026l", cursor.0 + 1, cursor.1 + 1);
+        self.out += &format!(
+            "\x1b[{};{}H\x1b[?25h\x1b[?2026l",
+            cursor.0 + 1,
+            cursor.1 + 1
+        );
         self.flush();
     }
 
@@ -491,7 +528,10 @@ impl Term {
             }
             self.out += &text.join("\r\n");
         }
-        let cursor = (cursor.0.min(text.len().saturating_sub(1)), cursor.1.min(self.w.saturating_sub(1)));
+        let cursor = (
+            cursor.0.min(text.len().saturating_sub(1)),
+            cursor.1.min(self.w.saturating_sub(1)),
+        );
         let up = text.len().saturating_sub(1 + cursor.0);
         if up > 0 {
             self.out += &format!("\x1b[{up}A");
@@ -520,7 +560,9 @@ impl Drop for Term {
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn watch(path: &Path) -> Result<RawFd, String> {
     use std::os::fd::IntoRawFd;
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?.into_raw_fd();
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .into_raw_fd();
     unsafe {
         let kq = libc::kqueue();
         let mut ev: libc::kevent = std::mem::zeroed();

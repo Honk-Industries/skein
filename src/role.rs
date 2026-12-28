@@ -10,8 +10,8 @@
 //! what can be changed or how much can be spent.
 
 use crate::config::{
-    validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig, SkeinConfig,
-    StopConfig, ViewConfig,
+    validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig,
+    SkeinConfig, StopConfig, ViewConfig,
 };
 use crate::events::{self, reworded};
 use crate::exec::{is_excluded, View, SANDBOX_AVAILABLE};
@@ -91,7 +91,10 @@ impl Origin {
     pub fn words(of: Option<&Self>) -> String {
         match of {
             None => "your own".into(),
-            Some(Self { from: From::Project, like }) => format!("inherits from {like}, defined in this project"),
+            Some(Self {
+                from: From::Project,
+                like,
+            }) => format!("inherits from {like}, defined in this project"),
             Some(Self { like, .. }) => format!("inherits from {like}, built in"),
         }
     }
@@ -122,7 +125,11 @@ const BUILT_IN: [(&str, Option<&str>, &str); 5] = [
     ("plan", None, include_str!("roles/plan.md")),
     ("research", None, include_str!("roles/research.md")),
     ("review", None, include_str!("roles/review.md")),
-    (TALK, Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"), include_str!("roles/talk.md")),
+    (
+        TALK,
+        Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"),
+        include_str!("roles/talk.md"),
+    ),
 ];
 /// The role for conversation. It has no file access, so it works in any directory.
 pub const TALK: &str = "talk";
@@ -136,14 +143,19 @@ const MAX_PROMPT_BYTES: u64 = 64 * 1024;
 pub fn check_name(what: &str, name: &str) -> Result<(), String> {
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     if name.is_empty() || name.len() > 40 || name.starts_with('-') || !name.bytes().all(plain) {
-        return Err(format!("{what} {name:?}: use only lowercase letters, digits and hyphens"));
+        return Err(format!(
+            "{what} {name:?}: use only lowercase letters, digits and hyphens"
+        ));
     }
     Ok(())
 }
 
 /// A path for display, with the home directory abbreviated.
 pub fn short(path: &Path) -> String {
-    match std::env::var("HOME").ok().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+    match std::env::var("HOME")
+        .ok()
+        .and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf))
+    {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
@@ -163,9 +175,13 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
 
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
     // This pass reports syntax errors with their line. The next one detects duplicate names.
-    serde_json::from_str::<Value>(raw).map_err(|e| plain(&e)).map_err(invalid)?;
+    serde_json::from_str::<Value>(raw)
+        .map_err(|e| plain(&e))
+        .map_err(invalid)?;
     validate_no_duplicate_json_keys(raw).map_err(invalid)?;
-    serde_json::from_str(raw).map_err(|e| plain(&e)).map_err(invalid)
+    serde_json::from_str(raw)
+        .map_err(|e| plain(&e))
+        .map_err(invalid)
 }
 
 /// Only the user can correct such a file, so user interfaces have to recognize this error.
@@ -183,16 +199,25 @@ pub fn plain(e: &serde_json::Error) -> String {
         Some((wrong, known)) if said.starts_with("unknown ") => {
             // The number of letters that differ.
             let off = |k: &str| wrong.len().max(k.len()) - common_affix_length(wrong, k);
-            let near = known.iter().min_by_key(|k| off(k)).filter(|k| off(k) <= 2 && off(k) * 2 <= k.len());
+            let near = known
+                .iter()
+                .min_by_key(|k| off(k))
+                .filter(|k| off(k) <= 2 && off(k) * 2 <= k.len());
             let way = match near {
                 Some(k) => format!("did you mean {k:?}?"),
                 None if known.len() > 6 => "see skein(1) for the valid names".into(),
                 None => format!("valid names: {}", known.join(", ")),
             };
-            let kind = if said.starts_with("unknown field") { "setting" } else { "value" };
+            let kind = if said.starts_with("unknown field") {
+                "setting"
+            } else {
+                "value"
+            };
             format!("unknown {kind} {wrong:?}; {way}")
         }
-        Some((one, _)) if said.starts_with("missing field") => format!("the setting {one:?} is missing"),
+        Some((one, _)) if said.starts_with("missing field") => {
+            format!("the setting {one:?} is missing")
+        }
         _ if said.starts_with("EOF") => "unexpected end of file".into(),
         _ => said
             .replace("invalid type: ", "")
@@ -206,9 +231,19 @@ pub fn plain(e: &serde_json::Error) -> String {
 /// The combined length of the common prefix and suffix of two names.
 fn common_affix_length(a: &str, b: &str) -> usize {
     let same = |n: usize, (x, y): (u8, u8)| if x == y { Ok(n + 1) } else { Err(n) };
-    let start = a.bytes().zip(b.bytes()).try_fold(0, same).unwrap_or_else(|n| n);
+    let start = a
+        .bytes()
+        .zip(b.bytes())
+        .try_fold(0, same)
+        .unwrap_or_else(|n| n);
     let most = a.len().min(b.len()) - start;
-    start + a.bytes().rev().zip(b.bytes().rev()).take(most).try_fold(0, same).unwrap_or_else(|n| n)
+    start
+        + a.bytes()
+            .rev()
+            .zip(b.bytes().rev())
+            .take(most)
+            .try_fold(0, same)
+            .unwrap_or_else(|n| n)
 }
 
 /// The credential files of all routes and search services. An unreadable configuration file is an error,
@@ -224,15 +259,24 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
 
 fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
     let bad = |at: &Path, e: String| {
-        reworded(&e, |e| format!("can't determine which files contain keys: {}: {e}", short(at)))
+        reworded(&e, |e| {
+            format!(
+                "can't determine which files contain keys: {}: {e}",
+                short(at)
+            )
+        })
     };
     let mut keys = Vec::new();
     for entry in fs::read_dir(folder).map_err(|e| bad(folder, e.to_string()))? {
         let file = entry.map_err(|e| bad(folder, e.to_string()))?.path();
         // Match the extension as a case-insensitive file system does.
-        if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        if file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
             let raw = fs::read_to_string(&file).map_err(|e| bad(&file, e.to_string()))?;
-            let route: Value = serde_json::from_str(&raw).map_err(|e| bad(&file, invalid(plain(&e))))?;
+            let route: Value =
+                serde_json::from_str(&raw).map_err(|e| bad(&file, invalid(plain(&e))))?;
             keys.extend(route["credential_file"].as_str().map(str::to_string));
         }
     }
@@ -243,8 +287,14 @@ fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
 /// repository.
 fn project(here: &Path) -> Option<PathBuf> {
     let here = here.canonicalize().ok()?;
-    let top = here.ancestors().position(|d| d.join(".git").exists()).unwrap_or(0);
-    here.ancestors().take(top + 1).map(|d| d.join(".skein/roles")).find(|d| d.is_dir())
+    let top = here
+        .ancestors()
+        .position(|d| d.join(".git").exists())
+        .unwrap_or(0);
+    here.ancestors()
+        .take(top + 1)
+        .map(|d| d.join(".skein/roles"))
+        .find(|d| d.is_dir())
 }
 
 /// Read a file of a role. A project's role must not be a symlink: it could point to a private file, whose
@@ -254,22 +304,42 @@ fn text(file: &Path, from: From) -> Result<Option<String>, String> {
     let opened = match from {
         From::Project => open_without_symlinks(file),
         // Avoid blocking if the path is a FIFO.
-        _ => OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file),
+        _ => OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(file),
     };
     let file_there = match opened {
-        Err(e) if e.kind() == ErrorKind::NotFound && file.symlink_metadata().is_err() => return Ok(None),
-        Err(e) if [libc::ELOOP, libc::ENOTDIR, libc::EMLINK].map(Some).contains(&e.raw_os_error()) => {
-            return Err(bad("it is a symbolic link, which is not allowed for project roles".into()))
+        Err(e) if e.kind() == ErrorKind::NotFound && file.symlink_metadata().is_err() => {
+            return Ok(None)
+        }
+        Err(e)
+            if [libc::ELOOP, libc::ENOTDIR, libc::EMLINK]
+                .map(Some)
+                .contains(&e.raw_os_error()) =>
+        {
+            return Err(bad(
+                "it is a symbolic link, which is not allowed for project roles".into(),
+            ))
         }
         opened => opened.map_err(|e| bad(e.to_string()))?,
     };
     let mut words = String::new();
-    let is_file = file_there.metadata().map_err(|e| bad(e.to_string()))?.is_file();
+    let is_file = file_there
+        .metadata()
+        .map_err(|e| bad(e.to_string()))?
+        .is_file();
     if is_file {
-        file_there.take(MAX_PROMPT_BYTES + 1).read_to_string(&mut words).map_err(|e| bad(e.to_string()))?;
+        file_there
+            .take(MAX_PROMPT_BYTES + 1)
+            .read_to_string(&mut words)
+            .map_err(|e| bad(e.to_string()))?;
     }
     if !is_file || words.len() as u64 > MAX_PROMPT_BYTES {
-        return Err(bad(format!("it is not a regular file of at most {} kB", MAX_PROMPT_BYTES / 1024)));
+        return Err(bad(format!(
+            "it is not a regular file of at most {} kB",
+            MAX_PROMPT_BYTES / 1024
+        )));
     }
     Ok(Some(words))
 }
@@ -298,7 +368,13 @@ type Files = (Option<String>, Option<String>, Vec<PathBuf>);
 fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String> {
     let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
     let (settings, words) = (text(&json, from)?, text(&md, from)?);
-    let there = [settings.is_some().then_some(json), words.is_some().then_some(md)].into_iter().flatten().collect();
+    let there = [
+        settings.is_some().then_some(json),
+        words.is_some().then_some(md),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     Ok((settings.is_some() || words.is_some()).then_some((settings, words, there)))
 }
 
@@ -314,18 +390,31 @@ fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String>
             return Ok((From::Project, files));
         }
     }
-    let ours = BUILT_IN.iter().find(|s| s.0 == name).filter(|_| own.join(format!("{PLAIN}.json")).exists());
+    let ours = BUILT_IN
+        .iter()
+        .find(|s| s.0 == name)
+        .filter(|_| own.join(format!("{PLAIN}.json")).exists());
     let ours = ours.ok_or_else(|| {
         let file = short(&own.join(format!("{name}.json")));
         format!("there is no role {name:?}: no file {file}")
     })?;
-    Ok((From::Skein, (ours.1.map(str::to_string), Some(ours.2.to_string()), Vec::new())))
+    Ok((
+        From::Skein,
+        (
+            ours.1.map(str::to_string),
+            Some(ours.2.to_string()),
+            Vec::new(),
+        ),
+    ))
 }
 
 /// Split a prompt into its heading, which describes the role, and the text sent to the model.
 fn heading(words: &str) -> (Option<String>, String) {
     let words = words.trim();
-    match words.strip_prefix("# ").map(|w| w.split_once('\n').unwrap_or((w, ""))) {
+    match words
+        .strip_prefix("# ")
+        .map(|w| w.split_once('\n').unwrap_or((w, "")))
+    {
         Some((first, rest)) => (Some(first.trim().to_string()), rest.trim().to_string()),
         None => (None, words.to_string()),
     }
@@ -361,7 +450,9 @@ pub fn permission_source(config: &Path, name: &str, here: &Path) -> String {
 /// The roles that inherit from this one and are affected by changes to it.
 pub fn followers(config: &Path, name: &str, here: &Path) -> Vec<String> {
     let mut all = self::all(config, here);
-    all.retain(|n| n != name && open(config, n, here).is_ok_and(|r| r.like.as_deref() == Some(name)));
+    all.retain(|n| {
+        n != name && open(config, n, here).is_ok_and(|r| r.like.as_deref() == Some(name))
+    });
     all
 }
 
@@ -371,54 +462,105 @@ pub fn open(config: &Path, name: &str, here: &Path) -> Result<Role, String> {
 }
 
 /// A user role as it would be with the given settings and prompt.
-pub fn preview(config: &Path, name: &str, settings: &str, words: Option<String>) -> Result<Role, String> {
+pub fn preview(
+    config: &Path,
+    name: &str,
+    settings: &str,
+    words: Option<String>,
+) -> Result<Role, String> {
     check_name("role", name)?;
-    let files = (Some(settings.to_string()), words, vec![config.join(format!("roles/{name}.json"))]);
+    let files = (
+        Some(settings.to_string()),
+        words,
+        vec![config.join(format!("roles/{name}.json"))],
+    );
     build(config, name, (From::User, files), None)
 }
 
 /// The first user role that inherits from this one, works now and would stop working with the given settings,
 /// together with the reason. Project roles are not considered, so that a project can't prevent the user from
 /// changing a role.
-pub fn role_broken_by(config: &Path, name: &str, settings: &str, here: &Path) -> Option<(String, String)> {
+pub fn role_broken_by(
+    config: &Path,
+    name: &str,
+    settings: &str,
+    here: &Path,
+) -> Option<(String, String)> {
     let works = |f: &str, with| {
         let role = find(config, f, here).and_then(|found| build(config, f, found, with))?;
         Ok(role.from == From::User && settings_of(config, f, role, None, here).map(|_| true)?)
     };
-    let mut all = followers(config, name, here).into_iter().filter(|f| works(f, None) == Ok(true));
+    let mut all = followers(config, name, here)
+        .into_iter()
+        .filter(|f| works(f, None) == Ok(true));
     all.find_map(|f| works(&f, Some(settings)).err().map(|e| (f, e)))
 }
 
 /// Check whether a role would be usable with the given settings and prompt.
-pub fn try_out(config: &Path, name: &str, settings: &str, words: Option<String>, here: &Path) -> Result<(), String> {
-    settings_of(config, name, preview(config, name, settings, words)?, None, here).map(|_| ())
+pub fn try_out(
+    config: &Path,
+    name: &str,
+    settings: &str,
+    words: Option<String>,
+    here: &Path,
+) -> Result<(), String> {
+    settings_of(
+        config,
+        name,
+        preview(config, name, settings, words)?,
+        None,
+        here,
+    )
+    .map(|_| ())
 }
 
 /// `instead` replaces the settings of the role that this one inherits from.
-fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>) -> Result<Role, String> {
+fn build(
+    config: &Path,
+    name: &str,
+    found: (From, Files),
+    instead: Option<&str>,
+) -> Result<Role, String> {
     let (from, (settings, words, mut files)) = found;
     // Overriding only the prompt of a built-in role keeps its settings, so it doesn't grant file access.
-    let settings = settings.or_else(|| base(name).filter(|_| from != From::Project).map(str::to_string));
+    let settings = settings.or_else(|| {
+        base(name)
+            .filter(|_| from != From::Project)
+            .map(str::to_string)
+    });
     let bad = |e: String| match files.first() {
         Some(file) => reworded(&e, |e| format!("role {name:?}: {}: {e}", short(file))),
         None => reworded(&e, |e| format!("role {name:?}: {e}")),
     };
-    let own: RoleFile = settings.as_deref().map_or(Ok(RoleFile::default()), parse).map_err(bad)?;
+    let own: RoleFile = settings
+        .as_deref()
+        .map_or(Ok(RoleFile::default()), parse)
+        .map_err(bad)?;
     let (title, told) = words.map_or((None, None), |w| {
         let (title, told) = heading(&w);
         (title, Some(told).filter(|t| !t.is_empty()))
     });
     if told.is_some() && own.system_prompt.is_some() {
-        return Err(bad(format!("the prompt is defined both here and in {name}.md; remove one of them")));
+        return Err(bad(format!(
+            "the prompt is defined both here and in {name}.md; remove one of them"
+        )));
     }
     let told = told.or(own.system_prompt.clone());
     let about = own.about.clone().or(title);
     if from != From::User {
         // Check the original JSON, because an explicit `null` would remove an inherited setting.
-        let said: Value =
-            settings.as_deref().map_or(Ok(Value::Null), serde_json::from_str).map_err(|e| bad(plain(&e)))?;
-        let granted = |what: &str| said.get(what).is_some_and(|v| what != "view" || !v.is_null());
-        if let Some(what) = ["routes", "helpers", "web", "search", "view", "stop"].into_iter().find(|w| granted(w)) {
+        let said: Value = settings
+            .as_deref()
+            .map_or(Ok(Value::Null), serde_json::from_str)
+            .map_err(|e| bad(plain(&e)))?;
+        let granted = |what: &str| {
+            said.get(what)
+                .is_some_and(|v| what != "view" || !v.is_null())
+        };
+        if let Some(what) = ["routes", "helpers", "web", "search", "view", "stop"]
+            .into_iter()
+            .find(|w| granted(w))
+        {
             return Err(bad(format!(
                 "a project role can't set {what:?}: only your own roles determine who receives the files, what can be \
                  changed and how much can be spent. Use \"like\" to inherit from one of them"
@@ -429,18 +571,30 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
         (Some(like), _) => Some(like.clone()),
         (None, None) => Some(PLAIN.to_string()),
         (None, Some(_)) if own.routes.is_some() => None,
-        (None, Some(_)) => return Err(bad("specify \"routes\", or \"like\" with the name of another role".into())),
+        (None, Some(_)) => {
+            return Err(bad(
+                "specify \"routes\", or \"like\" with the name of another role".into(),
+            ))
+        }
     };
     let Some(like) = like else {
         return Ok(whole(own, told, about, from, None, files));
     };
     // Only one level of inheritance is allowed, so that permissions can be found in a single other file.
     check_name("role", &like).map_err(bad)?;
-    let none = || bad(format!("it inherits from {like:?}, which is not one of your roles"));
+    let none = || {
+        bad(format!(
+            "it inherits from {like:?}, which is not one of your roles"
+        ))
+    };
     let (settings_there, words_there, files_there) =
         self::files(&config.join("roles"), &like, From::User)?.ok_or_else(none)?;
-    let base = instead.map(str::to_string).or(settings_there).ok_or_else(none)?;
-    let there: RoleFile = parse(&base).map_err(|e| reworded(&e, |e| format!("role {like:?}: {e}")))?;
+    let base = instead
+        .map(str::to_string)
+        .or(settings_there)
+        .ok_or_else(none)?;
+    let there: RoleFile =
+        parse(&base).map_err(|e| reworded(&e, |e| format!("role {like:?}: {e}")))?;
     if there.like.is_some() || there.routes.is_none() {
         return Err(bad(format!(
             "it inherits from {like:?}, which itself inherits; name a role that defines \"routes\""
@@ -448,7 +602,10 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
     }
     let mut file = merge_settings(&base, settings.as_deref().unwrap_or("{}")).map_err(bad)?;
     if from != From::User {
-        let (own, most) = (file.limits.take().unwrap_or_default(), there.limits.unwrap_or_default());
+        let (own, most) = (
+            file.limits.take().unwrap_or_default(),
+            there.limits.unwrap_or_default(),
+        );
         file.limits = Some(RunLimitsConfig {
             max_requests: own.max_requests.min(most.max_requests),
             max_tool_calls: own.max_tool_calls.min(most.max_tool_calls),
@@ -462,11 +619,25 @@ fn build(config: &Path, name: &str, found: (From, Files), instead: Option<&str>)
         && from != From::Project
         && file.view.as_ref().is_none_or(Option::is_none)
         && there.view.is_some_and(|v| v.is_some());
-    let first = words_there.map(|w| heading(&w).1).filter(|w| !w.is_empty()).or(there.system_prompt);
+    let first = words_there
+        .map(|w| heading(&w).1)
+        .filter(|w| !w.is_empty())
+        .or(there.system_prompt);
     let first = first.filter(|_| !blind);
-    let told = [first, told].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let told = [first, told]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
     files.extend(files_there);
-    Ok(whole(file, Some(told).filter(|t| !t.is_empty()), about, from, Some(like), files))
+    Ok(whole(
+        file,
+        Some(told).filter(|t| !t.is_empty()),
+        about,
+        from,
+        Some(like),
+        files,
+    ))
 }
 
 fn whole(
@@ -507,7 +678,10 @@ pub fn base(name: &str) -> Option<&'static str> {
 /// The role used when the user names none: `look`, or `talk` if the directory can't be exposed to commands.
 pub fn default_role(config: &Path, here: &Path) -> &'static str {
     let view = |name| open(config, name, here).and_then(|r| r.view(here));
-    let shut = view(PLAIN).ok().flatten().is_some_and(|v| v.read.iter().any(|f| is_excluded(Path::new(f))));
+    let shut = view(PLAIN)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v.read.iter().any(|f| is_excluded(Path::new(f))));
     if shut && view(TALK).is_ok_and(|v| v.is_none()) {
         TALK
     } else {
@@ -521,9 +695,15 @@ pub fn user_roles(config: &Path) -> Vec<String> {
 }
 
 fn named(folder: &Path) -> Vec<String> {
-    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    let files = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
     let ours = files.filter(|p| p.extension().is_some_and(|e| e == "json" || e == "md"));
-    let mut names: Vec<String> = ours.filter_map(|p| Some(p.file_stem()?.to_str()?.to_string())).collect();
+    let mut names: Vec<String> = ours
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -532,7 +712,9 @@ fn named(folder: &Path) -> Vec<String> {
 /// The names of all roles available in this directory: the user's, the project's and the built-in ones.
 pub fn all(config: &Path, here: &Path) -> Vec<String> {
     let mut all = user_roles(config);
-    let ours = BUILT_IN.iter().filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
+    let ours = BUILT_IN
+        .iter()
+        .filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
     let mut theirs = project(here).map_or(Vec::new(), |p| named(&p));
     // Skip project roles that can't be selected because of their name. The name is untrusted text.
     theirs.retain(|n| !DEFAULT_ROLES.contains(&n.as_str()) && check_name("role", n).is_ok());
@@ -554,20 +736,32 @@ impl Role {
     pub fn origin(&self) -> String {
         match (self.origin_of(), &self.like) {
             (Some(o), _) => Origin::words(Some(&o)),
-            (None, like) => like.as_ref().map_or(String::new(), |l| format!("inherits from {l}")),
+            (None, like) => like
+                .as_ref()
+                .map_or(String::new(), |l| format!("inherits from {l}")),
         }
     }
 
     fn origin_of(&self) -> Option<Origin> {
         let like = self.like.clone().filter(|_| self.from != From::User)?;
-        Some(Origin { from: self.from, like })
+        Some(Origin {
+            from: self.from,
+            like,
+        })
     }
 
     /// The view, with `"."` resolved to the current directory.
     fn view(&self, here: &Path) -> Result<Option<ViewConfig>, String> {
         let mut view = self.view.clone();
-        for f in view.iter_mut().flat_map(|v| v.read.iter_mut().chain(&mut v.write)).filter(|f| *f == ".") {
-            *f = here.to_str().ok_or("the path of this directory is not valid UTF-8")?.to_string();
+        for f in view
+            .iter_mut()
+            .flat_map(|v| v.read.iter_mut().chain(&mut v.write))
+            .filter(|f| *f == ".")
+        {
+            *f = here
+                .to_str()
+                .ok_or("the path of this directory is not valid UTF-8")?
+                .to_string();
         }
         Ok(view)
     }
@@ -589,19 +783,39 @@ impl Role {
             v.keys = keys(config)?;
             View::open(&v, None)
         };
-        let why = self.view(here).and_then(|v| v.map(open).transpose()).err()?;
-        Some(events::plain(&why).replace(&format!("view directory {:?}", here.display().to_string()), "this directory"))
+        let why = self
+            .view(here)
+            .and_then(|v| v.map(open).transpose())
+            .err()?;
+        Some(events::plain(&why).replace(
+            &format!("view directory {:?}", here.display().to_string()),
+            "this directory",
+        ))
     }
 
     /// The settings that the role defines itself, for editing: view, limits, spending thresholds and helpers.
-    pub fn parts(&self) -> (Option<&ViewConfig>, RunLimitsConfig, StopConfig, Option<&[String]>) {
-        let (limits, stop) = (self.limits.clone().unwrap_or_default(), self.stop.clone().unwrap_or_default());
+    pub fn parts(
+        &self,
+    ) -> (
+        Option<&ViewConfig>,
+        RunLimitsConfig,
+        StopConfig,
+        Option<&[String]>,
+    ) {
+        let (limits, stop) = (
+            self.limits.clone().unwrap_or_default(),
+            self.stop.clone().unwrap_or_default(),
+        );
         (self.view.as_ref(), limits, stop, self.helpers.as_deref())
     }
 
     /// The metered routes that helpers could use if the thread itself uses `own`.
     pub fn paid_helpers(&self, config: &Path, own: &str) -> Vec<String> {
-        let all = if self.can_start_helpers() { offers(config, self, own) } else { Vec::new() };
+        let all = if self.can_start_helpers() {
+            offers(config, self, own)
+        } else {
+            Vec::new()
+        };
         let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
         all.into_iter().map(|o| o.route).filter(paid).collect()
     }
@@ -609,9 +823,20 @@ impl Role {
     /// A description of the role's file access.
     pub fn reach(&self) -> String {
         let here = |all: &[String]| -> Vec<String> {
-            all.iter().map(|f| if f == "." { "this directory".into() } else { short(Path::new(f)) }).collect()
+            all.iter()
+                .map(|f| {
+                    if f == "." {
+                        "this directory".into()
+                    } else {
+                        short(Path::new(f))
+                    }
+                })
+                .collect()
         };
-        self.view.as_ref().map_or_else(|| reach(&[], &[]), |v| reach(&here(&v.read), &here(&v.write)))
+        self.view.as_ref().map_or_else(
+            || reach(&[], &[]),
+            |v| reach(&here(&v.read), &here(&v.write)),
+        )
     }
 
     /// A one-line summary: purpose, file access and routes. If the role has no description, its prompt is
@@ -620,7 +845,10 @@ impl Role {
         let told = self.system_prompt.clone().filter(|_| self.about.is_none());
         let (mut about, mut told) = (self.about.clone(), told);
         if self.from == From::Project {
-            told = about.take().or(told).map(|t| format!("“{}”", t.replace(['“', '”'], "'")));
+            told = about
+                .take()
+                .or(told)
+                .map(|t| format!("“{}”", t.replace(['“', '”'], "'")));
         }
         let reach = match self.blocked_reason(config, here) {
             Some(why) => format!("{}, but not here: {why}", self.reach()),
@@ -631,10 +859,24 @@ impl Role {
             (false, None) => None,
             (true, None) => Some("helpers can read public pages".to_string()),
             (false, Some(who)) => Some(format!("helpers can search with {who}")),
-            (true, Some(who)) => Some(format!("helpers can search with {who} and read public pages")),
+            (true, Some(who)) => Some(format!(
+                "helpers can search with {who} and read public pages"
+            )),
         };
-        let parts = [about, Some(reach), out, Some(self.routes.join(", ")), Some(self.origin()), told];
-        parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+        let parts = [
+            about,
+            Some(reach),
+            out,
+            Some(self.routes.join(", ")),
+            Some(self.origin()),
+            told,
+        ];
+        parts
+            .into_iter()
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
@@ -649,7 +891,12 @@ pub fn outside(opens: bool, who: &str) -> String {
 
 /// A description of file access.
 pub fn reach(reads: &[String], writes: &[String]) -> String {
-    let read = reads.iter().filter(|r| !writes.contains(r)).cloned().collect::<Vec<_>>().join(", ");
+    let read = reads
+        .iter()
+        .filter(|r| !writes.contains(r))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     let write = writes.join(", ");
     match (read.is_empty(), write.is_empty()) {
         (true, true) => "no file access".to_string(),
@@ -663,7 +910,9 @@ pub fn reach(reads: &[String], writes: &[String]) -> String {
 fn load_route(folder: &Path, name: &str) -> Result<RouteConfig, String> {
     let mut route: RouteConfig = load(folder, "route", name)?;
     if route.billing == Billing::Subscription {
-        route.context_tokens = route.context_tokens.or(subscription_model(&route.model).map(|m| m.2));
+        route.context_tokens = route
+            .context_tokens
+            .or(subscription_model(&route.model).map(|m| m.2));
     }
     Ok(route)
 }
@@ -673,7 +922,9 @@ pub fn search_file(folder: &Path, name: &str) -> Result<Service, String> {
     let mut found: Service = load(folder, "search", name)?;
     let bad = |e: String| format!("search {name:?}: {e}");
     if !found.name.is_empty() {
-        return Err(bad("remove \"name\"; the name is taken from the file name".into()));
+        return Err(bad(
+            "remove \"name\"; the name is taken from the file name".into()
+        ));
     }
     found.check().map_err(bad)?;
     found.name = name.to_string();
@@ -711,7 +962,9 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
         if file.helpers.is_none() && name != own && r.spends_money() {
             return None;
         }
-        let known = subscription_model(&r.model).filter(|_| r.billing == Billing::Subscription).map(|m| m.3);
+        let known = subscription_model(&r.model)
+            .filter(|_| r.billing == Billing::Subscription)
+            .map(|m| m.3);
         let paid = match (r.billing, &r.price) {
             (Billing::Metered, Some(p)) => Some(p.for_models()),
             (Billing::Metered, None) => Some("metered".into()),
@@ -720,8 +973,16 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
         };
         let levels = r.levels();
         let efforts = (!levels.is_empty()).then(|| format!("effort {}", levels.join("/")));
-        let words = [Some(r.model.clone()), r.good_for.clone().or(known.map(Into::into)), paid, efforts];
-        Some(Offer { route: name.clone(), words: words.into_iter().flatten().collect::<Vec<_>>().join("; ") })
+        let words = [
+            Some(r.model.clone()),
+            r.good_for.clone().or(known.map(Into::into)),
+            paid,
+            efforts,
+        ];
+        Some(Offer {
+            route: name.clone(),
+            words: words.into_iter().flatten().collect::<Vec<_>>().join("; "),
+        })
     };
     all.filter_map(one).collect()
 }
@@ -733,7 +994,12 @@ pub fn context_limit(folder: &Path, route: &str) -> Option<u64> {
 
 /// The settings for one run in the directory `here`: a role and one of its routes. Also returns the name of
 /// that route.
-pub fn settings(folder: &Path, role: &str, route: Option<&str>, here: &Path) -> Result<(SkeinConfig, String), String> {
+pub fn settings(
+    folder: &Path,
+    role: &str,
+    route: Option<&str>,
+    here: &Path,
+) -> Result<(SkeinConfig, String), String> {
     settings_of(folder, role, open(folder, role, here)?, route, here)
 }
 
@@ -744,7 +1010,10 @@ fn settings_of(
     route: Option<&str>,
     here: &Path,
 ) -> Result<(SkeinConfig, String), String> {
-    let first = file.routes.first().ok_or_else(|| format!("role {role:?} doesn't name any routes"))?;
+    let first = file
+        .routes
+        .first()
+        .ok_or_else(|| format!("role {role:?} doesn't name any routes"))?;
     let route_name = match route {
         Some(name) if file.routes.iter().any(|r| r == name) => name,
         Some(name) => {
@@ -755,14 +1024,25 @@ fn settings_of(
         }
         None => first,
     };
-    if let Some(other) = file.helpers.iter().flatten().find(|h| !file.routes.contains(h)) {
-        return Err(format!("role {role:?}: \"helpers\" contains {other:?}, which is not one of its routes"));
+    if let Some(other) = file
+        .helpers
+        .iter()
+        .flatten()
+        .find(|h| !file.routes.contains(h))
+    {
+        return Err(format!(
+            "role {role:?}: \"helpers\" contains {other:?}, which is not one of its routes"
+        ));
     }
     let route_name = route_name.to_string();
     let mut route = load_route(folder, &route_name)?;
     apply_preferred_effort(&mut route, file.effort.as_deref());
     // Without a view and without helpers, the model has no tools and can only answer.
-    let helpers = if file.can_start_helpers() { offers(folder, &file, &route_name) } else { Vec::new() };
+    let helpers = if file.can_start_helpers() {
+        offers(folder, &file, &route_name)
+    } else {
+        Vec::new()
+    };
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
     }
@@ -770,7 +1050,11 @@ fn settings_of(
     if let Some(view) = &mut view {
         view.keys = keys(folder)?;
     }
-    let search = file.search.as_ref().map(|name| search_file(folder, name)).transpose()?;
+    let search = file
+        .search
+        .as_ref()
+        .map(|name| search_file(folder, name))
+        .transpose()?;
     let origin = file.origin_of();
     let mut cfg = SkeinConfig {
         stop: file.stop,
@@ -791,6 +1075,7 @@ fn settings_of(
         cfg.stop = None;
     }
     // The role was validated above, so remaining errors are usually in the route.
-    cfg.validate().map_err(|e| format!("route {route_name:?}: {e}"))?;
+    cfg.validate()
+        .map_err(|e| format!("route {route_name:?}: {e}"))?;
     Ok((cfg, route_name))
 }

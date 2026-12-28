@@ -14,9 +14,13 @@ use crate::durability::{sha256_hex, trigger_sigkill};
 use crate::exec::{plain_path, End, PrivateFolder, View};
 use crate::follow::{attend, Live};
 use crate::helpers;
-use crate::http_client::{dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER};
+use crate::http_client::{
+    dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER,
+};
 use crate::interrupt::{self, is_cancelled, send_cancellable};
-use crate::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker, ToolResult, Watch, Why};
+use crate::journal::{
+    self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker, ToolResult, Watch, Why,
+};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::notes;
 use crate::picture::Picture;
@@ -129,7 +133,10 @@ struct Ended {
 
 impl From<String> for Ended {
     fn from(error: String) -> Self {
-        Self { why: Why::Failed, error }
+        Self {
+            why: Why::Failed,
+            error,
+        }
     }
 }
 
@@ -140,11 +147,17 @@ impl From<&str> for Ended {
 }
 
 fn limit(error: String) -> Ended {
-    Ended { why: Why::Limit, error }
+    Ended {
+        why: Why::Limit,
+        error,
+    }
 }
 
 fn stopped(error: String) -> Ended {
-    Ended { why: Why::Stopped, error }
+    Ended {
+        why: Why::Stopped,
+        error,
+    }
 }
 
 struct Step {
@@ -158,7 +171,9 @@ struct Step {
 fn record_next_message(j: &mut Journal, beside: Option<&Path>, done: bool) -> Result<bool, String> {
     let Some(dir) = beside else { return Ok(false) };
     let n = loop {
-        let Some(n) = notes::take(dir, done, j.thread())? else { return Ok(false) };
+        let Some(n) = notes::take(dir, done, j.thread())? else {
+            return Ok(false);
+        };
         let words = (n.text.as_str(), n.piped.as_deref(), n.pictures.as_slice());
         if !n.after.is_some_and(|a| j.thread().has_said(a, words)) {
             break n;
@@ -214,7 +229,9 @@ fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if is_cancelled() {
-            return Err(stopped("stopped_by_owner: you stopped it before the retry".to_string()));
+            return Err(stopped(
+                "stopped_by_owner: you stopped it before the retry".to_string(),
+            ));
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -232,7 +249,18 @@ fn call_model(
     timeout: Duration,
     claude: &mut Option<claude_code::Session>,
 ) -> Result<Step, String> {
-    let Call { cfg, api_key, tools, crash_step, live, prompt_stop, busy, over, last, ignored_instruction } = *call;
+    let Call {
+        cfg,
+        api_key,
+        tools,
+        crash_step,
+        live,
+        prompt_stop,
+        busy,
+        over,
+        last,
+        ignored_instruction,
+    } = *call;
     let api = Api::of(&cfg.route);
     let mut params = api.params(&cfg.route, tools);
     if cfg.helper && api == Api::ClaudeCode {
@@ -248,9 +276,19 @@ fn call_model(
         params["tool_choice"] = json!("none");
     }
     let records = &j.thread().records;
-    let body = journal::request(api, &cfg.route.base_url, cfg.system_prompt.as_deref(), &params, records)?;
+    let body = journal::request(
+        api,
+        &cfg.route.base_url,
+        cfg.system_prompt.as_deref(),
+        &params,
+        records,
+    )?;
     let request_sha256 = sha256_hex(&body);
-    let mut results = if api == Api::ClaudeCode { journal::last_results(records) } else { Vec::new() };
+    let mut results = if api == Api::ClaudeCode {
+        journal::last_results(records)
+    } else {
+        Vec::new()
+    };
     if let Some((_, result)) = results.first_mut().filter(|_| last) {
         // Claude Code is in the middle of a turn and accepts only tool results.
         *result = with_note(result);
@@ -265,7 +303,10 @@ fn call_model(
         price: cfg.route.price.clone(),
         reserved: PicoUsd::ZERO,
     };
-    j.append(Record::Intent { id: id.to_string(), effect: Effect::Model(request) })?;
+    j.append(Record::Intent {
+        id: id.to_string(),
+        effect: Effect::Model(request),
+    })?;
     if crash_step == CrashStep::AfterIntentBeforeDispatch {
         trigger_sigkill();
     }
@@ -288,7 +329,15 @@ fn call_model(
     } else if prompt_stop {
         send_cancellable(cfg, api_key, session, body, sane, timeout, text)
     } else {
-        dispatch(&cfg.route, api_key, session, &body, sane, timeout, &mut |l| text.process_line(l))
+        dispatch(
+            &cfg.route,
+            api_key,
+            session,
+            &body,
+            sane,
+            timeout,
+            &mut |l| text.process_line(l),
+        )
     };
     if crash_step == CrashStep::AfterDispatchBeforeReceipt {
         trigger_sigkill();
@@ -297,9 +346,18 @@ fn call_model(
     // An incomplete response from a model whose earlier responses were all free of charge is also counted as
     // free.
     let bare = reply.status == ReplyStatus::Refused || reply.raw.is_empty();
-    if let BillingOutcome::Unknown { reason, reported_cost_picos: None } = &reply.billing {
-        if (bare || reason == NO_ANSWER) && cfg.route.billing == Billing::Local && Spend::local_is_free(j.thread()) {
-            reply.billing = BillingOutcome::VerifiedZero { reason: format!("local_route: {reason}") };
+    if let BillingOutcome::Unknown {
+        reason,
+        reported_cost_picos: None,
+    } = &reply.billing
+    {
+        if (bare || reason == NO_ANSWER)
+            && cfg.route.billing == Billing::Local
+            && Spend::local_is_free(j.thread())
+        {
+            reply.billing = BillingOutcome::VerifiedZero {
+                reason: format!("local_route: {reason}"),
+            };
         }
     }
 
@@ -314,14 +372,24 @@ fn call_model(
                 ));
             }
         }
-        let want = cfg.route.expected_response_model.as_ref().unwrap_or(&cfg.route.model);
+        let want = cfg
+            .route
+            .expected_response_model
+            .as_ref()
+            .unwrap_or(&cfg.route.model);
         if reply.status == ReplyStatus::Completed
-            && !reply.response_model.as_deref().is_some_and(|m| cfg.route.is_model(m))
+            && !reply
+                .response_model
+                .as_deref()
+                .is_some_and(|m| cfg.route.is_model(m))
         {
             reply.status = ReplyStatus::Failed;
             reply.error = Some(format!(
                 "model_mismatch: the response came from {}, but the route specifies {want}",
-                reply.response_model.as_deref().unwrap_or("an unnamed model")
+                reply
+                    .response_model
+                    .as_deref()
+                    .unwrap_or("an unnamed model")
             ));
         }
         if tools.is_empty() && !reply.tool_calls.is_empty() && reply.error.is_none() {
@@ -330,26 +398,48 @@ fn call_model(
         }
     }
 
-    if reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty() && is_untranslated_call(&reply.text) {
+    if reply.status == ReplyStatus::Completed
+        && reply.tool_calls.is_empty()
+        && is_untranslated_call(&reply.text)
+    {
         reply.status = ReplyStatus::Failed;
-        reply.error = Some("the model wrote a command as text instead of requesting it, so it was not run".into());
+        reply.error = Some(
+            "the model wrote a command as text instead of requesting it, so it was not run".into(),
+        );
     }
 
     if let Some(asked) = reply.again_in.take() {
         // Retry only if the failed attempt was free of charge. Otherwise the user decides.
-        let free = cfg.route.billing == Billing::Local || matches!(reply.billing, BillingOutcome::VerifiedZero { .. });
-        let pause = busy.and_then(|n| RETRY_DELAYS.get(n)).map(|p| if asked > 0 { asked } else { *p });
-        let left = over.map_or(Duration::MAX, |o| o.saturating_duration_since(Instant::now()));
-        let fits = |p: u64| Duration::from_secs(p + MIN_TIME_AFTER_DELAY.min(cfg.route.timeout_seconds)) <= left;
+        let free = cfg.route.billing == Billing::Local
+            || matches!(reply.billing, BillingOutcome::VerifiedZero { .. });
+        let pause = busy
+            .and_then(|n| RETRY_DELAYS.get(n))
+            .map(|p| if asked > 0 { asked } else { *p });
+        let left = over.map_or(Duration::MAX, |o| {
+            o.saturating_duration_since(Instant::now())
+        });
+        let fits = |p: u64| {
+            Duration::from_secs(p + MIN_TIME_AFTER_DELAY.min(cfg.route.timeout_seconds)) <= left
+        };
         reply.again_in = pause.filter(|p| free && *p <= MAX_RETRY_DELAY && fits(*p));
         if asked > MAX_RETRY_DELAY {
-            let said = reply.error.take().filter(|e| !e.is_empty()).map_or(String::new(), |e| format!("{e}; "));
-            reply.error = Some(format!("{said}the provider requested a retry after {}", counted(asked, "second")));
+            let said = reply
+                .error
+                .take()
+                .filter(|e| !e.is_empty())
+                .map_or(String::new(), |e| format!("{e}; "));
+            reply.error = Some(format!(
+                "{said}the provider requested a retry after {}",
+                counted(asked, "second")
+            ));
         }
     }
 
     let mut errors: Vec<String> = reply.error.iter().cloned().collect();
-    if let Some(http) = reply.http_status.filter(|_| reply.status == ReplyStatus::Refused) {
+    if let Some(http) = reply
+        .http_status
+        .filter(|_| reply.status == ReplyStatus::Refused)
+    {
         errors = vec![format!("upstream HTTP {http}: {}", errors.join("; "))];
     }
     let kept = j.append(receipt(&reply));
@@ -363,7 +453,11 @@ fn call_model(
         trigger_sigkill();
     }
     if errors.is_empty() || reply.again_in.is_some() {
-        Ok(Step { reply, request_bytes, request_sha256 })
+        Ok(Step {
+            reply,
+            request_bytes,
+            request_sha256,
+        })
     } else {
         Err(errors.join("; "))
     }
@@ -379,13 +473,26 @@ struct ExecArgs {
 /// notice if its changes need the user's attention.
 fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option<String>) {
     let refuse = |ran: bool, error: String| {
-        (ToolResult { ran, content: json!({"error": error}).to_string(), error: Some(error), used: None }, None)
+        (
+            ToolResult {
+                ran,
+                content: json!({"error": error}).to_string(),
+                error: Some(error),
+                used: None,
+            },
+            None,
+        )
     };
     let args = match validate_no_duplicate_json_keys(&call.function.arguments)
         .and_then(|()| serde_json::from_str(&call.function.arguments).map_err(|e| e.to_string()))
     {
         Ok(ExecArgs { command }) => command,
-        Err(e) => return refuse(false, format!("invalid_tool_arguments: expected {{\"command\":\"...\"}}: {e}")),
+        Err(e) => {
+            return refuse(
+                false,
+                format!("invalid_tool_arguments: expected {{\"command\":\"...\"}}: {e}"),
+            )
+        }
     };
     if is_cancelled() {
         let (mut result, notice) = refuse(false, "you stopped it before this ran".to_string());
@@ -411,13 +518,26 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
     };
     let error = match (error, done.left) {
         (e, None) => e,
-        (e, Some(left)) => Some(format!("{}still_running: {left}", e.map_or(String::new(), |e| format!("{e}; ")))),
+        (e, Some(left)) => Some(format!(
+            "{}still_running: {left}",
+            e.map_or(String::new(), |e| format!("{e}; "))
+        )),
     };
     if let Some(e) = &error {
         content["error"] = json!(e);
     }
-    let moved = done.kept.map(|at| format!("a command moved protected files away. They are in {at}"));
-    (ToolResult { ran: true, error, content: content.to_string(), used: done.used }, moved)
+    let moved = done
+        .kept
+        .map(|at| format!("a command moved protected files away. They are in {at}"));
+    (
+        ToolResult {
+            ran: true,
+            error,
+            content: content.to_string(),
+            used: done.used,
+        },
+        moved,
+    )
 }
 
 fn renewal_id(op_id: &str, n: u32) -> String {
@@ -437,13 +557,19 @@ fn renew_sign_in(
     needed_for: Duration,
 ) -> Result<String, String> {
     let url = plan::token_url(&cfg.route.base_url);
-    j.append(Record::Intent { id: id.clone(), effect: Effect::Renewal { url: url.clone() } })?;
+    j.append(Record::Intent {
+        id: id.clone(),
+        effect: Effect::Renewal { url: url.clone() },
+    })?;
     let began = Instant::now();
     let done = plan::renew(file, &url, needed_for);
     j.append(Record::Receipt {
         id,
         duration_ms: began.elapsed().as_millis() as u64,
-        outcome: Outcome::Renewal { sent: done.sent, error: done.token.as_ref().err().cloned() },
+        outcome: Outcome::Renewal {
+            sent: done.sent,
+            error: done.token.as_ref().err().cloned(),
+        },
     })?;
     done.token
 }
@@ -497,7 +623,9 @@ pub fn execute(
     let start = Instant::now();
     // Failures before the thread is opened leave nothing behind.
     if !cfg.authority.allow_dispatch {
-        return Err("authority_revoked: cfg.authority.allow_dispatch=false blocks dispatch".to_string());
+        return Err(
+            "authority_revoked: cfg.authority.allow_dispatch=false blocks dispatch".to_string(),
+        );
     }
     cfg.validate()?;
     let place = match (thread_dir, extras.anchors) {
@@ -511,7 +639,10 @@ pub fn execute(
     let mut folder = None;
     if cfg.pages.is_some() {
         let dir = thread_dir.ok_or("web access requires a stored thread")?;
-        let (all, own) = (Arc::new(PageCache::open(helpers::lead(dir).unwrap_or(dir))?), PrivateFolder::new()?);
+        let (all, own) = (
+            Arc::new(PageCache::open(helpers::lead(dir).unwrap_or(dir))?),
+            PrivateFolder::new()?,
+        );
         all.register(&own)?;
         (page_cache, folder) = (Some(all), Some(own));
     }
@@ -526,7 +657,9 @@ pub fn execute(
     });
     let pages = pages.transpose()?;
     let own_view = pages.as_ref().or(cfg.view.as_ref());
-    let view = own_view.map(|v| View::open(v, cfg.route.credential_file.as_deref())).transpose()?;
+    let view = own_view
+        .map(|v| View::open(v, cfg.route.credential_file.as_deref()))
+        .transpose()?;
     let limits = cfg.limits.clone().unwrap_or_default();
     let mut tools: Vec<Value> = match (&view, &folder) {
         (None, _) => Vec::new(),
@@ -547,24 +680,53 @@ pub fn execute(
     tools.extend(helpers::tool_schema(cfg).filter(|_| place.is_some()));
     let with_tools = !tools.is_empty();
     let (max_requests, max_wall) = if with_tools {
-        (limits.max_requests, Duration::from_secs(limits.max_wall_seconds))
+        (
+            limits.max_requests,
+            Duration::from_secs(limits.max_wall_seconds),
+        )
     } else {
         let wall = cfg.limits.as_ref().map_or(u64::MAX, |l| l.max_wall_seconds);
         (1, Duration::from_secs(cfg.route.timeout_seconds.min(wall)))
     };
-    let model_id = |n: u32| if with_tools || n > 1 { format!("{op_id}-r{n}") } else { op_id.to_string() };
-    check_cancel(CancelBoundary::BeforeFirstRequest, cancel_at, "before_first_request")?;
+    let model_id = |n: u32| {
+        if with_tools || n > 1 {
+            format!("{op_id}-r{n}")
+        } else {
+            op_id.to_string()
+        }
+    };
+    check_cancel(
+        CancelBoundary::BeforeFirstRequest,
+        cancel_at,
+        "before_first_request",
+    )?;
     // A sign-in token has to remain valid for one request, not for the whole turn, which can exceed its
     // lifetime.
     let one_request = Duration::from_secs(cfg.route.timeout_seconds).min(max_wall);
-    let sign_in = cfg.route.credential_file.as_deref().filter(|_| cfg.route.billing == Billing::Subscription);
+    let sign_in = cfg
+        .route
+        .credential_file
+        .as_deref()
+        .filter(|_| cfg.route.billing == Billing::Subscription);
     let mut api_key = match (cfg.route.credential_file.as_deref(), sign_in) {
         (None, _) => None,
         (_, Some(file)) => plan::read_token(file, one_request)?,
         (Some(file), None) => Some(read_key(file)?),
     };
 
-    let Extras { watch, terms, by, piped, pictures, after, live, accept_unknown_cost, with, offers, .. } = extras;
+    let Extras {
+        watch,
+        terms,
+        by,
+        piped,
+        pictures,
+        after,
+        live,
+        accept_unknown_cost,
+        with,
+        offers,
+        ..
+    } = extras;
     // This lock identifies the worker to processes that follow or stop it. It is declared before the journal,
     // so that it is released after it.
     let attended = live.is_some();
@@ -590,7 +752,11 @@ pub fn execute(
     };
     // The thread is locked now. Check that the assumptions made before are still true.
     if let Some(after) = after {
-        let words = if let Go::Say(text) = go { Some((text, piped.as_deref(), pictures.as_slice())) } else { None };
+        let words = if let Go::Say(text) = go {
+            Some((text, piped.as_deref(), pictures.as_slice()))
+        } else {
+            None
+        };
         if j.thread().has_taken(after, words)? {
             return Err(ALREADY_ACCEPTED.to_string());
         }
@@ -610,7 +776,10 @@ pub fn execute(
     let beside = thread_dir.filter(|_| attended);
     changes::recover(&mut j)?;
     if let Some(folder) = &folder {
-        j.thread().records.iter().try_for_each(|r| web::write_page(&folder.0, r))?;
+        j.thread()
+            .records
+            .iter()
+            .try_for_each(|r| web::write_page(&folder.0, r))?;
     }
     let new_terms = terms.map(|t| t.0).filter(|t| j.thread().terms() != Some(t));
     match go {
@@ -625,12 +794,23 @@ pub fn execute(
             if !with.is_empty() || !after.is_some_and(|a| j.thread().has_said(a, words)) {
                 let by = by.or(Some(Speaker::Owner));
                 let offers = web::new_user_addresses(j.thread(), by, text, &offers);
-                j.append(Record::Say { text: text.to_string(), by, piped, pictures, note: None, with, offers, after })?
+                j.append(Record::Say {
+                    text: text.to_string(),
+                    by,
+                    piped,
+                    pictures,
+                    note: None,
+                    with,
+                    offers,
+                    after,
+                })?
             }
         }
         Go::Resend => {
             let done = j.thread().next() == Next::Wait;
-            let next = beside.filter(|_| done).map(|dir| notes::waiting(dir, Some(j.thread())));
+            let next = beside
+                .filter(|_| done)
+                .map(|dir| notes::waiting(dir, Some(j.thread())));
             if done && next.is_none_or(|n| n.is_empty()) {
                 return Err(NOTHING.to_string());
             }
@@ -666,15 +846,23 @@ pub fn execute(
         let spare = u32::from(max_requests > 2);
         let send = thread_dir
             .filter(|_| with_tools)
-            .map_or_else(Vec::new, |d| helpers::requested_by_user(&j.thread().records, d));
+            .map_or_else(Vec::new, |d| {
+                helpers::requested_by_user(&j.thread().records, d)
+            });
         let mut by_user = (!send.is_empty()).then(|| ToolCall {
             id: "by-user".to_string(),
             kind: "function".to_string(),
-            function: ToolCallFunction { name: helpers::NAME.into(), arguments: json!({"helpers": send}).to_string() },
+            function: ToolCallFunction {
+                name: helpers::NAME.into(),
+                arguments: json!({"helpers": send}).to_string(),
+            },
         });
         loop {
             let is_by_user = by_user.is_some();
-            match by_user.take().map_or_else(|| j.thread().next(), |call| Next::RunTools(vec![call])) {
+            match by_user
+                .take()
+                .map_or_else(|| j.thread().next(), |call| Next::RunTools(vec![call]))
+            {
                 Next::Wait => {
                     let step = last.ok_or(NOTHING)?;
                     let r = step.reply;
@@ -707,8 +895,14 @@ pub fn execute(
                     }
                     if cfg.spends_money() {
                         thread_dir
-                            .map_or_else(|| Spend::of(j.thread()), |dir| Spend::of_all(j.thread(), dir))?
-                            .may_send_request(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
+                            .map_or_else(
+                                || Spend::of(j.thread()),
+                                |dir| Spend::of_all(j.thread(), dir),
+                            )?
+                            .may_send_request(
+                                &cfg.stop.clone().unwrap_or_default(),
+                                accept_unknown_cost,
+                            )
                             .map_err(limit)?;
                     }
                     // Without tools, the only possible result is an answer, so retries don't count.
@@ -729,17 +923,25 @@ pub fn execute(
                         claude = None;
                     }
                     if let Some(file) = sign_in {
-                        let needed = one_request.min(check_wall_remaining(start, max_wall).map_err(limit)?);
+                        let needed =
+                            one_request.min(check_wall_remaining(start, max_wall).map_err(limit)?);
                         api_key = plan::read_token(file, needed)?;
                         if api_key.is_none() {
                             renewals += 1;
-                            api_key = Some(renew_sign_in(cfg, file, renewal_id(op_id, renewals), &mut j, needed)?);
+                            api_key = Some(renew_sign_in(
+                                cfg,
+                                file,
+                                renewal_id(op_id, renewals),
+                                &mut j,
+                                needed,
+                            )?);
                         }
                     }
                     let left = check_wall_remaining(start, max_wall).map_err(limit)?;
                     let timeout = Duration::from_secs(cfg.route.timeout_seconds).min(left);
                     requests += 1;
-                    answer_now = with_tools && (requests + spare >= max_requests || left <= reserve);
+                    answer_now =
+                        with_tools && (requests + spare >= max_requests || left <= reserve);
                     let id = model_id(requests);
                     let call = Call {
                         cfg,
@@ -753,12 +955,21 @@ pub fn execute(
                         last: answer_now,
                         ignored_instruction,
                     };
-                    let step = call_model(&call, &id, &mut j, timeout, &mut claude).map_err(|error| Ended {
-                        why: if attended && is_cancelled() { Why::Stopped } else { Why::Failed },
-                        error,
-                    })?;
+                    let step =
+                        call_model(&call, &id, &mut j, timeout, &mut claude).map_err(|error| {
+                            Ended {
+                                why: if attended && is_cancelled() {
+                                    Why::Stopped
+                                } else {
+                                    Why::Failed
+                                },
+                                error,
+                            }
+                        })?;
                     settled = match (settled, &step.reply.billing) {
-                        (Some(sum), BillingOutcome::Settled { cost_picos }) => Some(sum.checked_add(*cost_picos)?),
+                        (Some(sum), BillingOutcome::Settled { cost_picos }) => {
+                            Some(sum.checked_add(*cost_picos)?)
+                        }
                         (sum, BillingOutcome::VerifiedZero { .. }) => sum,
                         _ => None,
                     };
@@ -772,12 +983,20 @@ pub fn execute(
                 }
                 Next::RunTools(calls) => {
                     for call in calls {
-                        check_cancel(CancelBoundary::BeforeToolExec, cancel_at, "before_tool_exec").map_err(stopped)?;
+                        check_cancel(
+                            CancelBoundary::BeforeToolExec,
+                            cancel_at,
+                            "before_tool_exec",
+                        )
+                        .map_err(stopped)?;
                         let left = check_wall_remaining(start, max_wall).map_err(limit)?;
                         let wall = left.saturating_sub(reserve);
                         tool_calls += 1;
                         let id = format!("{op_id}-t{tool_calls}");
-                        j.append(Record::Intent { id: id.clone(), effect: Effect::Tool(call.clone()) })?;
+                        j.append(Record::Intent {
+                            id: id.clone(),
+                            effect: Effect::Tool(call.clone()),
+                        })?;
                         if crash_step == CrashStep::AfterToolIntentBeforeExec {
                             trigger_sigkill();
                         }
@@ -786,7 +1005,12 @@ pub fn execute(
                         let mut took = Duration::ZERO;
                         let refuse = |error: String| {
                             let content = json!({"error": error}).to_string();
-                            ToolResult { ran: false, error: Some(error), content, used: None }
+                            ToolResult {
+                                ran: false,
+                                error: Some(error),
+                                content,
+                                used: None,
+                            }
                         };
                         let result = if answer_now {
                             refuse("not_run: this turn had come to its answer".to_string())
@@ -804,14 +1028,26 @@ pub fn execute(
                                 took = began.elapsed();
                                 done
                             };
-                            match changes::run_and_record(&mut before, view, &mut j, &id, wall, run) {
+                            match changes::run_and_record(&mut before, view, &mut j, &id, wall, run)
+                            {
                                 Err(e) => refuse(format!("not_run: {e}")),
                                 Ok((done, None)) => done,
-                                Ok((done, trouble)) => ToolResult { error: done.error.or(trouble), ..done },
+                                Ok((done, trouble)) => ToolResult {
+                                    error: done.error.or(trouble),
+                                    ..done
+                                },
                             }
-                        } else if let (Some(folder), Some(page_cache), Some(service), search::NAME) =
-                            (&folder, &page_cache, &cfg.search, call.function.name.as_str())
-                        {
+                        } else if let (
+                            Some(folder),
+                            Some(page_cache),
+                            Some(service),
+                            search::NAME,
+                        ) = (
+                            &folder,
+                            &page_cache,
+                            &cfg.search,
+                            call.function.name.as_str(),
+                        ) {
                             let began = Instant::now();
                             let context = search::SearchContext {
                                 service,
@@ -822,11 +1058,17 @@ pub fn execute(
                             };
                             // Searches cost money regardless of how the model is billed.
                             let may = |j: &Journal| {
-                                let all = thread_dir
-                                    .map_or_else(|| Spend::of(j.thread()), |d| Spend::of_all(j.thread(), d))?;
-                                all.may_send_request(&cfg.stop.clone().unwrap_or_default(), accept_unknown_cost)
+                                let all = thread_dir.map_or_else(
+                                    || Spend::of(j.thread()),
+                                    |d| Spend::of_all(j.thread(), d),
+                                )?;
+                                all.may_send_request(
+                                    &cfg.stop.clone().unwrap_or_default(),
+                                    accept_unknown_cost,
+                                )
                             };
-                            let (done, found, sent) = search::run(&context, &call, &id, &mut j, may)?;
+                            let (done, found, sent) =
+                                search::run(&context, &call, &id, &mut j, may)?;
                             took = began.elapsed();
                             searches += u32::from(sent);
                             if let Some(found) = found {
@@ -845,9 +1087,11 @@ pub fn execute(
                                 j.append(page)?;
                             }
                             done
-                        } else if let (Some(dir), helpers::NAME, false) =
-                            (thread_dir, call.function.name.as_str(), cfg.helpers.is_empty() && !is_by_user)
-                        {
+                        } else if let (Some(dir), helpers::NAME, false) = (
+                            thread_dir,
+                            call.function.name.as_str(),
+                            cfg.helpers.is_empty() && !is_by_user,
+                        ) {
                             let lead = helpers::Lead {
                                 cfg,
                                 thread: j.thread(),
@@ -861,7 +1105,9 @@ pub fn execute(
                             match lead.prepare(&call.function.arguments) {
                                 Err(e) => refuse(format!("not_sent: {e}")),
                                 Ok(jobs) => {
-                                    if page_cache.is_none() && jobs.iter().any(|e| e.web || e.search) {
+                                    if page_cache.is_none()
+                                        && jobs.iter().any(|e| e.web || e.search)
+                                    {
                                         // Kept until the end of the turn, so that later helpers can reuse the
                                         // pages.
                                         page_cache = Some(Arc::new(PageCache::open(dir)?));
@@ -876,20 +1122,34 @@ pub fn execute(
                                     };
                                     // Changes made by a helper are recorded here as well, like those of a
                                     // command.
-                                    let done = match view.as_ref().filter(|_| jobs.iter().any(|e| e.changes)) {
-                                        Some(view) => {
-                                            changes::run_and_record(&mut before, view, &mut j, &id, wall, run)
-                                        }
+                                    let done = match view
+                                        .as_ref()
+                                        .filter(|_| jobs.iter().any(|e| e.changes))
+                                    {
+                                        Some(view) => changes::run_and_record(
+                                            &mut before,
+                                            view,
+                                            &mut j,
+                                            &id,
+                                            wall,
+                                            run,
+                                        ),
                                         None => Ok(run()),
                                     };
                                     match done {
                                         Err(e) => refuse(format!("not_run: {e}")),
-                                        Ok((done, trouble)) => ToolResult { error: done.error.or(trouble), ..done },
+                                        Ok((done, trouble)) => ToolResult {
+                                            error: done.error.or(trouble),
+                                            ..done
+                                        },
                                     }
                                 }
                             }
                         } else {
-                            refuse(format!("unsupported_tool_requested: there is no tool {:?}", call.function.name))
+                            refuse(format!(
+                                "unsupported_tool_requested: there is no tool {:?}",
+                                call.function.name
+                            ))
                         };
                         let unsent = result.error.clone().filter(|_| is_by_user && !result.ran);
                         if crash_step == CrashStep::AfterToolExecBeforeReceipt {
@@ -903,7 +1163,11 @@ pub fn execute(
                         if let Some(error) = unsent {
                             // The user asked for the answers of these helpers, so the model is not asked
                             // without them.
-                            let why = if attended && is_cancelled() { Why::Stopped } else { Why::Failed };
+                            let why = if attended && is_cancelled() {
+                                Why::Stopped
+                            } else {
+                                Why::Failed
+                            };
                             return Err(Ended { why, error });
                         }
                     }
@@ -927,11 +1191,16 @@ pub fn execute(
         let said = why == Why::Failed
             && matches!(
                 j.thread().records.last(),
-                Some(Record::Receipt { outcome: Outcome::Model(_) | Outcome::Renewal { .. }, .. })
+                Some(Record::Receipt {
+                    outcome: Outcome::Model(_) | Outcome::Renewal { .. },
+                    ..
+                })
             );
         if attended && !said {
             let detail = match why {
-                Why::Stopped if crate::follow::was_lead_lost() => "its lead is no longer running".to_string(),
+                Why::Stopped if crate::follow::was_lead_lost() => {
+                    "its lead is no longer running".to_string()
+                }
                 Why::Stopped => "stopped_by_owner: you stopped it".to_string(),
                 _ => error.clone(),
             };
@@ -957,20 +1226,28 @@ fn with_note(result: &str) -> String {
 /// doesn't, the request appears as text and would be mistaken for an answer.
 fn is_untranslated_call(text: &str) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("");
-    text.lines().any(|l| l.starts_with("<｜DSML｜")) && last.contains("</｜DSML｜") && last.ends_with("calls>")
+    text.lines().any(|l| l.starts_with("<｜DSML｜"))
+        && last.contains("</｜DSML｜")
+        && last.ends_with("calls>")
 }
 
 /// Whether older command output should be omitted now, and which output to keep. For the user's threads, only
 /// if the route is configured for it; helpers always do it, because no user is present to free up context.
 /// Done in few large steps, because each one invalidates part of the provider's cache.
 fn output_to_omit(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
-    let own = || cfg.route.context_tokens.filter(|_| cfg.helper).map(|all| all / 100 * WARN);
+    let own = || {
+        cfg.route
+            .context_tokens
+            .filter(|_| cfg.helper)
+            .map(|all| all / 100 * WARN)
+    };
     let at = cfg.route.shorten_at.or_else(own)?;
     let context = Context::of(j.thread());
     if context.measured.unwrap_or(0) + context.estimated < at {
         return None;
     }
-    journal::newest(&j.thread().records, at / 4).filter(|k| context.outputs.saturating_sub(k.tokens) >= at / 10)
+    journal::newest(&j.thread().records, at / 4)
+        .filter(|k| context.outputs.saturating_sub(k.tokens) >= at / 10)
 }
 
 pub const NOTHING: &str = "nothing to retry: this thread is waiting for a question";

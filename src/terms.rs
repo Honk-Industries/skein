@@ -101,7 +101,10 @@ impl Helper {
     /// The kind of helper that these terms describe.
     pub fn of(terms: &Terms) -> Self {
         match (terms.outside(), terms.writes.is_empty()) {
-            (true, _) => Self::Outside { web: terms.web, search: terms.search.is_some() },
+            (true, _) => Self::Outside {
+                web: terms.web,
+                search: terms.search.is_some(),
+            },
             (_, true) => Self::Reads,
             (_, false) => Self::Changes,
         }
@@ -170,7 +173,9 @@ pub fn pin(cfg: &mut SkeinConfig, route: &str, effort: Option<&str>) -> Result<(
 }
 
 fn resolved(folder: &Path) -> Result<String, String> {
-    let real = folder.canonicalize().map_err(|e| format!("directory {}: {e}", folder.display()))?;
+    let real = folder
+        .canonicalize()
+        .map_err(|e| format!("directory {}: {e}", folder.display()))?;
     if !real.is_dir() {
         return Err(format!("{} is not a directory", real.display()));
     }
@@ -198,31 +203,64 @@ fn resolve_settings(
             Helper::Changes => CAN_CHANGE_FILES.to_string(),
             Helper::Outside { web, search } => {
                 if web && !cfg.web {
-                    return Err(format!("role {role:?} doesn't allow web access; set \"web\": true in its file"));
+                    return Err(format!(
+                        "role {role:?} doesn't allow web access; set \"web\": true in its file"
+                    ));
                 }
                 if search && cfg.search.is_none() {
-                    return Err(format!("role {role:?} doesn't allow search; set \"search\" in its file"));
+                    return Err(format!(
+                        "role {role:?} doesn't allow search; set \"search\" in its file"
+                    ));
                 }
                 // Commands on downloaded pages use the timeout and output limit of the role's view, if it has one.
                 cfg.pages = Some(match cfg.view.take() {
-                    Some(v) => ViewConfig { read: Vec::new(), ..v },
-                    None => ViewConfig { keys: keys(config)?, ..ViewConfig::default() },
+                    Some(v) => ViewConfig {
+                        read: Vec::new(),
+                        ..v
+                    },
+                    None => ViewConfig {
+                        keys: keys(config)?,
+                        ..ViewConfig::default()
+                    },
                 });
                 // The role's prompt is withheld as well, because it was written for models with file access.
                 cfg.system_prompt = None;
-                let who = cfg.search.as_ref().filter(|_| search).map(|s| CAN_SEARCH.replace("{}", &s.recipient()));
-                let then = who.as_ref().map(|_| if web { CAN_OPEN_RESULTS } else { CANNOT_OPEN_RESULTS }.to_string());
-                [who, then, web.then(|| CAN_READ_WEB.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" ")
+                let who = cfg
+                    .search
+                    .as_ref()
+                    .filter(|_| search)
+                    .map(|s| CAN_SEARCH.replace("{}", &s.recipient()));
+                let then = who.as_ref().map(|_| {
+                    if web {
+                        CAN_OPEN_RESULTS
+                    } else {
+                        CANNOT_OPEN_RESULTS
+                    }
+                    .to_string()
+                });
+                [who, then, web.then(|| CAN_READ_WEB.to_string())]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
             }
         };
-        let (web, search) = if let Helper::Outside { web, search } = may { (web, search) } else { (false, false) };
+        let (web, search) = if let Helper::Outside { web, search } = may {
+            (web, search)
+        } else {
+            (false, false)
+        };
         cfg.web = web;
         cfg.search = cfg.search.filter(|_| search);
         if cfg.search.is_none() && !cfg.spends_money() {
             // The spending threshold was needed only for searches, which this helper can't make.
             cfg.stop = None;
         }
-        let own = cfg.system_prompt.iter().map(|p| format!("{p}\n\n")).collect::<String>();
+        let own = cfg
+            .system_prompt
+            .iter()
+            .map(|p| format!("{p}\n\n"))
+            .collect::<String>();
         cfg.system_prompt = Some(format!("{own}{HELPER} {more}"));
     }
     if let Some(view) = &mut cfg.view {
@@ -243,57 +281,97 @@ impl Terms {
     /// Whether the thread can continue after its directory was moved or deleted. This requires that it has no file
     /// access and that its role isn't defined in that directory.
     fn is_independent_of_directory(&self) -> bool {
-        self.reads.is_empty() && !self.origin.as_ref().is_some_and(|o| o.from == From::Project)
+        self.reads.is_empty()
+            && !self
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.from == From::Project)
     }
 
     fn of(cfg: &SkeinConfig, folder: String, route: String) -> Self {
         Self {
             folder,
             system: cfg.system_prompt.clone(),
-            reads: cfg.view.as_ref().map(|v| v.read.clone()).unwrap_or_default(),
-            writes: cfg.view.as_ref().map(|v| v.write.clone()).unwrap_or_default(),
+            reads: cfg
+                .view
+                .as_ref()
+                .map(|v| v.read.clone())
+                .unwrap_or_default(),
+            writes: cfg
+                .view
+                .as_ref()
+                .map(|v| v.write.clone())
+                .unwrap_or_default(),
             web: cfg.pages.is_some() && cfg.web,
-            search: cfg.search.clone().filter(|_| cfg.pages.is_some()).map(Box::new),
+            search: cfg
+                .search
+                .clone()
+                .filter(|_| cfg.pages.is_some())
+                .map(Box::new),
             origin: cfg.origin.clone(),
             route: Route::of(route, &cfg.route),
         }
     }
 
     /// The terms of a new thread that starts in `here`.
-    pub fn first(config: &Path, role: &str, requested: TermChanges, here: &Path) -> Result<RunSettings, String> {
+    pub fn first(
+        config: &Path,
+        role: &str,
+        requested: TermChanges,
+        here: &Path,
+    ) -> Result<RunSettings, String> {
         let folder = match requested.helper {
             // Web helpers don't use the lead's directory, so it doesn't have to exist.
             Some(Helper::Outside { .. }) => resolved(here).or_else(|_| plain_path(here))?,
             _ => resolved(here)?,
         };
-        let (mut cfg, route) = resolve_settings(config, role, requested.route, &folder, requested.helper)?;
+        let (mut cfg, route) =
+            resolve_settings(config, role, requested.route, &folder, requested.helper)?;
         let effort = requested.effort.filter(|e| *e != UNPINNED);
         pin(&mut cfg, &route, effort)?;
         let mut terms = Self::of(&cfg, folder, route);
         terms.route.effort_pinned = effort.is_some();
-        Ok(RunSettings { terms, cfg, prompt_changed: false })
+        Ok(RunSettings {
+            terms,
+            cfg,
+            prompt_changed: false,
+        })
     }
 
     /// Check that the directory and the route are unchanged, regardless of the thread's own role. `like` is
     /// one of the user's roles that allows the route.
     pub fn check_unchanged(&self, config: &Path, like: &str) -> Result<(), String> {
-        let folder =
-            if self.is_independent_of_directory() { self.folder.clone() } else { resolved(Path::new(&self.folder))? };
+        let folder = if self.is_independent_of_directory() {
+            self.folder.clone()
+        } else {
+            resolved(Path::new(&self.folder))?
+        };
         if folder != self.folder {
             return Err(format!("{} now resolves to {folder}", self.folder));
         }
         let (cfg, name) = settings(config, like, Some(&self.route.name), Path::new(&folder))?;
         let (effort, effort_pinned) = (self.route.effort.clone(), self.route.effort_pinned);
-        let now = Route { effort, effort_pinned, ..Route::of(name, &cfg.route) };
+        let now = Route {
+            effort,
+            effort_pinned,
+            ..Route::of(name, &cfg.route)
+        };
         match now.is(&self.route) {
             true => Ok(()),
-            false => Err(format!("route {:?} has changed: {}", now.name, now.changes(&self.route))),
+            false => Err(format!(
+                "route {:?} has changed: {}",
+                now.name,
+                now.changes(&self.route)
+            )),
         }
     }
 
     /// The effort to which the thread is pinned.
     pub fn pinned(&self) -> Option<&str> {
-        self.route.effort.as_deref().filter(|_| self.route.effort_pinned)
+        self.route
+            .effort
+            .as_deref()
+            .filter(|_| self.route.effort_pinned)
     }
 
     /// The terms for continuing a thread. `old` is `None` if the thread predates recorded terms.
@@ -309,11 +387,24 @@ impl Terms {
         // Choosing another directory doesn't imply consent to a changed route.
         let same = |new: &Route, old: &Route| {
             let asked = requested.effort.is_some();
-            let effort = if asked { new.effort.clone() } else { old.effort.clone() };
-            let effort_pinned = if asked { new.effort_pinned } else { old.effort_pinned };
-            new.is(&Route { effort, effort_pinned, ..old.clone() })
+            let effort = if asked {
+                new.effort.clone()
+            } else {
+                old.effort.clone()
+            };
+            let effort_pinned = if asked {
+                new.effort_pinned
+            } else {
+                old.effort_pinned
+            };
+            new.is(&Route {
+                effort,
+                effort_pinned,
+                ..old.clone()
+            })
         };
-        let same_route = |new: &Self| match old {
+        let same_route = |new: &Self| {
+            match old {
             Some(old) if requested.route.is_none() && !same(&new.route, &old.route) => Err(format!(
                 "route {:?} has changed since this thread last used it: {}; to accept this, use -m {}",
                 old.route.name,
@@ -321,20 +412,39 @@ impl Terms {
                 old.route.name
             )),
             _ => Ok(()),
+        }
         };
         if requested.here {
             let route = requested.route.or(old.map(|t| t.route.name.as_str()));
-            let settled = Self::first(config, role, TermChanges { route, effort, ..requested }, stands)?;
+            let settled = Self::first(
+                config,
+                role,
+                TermChanges {
+                    route,
+                    effort,
+                    ..requested
+                },
+                stands,
+            )?;
             same_route(&settled.terms)?;
             return Ok(settled);
         }
         let Some(old) = old else {
-            return Err("this thread predates recorded directories; specify its directory with -C".to_string());
+            return Err(
+                "this thread predates recorded directories; specify its directory with -C"
+                    .to_string(),
+            );
         };
-        let now =
-            if old.is_independent_of_directory() { Ok(old.folder.clone()) } else { resolved(Path::new(&old.folder)) };
-        let now = now
-            .map_err(|e| format!("the directory of this thread is not available: {e}; specify another one with -C"))?;
+        let now = if old.is_independent_of_directory() {
+            Ok(old.folder.clone())
+        } else {
+            resolved(Path::new(&old.folder))
+        };
+        let now = now.map_err(|e| {
+            format!(
+                "the directory of this thread is not available: {e}; specify another one with -C"
+            )
+        })?;
         if now != old.folder {
             return Err(format!(
                 "the directory of this thread, {}, now resolves to {now}; specify the directory to continue in with -C",
@@ -342,10 +452,12 @@ impl Terms {
             ));
         }
         let route = requested.route.unwrap_or(&old.route.name);
-        let (mut cfg, route) = resolve_settings(config, role, Some(route), &old.folder, requested.helper)?;
+        let (mut cfg, route) =
+            resolve_settings(config, role, Some(route), &old.folder, requested.helper)?;
         // Customizing a built-in role creates a role of the user's own with the same name. That isn't a different
         // role, so the thread can continue. Changes to its permissions are still checked below.
-        let customized = cfg.origin.is_none() && old.origin.as_ref().is_some_and(|o| o.from == From::Skein);
+        let customized =
+            cfg.origin.is_none() && old.origin.as_ref().is_some_and(|o| o.from == From::Skein);
         if cfg.origin != old.origin && !customized {
             return Err(format!(
                 "role {role:?} is now a different role ({}; previously: {}); to accept this, use -C {}",
@@ -391,7 +503,11 @@ impl Terms {
         let prompt_changed = new.system != old.system;
         cfg.system_prompt.clone_from(&old.system);
         new.system.clone_from(&old.system);
-        Ok(RunSettings { cfg, terms: new, prompt_changed })
+        Ok(RunSettings {
+            cfg,
+            terms: new,
+            prompt_changed,
+        })
     }
 }
 
@@ -406,9 +522,11 @@ fn list(folders: &[String]) -> String {
 /// Settings of a route that affect requests but have no field of their own in `Route`.
 fn other_settings(r: &RouteConfig) -> Map<String, Value> {
     let mut out = Map::new();
-    for (is, name) in
-        [(r.stream, "stream"), (r.prompt_cache, "prompt_cache"), (r.disable_provider_cache, "disable_provider_cache")]
-    {
+    for (is, name) in [
+        (r.stream, "stream"),
+        (r.prompt_cache, "prompt_cache"),
+        (r.disable_provider_cache, "disable_provider_cache"),
+    ] {
         if is {
             out.insert(name.into(), json!(true));
         }
@@ -424,7 +542,11 @@ impl Route {
     /// Whether the routes are equivalent, so that the user doesn't have to accept a change.
     pub fn is(&self, old: &Self) -> bool {
         let settings = old.settings.clone().or(self.settings.clone());
-        *self == Self { settings, ..old.clone() }
+        *self
+            == Self {
+                settings,
+                ..old.clone()
+            }
     }
 
     pub fn of(name: String, r: &RouteConfig) -> Self {
@@ -458,11 +580,19 @@ impl Route {
     pub fn brief(&self) -> String {
         let mut parts = vec![self.model.clone()];
         if let Some(e) = &self.effort {
-            parts.push(format!("effort {e}{}", if self.effort_pinned { ", pinned" } else { "" }));
+            parts.push(format!(
+                "effort {e}{}",
+                if self.effort_pinned { ", pinned" } else { "" }
+            ));
         }
         parts.extend(self.tier.iter().map(|t| format!("{t} tier")));
         parts.push(match self.billing {
-            Billing::Subscription => self.plan().split(',').next().unwrap_or_default().to_string(),
+            Billing::Subscription => self
+                .plan()
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
             Billing::Metered => format!("{}, metered", self.provider()),
             Billing::Local => "on this computer".to_string(),
         });
@@ -490,12 +620,21 @@ impl Route {
     /// The differences from `old`, setting by setting.
     pub fn changes(&self, old: &Self) -> String {
         let all = |r: &Self| {
-            let whole = serde_json::to_value(r).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-            let (beside, mut all): (Map<_, _>, Map<_, _>) = whole.into_iter().partition(|(name, _)| name == "settings");
+            let whole = serde_json::to_value(r)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let (beside, mut all): (Map<_, _>, Map<_, _>) =
+                whole.into_iter().partition(|(name, _)| name == "settings");
             all.remove("effort_pinned");
             // Threads that predate this field can't be compared by it.
             if old.settings.is_some() {
-                all.extend(beside.into_iter().filter_map(|(_, v)| v.as_object().cloned()).flatten());
+                all.extend(
+                    beside
+                        .into_iter()
+                        .filter_map(|(_, v)| v.as_object().cloned())
+                        .flatten(),
+                );
             }
             all
         };
@@ -505,8 +644,19 @@ impl Route {
             Some(Value::String(s)) => s.clone(),
             Some(v) => v.to_string(),
         };
-        let names: BTreeSet<&String> = was.keys().chain(is.keys()).filter(|n| was.get(*n) != is.get(*n)).collect();
-        let one = |n: &String| format!("{} was {}, is {}", n.replace('_', " "), words(was.get(n)), words(is.get(n)));
+        let names: BTreeSet<&String> = was
+            .keys()
+            .chain(is.keys())
+            .filter(|n| was.get(*n) != is.get(*n))
+            .collect();
+        let one = |n: &String| {
+            format!(
+                "{} was {}, is {}",
+                n.replace('_', " "),
+                words(was.get(n)),
+                words(is.get(n))
+            )
+        };
         names.into_iter().map(one).collect::<Vec<_>>().join("; ")
     }
 }

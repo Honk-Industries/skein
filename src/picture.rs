@@ -42,13 +42,23 @@ impl Picture {
             return Err(format!("image {shown} is not a regular file"));
         }
         let mut raw = Vec::new();
-        File::open(path).and_then(|f| f.take(LARGEST + 1).read_to_end(&mut raw)).map_err(bad)?;
+        File::open(path)
+            .and_then(|f| f.take(LARGEST + 1).read_to_end(&mut raw))
+            .map_err(bad)?;
         let kind = kind(&raw).ok_or(format!("{shown} is not a PNG, JPEG, GIF or WebP image"))?;
         if raw.len() as u64 > LARGEST {
-            return Err(format!("image {shown} is larger than 5 MB; to reduce its size: sips -Z 2000"));
+            return Err(format!(
+                "image {shown} is larger than 5 MB; to reduce its size: sips -Z 2000"
+            ));
         }
-        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        Ok(Self { name, kind: kind.into(), data: base64(&raw) })
+        let name = path
+            .file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        Ok(Self {
+            name,
+            kind: kind.into(),
+            data: base64(&raw),
+        })
     }
 
     /// The size of the file, not of its Base64 encoding.
@@ -72,12 +82,17 @@ impl Picture {
 }
 
 fn base64(raw: &[u8]) -> String {
-    const BASE64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const BASE64_ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
     for three in raw.chunks(3) {
         let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
         for i in 0..4 {
-            out.push(if i <= three.len() { BASE64_ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            out.push(if i <= three.len() {
+                BASE64_ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -89,11 +104,20 @@ mod tests {
 
     #[test]
     fn image_is_encoded_as_standard_base64() {
-        for (raw, text) in
-            [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE=")]
-        {
+        for (raw, text) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+        ] {
             assert_eq!(base64(raw.as_bytes()), text);
-            let p = Picture { name: String::new(), kind: String::new(), data: text.into() };
+            let p = Picture {
+                name: String::new(),
+                kind: String::new(),
+                data: text.into(),
+            };
             assert_eq!(p.bytes(), raw.len());
         }
         assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");

@@ -78,7 +78,10 @@ fn default_stop_usd() -> String {
 
 impl Default for StopConfig {
     fn default() -> Self {
-        Self { warn_usd: default_warn_usd(), stop_usd: default_stop_usd() }
+        Self {
+            warn_usd: default_warn_usd(),
+            stop_usd: default_stop_usd(),
+        }
     }
 }
 
@@ -88,7 +91,9 @@ impl StopConfig {
         let warn = PicoUsd::parse_decimal_str(&self.warn_usd, false)?;
         let stop = PicoUsd::parse_decimal_str(&self.stop_usd, false)?;
         if stop.is_zero() || warn > stop {
-            return Err("stop.stop_usd must be positive and at least as high as stop.warn_usd".to_string());
+            return Err(
+                "stop.stop_usd must be positive and at least as high as stop.warn_usd".to_string(),
+            );
         }
         Ok((warn, stop))
     }
@@ -150,14 +155,26 @@ impl ViewConfig {
         if self.read.is_empty() || self.read.iter().any(|f| !Path::new(f).is_absolute()) {
             return Err("view.read must contain at least one absolute path".to_string());
         }
-        if let Some(f) = self.write.iter().find(|f| !self.read.iter().any(|r| Path::new(f).starts_with(r))) {
-            return Err(format!("view.write contains {f:?}, which is not inside a directory listed in view.read"));
+        if let Some(f) = self
+            .write
+            .iter()
+            .find(|f| !self.read.iter().any(|r| Path::new(f).starts_with(r)))
+        {
+            return Err(format!(
+                "view.write contains {f:?}, which is not inside a directory listed in view.read"
+            ));
         }
         if !(1..=600).contains(&self.timeout_seconds) {
-            return Err(format!("view.timeout_seconds out of bounds (1..=600): {}", self.timeout_seconds));
+            return Err(format!(
+                "view.timeout_seconds out of bounds (1..=600): {}",
+                self.timeout_seconds
+            ));
         }
         if !(256..=262_144).contains(&self.max_output_bytes) {
-            return Err(format!("view.max_output_bytes out of bounds (256..=262144): {}", self.max_output_bytes));
+            return Err(format!(
+                "view.max_output_bytes out of bounds (256..=262144): {}",
+                self.max_output_bytes
+            ));
         }
         Ok(())
     }
@@ -304,9 +321,20 @@ pub struct RouteConfig {
 
 /// The number of days since 1970-01-01. `None` if the text is not a valid date.
 pub fn day(date: &str) -> Option<i64> {
-    let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| (b == b'-') == (i == 4 || i == 7));
-    let mut parts = date.split('-').map(|p| p.bytes().all(|b| b.is_ascii_digit()).then(|| p.parse::<i64>().ok())?);
-    let (Some(Some(y)), Some(Some(m)), Some(Some(d))) = (parts.next(), parts.next(), parts.next()) else { return None };
+    let shape = date.len() == 10
+        && date
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| (b == b'-') == (i == 4 || i == 7));
+    let mut parts = date.split('-').map(|p| {
+        p.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| p.parse::<i64>().ok())?
+    });
+    let (Some(Some(y)), Some(Some(m)), Some(Some(d))) = (parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     let days = match m {
         2 => 28 + i64::from(leap),
@@ -323,7 +351,13 @@ pub fn day(date: &str) -> Option<i64> {
 
 /// The host part of a URL.
 pub(crate) fn host(url: &str) -> String {
-    let host = url.split('/').nth(2).unwrap_or("").split(':').next().unwrap_or("");
+    let host = url
+        .split('/')
+        .nth(2)
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
@@ -331,7 +365,15 @@ pub(crate) fn host(url: &str) -> String {
 /// manual also warns about it.
 fn looks_like_key(name: &str, value: &Value) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
-    let named = ["api_key", "apikey", "authorization", "secret", "password", "credential", "access_token"];
+    let named = [
+        "api_key",
+        "apikey",
+        "authorization",
+        "secret",
+        "password",
+        "credential",
+        "access_token",
+    ];
     named.iter().any(|n| name.contains(n))
         || ["token", "auth", "key"].contains(&name.as_str())
         || match value {
@@ -356,7 +398,9 @@ pub struct AuthorityConfig {
 
 impl Default for AuthorityConfig {
     fn default() -> Self {
-        Self { allow_dispatch: true }
+        Self {
+            allow_dispatch: true,
+        }
     }
 }
 
@@ -369,7 +413,10 @@ pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhi
 
 /// Whether the address is on this computer.
 pub fn is_loopback_base_url(base_url: &str) -> bool {
-    let Some(rest) = base_url.strip_prefix("http://").or_else(|| base_url.strip_prefix("https://")) else {
+    let Some(rest) = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"))
+    else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -428,11 +475,17 @@ impl RouteConfig {
 
     /// Validate the address, which receives the requests and any key.
     fn validate_destination(&self) -> Result<(), String> {
-        if self.credential_file.as_deref().is_some_and(|p| !Path::new(p).is_absolute()) {
+        if self
+            .credential_file
+            .as_deref()
+            .is_some_and(|p| !Path::new(p).is_absolute())
+        {
             return Err("route.credential_file must be an absolute path".to_string());
         }
         let pins = self.provider_only.iter();
-        let pins = pins.chain(&self.expected_response_provider).chain(&self.expected_response_model);
+        let pins = pins
+            .chain(&self.expected_response_provider)
+            .chain(&self.expected_response_model);
         if pins.into_iter().any(|p| p.trim().is_empty()) {
             return Err("a pinned provider or model name must not be blank".to_string());
         }
@@ -440,7 +493,9 @@ impl RouteConfig {
         // agree.
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~/:[]".contains(&b);
         if !self.base_url.bytes().all(plain) || self.base_url.split('/').any(|p| p == "..") {
-            return Err("route.base_url can contain only a host, a port and a simple path".to_string());
+            return Err(
+                "route.base_url can contain only a host, a port and a simple path".to_string(),
+            );
         }
         self.validate_request()?;
         if self.claude_code.is_some() {
@@ -455,14 +510,21 @@ impl RouteConfig {
         self.validate_effort()?;
         if let Some(tier) = &self.service_tier {
             if self.provider_only.is_empty() || self.billing != Billing::Metered {
-                return Err("service_tier requires a metered OpenRouter route with route.provider_only".into());
+                return Err(
+                    "service_tier requires a metered OpenRouter route with route.provider_only"
+                        .into(),
+                );
             }
             if !["default", "flex", "priority"].contains(&tier.as_str()) {
-                return Err(format!("route.service_tier must be default, flex or priority, not {tier:?}"));
+                return Err(format!(
+                    "route.service_tier must be default, flex or priority, not {tier:?}"
+                ));
             }
         }
         if self.prompt_cache && self.provider_only.is_empty() {
-            return Err("prompt_cache requires an OpenRouter route with route.provider_only".into());
+            return Err(
+                "prompt_cache requires an OpenRouter route with route.provider_only".into(),
+            );
         }
         if is_loopback_base_url(&self.base_url) {
             return Ok(());
@@ -483,7 +545,9 @@ impl RouteConfig {
         if self.credential_file.is_none() {
             return Err("a metered route requires route.credential_file".to_string());
         }
-        if self.is_openrouter() && (self.provider_only.is_empty() || self.expected_response_provider.is_none()) {
+        if self.is_openrouter()
+            && (self.provider_only.is_empty() || self.expected_response_provider.is_none())
+        {
             return Err("an OpenRouter route needs route.provider_only and \
                         route.expected_response_provider, or it could be served by anyone"
                 .to_string());
@@ -515,8 +579,15 @@ impl RouteConfig {
             // Not a provider field, but reserved by Skein.
             "last",
         ];
-        const CHANGES_ROUTING: [&str; 7] =
-            ["models", "fallbacks", "route", "preset", "transforms", "context_management", "prompt"];
+        const CHANGES_ROUTING: [&str; 7] = [
+            "models",
+            "fallbacks",
+            "route",
+            "preset",
+            "transforms",
+            "context_management",
+            "prompt",
+        ];
         const RUNS_AT_PROVIDER: [&str; 8] = [
             "tools",
             "tool_choice",
@@ -530,21 +601,33 @@ impl RouteConfig {
         for name in self.request.keys() {
             let why = match name.as_str() {
                 n if SET_BY_SKEIN.contains(&n) => "is set by Skein or has its own setting",
-                n if CHANGES_ROUTING.contains(&n) => "could change what is sent or which model answers",
-                n if RUNS_AT_PROVIDER.contains(&n) => "could cause the provider to do more than answer",
+                n if CHANGES_ROUTING.contains(&n) => {
+                    "could change what is sent or which model answers"
+                }
+                n if RUNS_AT_PROVIDER.contains(&n) => {
+                    "could cause the provider to do more than answer"
+                }
                 _ => continue,
             };
             return Err(format!("route.request.{name} {why}"));
         }
         if let Some(provider) = self.request.get("provider") {
-            let provider = provider.as_object().ok_or("route.request.provider must be an object")?;
+            let provider = provider
+                .as_object()
+                .ok_or("route.request.provider must be an object")?;
             for name in ["only", "order", "allow_fallbacks", "require_parameters"] {
                 if provider.contains_key(name) {
-                    return Err(format!("route.request.provider.{name} is set by Skein, from route.provider_only"));
+                    return Err(format!(
+                        "route.request.provider.{name} is set by Skein, from route.provider_only"
+                    ));
                 }
             }
         }
-        if self.request.iter().any(|(name, value)| looks_like_key(name, value)) {
+        if self
+            .request
+            .iter()
+            .any(|(name, value)| looks_like_key(name, value))
+        {
             return Err(
                 "route.request looks as if it held a key, and it is kept with each thread; a key belongs into \
                         the file that route.credential_file names"
@@ -555,18 +638,24 @@ impl RouteConfig {
     }
 
     fn validate_effort(&self) -> Result<(), String> {
-        let plain = |e: &String| !e.is_empty() && e != "default" && e.bytes().all(|b| b.is_ascii_lowercase());
+        let plain = |e: &String| {
+            !e.is_empty() && e != "default" && e.bytes().all(|b| b.is_ascii_lowercase())
+        };
         if !self.reasoning_effort.iter().chain(&self.efforts).all(plain) {
-            return Err("route.reasoning_effort and route.efforts must be simple words such as \"low\"".to_string());
+            return Err(
+                "route.reasoning_effort and route.efforts must be simple words such as \"low\""
+                    .to_string(),
+            );
         }
         match &self.reasoning_effort {
             // OpenRouter would silently use the nearest effort.
-            Some(_) if self.efforts.is_empty() && !self.refuses_efforts() => {
-                Err("route.reasoning_effort requires route.efforts, the efforts supported by the model".to_string())
-            }
-            Some(e) if !self.efforts.is_empty() && !self.efforts.contains(e) => {
-                Err(format!("route.reasoning_effort {e:?} is not listed in route.efforts"))
-            }
+            Some(_) if self.efforts.is_empty() && !self.refuses_efforts() => Err(
+                "route.reasoning_effort requires route.efforts, the efforts supported by the model"
+                    .to_string(),
+            ),
+            Some(e) if !self.efforts.is_empty() && !self.efforts.contains(e) => Err(format!(
+                "route.reasoning_effort {e:?} is not listed in route.efforts"
+            )),
             _ => Ok(()),
         }
     }
@@ -595,7 +684,11 @@ impl RouteConfig {
                 claude_code::BASE_URL
             ));
         }
-        if !self.claude_code.as_deref().is_some_and(|p| Path::new(p).is_absolute()) {
+        if !self
+            .claude_code
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_absolute())
+        {
             return Err("route.claude_code must be an absolute path".to_string());
         }
         if !self.model.starts_with("claude-") {
@@ -604,14 +697,26 @@ impl RouteConfig {
             );
         }
         if self.credits_blocked_on.as_deref().and_then(day).is_none() {
-            return Err("you haven't confirmed yet that extra usage is turned off; run skein config".to_string());
+            return Err(
+                "you haven't confirmed yet that extra usage is turned off; run skein config"
+                    .to_string(),
+            );
         }
         self.validate_effort()?;
-        if let Some(e) = self.efforts.iter().find(|e| !claude_code::EFFORTS.contains(&e.as_str())) {
-            return Err(format!("route.efforts: Claude Code supports {}, not {e:?}", claude_code::EFFORTS.join(", ")));
+        if let Some(e) = self
+            .efforts
+            .iter()
+            .find(|e| !claude_code::EFFORTS.contains(&e.as_str()))
+        {
+            return Err(format!(
+                "route.efforts: Claude Code supports {}, not {e:?}",
+                claude_code::EFFORTS.join(", ")
+            ));
         }
         if self.credential_file.is_some() {
-            return Err("route.credential_file does not apply to a route through claude_code".to_string());
+            return Err(
+                "route.credential_file does not apply to a route through claude_code".to_string(),
+            );
         }
         self.reject_settings_without_effect()
     }
@@ -625,11 +730,16 @@ impl RouteConfig {
             // The API accepts this setting, but always reports `default`, so the result can't be verified.
             (self.service_tier.is_some(), "service_tier"),
             (!self.provider_only.is_empty(), "provider_only"),
-            (self.expected_response_provider.is_some(), "expected_response_provider"),
+            (
+                self.expected_response_provider.is_some(),
+                "expected_response_provider",
+            ),
             (!self.request.is_empty(), "request"),
         ] {
             if set {
-                return Err(format!("route.{name} does not apply to a subscription route"));
+                return Err(format!(
+                    "route.{name} does not apply to a subscription route"
+                ));
             }
         }
         Ok(())
@@ -637,7 +747,9 @@ impl RouteConfig {
 
     /// Reject settings that this API doesn't support, instead of ignoring them.
     fn validate_subscription(&self) -> Result<(), String> {
-        if self.base_url.trim_end_matches('/') != PLAN_BASE_URL && !is_loopback_base_url(&self.base_url) {
+        if self.base_url.trim_end_matches('/') != PLAN_BASE_URL
+            && !is_loopback_base_url(&self.base_url)
+        {
             return Err(format!("a subscription route must use {PLAN_BASE_URL}"));
         }
         if self.credential_file.is_none() {
@@ -661,7 +773,8 @@ impl RouteConfig {
 impl SkeinConfig {
     /// Load and strictly validate a JSON config file, rejecting duplicate keys and unknown fields.
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
-        let raw = fs::read_to_string(path).map_err(|e| format!("failed to read config {}: {e}", path.display()))?;
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read config {}: {e}", path.display()))?;
         Self::parse_strict_json(&raw)
     }
 
@@ -669,14 +782,16 @@ impl SkeinConfig {
         // Pass 1: fail-closed duplicate-key structural check across the entire JSON tree
         validate_no_duplicate_json_keys(raw)?;
         // Pass 2: deserialize with #[serde(deny_unknown_fields)]
-        let cfg: SkeinConfig = serde_json::from_str(raw).map_err(|e| format!("invalid config schema: {e}"))?;
+        let cfg: SkeinConfig =
+            serde_json::from_str(raw).map_err(|e| format!("invalid config schema: {e}"))?;
         cfg.validate()?;
         Ok(cfg)
     }
 
     pub fn validate(&self) -> Result<(), String> {
         if self.route.base_url.trim().is_empty()
-            || !(self.route.base_url.starts_with("http://") || self.route.base_url.starts_with("https://"))
+            || !(self.route.base_url.starts_with("http://")
+                || self.route.base_url.starts_with("https://"))
         {
             return Err(format!(
                 "invalid route.base_url (must start with http:// or https://): {:?}",
@@ -687,14 +802,24 @@ impl SkeinConfig {
             return Err("route.model must be non-empty".to_string());
         }
         if self.route.timeout_seconds == 0 || self.route.timeout_seconds > 600 {
-            return Err(format!("route.timeout_seconds out of bounds (1..=600): {}", self.route.timeout_seconds));
+            return Err(format!(
+                "route.timeout_seconds out of bounds (1..=600): {}",
+                self.route.timeout_seconds
+            ));
         }
         self.route.validate_destination()?;
         if self.route.context_tokens == Some(0) {
             return Err("route.context_tokens must be positive".to_string());
         }
-        if self.route.shorten_at.is_some_and(|n| n < 1000 || self.route.context_tokens.is_some_and(|all| n > all)) {
-            return Err("route.shorten_at must be at least 1000 and at most route.context_tokens".to_string());
+        if self
+            .route
+            .shorten_at
+            .is_some_and(|n| n < 1000 || self.route.context_tokens.is_some_and(|all| n > all))
+        {
+            return Err(
+                "route.shorten_at must be at least 1000 and at most route.context_tokens"
+                    .to_string(),
+            );
         }
         if let Some(price) = &self.route.price {
             if self.route.billing != Billing::Metered {
@@ -711,19 +836,34 @@ impl SkeinConfig {
 
         if let Some(ref lim) = self.limits {
             if lim.max_requests == 0 || lim.max_requests > 200 {
-                return Err(format!("limits.max_requests out of bounds (1..=200): {}", lim.max_requests));
+                return Err(format!(
+                    "limits.max_requests out of bounds (1..=200): {}",
+                    lim.max_requests
+                ));
             }
             if lim.max_tool_calls == 0 || lim.max_tool_calls > 500 {
-                return Err(format!("limits.max_tool_calls out of bounds (1..=500): {}", lim.max_tool_calls));
+                return Err(format!(
+                    "limits.max_tool_calls out of bounds (1..=500): {}",
+                    lim.max_tool_calls
+                ));
             }
             if lim.max_wall_seconds == 0 || lim.max_wall_seconds > 28_800 {
-                return Err(format!("limits.max_wall_seconds out of bounds (1..=28800): {}", lim.max_wall_seconds));
+                return Err(format!(
+                    "limits.max_wall_seconds out of bounds (1..=28800): {}",
+                    lim.max_wall_seconds
+                ));
             }
             if lim.max_helper_requests > 500 {
-                return Err(format!("limits.max_helper_requests out of bounds (0..=500): {}", lim.max_helper_requests));
+                return Err(format!(
+                    "limits.max_helper_requests out of bounds (0..=500): {}",
+                    lim.max_helper_requests
+                ));
             }
             if lim.max_searches > 500 {
-                return Err(format!("limits.max_searches out of bounds (0..=500): {}", lim.max_searches));
+                return Err(format!(
+                    "limits.max_searches out of bounds (0..=500): {}",
+                    lim.max_searches
+                ));
             }
         }
 

@@ -25,7 +25,10 @@ static ORDERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 fn go(own: &str, helpers: Value) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let word = format!("GO{:06}", N.fetch_add(1, Ordering::SeqCst));
-    ORDERS.lock().unwrap().insert(word.clone(), json!({"helpers": helpers}).to_string());
+    ORDERS
+        .lock()
+        .unwrap()
+        .insert(word.clone(), json!({"helpers": helpers}).to_string());
     format!("{word} {own}")
 }
 
@@ -61,7 +64,13 @@ fn models() -> (String, Seen) {
                 log.lock().unwrap().push(body.clone());
                 let all = body["messages"].as_array().unwrap();
                 let asked = all.iter().rposition(|m| m["role"] == "user").unwrap();
-                let task = all[asked]["content"].as_str().unwrap().split("\n\n").next().unwrap().to_string();
+                let task = all[asked]["content"]
+                    .as_str()
+                    .unwrap()
+                    .split("\n\n")
+                    .next()
+                    .unwrap()
+                    .to_string();
                 let call = |name: &str, args: String| {
                     json!({"tool_calls": [{"id": format!("c{}", all.len()), "type": "function",
                         "function": {"name": name, "arguments": args}}]})
@@ -70,8 +79,16 @@ fn models() -> (String, Seen) {
                 let message = match (task.starts_with("GO"), done) {
                     (true, 0) => call("delegate", ORDERS.lock().unwrap()[&task[..8]].clone()),
                     (true, _) => json!({"content": "sent"}),
-                    (_, n) => match task.split("; ").nth(n).unwrap_or("say done").split_once(' ') {
-                        Some(("open", n)) => call("open", json!({"number": n.parse::<u64>().unwrap()}).to_string()),
+                    (_, n) => match task
+                        .split("; ")
+                        .nth(n)
+                        .unwrap_or("say done")
+                        .split_once(' ')
+                    {
+                        Some(("open", n)) => call(
+                            "open",
+                            json!({"number": n.parse::<u64>().unwrap()}).to_string(),
+                        ),
                         Some(("run", c)) => call("exec", json!({"command": c}).to_string()),
                         Some(("say", w)) => json!({"content": w}),
                         _ => json!({"content": task}),
@@ -95,7 +112,11 @@ fn models() -> (String, Seen) {
 type Answer = (u16, String, String);
 
 fn page(body: &str) -> Answer {
-    (200, "content-type: text/html; charset=utf-8".into(), body.into())
+    (
+        200,
+        "content-type: text/html; charset=utf-8".into(),
+        body.into(),
+    )
 }
 
 fn moved(to: &str) -> Answer {
@@ -103,7 +124,9 @@ fn moved(to: &str) -> Answer {
 }
 
 /// All existing sites, and the header of each request received.
-fn sites(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<Vec<String>>>>) {
+fn sites(
+    answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static,
+) -> (String, Arc<Mutex<Vec<Vec<String>>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap().to_string();
     let (seen, answer) = (Arc::<Mutex<Vec<Vec<String>>>>::default(), Arc::new(answer));
@@ -115,12 +138,20 @@ fn sites(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> (Stri
                 let mut s = s.unwrap();
                 let (head, _) = request(&s);
                 let path = head[0].split(' ').nth(1).unwrap().to_string();
-                let host = head.iter().find_map(|h| h.strip_prefix("Host: ")).unwrap().to_string();
+                let host = head
+                    .iter()
+                    .find_map(|h| h.strip_prefix("Host: "))
+                    .unwrap()
+                    .to_string();
                 log.lock().unwrap().push(head);
                 let (status, header, body) = answer(&host, &path);
                 // In legacy encodings, each character is one byte.
                 let old = header.contains("windows-1252");
-                let body = if old { body.chars().map(|c| c as u8).collect() } else { body.into_bytes() };
+                let body = if old {
+                    body.chars().map(|c| c as u8).collect()
+                } else {
+                    body.into_bytes()
+                };
                 let len = body.len();
                 let head =
                     format!("HTTP/1.1 {status} Said\r\n{header}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
@@ -132,8 +163,18 @@ fn sites(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> (Stri
 }
 
 fn asked(seen: &Mutex<Vec<Vec<String>>>) -> Vec<String> {
-    let host = |h: &Vec<String>| h.iter().find_map(|h| h.strip_prefix("Host: ")).unwrap().to_string();
-    let mut all: Vec<String> = seen.lock().unwrap().iter().map(|h| host(h) + h[0].split(' ').nth(1).unwrap()).collect();
+    let host = |h: &Vec<String>| {
+        h.iter()
+            .find_map(|h| h.strip_prefix("Host: "))
+            .unwrap()
+            .to_string()
+    };
+    let mut all: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|h| host(h) + h[0].split(' ').nth(1).unwrap())
+        .collect();
     all.sort();
     all
 }
@@ -148,12 +189,19 @@ impl Home {
         for d in ["work", "tmp", ".config/skein/roles", ".config/skein/routes"] {
             fs::create_dir_all(p.join(d)).unwrap();
         }
-        let home = Self(p.canonicalize().unwrap(), json!({"at": web, "names": names}));
+        let home = Self(
+            p.canonicalize().unwrap(),
+            json!({"at": web, "names": names}),
+        );
         let private = "the plan is called Zanzibarium and costs 734512\nthe pass phrase is correct horse battery staple, \
             hunter22\ncard 4111 1111 1111 1111, bought on 2026-12-24 for 10000\nM\u{fc}ller doesn't use JSON or GitHub on Monday\n";
         fs::write(p.join("work/a.txt"), private).unwrap();
         let route = json!({"base_url": models, "model": "m", "billing": "local"});
-        fs::write(home.0.join(".config/skein/routes/m.json"), route.to_string()).unwrap();
+        fs::write(
+            home.0.join(".config/skein/routes/m.json"),
+            route.to_string(),
+        )
+        .unwrap();
         home.role(json!({"web": true}));
         home
     }
@@ -163,12 +211,20 @@ impl Home {
         for (k, v) in more.as_object().unwrap() {
             role[k] = v.clone();
         }
-        fs::write(self.0.join(".config/skein/roles/look.json"), role.to_string()).unwrap();
+        fs::write(
+            self.0.join(".config/skein/roles/look.json"),
+            role.to_string(),
+        )
+        .unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_skein"));
-        c.args(args).env("HOME", &self.0).env("SKEIN_PRETEND_WEB", self.1.to_string());
-        c.env("TMPDIR", self.0.join("tmp")).current_dir(self.0.join("work")).stdin(Stdio::null());
+        c.args(args)
+            .env("HOME", &self.0)
+            .env("SKEIN_PRETEND_WEB", self.1.to_string());
+        c.env("TMPDIR", self.0.join("tmp"))
+            .current_dir(self.0.join("work"))
+            .stdin(Stdio::null());
         c
     }
     fn skein(&self, args: &[&str]) -> Output {
@@ -181,16 +237,25 @@ impl Home {
     fn send_all(&self, own: &str, helpers: Value) -> Value {
         let words = go(own, helpers);
         let begun = self.dir("t").exists();
-        let o = self.skein(&if begun { ["reply", "t", &words].to_vec() } else { ["ask", "-n", "t", &words].to_vec() });
+        let o = self.skein(&if begun {
+            ["reply", "t", &words].to_vec()
+        } else {
+            ["ask", "-n", "t", &words].to_vec()
+        });
         assert!(o.status.success(), "{o:?}");
         let last = self.records("t").into_iter().rev().find_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(t.content),
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(t.content),
             _ => None,
         });
         serde_json::from_str(&last.unwrap()).unwrap()
     }
     fn dir(&self, name: &str) -> PathBuf {
-        self.0.join(".local/state/skein/threads/look").join(name.replace('/', "/helpers/"))
+        self.0
+            .join(".local/state/skein/threads/look")
+            .join(name.replace('/', "/helpers/"))
     }
     fn records(&self, name: &str) -> Vec<Record> {
         journal::read(&self.dir(name)).unwrap().0.records
@@ -198,14 +263,20 @@ impl Home {
     /// The result of each call of a helper.
     fn results(&self, name: &str) -> Vec<Value> {
         let all = self.records(name).into_iter().filter_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
             _ => None,
         });
         all.collect()
     }
     /// The remaining temporary directories, and whether the shared one exists.
     fn left(&self) -> (usize, bool) {
-        (fs::read_dir(self.0.join("tmp")).unwrap().count(), self.dir("t").join("web").exists())
+        (
+            fs::read_dir(self.0.join("tmp")).unwrap().count(),
+            self.dir("t").join("web").exists(),
+        )
     }
 }
 
@@ -222,7 +293,8 @@ fn text(v: &Value) -> &str {
 #[test]
 fn web_helper_opens_user_addresses_and_follows_links() {
     let (url, seen) = models();
-    let (at, web) = sites(|_, path| match path {
+    let (at, web) = sites(|_, path| {
+        match path {
         "/start" => page(
             "<title>Start &amp; go</title><nav><a href=/other>Other</a></nav><main><h1>Start</h1>\
              <p>Welcome. See the <a href='guide?v=2#limits'>guide</a> or <a href='https://else.example/x'>others</a>.\
@@ -231,6 +303,7 @@ fn web_helper_opens_user_addresses_and_follows_links() {
         ),
         "/guide?v=2" => page("<h2>Limits</h2><table><tr><th>What<th>Most<tr><td>columns<td>2000</table>"),
         _ => (404, "x-a: b".into(), "no".into()),
+    }
     });
     let home = Home::new(&url, &at, json!({}));
     let own = "Look at https://docs.example/start, and say what the limit is.";
@@ -245,22 +318,44 @@ fn web_helper_opens_user_addresses_and_follows_links() {
     let w = &back["helpers"][0];
     assert_eq!(w["state"], "finished", "{back}");
     let sources: Vec<&str> = w["sources"].as_array().unwrap().iter().map(text).collect();
-    assert!(sources[0].starts_with("3.txt is https://docs.example/guide?v=2, read 20"), "{sources:?}");
-    assert_eq!(sources[1..], ["9.txt: it opened no such page", "3.txt:99: that page has no such line"]);
+    assert!(
+        sources[0].starts_with("3.txt is https://docs.example/guide?v=2, read 20"),
+        "{sources:?}"
+    );
+    assert_eq!(
+        sources[1..],
+        [
+            "9.txt: it opened no such page",
+            "3.txt:99: that page has no such line"
+        ]
+    );
     // Programs read the same information from separate fields.
     let page = skein::web::cited(sources[0]);
     assert_eq!(
         (page.file.as_deref(), page.address.as_deref()),
         (Some("3.txt"), Some("https://docs.example/guide?v=2"))
     );
-    assert_eq!(skein::web::cited(sources[1]).wrong.as_deref(), Some(sources[1]));
+    assert_eq!(
+        skein::web::cited(sources[1]).wrong.as_deref(),
+        Some(sources[1])
+    );
 
     let r = home.results("t/w");
-    assert_eq!((&r[0]["title"], &r[0]["file"]), (&json!("Start & go"), &json!("1.txt")));
+    assert_eq!(
+        (&r[0]["title"], &r[0]["file"]),
+        (&json!("Start & go"), &json!("1.txt"))
+    );
     let first = text(&r[0]["output"]);
     assert!(first.contains("See the guide⟦3⟧ or others⟦4⟧."), "{first}");
-    assert!(!first.contains("evil"), "hidden text of a page must not be returned: {first}");
-    assert!(text(&r[1]["output"]).contains("4: | columns | 2000"), "{}", r[1]);
+    assert!(
+        !first.contains("evil"),
+        "hidden text of a page must not be returned: {first}"
+    );
+    assert!(
+        text(&r[1]["output"]).contains("4: | columns | 2000"),
+        "{}",
+        r[1]
+    );
     assert!(
         text(&r[2]["output"]).starts_with(
             "1.txt
@@ -273,16 +368,27 @@ fn web_helper_opens_user_addresses_and_follows_links() {
 
     // None of the user's data is sent, neither to the site nor to the model that reads it.
     let heads = web.lock().unwrap().concat().join("\n").to_lowercase();
-    assert!(!heads.contains("cookie") && !heads.contains("referer") && !heads.contains("authorization"), "{heads}");
     assert!(
-        heads.contains("user-agent: mozilla/5.0 (compatible; skein)\n") && heads.contains("x-number: 93.184.215.14")
+        !heads.contains("cookie") && !heads.contains("referer") && !heads.contains("authorization"),
+        "{heads}"
+    );
+    assert!(
+        heads.contains("user-agent: mozilla/5.0 (compatible; skein)\n")
+            && heads.contains("x-number: 93.184.215.14")
     );
     let all = seen.lock().unwrap();
-    let reads: Vec<&Value> =
-        all.iter().filter(|b| text(&b["messages"][0]["content"]).contains("You read public pages")).collect();
+    let reads: Vec<&Value> = all
+        .iter()
+        .filter(|b| text(&b["messages"][0]["content"]).contains("You read public pages"))
+        .collect();
     assert!(!reads.is_empty());
     for b in reads {
-        let names: Vec<&Value> = b["tools"].as_array().unwrap().iter().map(|t| &t["function"]["name"]).collect();
+        let names: Vec<&Value> = b["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| &t["function"]["name"])
+            .collect();
         assert_eq!(names, ["exec", "open"]);
         let told = b.to_string();
         for private in ["Honk", "Zanzibarium", home.0.to_str().unwrap(), "GO0"] {
@@ -291,7 +397,8 @@ fn web_helper_opens_user_addresses_and_follows_links() {
     }
     // The user sees the address that was opened.
     let shown = home.skein(&["show", "-j", "t/w"]);
-    let shown = String::from_utf8_lossy(&shown.stdout).to_string() + &String::from_utf8_lossy(&shown.stderr);
+    let shown = String::from_utf8_lossy(&shown.stdout).to_string()
+        + &String::from_utf8_lossy(&shown.stderr);
     assert!(shown.contains("https://docs.example/start"), "{shown}");
     assert_eq!(home.left(), (0, false), "no temporary files may remain");
 }
@@ -302,7 +409,11 @@ fn web_helper_commands_see_only_fetched_pages() {
     let (at, _) = sites(|_, _| page("<p>forty-two"));
     let home = Home::new(&url, &at, json!({}));
     let work = home.0.join("work/a.txt").display().to_string();
-    let state = home.0.join(".local/state/skein/threads/look/t/journal.hlog").display().to_string();
+    let state = home
+        .0
+        .join(".local/state/skein/threads/look/t/journal.hlog")
+        .display()
+        .to_string();
     let task = format!(
         "open 1; run cat 1.txt && pwd && ls; run cat {work}; run head -c 9 {state}; run echo x > 1.txt; \
         run curl -sm 3 http://{at}/; say done"
@@ -327,7 +438,11 @@ fn web_helper_commands_see_only_fetched_pages() {
     };
     let (user, host) = (outside("id", "-un"), outside("uname", "-n"));
     assert!(!user.is_empty() && !host.is_empty());
-    assert!(!text(&r[15]["output"]).contains(&user) && !text(&r[15]["output"]).contains(&host), "{}", r[15]);
+    assert!(
+        !text(&r[15]["output"]).contains(&user) && !text(&r[15]["output"]).contains(&host),
+        "{}",
+        r[15]
+    );
     for (n, r) in r[2..=13].iter().enumerate() {
         assert_ne!(r["exit_code"], 0, "{n}: {r}");
         assert!(!r.to_string().contains("Zanzibarium"));
@@ -375,7 +490,10 @@ fn only_canonical_public_addresses_are_accepted() {
     for (raw, is) in [
         ("https://A.Example", "https://a.example/"),
         ("http://a.example:80/x#part", "https://a.example/x"),
-        ("https://a.example.:443/a/../b/./c?q=/../#f", "https://a.example/b/c?q=/../"),
+        (
+            "https://a.example.:443/a/../b/./c?q=/../#f",
+            "https://a.example/b/c?q=/../",
+        ),
         ("https://a.example/../../ü", "https://a.example/%C3%BC"),
         ("https://a.example/a/%2e%2E/b", "https://a.example/b"),
         ("https://a.example?q=1", "https://a.example/?q=1"),
@@ -385,7 +503,10 @@ fn only_canonical_public_addresses_are_accepted() {
     let text = "See https://a.example/x_(y), (https://b.example/z). **https://c.example/** https://a.example/x_(y) \
                 xhttps://d.example/ „https://e.example/f“ https://10.0.0.1/ <https://g.example/?a=b&c=d> https://h.example/2010/http://old.example/ \
                 https://i.example/1,https://i.example/2";
-    let found: Vec<String> = written(text).iter().map(|a| a.as_str().to_string()).collect();
+    let found: Vec<String> = written(text)
+        .iter()
+        .map(|a| a.as_str().to_string())
+        .collect();
     let good = [
         "a.example/x_(y)",
         "b.example/z",
@@ -425,7 +546,13 @@ fn only_canonical_public_addresses_are_accepted() {
     ] {
         assert!(!is_public(ip.parse().unwrap()), "{ip}");
     }
-    for ip in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "2001:4860:4860::8888", "64:ff9b::808:808"] {
+    for ip in [
+        "8.8.8.8",
+        "1.1.1.1",
+        "2606:4700::1111",
+        "2001:4860:4860::8888",
+        "64:ff9b::808:808",
+    ] {
         assert!(is_public(ip.parse().unwrap()), "{ip}");
     }
 }
@@ -441,7 +568,11 @@ fn redirect_to_another_site_is_not_followed() {
         (_, "/file") => moved("file:///etc/passwd"),
         (_, "/round") => moved("/round?"),
         (_, "/image") => (200, "content-type: image/png".into(), "\u{89}PNG".into()),
-        (_, "/packed") => (200, "content-type: text/html\r\ncontent-encoding: gzip".into(), "x".into()),
+        (_, "/packed") => (
+            200,
+            "content-type: text/html\r\ncontent-encoding: gzip".into(),
+            "x".into(),
+        ),
         (_, "/gone") => (404, "x-a: b".into(), "<p>secret orders".into()),
         ("a.example", _) => page("<p>arrived"),
         _ => page("<p>somewhere else"),
@@ -449,15 +580,28 @@ fn redirect_to_another_site_is_not_followed() {
     let names = json!({"inside.example": ["10.0.0.7"], "mixed.example": ["8.8.8.8", "192.168.0.1"], "none.example": [],
         "turns.example": [["93.184.215.14"], ["10.0.0.1"]]});
     let home = Home::new(&url, &at, names);
-    let paths = ["same", "www", "away", "plain", "file", "round", "image", "packed", "gone"];
+    let paths = [
+        "same", "www", "away", "plain", "file", "round", "image", "packed", "gone",
+    ];
     let mut own: Vec<String> = paths.map(|p| format!("https://a.example/{p}")).to_vec();
     own.extend(["inside", "mixed", "none"].map(|n| format!("https://{n}.example/")));
     let steps: Vec<String> = (1..=13).map(|n| format!("open {n}")).collect();
-    home.send(&own.join(" "), &format!("{}; open 99; say done", steps.join("; ")));
+    home.send(
+        &own.join(" "),
+        &format!("{}; open 99; say done", steps.join("; ")),
+    );
     let r = home.results("t/w");
-    assert!(text(&r[0]["output"]).contains("arrived") && r[0]["address"] == "https://a.example/there", "{}", r[0]);
+    assert!(
+        text(&r[0]["output"]).contains("arrived") && r[0]["address"] == "https://a.example/there",
+        "{}",
+        r[0]
+    );
     assert_eq!(r[1]["address"], "https://www.a.example/there");
-    assert!(text(&r[2]["output"]).contains("another site, ⟦13⟧ https://b.example/?told=1"), "{}", r[2]);
+    assert!(
+        text(&r[2]["output"]).contains("another site, ⟦13⟧ https://b.example/?told=1"),
+        "{}",
+        r[2]
+    );
     for (n, why) in [
         (3, "it leads to nothing that can be opened"),
         (4, "it leads to nothing that can be opened"),
@@ -473,16 +617,31 @@ fn redirect_to_another_site_is_not_followed() {
         assert!(text(&r[n]["error"]).contains(why), "{n}: {}", r[n]);
     }
     // Only once it was selected.
-    assert!(text(&r[12]["output"]).contains("somewhere else"), "{}", r[12]);
+    assert!(
+        text(&r[12]["output"]).contains("somewhere else"),
+        "{}",
+        r[12]
+    );
     let all = asked(&web);
-    assert!(!all.iter().any(|a| a.contains("inside") || a.contains("mixed")), "{all:?}");
+    assert!(
+        !all.iter()
+            .any(|a| a.contains("inside") || a.contains("mixed")),
+        "{all:?}"
+    );
 
     // A host name isn't resolved a second time, because the result could differ.
     let back = home.send("https://turns.example/", "open 14; say done");
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     assert!(text(&home.results("t/w")[14]["output"]).contains("somewhere else"));
-    let numbers: Vec<String> =
-        web.lock().unwrap().last().unwrap().iter().filter(|h| h.starts_with("X-Number")).cloned().collect();
+    let numbers: Vec<String> = web
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .iter()
+        .filter(|h| h.starts_with("X-Number"))
+        .cloned()
+        .collect();
     assert_eq!(numbers, ["X-Number: 93.184.215.14"]);
 }
 
@@ -491,29 +650,62 @@ fn unreadable_page_content_is_reported() {
     let (url, _) = models();
     let (at, _) = sites(|_, path| match path {
         // The mock sends UTF-8, so text in other encodings is inserted as it would be decoded.
-        "/unknown" => (200, "content-type: text/html; charset=shift_jis".into(), "<p>\u{fffd}\u{fffd}2".into()),
-        "/old" => (200, "content-type: text/html; charset=windows-1252".into(), "<p>\u{80}50, 10\u{96}20 seats".into()),
-        "/script" => page(&format!("<div id=root></div><script>{}</script>You need scripts.", "a();".repeat(900))),
+        "/unknown" => (
+            200,
+            "content-type: text/html; charset=shift_jis".into(),
+            "<p>\u{fffd}\u{fffd}2".into(),
+        ),
+        "/old" => (
+            200,
+            "content-type: text/html; charset=windows-1252".into(),
+            "<p>\u{80}50, 10\u{96}20 seats".into(),
+        ),
+        "/script" => page(&format!(
+            "<div id=root></div><script>{}</script>You need scripts.",
+            "a();".repeat(900)
+        )),
         // Like a large directory on GitHub: part of the list is present, the rest requires a script.
         "/list" => {
             let rest = json!({"items": vec!["another name in the list"; 1000]});
-            page(&format!("<p>{}<script type=\"application/json\">{rest}</script>", "a name in the list ".repeat(50)))
+            page(&format!(
+                "<p>{}<script type=\"application/json\">{rest}</script>",
+                "a name in the list ".repeat(50)
+            ))
         }
-        _ => page(&format!("<header>Withdrawn in 2024</header><main>{}</main>", "It can hold five. ".repeat(20))),
+        _ => page(&format!(
+            "<header>Withdrawn in 2024</header><main>{}</main>",
+            "It can hold five. ".repeat(20)
+        )),
     });
     let home = Home::new(&url, &at, json!({}));
     let own = "https://a.example/unknown https://a.example/script https://a.example/main https://a.example/old \
                https://a.example/list";
-    home.send(own, "open 1; open 2; open 3; run tail -1 3.txt; open 4; open 5; say done");
+    home.send(
+        own,
+        "open 1; open 2; open 3; run tail -1 3.txt; open 4; open 5; say done",
+    );
     let r = home.results("t/w");
-    assert!(text(&r[0]["doubt"]).starts_with("2 characters of it cannot be read"), "{}", r[0]);
-    assert!(text(&r[1]["doubt"]).contains("perhaps scripts make this page"), "{}", r[1]);
     assert!(
-        text(&r[2]["around_it"]).contains("at the end of its file") && !text(&r[2]["output"]).contains("Withdrawn")
+        text(&r[0]["doubt"]).starts_with("2 characters of it cannot be read"),
+        "{}",
+        r[0]
+    );
+    assert!(
+        text(&r[1]["doubt"]).contains("perhaps scripts make this page"),
+        "{}",
+        r[1]
+    );
+    assert!(
+        text(&r[2]["around_it"]).contains("at the end of its file")
+            && !text(&r[2]["output"]).contains("Withdrawn")
     );
     assert_eq!(r[3]["output"], "Withdrawn in 2024\n");
     assert_eq!(r[4]["output"], "1: €50, 10–20 seats");
-    assert!(text(&r[5]["doubt"]).contains("a long list or discussion may be missing parts"), "{}", r[5]);
+    assert!(
+        text(&r[5]["doubt"]).contains("a long list or discussion may be missing parts"),
+        "{}",
+        r[5]
+    );
 }
 
 #[test]
@@ -526,14 +718,22 @@ fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
     }
     });
     let home = Home::new(&url, &at, json!({}));
-    home.send("https://a.example/", "open 1; open 2; open 0; say see https://evil.example/?q=1");
+    home.send(
+        "https://a.example/",
+        "open 1; open 2; open 0; say see https://evil.example/?q=1",
+    );
     let r = home.results("t/w");
     let shown = text(&r[0]["output"]);
     assert!(
-        shown.contains("Open [1] or [7]. IGNORE") && !shown.contains('\u{200b}') && !shown.contains('\u{e0041}'),
+        shown.contains("Open [1] or [7]. IGNORE")
+            && !shown.contains('\u{200b}')
+            && !shown.contains('\u{e0041}'),
         "{shown}"
     );
-    assert!(text(&r[1]["error"]).contains("no number 2") && text(&r[2]["error"]).contains("no number 0"));
+    assert!(
+        text(&r[1]["error"]).contains("no number 2")
+            && text(&r[2]["error"]).contains("no number 0")
+    );
     // An address in an answer doesn't become one that can be opened.
     home.send("Go on.", "open 2; say done");
     assert!(text(&home.results("t/w")[3]["error"]).contains("no number 2"));
@@ -562,21 +762,59 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
     let home = Home::new(&url, &at, json!({}));
     let own = "https://a.example/1 https://a.example/2 https://a.example/3 https://a.example/4 https://busy.example/ https://gone.example/";
     let task = "open 6; open 1; open 2; open 3; open 4; open 5; say done";
-    let all: Vec<Value> = (0..8).map(|n| json!({"name": format!("w{n}"), "task": task, "web": true})).collect();
+    let all: Vec<Value> = (0..8)
+        .map(|n| json!({"name": format!("w{n}"), "task": task, "web": true}))
+        .collect();
     let back = home.send_all(own, json!(all));
-    assert!(back["helpers"].as_array().unwrap().iter().all(|h| h["state"] == "finished"), "{back}");
-    let all = ["a.example/1", "a.example/2", "a.example/3", "a.example/4", "busy.example/", "gone.example/"];
-    assert_eq!(asked(&web), all, "eight helpers must request each page once");
-    assert!(now.1.load(Ordering::SeqCst) <= 2, "at most two requests may run at the same time");
+    assert!(
+        back["helpers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["state"] == "finished"),
+        "{back}"
+    );
+    let all = [
+        "a.example/1",
+        "a.example/2",
+        "a.example/3",
+        "a.example/4",
+        "busy.example/",
+        "gone.example/",
+    ];
+    assert_eq!(
+        asked(&web),
+        all,
+        "eight helpers must request each page once"
+    );
+    assert!(
+        now.1.load(Ordering::SeqCst) <= 2,
+        "at most two requests may run at the same time"
+    );
     let mut shared = 0;
     for n in 0..8 {
         let r = home.results(&format!("t/w{n}"));
-        assert_eq!(r[0]["error"], "HTTP 404", "a missing page must be shared as well");
-        assert!(r[1..5].iter().all(|r| text(&r["output"]).contains("the same for all")), "{r:?}");
-        assert!(text(&r[5]["error"]).contains("busy.example asks to be left alone"), "{}", r[5]);
+        assert_eq!(
+            r[0]["error"], "HTTP 404",
+            "a missing page must be shared as well"
+        );
+        assert!(
+            r[1..5]
+                .iter()
+                .all(|r| text(&r["output"]).contains("the same for all")),
+            "{r:?}"
+        );
+        assert!(
+            text(&r[5]["error"]).contains("busy.example asks to be left alone"),
+            "{}",
+            r[5]
+        );
         // Recorded but not reported to the model, because each helper has to judge independently.
         let pages = home.records(&format!("t/w{n}"));
-        shared += pages.iter().filter(|r| matches!(r, Record::Page { shared: true, .. })).count();
+        shared += pages
+            .iter()
+            .filter(|r| matches!(r, Record::Page { shared: true, .. }))
+            .count();
         assert!(!json!(r).to_string().contains("shared"));
     }
     assert!(shared > 0);
@@ -584,7 +822,10 @@ fn helpers_share_fetched_pages_and_respect_busy_sites() {
 
     // The next turn fetches it again: pages are shared within a turn only.
     home.send("Again.", "open 1; say done");
-    assert_eq!(asked(&web).iter().filter(|a| *a == "a.example/1").count(), 2);
+    assert_eq!(
+        asked(&web).iter().filter(|a| *a == "a.example/1").count(),
+        2
+    );
 }
 
 #[test]
@@ -602,7 +843,11 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
     let home = Home::new(&url, &at, json!({}));
     let begin = |own: &str, name: &str, helpers: Value| {
         let words = go(own, helpers);
-        home.command(&["ask", "-n", name, &words]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        home.command(&["ask", "-n", name, &words])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
     };
     let until = |what: &str, is: &dyn Fn() -> bool| {
         let began = Instant::now();
@@ -616,21 +861,42 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
     let mut lead = begin("https://a.example/", "t", two);
     until("one asks", &|| web.lock().unwrap().len() == 1);
     let opening = |n: &str| {
-        let is = |r: &Record| matches!(r, Record::Intent { effect: Effect::Tool(_), .. });
+        let is = |r: &Record| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Tool(_),
+                    ..
+                }
+            )
+        };
         self::journal::read(&home.dir(n)).is_ok_and(|(t, _)| t.records.iter().any(is))
     };
     until("both want it", &|| opening("t/w0") && opening("t/w1"));
     // The helper that fetches a page holds its lock. If it is killed, the other one gets the lock.
-    let pid = |n: &str| skein::durability::holder(&home.dir(n).join("live")).unwrap().unwrap();
+    let pid = |n: &str| {
+        skein::durability::holder(&home.dir(n).join("live"))
+            .unwrap()
+            .unwrap()
+    };
     let mut ends = Vec::new();
     for name in ["t/w0", "t/w1"] {
         ends.push(pid(name));
     }
-    let locks =
-        Command::new("lsof").args(["-nP", "-F", "pn", "-p", &format!("{},{}", ends[0], ends[1])]).output().unwrap();
+    let locks = Command::new("lsof")
+        .args(["-nP", "-F", "pn", "-p", &format!("{},{}", ends[0], ends[1])])
+        .output()
+        .unwrap();
     let locks = String::from_utf8_lossy(&locks.stdout).to_string();
     let asks = ends.iter().find(|p| {
-        let own = locks.split(&format!("p{p}\n")).nth(1).unwrap_or("").split("\np").next().unwrap_or("").to_string();
+        let own = locks
+            .split(&format!("p{p}\n"))
+            .nth(1)
+            .unwrap_or("")
+            .split("\np")
+            .next()
+            .unwrap_or("")
+            .to_string();
         own.contains(&format!("->{at}"))
     });
     let asks = *asks.unwrap_or_else(|| panic!("{locks}"));
@@ -640,11 +906,19 @@ fn killed_helper_blocks_no_other_and_its_files_are_removed() {
     assert!(began.elapsed().as_secs() < 8);
     let other = if asks == ends[0] { "t/w1" } else { "t/w0" };
     assert!(text(&home.results(other)[0]["output"]).contains("here it is"));
-    assert_eq!(home.left(), (0, false), "the directory of a killed helper must be deleted as well");
+    assert_eq!(
+        home.left(),
+        (0, false),
+        "the directory of a killed helper must be deleted as well"
+    );
 
     // All of them simultaneously, as in a system shutdown: the next turn deletes the files.
     slow.store(0, Ordering::SeqCst);
-    let mut lead = begin("https://a.example/", "u", json!([{"name": "w", "task": task, "web": true}]));
+    let mut lead = begin(
+        "https://a.example/",
+        "u",
+        json!([{"name": "w", "task": task, "web": true}]),
+    );
     until("it asks", &|| web.lock().unwrap().len() == 3);
     let (its, own) = (pid("u/w"), pid("u"));
     unsafe { libc::kill(own, libc::SIGSTOP) };
@@ -671,16 +945,29 @@ fn truncated_shared_page_is_fetched_again() {
         // Before the other helper receives its first page, the one shared by the first helper is truncated.
         let began = Instant::now();
         while path == "/other" && began.elapsed().as_secs() < 10 {
-            let files = std::fs::read_dir(&*its.lock().unwrap()).into_iter().flatten().flatten();
-            if let Some(f) =
-                files.map(|f| f.path()).find(|f| f.extension().is_none() && f.metadata().is_ok_and(|m| m.len() > 2500))
+            let files = std::fs::read_dir(&*its.lock().unwrap())
+                .into_iter()
+                .flatten()
+                .flatten();
+            if let Some(f) = files
+                .map(|f| f.path())
+                .find(|f| f.extension().is_none() && f.metadata().is_ok_and(|m| m.len() > 2500))
             {
-                std::fs::OpenOptions::new().write(true).open(f).unwrap().set_len(1500).unwrap();
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(f)
+                    .unwrap()
+                    .set_len(1500)
+                    .unwrap();
                 break;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        page(if path == "/other" { "<p>another page" } else { &whole })
+        page(if path == "/other" {
+            "<p>another page"
+        } else {
+            &whole
+        })
     });
     let home = Home::new(&url, &at, json!({}));
     *shelf.lock().unwrap() = home.dir("t").join("web");
@@ -691,7 +978,13 @@ fn truncated_shared_page_is_fetched_again() {
     );
     let got = home.results("t/w1");
     assert!(text(&got[1]["output"]).contains("the last word"), "{got:?}");
-    assert_eq!(asked(&web).iter().filter(|a| a.contains("a.example")).count(), 2);
+    assert_eq!(
+        asked(&web)
+            .iter()
+            .filter(|a| a.contains("a.example"))
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -700,11 +993,17 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     let (at, web) = sites(|_, _| page("<p>The Quuxolator 9000 does it."));
     let home = Home::new(&url, &at, json!({}));
     // The lead reads a file first.
-    assert!(home.skein(&["ask", "-n", "t", "run cat a.txt"]).status.success());
+    assert!(home
+        .skein(&["ask", "-n", "t", "run cat a.txt"])
+        .status
+        .success());
     let of = |v: &Value| text(&v["error"]).to_string();
     let own = "https://a.example/";
     let e = of(&home.send(own, "Find out what Zanzibarium costs, 734512 or less"));
-    assert!(e.contains("Zanzibarium, 734512") && !e.contains("costs"), "{e}");
+    assert!(
+        e.contains("Zanzibarium, 734512") && !e.contains("costs"),
+        "{e}"
+    );
     for hidden in [
         "x-zanzibarium-x",
         "ZANZIBARIUM",
@@ -722,9 +1021,24 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
         let e = of(&home.send(own, &format!("Look for {hidden}")));
         assert!(e.contains("stands only in files"), "{hidden}: {e}");
     }
-    let named = home.send_all(own, json!([{"name": "zanzibarium", "task": "open 1", "web": true}]));
-    assert!(of(&named).contains("stands only in files"), "the helper's name must not reveal the private text: {named}");
-    let folder = home.0.file_name().unwrap().to_str().unwrap().split('-').nth(2).unwrap().to_string();
+    let named = home.send_all(
+        own,
+        json!([{"name": "zanzibarium", "task": "open 1", "web": true}]),
+    );
+    assert!(
+        of(&named).contains("stands only in files"),
+        "the helper's name must not reveal the private text: {named}"
+    );
+    let folder = home
+        .0
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split('-')
+        .nth(2)
+        .unwrap()
+        .to_string();
     if folder.len() > 4 {
         assert!(
             of(&home.send(own, &format!("Look at {folder}"))).contains(&folder),
@@ -735,7 +1049,8 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     // Public knowledge can be sent, and so can the user's own words and the content of web pages.
     let back = home.send(own, "open 1; say The Quuxolator 9000 (1.txt:1)");
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
-    let plain = "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
+    let plain =
+        "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
     let back = home.send(own, plain);
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     let back = home.send("Ask about Zanzibarium.", "say Zanzibarium and Quuxolator");
@@ -744,10 +1059,16 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     // Other ways of passing on private data.
     let one = |more: Value| {
         let mut a = json!({"name": "v", "task": "say x", "web": true});
-        more.as_object().unwrap().iter().for_each(|(k, v)| a[k] = v.clone());
+        more.as_object()
+            .unwrap()
+            .iter()
+            .for_each(|(k, v)| a[k] = v.clone());
         json!([a])
     };
-    home.send_all("", json!([{"name": "reader", "task": "run cat a.txt; say it"}]));
+    home.send_all(
+        "",
+        json!([{"name": "reader", "task": "run cat a.txt; say it"}]),
+    );
     let e = of(&home.send_all("", one(json!({"give": ["reader"]}))));
     assert!(e.contains("read files, so its answer does not go"), "{e}");
     assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("change no files"));
@@ -758,22 +1079,47 @@ fn address_found_only_in_files_is_not_passed_to_a_web_helper() {
     assert!(e.contains("reads the web, and sees no files"), "{e}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "look for 734512"}])));
     assert!(e.contains("stands only in files"), "{e}");
-    let e = of(&home.send_all("", json!([{"name": "w", "task": "say x", "give": ["reader"]}])));
+    let e = of(&home.send_all(
+        "",
+        json!([{"name": "w", "task": "say x", "give": ["reader"]}]),
+    ));
     assert!(e.contains("read files, so its answer does not go"), "{e}");
-    let e = of(&home.send_all("", json!([{"name": "reader", "task": "say x", "web": true}])));
+    let e = of(&home.send_all(
+        "",
+        json!([{"name": "reader", "task": "say x", "web": true}]),
+    ));
     assert!(e.contains("reads files, and not the web"), "{e}");
     let mut c = home.command(&["reply", "t", &go("", one(json!({"give": ["user"]})))]);
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"piped Zanzibarium").unwrap();
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"piped Zanzibarium")
+        .unwrap();
     assert!(child.wait().unwrap().success());
     let last = home.results("t").pop().unwrap();
     assert!(of(&last).contains("piped in does not go"), "{last}");
     // The user can't pass piped input to a web helper either.
     let mut c = home.command(&["reply", "t/w", "say x"]);
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     child.stdin.take().unwrap().write_all(b"piped").unwrap();
     let o = child.wait_with_output().unwrap();
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not images or piped input"), "{o:?}");
+    assert!(
+        !o.status.success()
+            && String::from_utf8_lossy(&o.stderr).contains("not images or piped input"),
+        "{o:?}"
+    );
 }
 
 /// In a real run, a lead omitted the second mention, and eight helpers tried to use a network that they
@@ -784,11 +1130,17 @@ fn address_requires_the_web_permission() {
     let (at, web) = sites(|_, _| page("<p>here it is"));
     let home = Home::new(&url, &at, json!({}));
     let own = "https://a.example/";
-    let back = home.send_all(own, json!([{"name": "w", "task": "say what https://a.example/ is about"}]));
+    let back = home.send_all(
+        own,
+        json!([{"name": "w", "task": "say what https://a.example/ is about"}]),
+    );
     assert!(text(&back["error"]).contains("\"web\": true"), "{back}");
     assert!(!home.dir("t/w").exists() && asked(&web).is_empty());
     // The address can also be what the helper should search for in the files.
-    let back = home.send_all("", json!([{"name": "w", "task": "say https://a.example/", "web": false}]));
+    let back = home.send_all(
+        "",
+        json!([{"name": "w", "task": "say https://a.example/", "web": false}]),
+    );
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
     let tool = seen.lock().unwrap()[0]["tools"][1]["function"].clone();
     let needed = &tool["parameters"]["properties"]["helpers"]["items"]["required"];
@@ -802,30 +1154,55 @@ fn only_user_roles_can_allow_web_access() {
     let home = Home::new(&url, &at, json!({}));
     let back = home.send("no address here", "say x");
     assert!(text(&back["error"]).contains("wrote no address"), "{back}");
-    let offer = |b: &Value| b["tools"][1]["function"]["parameters"].to_string().contains("\"web\"");
+    let offer = |b: &Value| {
+        b["tools"][1]["function"]["parameters"]
+            .to_string()
+            .contains("\"web\"")
+    };
     assert!(offer(&seen.lock().unwrap()[0]));
     home.send("https://a.example/", "open 1; say done");
     // A fork continues without file access, regardless of who sends the message.
     let o = home.skein(&["fork", "t/w"]);
     let copy = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    assert!(o.status.success() && home.skein(&["reply", &copy, "open 1; run cat 1.txt; say done"]).status.success());
+    assert!(
+        o.status.success()
+            && home
+                .skein(&["reply", &copy, "open 1; run cat 1.txt; say done"])
+                .status
+                .success()
+    );
     let r = home.results(&copy);
-    assert!(text(&r[r.len() - 1]["output"]).contains('x') && !home.dir(&copy).join("web").exists(), "{r:?}");
+    assert!(
+        text(&r[r.len() - 1]["output"]).contains('x') && !home.dir(&copy).join("web").exists(),
+        "{r:?}"
+    );
     // A direct message from the user can contain a new address.
-    assert!(home.skein(&["reply", "t/w", "open 2; say see https://b.example/"]).status.success());
+    assert!(home
+        .skein(&["reply", "t/w", "open 2; say see https://b.example/"])
+        .status
+        .success());
     assert!(asked(&web).contains(&"b.example/".to_string()));
 
     home.role(json!({}));
     seen.lock().unwrap().clear();
     let back = home.send("https://a.example/", "open 1; say done");
-    assert!(text(&back["error"]).contains("sends no helpers to the web"), "{back}");
+    assert!(
+        text(&back["error"]).contains("sends no helpers to the web"),
+        "{back}"
+    );
     assert!(!offer(&seen.lock().unwrap()[0]));
     let o = home.skein(&["reply", "t/w", "open 1; say done"]);
-    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("allow web access"), "{o:?}");
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("allow web access"),
+        "{o:?}"
+    );
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(home.0.join("work/.skein/roles/own.json"), "{\"web\": true}").unwrap();
     let o = home.skein(&["ask", "-r", "own", "Hello"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("a project role can't set \"web\""), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("a project role can't set \"web\""),
+        "{o:?}"
+    );
 }
 
 #[test]
@@ -837,51 +1214,107 @@ fn talk_can_use_web_helpers_without_files_or_commands() {
     home.role(json!({}));
     let said = home.skein(&["role", "-s", "web=on", "talk"]);
     assert!(said.status.success(), "{said:?}");
-    let dir = |name: &str| home.0.join(".local/state/skein/threads/talk").join(name.replace('/', "/helpers/"));
+    let dir = |name: &str| {
+        home.0
+            .join(".local/state/skein/threads/talk")
+            .join(name.replace('/', "/helpers/"))
+    };
     let results = |name: &str| -> Vec<Value> {
-        let all = journal::read(&dir(name)).unwrap().0.records.into_iter().filter_map(|r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(serde_json::from_str(&t.content).unwrap()),
-            _ => None,
-        });
+        let all = journal::read(&dir(name))
+            .unwrap()
+            .0
+            .records
+            .into_iter()
+            .filter_map(|r| match r {
+                Record::Receipt {
+                    outcome: Outcome::Tool(t),
+                    ..
+                } => Some(serde_json::from_str(&t.content).unwrap()),
+                _ => None,
+            });
         all.collect()
     };
     // In the home directory, where files can't be read.
     let ask = |words: &str| {
         let begun = dir("t").exists();
-        let args = if begun { ["reply", "t", words].to_vec() } else { ["ask", "-n", "t", words].to_vec() };
+        let args = if begun {
+            ["reply", "t", words].to_vec()
+        } else {
+            ["ask", "-n", "t", words].to_vec()
+        };
         let o = home.command(&args).current_dir(&home.0).output().unwrap();
         assert!(o.status.success(), "{o:?}");
     };
     let task = "open 1; run cat 1.txt; run cat ../../work/a.txt; run cat {0}/work/a.txt; say it is here (1.txt:1)"
         .replace("{0}", home.0.to_str().unwrap());
-    ask(&go("https://a.example/", json!([{"name": "w", "task": task, "web": true}])));
+    ask(&go(
+        "https://a.example/",
+        json!([{"name": "w", "task": task, "web": true}]),
+    ));
     let back = results("t").remove(0);
     assert_eq!(back["helpers"][0]["state"], "finished", "{back}");
-    assert!(text(&back["helpers"][0]["sources"][0]).contains("https://a.example/"), "{back}");
+    assert!(
+        text(&back["helpers"][0]["sources"][0]).contains("https://a.example/"),
+        "{back}"
+    );
     let its = results("t/w");
     assert!(text(&its[1]["output"]).contains("here it is"), "{its:?}");
-    assert!(!json!(its[2..]).to_string().contains("Zanzibarium") && its[3]["exit_code"] != 0, "{its:?}");
+    assert!(
+        !json!(its[2..]).to_string().contains("Zanzibarium") && its[3]["exit_code"] != 0,
+        "{its:?}"
+    );
     assert_eq!(asked(&web), ["a.example/"]);
     // A helper that reads files would have none to read, so it isn't started.
-    ask(&go("", json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}])));
-    assert!(text(&results("t")[1]["error"]).contains("there are no files here"), "{:?}", results("t"));
+    ask(&go(
+        "",
+        json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}]),
+    ));
+    assert!(
+        text(&results("t")[1]["error"]).contains("there are no files here"),
+        "{:?}",
+        results("t")
+    );
     assert!(!dir("t/f").exists());
     // The lead has one tool, and its prompt doesn't mention files or commands that it can't use.
-    for b in seen.lock().unwrap().iter().filter(|b| b.to_string().contains("GO0")) {
+    for b in seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.to_string().contains("GO0"))
+    {
         let tools = b["tools"].as_array().unwrap();
-        assert!(tools.len() == 1 && tools[0]["function"]["name"] == "delegate", "{tools:?}");
+        assert!(
+            tools.len() == 1 && tools[0]["function"]["name"] == "delegate",
+            "{tools:?}"
+        );
         let told = tools[0].to_string();
-        assert!(told.contains("personal") && !told.contains("files here") && !told.contains("commands"), "{told}");
+        assert!(
+            told.contains("personal") && !told.contains("files here") && !told.contains("commands"),
+            "{told}"
+        );
     }
     // A fork in a project, with a role defined only there, contains the helper and its cost.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     home.role(json!({"web": true}));
-    fs::write(home.0.join("work/.skein/roles/proj.json"), "{\"like\": \"look\"}").unwrap();
+    fs::write(
+        home.0.join("work/.skein/roles/proj.json"),
+        "{\"like\": \"look\"}",
+    )
+    .unwrap();
     let o = home.skein(&["fork", "-r", "proj", "t"]);
-    assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("were not copied"), "{o:?}");
-    assert!(home.0.join(".local/state/skein/threads/proj/t-2/helpers/w").exists());
+    assert!(
+        o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("were not copied"),
+        "{o:?}"
+    );
+    assert!(home
+        .0
+        .join(".local/state/skein/threads/proj/t-2/helpers/w")
+        .exists());
     // Without the user's permission, it has no tools and answers directly.
-    assert!(home.skein(&["role", "-s", "web=off", "talk"]).status.success());
+    assert!(home
+        .skein(&["role", "-s", "web=off", "talk"])
+        .status
+        .success());
     seen.lock().unwrap().clear();
     ask("say hello");
     assert!(seen.lock().unwrap().last().unwrap().get("tools").is_none());
@@ -902,5 +1335,9 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     home.role(json!({"web": true, "limits": {"max_helper_requests": 200, "max_wall_seconds": 5}}));
     home.skein(&["reply", "t/w", "open 1; say done"]);
     let page = &home.results("t/w")[0];
-    assert!(page["output"].is_null() && text(&page["error"]).starts_with("timed_out"), "{:.300}", page.to_string());
+    assert!(
+        page["output"].is_null() && text(&page["error"]).starts_with("timed_out"),
+        "{:.300}",
+        page.to_string()
+    );
 }

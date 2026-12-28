@@ -27,7 +27,13 @@ pub fn clean(text: &str) -> String {
 
 /// Sanitize text for use within one of Skein's own lines, so that it can't start a new line.
 pub fn one_line(text: &str) -> String {
-    clean(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(2000).collect()
+    clean(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(2000)
+        .collect()
 }
 
 /// The first line of a text, shortened.
@@ -63,7 +69,9 @@ fn not_copied(files: u64, bytes: u64) -> String {
 pub fn say(text: &str) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("standard output: {e}")),
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("standard output: {e}"))
+        }
         _ => Ok(()),
     }
 }
@@ -149,15 +157,25 @@ pub struct TerminalOutput {
 
 impl TerminalOutput {
     pub fn new(limit: Option<u64>, thread: &str) -> Self {
-        Self { live: std::io::stdout().is_terminal(), limit, thread: thread.to_string(), ..Self::default() }
+        Self {
+            live: std::io::stdout().is_terminal(),
+            limit,
+            thread: thread.to_string(),
+            ..Self::default()
+        }
     }
 
     /// Print a context warning once, as soon as it applies.
     pub fn warn_about_context(&mut self, context: Context) {
         self.context = Some(context);
-        let Some(why) = context.warning(self.limit) else { return };
+        let Some(why) = context.warning(self.limit) else {
+            return;
+        };
         if !std::mem::replace(&mut self.warned, true) {
-            note(&format!("  {}. {why}. To free up context: skein shorten", context.words(self.limit)));
+            note(&format!(
+                "  {}. {why}. To free up context: skein shorten",
+                context.words(self.limit)
+            ));
         }
     }
 
@@ -186,7 +204,10 @@ impl TerminalOutput {
 
     /// The text is complete. If part of it has been displayed, print only the rest.
     fn finish_text(&mut self) {
-        let (words, shown) = (std::mem::take(&mut self.words), std::mem::take(&mut self.shown));
+        let (words, shown) = (
+            std::mem::take(&mut self.words),
+            std::mem::take(&mut self.shown),
+        );
         match words.strip_prefix(shown.as_str()) {
             Some(rest) if !shown.is_empty() => self.put(&format!("{}\n", clean(rest.trim_end()))),
             _ => {
@@ -199,7 +220,12 @@ impl TerminalOutput {
     pub fn event(&mut self, e: &Event) {
         Ending::update(&mut self.ending, e);
         match e {
-            Event::Tool { name, argument, helpers, .. } => {
+            Event::Tool {
+                name,
+                argument,
+                helpers,
+                ..
+            } => {
                 // Text that accompanies a tool call.
                 if !self.shown.is_empty() {
                     self.finish_text();
@@ -209,35 +235,65 @@ impl TerminalOutput {
                 }
                 self.words.clear();
                 let what = argument.as_deref().map(line).unwrap_or_default();
-                self.command = if *name == "exec" { format!("$ {what}") } else { format!("> {} {what}", line(name)) };
+                self.command = if *name == "exec" {
+                    format!("$ {what}")
+                } else {
+                    format!("> {} {what}", line(name))
+                };
                 if !helpers.is_empty() {
                     // Print the names, so that the user can view or stop a helper while it is working.
                     self.command = String::new();
-                    helpers.iter().for_each(|h| note(&format!("> {}  {}", self.named(&h.name), line(&h.task))));
+                    helpers.iter().for_each(|h| {
+                        note(&format!("> {}  {}", self.named(&h.name), line(&h.task)))
+                    });
                 }
             }
             Event::ToolEnd { ms, helpers, .. } if !helpers.is_empty() => {
                 for h in helpers.iter().map(|h| &h.back) {
-                    let why = h.why.as_ref().map_or(String::new(), |w| format!(": {}", line(w)));
+                    let why = h
+                        .why
+                        .as_ref()
+                        .map_or(String::new(), |w| format!(": {}", line(w)));
                     let took = match h.requests {
                         0 => String::new(),
-                        n => format!(" · {} · {} · {}", line(&h.model), counted(n.into(), "request"), line(&h.cost)),
+                        n => format!(
+                            " · {} · {} · {}",
+                            line(&h.model),
+                            counted(n.into(), "request"),
+                            line(&h.cost)
+                        ),
                     };
-                    note(&format!("    {} {}{why}{took}", self.named(&h.name), line(&h.state)));
-                    h.searched.iter().for_each(|s| note(&format!("      searched {}", line(s))));
+                    note(&format!(
+                        "    {} {}{why}{took}",
+                        self.named(&h.name),
+                        line(&h.state)
+                    ));
+                    h.searched
+                        .iter()
+                        .for_each(|s| note(&format!("      searched {}", line(s))));
                 }
                 note(&format!("    {:.1} s total", *ms as f64 / 1000.0));
             }
-            Event::ToolEnd { ms, end, omitted_bytes, used, .. } => {
+            Event::ToolEnd {
+                ms,
+                end,
+                omitted_bytes,
+                used,
+                ..
+            } => {
                 let cut = match omitted_bytes {
                     0 => String::new(),
                     n => format!(", output truncated for the model: {n} bytes omitted"),
                 };
                 // Print only significant CPU usage. The events contain all of it.
-                let cost = used.filter(|u| u.cpu_ms() >= 1000).map_or(String::new(), |u| {
-                    let peak = u.peak_rss_bytes.map_or(String::new(), |b| format!(", {} MB of memory", b / 1_000_000));
-                    format!(", {:.1} s CPU time{peak}", u.cpu_ms() as f64 / 1000.0)
-                });
+                let cost = used
+                    .filter(|u| u.cpu_ms() >= 1000)
+                    .map_or(String::new(), |u| {
+                        let peak = u.peak_rss_bytes.map_or(String::new(), |b| {
+                            format!(", {} MB of memory", b / 1_000_000)
+                        });
+                        format!(", {:.1} s CPU time{peak}", u.cpu_ms() as f64 / 1000.0)
+                    });
                 self.name_command();
                 note(&format!("    {}{cut}  {ms} ms{cost}", line(end)));
             }
@@ -270,11 +326,20 @@ impl TerminalOutput {
                 self.name_command();
                 note(&format!("    {}", not_copied(*files, *bytes)));
             }
-            Event::Changed { files, doubt, ignored, lost, .. } => {
+            Event::Changed {
+                files,
+                doubt,
+                ignored,
+                lost,
+                ..
+            } => {
                 const MAX_FILES_SHOWN: usize = 20;
                 self.name_command();
                 let here = std::env::current_dir().unwrap_or_default();
-                files.iter().take(MAX_FILES_SHOWN).for_each(|f| note(&format!("    {}", change(f, &here))));
+                files
+                    .iter()
+                    .take(MAX_FILES_SHOWN)
+                    .for_each(|f| note(&format!("    {}", change(f, &here))));
                 if files.len() > MAX_FILES_SHOWN {
                     note(&format!(
                         "    and {} more: skein diff",
@@ -282,10 +347,16 @@ impl TerminalOutput {
                     ));
                 }
                 if !ignored.is_empty() {
-                    note(&format!("    created but not tracked: {}", line(&below(ignored, &here))));
+                    note(&format!(
+                        "    created but not tracked: {}",
+                        line(&below(ignored, &here))
+                    ));
                 }
                 if !lost.is_empty() {
-                    note(&format!("    deleted but not tracked: {}", line(&below(lost, &here))));
+                    note(&format!(
+                        "    deleted but not tracked: {}",
+                        line(&below(lost, &here))
+                    ));
                 }
                 if let Some(doubt) = doubt {
                     note(&format!("  {}", one_line(doubt)));
@@ -294,11 +365,14 @@ impl TerminalOutput {
             // The queries are printed with the call, and the number of searches at the end.
             Event::Search { .. } => {}
             Event::Undone { .. } | Event::Shortened { kept_tokens: None } => {}
-            Event::Shortened { .. } => note("  older command output is no longer sent, to free up context"),
-            Event::Renewed => note("  ChatGPT sign-in renewed"),
-            Event::Busy { why, seconds } => {
-                note(&format!("  the provider is busy, {}; retrying in {seconds} s", one_line(why)))
+            Event::Shortened { .. } => {
+                note("  older command output is no longer sent, to free up context")
             }
+            Event::Renewed => note("  ChatGPT sign-in renewed"),
+            Event::Busy { why, seconds } => note(&format!(
+                "  the provider is busy, {}; retrying in {seconds} s",
+                one_line(why)
+            )),
             Event::Finished => self.finish_text(),
             Event::Failed { .. } | Event::Stopped { .. } => self.broke(),
             Event::Said { .. }
@@ -326,11 +400,20 @@ impl TerminalOutput {
     }
 
     /// The usage of this run and the total cost of the thread.
-    pub fn footer(&self, terms: Option<&Terms>, spend: Option<Spend>, seconds: f32) -> Option<String> {
+    pub fn footer(
+        &self,
+        terms: Option<&Terms>,
+        spend: Option<Spend>,
+        seconds: f32,
+    ) -> Option<String> {
         if self.requests == 0 {
             return None;
         }
-        let mut out = format!("{} · tokens in: {}", counted(self.requests.into(), "request"), self.input.show());
+        let mut out = format!(
+            "{} · tokens in: {}",
+            counted(self.requests.into(), "request"),
+            self.input.show()
+        );
         let known = !self.input.missing && !self.cached.missing && self.input.sum > 0;
         if let Some(all) = self.cached.sum.checked_mul(100).filter(|_| known) {
             out += &format!(" ({}% cached)", all / self.input.sum);
@@ -345,7 +428,10 @@ impl TerminalOutput {
             Some(s) if terms.is_some_and(|t| t.route.spends_money()) || !s.is_nothing() => {
                 out += &format!(" · this thread cost {}", s.settled);
                 if s.unknown > 0 {
-                    out += &format!(", and {} at unknown cost", counted(s.unknown.into(), "request"));
+                    out += &format!(
+                        ", and {} at unknown cost",
+                        counted(s.unknown.into(), "request")
+                    );
                     if let Ok(Some(e)) = s.estimate() {
                         out += &format!(", estimated at {e}, which is not an upper bound");
                     }
@@ -371,15 +457,32 @@ pub fn route(r: &Route) -> String {
         Billing::Local => "local",
     };
     let pinned = if r.effort_pinned { ", pinned" } else { "" };
-    let effort = r.effort.as_ref().map_or(String::new(), |e| format!(" · effort {e}{pinned}"));
-    let tier = r.tier.as_ref().map_or(String::new(), |t| format!(" · {t} tier"));
+    let effort = r
+        .effort
+        .as_ref()
+        .map_or(String::new(), |e| format!(" · effort {e}{pinned}"));
+    let tier = r
+        .tier
+        .as_ref()
+        .map_or(String::new(), |t| format!(" · {t} tier"));
     format!("{} · {}{effort}{tier} · {payer}", r.model, r.provider())
 }
 
 /// The first few paths, relative to a directory.
 pub fn below(paths: &[String], folder: &Path) -> String {
-    let short = |p: &String| Path::new(p).strip_prefix(folder).unwrap_or(Path::new(p)).to_string_lossy().into_owned();
-    let some = paths.iter().take(6).map(short).collect::<Vec<_>>().join(", ");
+    let short = |p: &String| {
+        Path::new(p)
+            .strip_prefix(folder)
+            .unwrap_or(Path::new(p))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let some = paths
+        .iter()
+        .take(6)
+        .map(short)
+        .collect::<Vec<_>>()
+        .join(", ");
     match paths.len().saturating_sub(6) {
         0 => some,
         more => format!("{some} and {more} more"),
@@ -388,8 +491,12 @@ pub fn below(paths: &[String], folder: &Path) -> String {
 
 /// Describe a changed file, with its path relative to `folder`.
 pub fn change(f: &ChangedFile, folder: &Path) -> String {
-    let path = Path::new(f.path).strip_prefix(folder).unwrap_or(Path::new(f.path));
-    let lines = [('+', f.added), ('-', f.removed)].into_iter().filter(|l| l.1 > 0);
+    let path = Path::new(f.path)
+        .strip_prefix(folder)
+        .unwrap_or(Path::new(f.path));
+    let lines = [('+', f.added), ('-', f.removed)]
+        .into_iter()
+        .filter(|l| l.1 > 0);
     let lines: String = lines.map(|(sign, n)| format!(" {sign}{n}")).collect();
     format!("{} {}{lines}", f.how, line(&path.to_string_lossy()))
 }
@@ -400,5 +507,8 @@ pub fn header(role: &str, terms: &Terms, name: &str) -> String {
         None if terms.web => ON_THE_WEB.into(),
         None => reach(&terms.reads, &terms.writes),
     };
-    one_line(&format!("{role} · {} · {sees} · thread {name}", route(&terms.route)))
+    one_line(&format!(
+        "{role} · {} · {sees} · thread {name}",
+        route(&terms.route)
+    ))
 }

@@ -18,7 +18,12 @@ impl Home {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!("skein-claude-{}-{n}", std::process::id()));
-        for folder in ["work", ".claude", ".config/skein/roles", ".config/skein/routes"] {
+        for folder in [
+            "work",
+            ".claude",
+            ".config/skein/roles",
+            ".config/skein/routes",
+        ] {
             fs::create_dir_all(p.join(folder)).unwrap();
         }
         let home = Self(p.canonicalize().unwrap());
@@ -45,34 +50,55 @@ impl Home {
     fn script(&self, key: &str, value: Value) {
         let file = self.0.join(".claude/script");
         let plan = json!({"subscriptionType": "Claude Max", "apiProvider": "firstParty"});
-        let old = fs::read(&file).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
+        let old = fs::read(&file)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok());
         let mut script: Value = old.unwrap_or(json!({"account": plan}));
         script[key] = value;
         fs::write(file, script.to_string()).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_skein"));
-        c.args(args).env("HOME", &self.0).env("ANTHROPIC_API_KEY", "sk-planted");
+        c.args(args)
+            .env("HOME", &self.0)
+            .env("ANTHROPIC_API_KEY", "sk-planted");
         c.current_dir(self.0.join("work"));
         c
     }
     fn skein(&self, args: &[&str]) -> (bool, String, String) {
-        let Output { status, stdout, stderr } = self.command(args).output().unwrap();
-        (status.success(), String::from_utf8(stdout).unwrap(), String::from_utf8(stderr).unwrap())
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = self.command(args).output().unwrap();
+        (
+            status.success(),
+            String::from_utf8(stdout).unwrap(),
+            String::from_utf8(stderr).unwrap(),
+        )
     }
     fn records(&self) -> Vec<Record> {
-        journal::read(&self.0.join(".local/state/skein/threads/look/t")).unwrap().0.records
+        journal::read(&self.0.join(".local/state/skein/threads/look/t"))
+            .unwrap()
+            .0
+            .records
     }
     fn replies(&self) -> Vec<ModelReply> {
         let of = |r| match r {
-            Record::Receipt { outcome: Outcome::Model(m), .. } => Some(*m),
+            Record::Receipt {
+                outcome: Outcome::Model(m),
+                ..
+            } => Some(*m),
             _ => None,
         };
         self.records().into_iter().filter_map(of).collect()
     }
     fn results(&self) -> Vec<String> {
         let of = |r| match r {
-            Record::Receipt { outcome: Outcome::Tool(t), .. } => Some(t.content),
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(t.content),
             _ => None,
         };
         self.records().into_iter().filter_map(of).collect()
@@ -80,13 +106,20 @@ impl Home {
     /// The input of the program: its arguments, then each line.
     fn heard(&self) -> Vec<Value> {
         let raw = fs::read_to_string(self.0.join(".claude/heard")).unwrap_or_default();
-        raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        raw.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
     /// The conversations sent to it, one per process.
     fn handed(&self) -> Vec<Vec<String>> {
         let blocks = |v: &Value| {
             let blocks = v["message"]["content"].as_array()?;
-            Some(blocks.iter().map(|b| b["text"].as_str().unwrap().to_string()).collect())
+            Some(
+                blocks
+                    .iter()
+                    .map(|b| b["text"].as_str().unwrap().to_string())
+                    .collect(),
+            )
         };
         self.heard().iter().filter_map(blocks).collect()
     }
@@ -114,25 +147,54 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
     ]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "/compact what is in @a.txt?"]);
     assert!(ok && out == "It is forty-two.\n", "{out}{err}");
-    assert!(err.contains("your Claude plan, through Claude Code") && err.contains("subscription usage"), "{err}");
+    assert!(
+        err.contains("your Claude plan, through Claude Code") && err.contains("subscription usage"),
+        "{err}"
+    );
 
     // Both commands ran in Skein's view and were recorded before the results were returned.
     let results = home.results();
-    assert!(results[0].contains("forty-two") && results[1].contains("refused"), "{results:?}");
+    assert!(
+        results[0].contains("forty-two") && results[1].contains("refused"),
+        "{results:?}"
+    );
     let order: String = home.records().iter().map(kind).collect();
-    assert_eq!(order, "otsMmTtTtMm", "the next request must be recorded before the results are sent");
-    let given: Vec<Value> = home.heard().iter().map(|v| v["response"]["response"]["mcp_response"].clone()).collect();
-    let given: Vec<&str> = given.iter().filter_map(|v| v["result"]["content"][0]["text"].as_str()).collect();
+    assert_eq!(
+        order, "otsMmTtTtMm",
+        "the next request must be recorded before the results are sent"
+    );
+    let given: Vec<Value> = home
+        .heard()
+        .iter()
+        .map(|v| v["response"]["response"]["mcp_response"].clone())
+        .collect();
+    let given: Vec<&str> = given
+        .iter()
+        .filter_map(|v| v["result"]["content"][0]["text"].as_str())
+        .collect();
     assert_eq!(given, results, "the content sent must match the journal");
     let replies = home.replies();
-    assert!(replies.iter().all(|r| r.billing == BillingOutcome::NotMetered && r.prompt_tokens == Some(100)));
+    assert!(replies
+        .iter()
+        .all(|r| r.billing == BillingOutcome::NotMetered && r.prompt_tokens == Some(100)));
 
     // It is started without its own tools, memory or sessions, and never receives a key.
     let start = &home.heard()[0];
-    let args: Vec<&str> = start["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let args: Vec<&str> = start["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
     let has = |pair: [&str; 2]| args.windows(2).any(|w| w == pair);
-    assert!(has(["--tools", ""]) && has(["--setting-sources", ""]) && has(["--effort", "low"]), "{args:?}");
-    assert!(args.contains(&"--no-session-persistence") && args.contains(&"--strict-mcp-config"), "{args:?}");
+    assert!(
+        has(["--tools", ""]) && has(["--setting-sources", ""]) && has(["--effort", "low"]),
+        "{args:?}"
+    );
+    assert!(
+        args.contains(&"--no-session-persistence") && args.contains(&"--strict-mcp-config"),
+        "{args:?}"
+    );
     assert!(!start["env"].to_string().contains("ANTHROPIC"), "{start}");
 
     // The next question sends the complete conversation again from the journal, with the same prefix.
@@ -140,7 +202,10 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
     let handed = home.handed();
     assert_eq!(handed[0].len(), 2);
     assert_eq!(handed[1][..2], handed[0][..]);
-    assert!(handed[1][2].contains("forty-two") && handed[1][3] == "<user>\nSure?\n</user>", "{handed:?}");
+    assert!(
+        handed[1][2].contains("forty-two") && handed[1][3] == "<user>\nSure?\n</user>",
+        "{handed:?}"
+    );
     assert!(
         handed.iter().flatten().all(|b| !b.starts_with('/')),
         "a message must not be interpreted as a Claude Code command"
@@ -158,9 +223,19 @@ fn claude_code_helper_runs_in_a_separate_process() {
     ]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "What is in it?"]);
     assert!(ok && out == "Forty-two, says the helper.\n", "{out}{err}");
-    assert!(home.results()[0].contains("It says forty-two.") && home.results()[0].contains("on a plan"));
-    let starts: Vec<Value> = home.heard().into_iter().filter(|v| v["args"].is_array()).collect();
-    let tools = |v: &Value| v["args"].to_string().contains("mcp__skein__exec,mcp__skein__delegate");
+    assert!(
+        home.results()[0].contains("It says forty-two.") && home.results()[0].contains("on a plan")
+    );
+    let starts: Vec<Value> = home
+        .heard()
+        .into_iter()
+        .filter(|v| v["args"].is_array())
+        .collect();
+    let tools = |v: &Value| {
+        v["args"]
+            .to_string()
+            .contains("mcp__skein__exec,mcp__skein__delegate")
+    };
     assert_eq!(
         (starts.len(), tools(&starts[0]), tools(&starts[1])),
         (2, true, false),
@@ -168,17 +243,33 @@ fn claude_code_helper_runs_in_a_separate_process() {
     );
     // A short conversation isn't cached for an hour, which would use more of the subscription.
     let told = |v: &Value, what| v["env"].to_string().contains(what);
-    assert!(told(&starts[0], "ENABLE_PROMPT_CACHING_1H") && told(&starts[1], "FORCE_PROMPT_CACHING_5M"));
-    let handed: Vec<String> = home.heard().iter().filter(|v| v["message"].is_object()).map(Value::to_string).collect();
-    assert!(handed[0].contains("\"ttl\":\"1h\"") && handed[1].contains("\"ttl\":\"5m\""), "{handed:?}");
-    assert!(handed.len() == 2 && !handed[1].contains("What is in it?"), "{handed:?}");
+    assert!(
+        told(&starts[0], "ENABLE_PROMPT_CACHING_1H") && told(&starts[1], "FORCE_PROMPT_CACHING_5M")
+    );
+    let handed: Vec<String> = home
+        .heard()
+        .iter()
+        .filter(|v| v["message"].is_object())
+        .map(Value::to_string)
+        .collect();
+    assert!(
+        handed[0].contains("\"ttl\":\"1h\"") && handed[1].contains("\"ttl\":\"5m\""),
+        "{handed:?}"
+    );
+    assert!(
+        handed.len() == 2 && !handed[1].contains("What is in it?"),
+        "{handed:?}"
+    );
 }
 
 #[test]
 fn compacted_conversation_is_rejected() {
     let home = Home::new(json!([{"compacts": true, "text": "As we said."}]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "go on"]);
-    assert!(!ok && out.is_empty() && err.contains("compacted the conversation"), "{out}{err}");
+    assert!(
+        !ok && out.is_empty() && err.contains("compacted the conversation"),
+        "{out}{err}"
+    );
 }
 
 fn kind(r: &Record) -> char {
@@ -186,9 +277,15 @@ fn kind(r: &Record) -> char {
         Record::Open { .. } => 'o',
         Record::Terms(_) => 't',
         Record::Say { .. } => 's',
-        Record::Intent { effect: Effect::Model(_), .. } => 'M',
+        Record::Intent {
+            effect: Effect::Model(_),
+            ..
+        } => 'M',
         Record::Intent { .. } => 'T',
-        Record::Receipt { outcome: Outcome::Model(_), .. } => 'm',
+        Record::Receipt {
+            outcome: Outcome::Model(_),
+            ..
+        } => 'm',
         Record::Receipt { .. } => 't',
         Record::NotCopied { .. } | Record::Changed { .. } => 'c',
         Record::Undone { .. } => 'u',
@@ -211,31 +308,61 @@ fn claude_code_runs_only_on_the_subscription() {
         let home = Home::new(json!([{"text": "Paid."}]));
         home.script("account", account.clone());
         let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
-        assert!(!ok && out.is_empty() && err.contains("skein login claude"), "{account}: {out}{err}");
+        assert!(
+            !ok && out.is_empty() && err.contains("skein login claude"),
+            "{account}: {out}{err}"
+        );
         assert_eq!(home.replies()[0].status, ReplyStatus::NotSent);
-        assert!(home.handed().is_empty(), "the model must receive no message");
+        assert!(
+            home.handed().is_empty(),
+            "the model must receive no message"
+        );
     }
     for (usage, cost) in [
         (json!({"overageStatus": "allowed"}), "not_metered"),
-        (json!({"isUsingOverage": true, "overageStatus": "allowed"}), "extra_usage"),
+        (
+            json!({"isUsingOverage": true, "overageStatus": "allowed"}),
+            "extra_usage",
+        ),
     ] {
         let home = Home::new(json!([{"calls": [exec("ls")], "usage": usage}, {"text": "More."}]));
         let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-        assert!(!ok && err.contains("extra usage is on") && err.contains("rm '"), "{err}");
+        assert!(
+            !ok && err.contains("extra usage is on") && err.contains("rm '"),
+            "{err}"
+        );
         // It is attributed to the current request, and the command isn't run.
         let replies = home.replies();
         let billing = serde_json::to_string(&replies[0].billing).unwrap();
         assert!(billing.contains(cost), "{billing}");
-        assert_eq!((replies.len(), home.results().len(), home.steps_begun()), (1, 0, 1), "the turn must not continue");
+        assert_eq!(
+            (replies.len(), home.results().len(), home.steps_begun()),
+            (1, 0, 1),
+            "the turn must not continue"
+        );
 
         // Nothing else is sent either, in any thread, until the user has checked the account and confirmed
         // it.
-        for words in [&["ask", "-n", "new", "?"][..], &["reply", "t", "?"], &["retry", "t"]] {
+        for words in [
+            &["ask", "-n", "new", "?"][..],
+            &["reply", "t", "?"],
+            &["retry", "t"],
+        ] {
             let (ok, _, err) = home.skein(words);
-            assert!(!ok && err.contains("extra usage was reported"), "{words:?}: {err}");
+            assert!(
+                !ok && err.contains("extra usage was reported"),
+                "{words:?}: {err}"
+            );
         }
-        assert!(home.skein(&["config"]).1.contains("extra usage was reported"));
-        assert_eq!((home.handed().len(), home.steps_begun()), (1, 1), "nothing more may be sent");
+        assert!(home
+            .skein(&["config"])
+            .1
+            .contains("extra usage was reported"));
+        assert_eq!(
+            (home.handed().len(), home.steps_begun()),
+            (1, 1),
+            "nothing more may be sent"
+        );
         fs::remove_file(home.0.join(".local/state/skein/claude-extra-usage")).unwrap();
         let (ok, out, err) = home.skein(&["retry", "t"]);
         assert!(ok && out == "More.\n", "{err}");
@@ -243,26 +370,48 @@ fn claude_code_runs_only_on_the_subscription() {
     // If the billing type isn't reported, no command is run. A later omission means that it is unchanged.
     let home = Home::new(json!([{"calls": [exec("ls")], "usage": false}, {"text": "More."}]));
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-    assert!(!ok && err.contains("did not report how this request is billed") && home.results().is_empty(), "{err}");
+    assert!(
+        !ok && err.contains("did not report how this request is billed")
+            && home.results().is_empty(),
+        "{err}"
+    );
     let billing = serde_json::to_string(&home.replies()[0].billing).unwrap();
-    assert!(billing.contains("payer_not_reported") && home.steps_begun() == 1, "{billing}");
-    let home = Home::new(json!([{"text": "Fine.", "usage": {"status": "allowed", "overageStatus": "rejected"}}]));
+    assert!(
+        billing.contains("payer_not_reported") && home.steps_begun() == 1,
+        "{billing}"
+    );
+    let home = Home::new(
+        json!([{"text": "Fine.", "usage": {"status": "allowed", "overageStatus": "rejected"}}]),
+    );
     assert!(home.skein(&["ask", "-n", "t", "?"]).0);
 }
 
 #[test]
 fn builtin_claude_code_tools_are_rejected() {
     let home = Home::new(json!([{"text": "Hm."}]));
-    home.script("tools", json!(["mcp__skein__exec", "mcp__skein__delegate", "Bash"]));
+    home.script(
+        "tools",
+        json!(["mcp__skein__exec", "mcp__skein__delegate", "Bash"]),
+    );
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-    assert!(!ok && err.contains("tools that Skein didn't provide"), "{err}");
+    assert!(
+        !ok && err.contains("tools that Skein didn't provide"),
+        "{err}"
+    );
 
     // Skein answers a call that it can't run, and the turn continues from the journal.
     for (call, why) in [
-        (json!({"name": "Bash", "input": {"command": "ls"}}), "unsupported_tool_requested"),
-        (json!({"name": "mcp__skein__exec", "input": {"cmd": "ls"}}), "invalid_tool_arguments"),
+        (
+            json!({"name": "Bash", "input": {"command": "ls"}}),
+            "unsupported_tool_requested",
+        ),
+        (
+            json!({"name": "mcp__skein__exec", "input": {"cmd": "ls"}}),
+            "invalid_tool_arguments",
+        ),
     ] {
-        let home = Home::new(json!([{"calls": [exec("ls")]}, {"calls": [call]}, {"text": "I see."}]));
+        let home =
+            Home::new(json!([{"calls": [exec("ls")]}, {"calls": [call]}, {"text": "I see."}]));
         let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
         assert!(ok && out == "I see.\n", "{err}");
         assert!(home.results()[1].contains(why), "{:?}", home.results());
@@ -275,7 +424,11 @@ fn builtin_claude_code_tools_are_rejected() {
     let home = Home::new(json!([{"calls": [short]}, {"text": "Forty-two."}]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
     assert!(ok && out == "Forty-two.\n", "{err}");
-    assert!(home.handed()[1][2].contains("forty-two"), "{:?}", home.handed());
+    assert!(
+        home.handed()[1][2].contains("forty-two"),
+        "{:?}",
+        home.handed()
+    );
 
     // The operating system blocks anything it tries by itself.
     let home = Home::new(json!([]));
@@ -291,9 +444,13 @@ fn incomplete_claude_code_response_is_rejected() {
     let script = home.0.join("claude");
     fs::write(&script, "#!/bin/sh\nexec claude\n").unwrap();
     fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for (program, why) in [(script, "not a script"), (home.0.join("gone"), "Claude Code was not found at")] {
+    for (program, why) in [
+        (script, "not a script"),
+        (home.0.join("gone"), "Claude Code was not found at"),
+    ] {
         let file = ".config/skein/routes/claude.json";
-        let mut route: Value = serde_json::from_slice(&fs::read(home.0.join(file)).unwrap()).unwrap();
+        let mut route: Value =
+            serde_json::from_slice(&fs::read(home.0.join(file)).unwrap()).unwrap();
         route["claude_code"] = json!(program);
         home.write(file, &route);
         let (ok, _, err) = home.skein(&["ask", "?"]);
@@ -301,22 +458,49 @@ fn incomplete_claude_code_response_is_rejected() {
     }
 
     for (step, why, status) in [
-        (json!({"line": "Segmentation fault"}), "an invalid message", ReplyStatus::NoReply),
-        (json!({"line": "{\"type\":\"stream_event\"}"}), "exited without a response", ReplyStatus::NoReply),
+        (
+            json!({"line": "Segmentation fault"}),
+            "an invalid message",
+            ReplyStatus::NoReply,
+        ),
+        (
+            json!({"line": "{\"type\":\"stream_event\"}"}),
+            "exited without a response",
+            ReplyStatus::NoReply,
+        ),
         (
             json!({"text": "Hi.", "model": "claude-other"}),
             "the response came from claude-other, but the route specifies claude-mock",
             ReplyStatus::Failed,
         ),
-        (json!({"text": "Hi", "stop": "max_tokens"}), "incomplete: max_tokens", ReplyStatus::Failed),
+        (
+            json!({"text": "Hi", "stop": "max_tokens"}),
+            "incomplete: max_tokens",
+            ReplyStatus::Failed,
+        ),
         (json!({}), "the response is empty", ReplyStatus::Failed),
-        (json!({"refused": 429, "why": "You've hit your limit"}), "hit your limit", ReplyStatus::Refused),
-        (json!({"refused": 401, "why": "expired"}), "skein login claude", ReplyStatus::Refused),
+        (
+            json!({"refused": 429, "why": "You've hit your limit"}),
+            "hit your limit",
+            ReplyStatus::Refused,
+        ),
+        (
+            json!({"refused": 401, "why": "expired"}),
+            "skein login claude",
+            ReplyStatus::Refused,
+        ),
     ] {
         let home = Home::new(json!([step, {"text": "Now."}]));
         let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
-        assert!(!ok && out.is_empty() && err.contains(why), "{step}: {out}{err}");
-        assert_eq!((home.replies()[0].status, home.steps_begun()), (status, 1), "{step}: asked once");
+        assert!(
+            !ok && out.is_empty() && err.contains(why),
+            "{step}: {out}{err}"
+        );
+        assert_eq!(
+            (home.replies()[0].status, home.steps_begun()),
+            (status, 1),
+            "{step}: asked once"
+        );
         let (ok, out, err) = home.skein(&["retry", "t"]);
         assert!(ok && out == "Now.\n", "{step}: {err}");
     }
@@ -326,11 +510,19 @@ fn incomplete_claude_code_response_is_rejected() {
 fn stop_ends_claude_code_and_keeps_partial_text() {
     let home = Home::new(json!([{"text": "Well, ", "hang": true}, {"text": "Now."}]));
     let quiet = std::process::Stdio::null;
-    let mut asked = home.command(&["ask", "-n", "t", "?"]).stdin(quiet()).stderr(quiet()).spawn().unwrap();
+    let mut asked = home
+        .command(&["ask", "-n", "t", "?"])
+        .stdin(quiet())
+        .stderr(quiet())
+        .spawn()
+        .unwrap();
     let began = Instant::now();
     let live = home.0.join(".local/state/skein/threads/look/t/live");
     while !fs::read_to_string(&live).is_ok_and(|t| t.contains("Well")) {
-        assert!(began.elapsed().as_secs() < 20, "the text must be displayed while it is received");
+        assert!(
+            began.elapsed().as_secs() < 20,
+            "the text must be displayed while it is received"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let stopped = Instant::now();
@@ -338,9 +530,16 @@ fn stop_ends_claude_code_and_keeps_partial_text() {
     assert_eq!(asked.wait().unwrap().code(), Some(130));
     assert!(stopped.elapsed().as_secs() < 5, "{:?}", stopped.elapsed());
     let pid = home.heard()[0]["pid"].as_i64().unwrap() as libc::pid_t;
-    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "no temporary file may remain");
+    assert_ne!(
+        unsafe { libc::kill(pid, 0) },
+        0,
+        "no temporary file may remain"
+    );
     let reply = &home.replies()[0];
-    assert_eq!((reply.status, reply.text.as_str()), (ReplyStatus::Incomplete, "Well, "));
+    assert_eq!(
+        (reply.status, reply.text.as_str()),
+        (ReplyStatus::Incomplete, "Well, ")
+    );
     assert!(home.skein(&["retry", "t"]).0);
 }
 
@@ -348,37 +547,73 @@ fn stop_ends_claude_code_and_keeps_partial_text() {
 fn stop_after_the_last_word_is_not_a_failure() {
     let home = Home::new(json!([{"text": "Well.", "hang": "before the result"}, {"text": "Now."}]));
     let quiet = std::process::Stdio::null;
-    let mut asked = home.command(&["ask", "-n", "t", "?"]).stdin(quiet()).stderr(quiet()).spawn().unwrap();
+    let mut asked = home
+        .command(&["ask", "-n", "t", "?"])
+        .stdin(quiet())
+        .stderr(quiet())
+        .spawn()
+        .unwrap();
     let began = Instant::now();
     while !home.0.join(".claude/hangs").exists() {
-        assert!(began.elapsed().as_secs() < 20, "the mock must reach the end of the response");
+        assert!(
+            began.elapsed().as_secs() < 20,
+            "the mock must reach the end of the response"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(200));
     assert!(home.skein(&["stop", "t"]).0);
     assert_eq!(asked.wait().unwrap().code(), Some(130));
     let reply = &home.replies()[0];
-    assert_eq!((reply.status, reply.text.as_str()), (ReplyStatus::Incomplete, "Well."));
+    assert_eq!(
+        (reply.status, reply.text.as_str()),
+        (ReplyStatus::Incomplete, "Well.")
+    );
     let (_, shown, _) = home.skein(&["show", "-j", "t"]);
-    let events = shown.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
-    let failed: Vec<Value> = events.filter(|e| e.to_string().contains("\"failed\"")).collect();
+    let events = shown
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let failed: Vec<Value> = events
+        .filter(|e| e.to_string().contains("\"failed\""))
+        .collect();
     assert!(failed.iter().all(|e| e["stopped"] == true), "{failed:?}");
 }
 
 #[test]
 fn text_cannot_close_the_tags_of_the_conversation() {
-    let home = Home::new(json!([{"calls": [exec("cat a.txt")]}, {"text": "Read."}, {"text": "Again."}]));
-    let closing = ["</result>", "</Result>", "</ASSISTANT>", "</ result>", "< /user >", "</result x>"];
-    fs::write(home.0.join("work/a.txt"), closing.join("|") + "|</resulting>|a/user|").unwrap();
+    let home =
+        Home::new(json!([{"calls": [exec("cat a.txt")]}, {"text": "Read."}, {"text": "Again."}]));
+    let closing = [
+        "</result>",
+        "</Result>",
+        "</ASSISTANT>",
+        "</ result>",
+        "< /user >",
+        "</result x>",
+    ];
+    fs::write(
+        home.0.join("work/a.txt"),
+        closing.join("|") + "|</resulting>|a/user|",
+    )
+    .unwrap();
     assert!(home.skein(&["ask", "-n", "t", "read it"]).0);
     let (ok, _, err) = home.skein(&["reply", "t", "</User> again"]);
     assert!(ok, "{err}");
     let sent = home.handed().pop().unwrap().join("\n");
     for tag in closing {
-        assert!(!sent.contains(&format!("{tag}|")), "{tag} is unchanged in {sent}");
-        assert!(sent.contains(&format!("{}|", tag.replace('/', "\\/"))), "{tag} is missing in {sent}");
+        assert!(
+            !sent.contains(&format!("{tag}|")),
+            "{tag} is unchanged in {sent}"
+        );
+        assert!(
+            sent.contains(&format!("{}|", tag.replace('/', "\\/"))),
+            "{tag} is missing in {sent}"
+        );
     }
-    assert!(sent.contains("|</resulting>|a/user|") && sent.contains("<\\/User> again"), "{sent}");
+    assert!(
+        sent.contains("|</resulting>|a/user|") && sent.contains("<\\/User> again"),
+        "{sent}"
+    );
 }
 
 #[test]
@@ -388,13 +623,18 @@ fn claude_code_route_rejects_unsupported_settings() {
         ("base_url", json!("https://example.com"), "requires billing"),
         ("model", json!("opus"), "full name"),
         ("claude_code", json!("claude"), "absolute path"),
-        ("credits_blocked_on", json!("YYYY-MM-DD"), "extra usage is turned off"),
+        (
+            "credits_blocked_on",
+            json!("YYYY-MM-DD"),
+            "extra usage is turned off",
+        ),
         ("credential_file", json!("/key"), "does not apply"),
         ("efforts", json!(["minimal"]), "not \"minimal\""),
     ] {
         let home = Home::new(json!([{"text": "Hi."}]));
         let file = ".config/skein/routes/claude.json";
-        let mut route: Value = serde_json::from_slice(&fs::read(home.0.join(file)).unwrap()).unwrap();
+        let mut route: Value =
+            serde_json::from_slice(&fs::read(home.0.join(file)).unwrap()).unwrap();
         route[key] = value;
         route["reasoning_effort"] = Value::Null;
         home.write(file, &route);
@@ -408,7 +648,9 @@ fn claude_code_route_rejects_unsupported_settings() {
 /// conversation.
 #[test]
 fn queued_messages_reach_claude_code() {
-    let home = Home::new(json!([{"calls": [exec("sleep 1; cat a.txt")]}, {"text": "Briefly: forty-two."}]));
+    let home = Home::new(
+        json!([{"calls": [exec("sleep 1; cat a.txt")]}, {"text": "Briefly: forty-two."}]),
+    );
     assert!(home.skein(&["ask", "-d", "-n", "t", "what is in it?"]).0);
     let began = Instant::now();
     while !home.records().iter().any(|r| kind(r) == 'T') {
@@ -420,7 +662,10 @@ fn queued_messages_reach_claude_code() {
     let handed = home.handed();
     assert_eq!((handed.len(), home.replies().len()), (2, 2), "{handed:?}");
     let last = &handed[1];
-    assert!(last[2].contains("forty-two") && last.last().unwrap() == "<user>\nbriefly\n</user>", "{last:?}");
+    assert!(
+        last[2].contains("forty-two") && last.last().unwrap() == "<user>\nbriefly\n</user>",
+        "{last:?}"
+    );
     let order: String = home.records().iter().map(kind).collect();
     assert_eq!(order, "otsMmTtsMm");
 }
@@ -432,7 +677,10 @@ fn image_is_passed_to_claude_code_as_an_image() {
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "-p", "w.png", "what is it?"]);
     assert!(ok, "{err}");
     let heard = home.heard();
-    let blocks = heard.iter().find_map(|v| v["message"]["content"].as_array()).unwrap();
+    let blocks = heard
+        .iter()
+        .find_map(|v| v["message"]["content"].as_array())
+        .unwrap();
     let at = blocks.iter().position(|b| b["type"] == "image").unwrap();
     assert_eq!(
         blocks[at],
@@ -440,6 +688,9 @@ fn image_is_passed_to_claude_code_as_an_image() {
     );
     assert_eq!(
         (&blocks[at - 1]["text"], &blocks[at + 1]["text"]),
-        (&json!("[picture: w.png]"), &json!("<user>\nwhat is it?\n</user>"))
+        (
+            &json!("[picture: w.png]"),
+            &json!("<user>\nwhat is it?\n</user>")
+        )
     );
 }

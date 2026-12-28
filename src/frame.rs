@@ -54,7 +54,10 @@ fn digest(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) 
 }
 
 fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) -> bool {
-    if header.bytes().any(|b| !b.is_ascii() || b.is_ascii_control()) {
+    if header
+        .bytes()
+        .any(|b| !b.is_ascii() || b.is_ascii_control())
+    {
         return false;
     }
     let tokens: Vec<&str> = header.split(' ').collect();
@@ -66,7 +69,13 @@ fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) ->
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     tokens.iter().enumerate().all(|(i, t)| {
         let partial = torn && i + 1 == tokens.len();
-        let is = |want: &str| if partial { want.starts_with(t) } else { want == *t };
+        let is = |want: &str| {
+            if partial {
+                want.starts_with(t)
+            } else {
+                want == *t
+            }
+        };
         match i {
             0 => !t.is_empty() && is(layout.magic),
             _ if partial && t.is_empty() => true,
@@ -74,14 +83,29 @@ fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) ->
             _ if i < meta_end => layout.meta[i - 2](t, partial),
             _ if i == meta_end => digits(t) && t.parse::<usize>().is_ok(),
             _ if i == meta_end + 1 => is(prev),
-            _ => t.bytes().all(|b| b.is_ascii_hexdigit()) && (t.len() == 64 || (partial && t.len() < 64)),
+            _ => {
+                t.bytes().all(|b| b.is_ascii_hexdigit())
+                    && (t.len() == 64 || (partial && t.len() < 64))
+            }
         }
     })
 }
 
-fn read_frame<'a>(layout: &Layout, raw: &'a [u8], at: usize, seq: u64, prev: &str) -> Result<(Frame<'a>, usize), Tail> {
-    let corrupt = |why: &str| Tail::Corrupt { offset: at as u64, detail: format!("{why} at seq {seq}, offset {at}") };
-    let torn = || Tail::Torn { offset: at as u64, detail: format!("incomplete record at seq {seq}, offset {at}") };
+fn read_frame<'a>(
+    layout: &Layout,
+    raw: &'a [u8],
+    at: usize,
+    seq: u64,
+    prev: &str,
+) -> Result<(Frame<'a>, usize), Tail> {
+    let corrupt = |why: &str| Tail::Corrupt {
+        offset: at as u64,
+        detail: format!("{why} at seq {seq}, offset {at}"),
+    };
+    let torn = || Tail::Torn {
+        offset: at as u64,
+        detail: format!("incomplete record at seq {seq}, offset {at}"),
+    };
     let rest = &raw[at..];
     let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
         return Err(match std::str::from_utf8(rest) {
@@ -96,7 +120,9 @@ fn read_frame<'a>(layout: &Layout, raw: &'a [u8], at: usize, seq: u64, prev: &st
     let tokens: Vec<&str> = header.split(' ').collect();
     let meta_end = 2 + layout.meta.len();
     let meta = tokens[2..meta_end].to_vec();
-    let len: usize = tokens[meta_end].parse().map_err(|_| corrupt("bad length"))?;
+    let len: usize = tokens[meta_end]
+        .parse()
+        .map_err(|_| corrupt("bad length"))?;
     let sha = tokens[meta_end + 2];
     let start = at + nl + 1;
     let trailer = format!("\nEND {sha}\n");
@@ -127,7 +153,15 @@ fn read_frame<'a>(layout: &Layout, raw: &'a [u8], at: usize, seq: u64, prev: &st
     if digest(layout, seq, &meta, prev, payload) != sha {
         return Err(corrupt("SHA-256 mismatch"));
     }
-    Ok((Frame { seq, meta, payload, sha }, end))
+    Ok((
+        Frame {
+            seq,
+            meta,
+            payload,
+            sha,
+        },
+        end,
+    ))
 }
 
 /// Every intact frame, and how the log ends.
@@ -138,7 +172,12 @@ pub fn parse<'a>(layout: &Layout, raw: &'a [u8]) -> (Vec<Frame<'a>>, Tail) {
 
 /// Like `parse`, for the data that follows frame number `seq` with hash `sha`. Also returns the total length
 /// of the intact frames. Offsets in the tail are relative to the start of `raw`.
-pub fn parse_after<'a>(layout: &Layout, raw: &'a [u8], seq: u64, sha: &str) -> (Vec<Frame<'a>>, usize, Tail) {
+pub fn parse_after<'a>(
+    layout: &Layout,
+    raw: &'a [u8],
+    seq: u64,
+    sha: &str,
+) -> (Vec<Frame<'a>>, usize, Tail) {
     let mut frames: Vec<Frame<'a>> = Vec::new();
     let mut at = 0;
     while at < raw.len() {
@@ -168,10 +207,17 @@ pub struct Log {
 
 impl Log {
     /// Open for appending after `last`, the final intact frame. Creates a missing file durably.
-    pub fn attach(path: &Path, layout: &'static Layout, last: Option<(u64, String)>) -> Result<Self, String> {
+    pub fn attach(
+        path: &Path,
+        layout: &'static Layout,
+        last: Option<(u64, String)>,
+    ) -> Result<Self, String> {
         let fresh = !path.exists();
-        let file = own_file(path, OpenOptions::new().create(true).append(true).mode(0o600))
-            .map_err(|e| format!("open {}: {e}", path.display()))?;
+        let file = own_file(
+            path,
+            OpenOptions::new().create(true).append(true).mode(0o600),
+        )
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
         if fresh {
             durable_sync_file(&file).map_err(|e| format!("sync new log: {e}"))?;
             if let Some(dir) = path.parent() {
@@ -179,7 +225,14 @@ impl Log {
             }
         }
         let (seq, sha) = last.unwrap_or((0, GENESIS.to_string()));
-        Ok(Self { file, layout, seq, sha, failed: false, defer_sync: false })
+        Ok(Self {
+            file,
+            layout,
+            seq,
+            sha,
+            failed: false,
+            defer_sync: false,
+        })
     }
 
     /// Append one frame, synchronize it unless `defer_sync` is set, and return its hash. After a failure, the
@@ -190,14 +243,21 @@ impl Log {
         }
         let seq = self.seq + 1;
         let sha = digest(self.layout, seq, &[], &self.sha, payload);
-        let header = format!("{} {seq} {} {} {sha}\n", self.layout.magic, payload.len(), self.sha);
+        let header = format!(
+            "{} {seq} {} {} {sha}\n",
+            self.layout.magic,
+            payload.len(),
+            self.sha
+        );
         let trailer = format!("\nEND {sha}\n");
         let mut frame = Vec::with_capacity(header.len() + payload.len() + trailer.len());
         frame.extend_from_slice(header.as_bytes());
         frame.extend_from_slice(payload);
         frame.extend_from_slice(trailer.as_bytes());
         self.failed = true;
-        self.file.write_all(&frame).map_err(|e| format!("write record: {e}"))?;
+        self.file
+            .write_all(&frame)
+            .map_err(|e| format!("write record: {e}"))?;
         if !self.defer_sync {
             self.sync()?;
         }
@@ -219,7 +279,8 @@ pub fn repair_torn_tail(path: &Path, layout: &Layout) -> Result<u64, String> {
         Tail::Clean => Ok(0),
         Tail::Corrupt { detail, .. } => Err(format!("refused_corruption: {detail}")),
         Tail::Torn { offset, .. } => {
-            let f = own_file(path, OpenOptions::new().write(true)).map_err(|e| format!("open for repair: {e}"))?;
+            let f = own_file(path, OpenOptions::new().write(true))
+                .map_err(|e| format!("open for repair: {e}"))?;
             f.set_len(offset).map_err(|e| format!("truncate: {e}"))?;
             durable_sync_file(&f).map_err(|e| format!("sync repaired log: {e}"))?;
             Ok(raw.len() as u64 - offset)
