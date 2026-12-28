@@ -54,6 +54,12 @@ struct RoleFile {
     /// Whether the model may pause a turn to ask the user a clarification question via `ask_user`.
     #[serde(default)]
     clarify: Option<bool>,
+    /// External local stdio MCP servers authorized for this role (defined in `~/.config/skein/mcp/`).
+    #[serde(default)]
+    mcp: Option<Vec<String>>,
+    /// Custom executable tools authorized for this role (defined in `~/.config/skein/tools/`).
+    #[serde(default)]
+    tools: Option<Vec<String>>,
     #[serde(default)]
     system_prompt: Option<String>,
     /// The preferred reasoning effort, if the model supports it.
@@ -118,6 +124,8 @@ pub struct Role {
     pub web: bool,
     pub search: Option<String>,
     pub clarify: bool,
+    pub mcp: Vec<String>,
+    pub tools: Vec<String>,
     pub system_prompt: Option<String>,
     view: Option<ViewConfig>,
     limits: Option<RunLimitsConfig>,
@@ -578,6 +586,8 @@ fn build(
             "web",
             "search",
             "clarify",
+            "mcp",
+            "tools",
             "view",
             "stop",
         ]
@@ -683,6 +693,8 @@ fn whole(
         web: file.web.unwrap_or(false),
         search: file.search,
         clarify: file.clarify.unwrap_or(false),
+        mcp: file.mcp.unwrap_or_default(),
+        tools: file.tools.unwrap_or_default(),
         system_prompt,
         view: file.view.flatten(),
         limits: file.limits,
@@ -1123,6 +1135,9 @@ fn settings_of(
         subagent: false,
         pages: None,
         clarify: file.clarify,
+        mcp: file.mcp,
+        custom_tools: file.tools,
+        config_dir: Some(folder.to_path_buf()),
         origin,
     };
     // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.

@@ -426,8 +426,13 @@ and associated files.
 Older versions reject unknown record types. Introduce new record types
 only when necessary. Preserve compatibility with existing data. A
 replaced mechanism is removed in the same change, and existing data
-stays readable. MCP servers and domain-specific tools remain outside
-Skein, as programs that a command can run.
+stays readable. External local stdio MCP servers and user-registered
+custom executable tools remain separate processes outside Skein. They
+are configured strictly in user-owned settings, require explicit
+approval and role authorization, never auto-run from project files or
+receive Skein credentials, run inside Skein's sandbox and process-group
+bounds, and have every call and result journaled with bounded time and
+output.
 
 Prefer filesystem interfaces and structured records. Avoid maintaining
 multiple mechanisms for the same operation.

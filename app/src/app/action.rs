@@ -926,6 +926,24 @@ impl App {
                 EnterAction::Menu(MenuKind::Effort),
                 "Enter shows the available reasoning efforts".into(),
             ),
+            "mcp" => {
+                let parts: Vec<String> = args.split_whitespace().map(str::to_string).collect();
+                let hint = if parts.is_empty() {
+                    "Enter shows configured MCP servers, approvals, and discovered tools".into()
+                } else {
+                    format!("Enter runs /mcp {args}")
+                };
+                (EnterAction::Show(Destination::Mcp(parts)), hint)
+            }
+            "tools" => {
+                let parts: Vec<String> = args.split_whitespace().map(str::to_string).collect();
+                let hint = if parts.is_empty() {
+                    "Enter shows optional CLI tools, custom tools, and discovered MCP tools".into()
+                } else {
+                    format!("Enter runs /tools {args}")
+                };
+                (EnterAction::Show(Destination::Tools(parts)), hint)
+            }
             "cost" if args.is_empty() && self.world.refreshed_at().is_some() => (
                 EnterAction::Show(Destination::Costs),
                 "Enter shows the usage of all threads by day and model".into(),

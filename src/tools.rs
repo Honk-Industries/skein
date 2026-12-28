@@ -1,0 +1,530 @@
+//! Optional local CLI tool discovery and user-owned custom executable tool registry.
+//!
+//! Discovery scans only trusted system and Homebrew binary directories (`/opt/homebrew/bin`,
+//! `/usr/local/bin`, `/Library/Developer/CommandLineTools/usr/bin`, `/usr/bin`, `/bin`) on demand.
+//! Custom executable tools are registered strictly in `~/.config/skein/tools/<name>.json`, require
+//! explicit approval (`approved: true`) and role authorization, receive JSON arguments on stdin,
+//! run inside the same process-group and Seatbelt sandbox boundary as MCP servers, and return bounded
+//! sanitized output.
+
+use crate::config::validate_no_duplicate_json_keys;
+use crate::durability::{durable_sync_dir, durable_sync_file};
+use crate::interrupt::is_cancelled;
+use crate::mcp::{
+    bound_output, is_forbidden_env_name, spawn_confined_stdio, DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_TIMEOUT_SECONDS, MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECONDS,
+};
+use crate::role::{check_name, short};
+use crate::sandbox::{PrivateFolder, View};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use skein_shared::editor::find_trusted_binary;
+use skein_shared::text::{sanitize_text, single_line};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Metadata for one optional local CLI tool discovered on demand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiscoveredTool {
+    pub name: &'static str,
+    pub binary: &'static str,
+    pub available: bool,
+    pub path: Option<String>,
+    pub category: &'static str,
+    pub fallback: &'static str,
+    pub bounded_usage: &'static str,
+}
+
+struct OptionalToolSpec {
+    name: &'static str,
+    binaries: &'static [&'static str],
+    category: &'static str,
+    fallback: &'static str,
+    bounded_usage: &'static str,
+}
+
+const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
+    OptionalToolSpec {
+        name: "rg",
+        binaries: &["rg"],
+        category: "search",
+        fallback: "grep -rn",
+        bounded_usage: "rg --no-heading --line-number --max-count 200 --max-columns 240",
+    },
+    OptionalToolSpec {
+        name: "fd",
+        binaries: &["fd"],
+        category: "files",
+        fallback: "find",
+        bounded_usage: "fd --max-results 200",
+    },
+    OptionalToolSpec {
+        name: "ast-grep",
+        binaries: &["ast-grep", "sg"],
+        category: "search",
+        fallback: "rg or grep -rn",
+        bounded_usage: "sg --json=compact --pattern PATTERN",
+    },
+    OptionalToolSpec {
+        name: "jq",
+        binaries: &["jq"],
+        category: "data",
+        fallback: "python3 -m json.tool",
+        bounded_usage: "jq -c FILTER",
+    },
+    OptionalToolSpec {
+        name: "yq",
+        binaries: &["yq"],
+        category: "data",
+        fallback: "python3",
+        bounded_usage: "yq -o=json FILTER",
+    },
+    OptionalToolSpec {
+        name: "difftastic",
+        binaries: &["difft"],
+        category: "diff",
+        fallback: "diff -u",
+        bounded_usage: "difft --color=never --display=inline LEFT RIGHT",
+    },
+    OptionalToolSpec {
+        name: "gh",
+        binaries: &["gh"],
+        category: "vcs",
+        fallback: "none (networked GitHub CLI; blocked inside command sandbox)",
+        bounded_usage: "gh pr view --json title,state,url",
+    },
+    OptionalToolSpec {
+        name: "uv",
+        binaries: &["uv"],
+        category: "python",
+        fallback: "python3",
+        bounded_usage: "uv run --offline SCRIPT",
+    },
+    OptionalToolSpec {
+        name: "hyperfine",
+        binaries: &["hyperfine"],
+        category: "benchmark",
+        fallback: "time",
+        bounded_usage: "hyperfine --export-json OUT --runs 5 CMD",
+    },
+    OptionalToolSpec {
+        name: "shellcheck",
+        binaries: &["shellcheck"],
+        category: "lint",
+        fallback: "sh -n",
+        bounded_usage: "shellcheck -f json FILE",
+    },
+    OptionalToolSpec {
+        name: "shfmt",
+        binaries: &["shfmt"],
+        category: "format",
+        fallback: "none",
+        bounded_usage: "shfmt -d FILE",
+    },
+    OptionalToolSpec {
+        name: "bbedit",
+        binaries: &["bbedit"],
+        category: "editor",
+        fallback: "$VISUAL, $EDITOR, or vi",
+        bounded_usage: "bbedit --wait --resume +LINE FILE",
+    },
+    OptionalToolSpec {
+        name: "bbdiff",
+        binaries: &["bbdiff"],
+        category: "diff",
+        fallback: "difft or diff -u",
+        bounded_usage: "bbdiff --wait --resume LEFT RIGHT",
+    },
+    OptionalToolSpec {
+        name: "bbfind",
+        binaries: &["bbfind"],
+        category: "search",
+        fallback: "rg or grep -rn",
+        bounded_usage: "bbfind -S QUERY DIR",
+    },
+];
+
+/// Discover optional CLI tools strictly inside trusted system/Homebrew directories.
+pub fn discover_optional_tools() -> Vec<DiscoveredTool> {
+    let mut found = Vec::with_capacity(OPTIONAL_TOOLS.len());
+    for spec in OPTIONAL_TOOLS {
+        let mut resolved = None;
+        let mut matched_binary = spec.binaries[0];
+        for bin in spec.binaries {
+            if let Some(path) = find_trusted_binary(bin) {
+                resolved = Some(path.display().to_string());
+                matched_binary = bin;
+                break;
+            }
+        }
+        found.push(DiscoveredTool {
+            name: spec.name,
+            binary: matched_binary,
+            available: resolved.is_some(),
+            path: resolved,
+            category: spec.category,
+            fallback: spec.fallback,
+            bounded_usage: spec.bounded_usage,
+        });
+    }
+    found
+}
+
+// ---- custom executable tools ----
+
+fn default_timeout_s() -> u64 {
+    DEFAULT_TIMEOUT_SECONDS
+}
+
+fn default_max_output() -> usize {
+    DEFAULT_MAX_OUTPUT_BYTES
+}
+
+fn default_schema() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+/// User-owned custom executable tool registered in `~/.config/skein/tools/<name>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomToolConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub description: String,
+    #[serde(default = "default_schema")]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub env_allow: Vec<String>,
+    /// Must be true before a role can execute this tool.
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default = "default_timeout_s")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_max_output")]
+    pub max_output_bytes: usize,
+}
+
+impl CustomToolConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.command.trim().is_empty() {
+            return Err("command must not be empty".into());
+        }
+        if self.command.bytes().any(|b| b.is_ascii_control()) {
+            return Err("command contains control characters".into());
+        }
+        if self.description.trim().is_empty() {
+            return Err("description must not be empty".into());
+        }
+        if !self.input_schema.is_object() {
+            return Err("input_schema must be a JSON object".into());
+        }
+        if self.timeout_seconds == 0 || self.timeout_seconds > MAX_TIMEOUT_SECONDS {
+            return Err(format!(
+                "timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}"
+            ));
+        }
+        if self.max_output_bytes < 256 || self.max_output_bytes > MAX_OUTPUT_BYTES {
+            return Err(format!(
+                "max_output_bytes must be between 256 and {MAX_OUTPUT_BYTES}"
+            ));
+        }
+        for var in &self.env_allow {
+            if is_forbidden_env_name(var) {
+                return Err(format!(
+                    "env_allow refuses credential-like variable {var:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn tools_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("tools")
+}
+
+pub fn custom_tool_path(config_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    check_name("tool", name)?;
+    Ok(tools_dir(config_dir).join(format!("{name}.json")))
+}
+
+pub fn list_custom_tools(config_dir: &Path) -> Result<Vec<String>, String> {
+    let dir = tools_dir(config_dir);
+    let entries = match fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other.map_err(|e| format!("{}: {e}", short(&dir)))?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", short(&dir)))?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if check_name("tool", stem).is_ok() {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub fn load_custom_tool(config_dir: &Path, name: &str) -> Result<CustomToolConfig, String> {
+    let path = custom_tool_path(config_dir, name)?;
+    let raw = fs::read_to_string(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("there is no custom tool {name:?}: no file {}", short(&path))
+        }
+        _ => format!("custom tool {name:?}: {}: {e}", short(&path)),
+    })?;
+    validate_no_duplicate_json_keys(&raw)
+        .map_err(|e| format!("invalid_settings_file: {}: {e}", short(&path)))?;
+    let cfg: CustomToolConfig = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid_settings_file: {}: {e}", short(&path)))?;
+    cfg.validate()
+        .map_err(|e| format!("invalid_settings_file: {}: {e}", short(&path)))?;
+    Ok(cfg)
+}
+
+pub fn save_custom_tool(
+    config_dir: &Path,
+    name: &str,
+    cfg: &CustomToolConfig,
+) -> Result<PathBuf, String> {
+    cfg.validate()?;
+    let path = custom_tool_path(config_dir, name)?;
+    let dir = tools_dir(config_dir);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("create {}: {e}", short(&dir)))?;
+    let part = path.with_extension(format!("part.{}", std::process::id()));
+    let encoded =
+        serde_json::to_string_pretty(cfg).map_err(|e| format!("encode tool config: {e}"))? + "\n";
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&part)
+        .map_err(|e| format!("write {}: {e}", short(&part)))?;
+    file.write_all(encoded.as_bytes())
+        .map_err(|e| format!("write {}: {e}", short(&part)))?;
+    durable_sync_file(&file).map_err(|e| format!("sync {}: {e}", short(&part)))?;
+    drop(file);
+    fs::rename(&part, &path).map_err(|e| format!("save {}: {e}", short(&path)))?;
+    durable_sync_dir(&dir).map_err(|e| format!("sync {}: {e}", short(&dir)))?;
+    Ok(path)
+}
+
+pub fn remove_custom_tool(config_dir: &Path, name: &str) -> Result<(), String> {
+    let path = custom_tool_path(config_dir, name)?;
+    fs::remove_file(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("there is no custom tool {name:?}"),
+        _ => format!("remove {}: {e}", short(&path)),
+    })?;
+    if let Some(dir) = path.parent() {
+        let _ = durable_sync_dir(dir);
+    }
+    Ok(())
+}
+
+pub fn model_custom_tool_name(name: &str) -> String {
+    format!("tool__{name}")
+}
+
+pub fn parse_model_custom_tool_name(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("tool__")?;
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Build OpenAI-compatible function schemas for approved, role-authorized custom executable tools.
+pub fn authorized_custom_tool_schemas(
+    config_dir: &Path,
+    authorized_tools: &[String],
+) -> Vec<(String, CustomToolConfig, Value)> {
+    let mut out = Vec::new();
+    for name in authorized_tools {
+        let Ok(cfg) = load_custom_tool(config_dir, name) else {
+            continue;
+        };
+        if !cfg.approved {
+            continue;
+        }
+        let fn_name = model_custom_tool_name(name);
+        let desc = format!(
+            "[untrusted external custom tool {name}] {}",
+            single_line(&cfg.description)
+        );
+        let schema = json!({
+            "type": "function",
+            "function": {
+                "name": fn_name,
+                "description": desc,
+                "parameters": cfg.input_schema.clone(),
+            }
+        });
+        out.push((fn_name, cfg, schema));
+    }
+    out
+}
+
+/// Result of running one custom executable tool.
+#[derive(Debug, Clone)]
+pub struct CustomToolOutput {
+    pub exit_code: i32,
+    pub output: String,
+    pub omitted_bytes: u64,
+}
+
+/// Execute an approved custom executable tool with JSON arguments on stdin, sandboxed and bounded.
+pub fn run_custom_tool(
+    config_dir: &Path,
+    name: &str,
+    arguments_json: &str,
+    view: Option<&View>,
+    cwd: Option<&Path>,
+    wall_limit: Duration,
+) -> Result<CustomToolOutput, String> {
+    let cfg = load_custom_tool(config_dir, name)?;
+    if !cfg.approved {
+        return Err(format!(
+            "tool_not_approved: custom tool {name:?} is not approved"
+        ));
+    }
+    let parsed: Value = if arguments_json.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(arguments_json).map_err(|e| {
+            format!("invalid_arguments: custom tool arguments must be valid JSON: {e}")
+        })?
+    };
+    if !parsed.is_object() {
+        return Err("invalid_arguments: custom tool arguments must be a JSON object".into());
+    }
+    let temp = PrivateFolder::new()?;
+    let mut guard =
+        spawn_confined_stdio(&cfg.command, &cfg.args, &cfg.env_allow, &temp.0, view, cwd)?;
+    if let Some(mut stdin) = guard.child_mut().stdin.take() {
+        let payload = parsed.to_string();
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let mut stdout = guard
+        .child_mut()
+        .stdout
+        .take()
+        .ok_or("custom tool has no stdout")?;
+    let mut stderr = guard
+        .child_mut()
+        .stderr
+        .take()
+        .ok_or("custom tool has no stderr")?;
+
+    let cap = cfg.max_output_bytes.saturating_mul(2).max(65_536) as u64;
+    let (tx_out, rx_out) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout).take(cap).read_to_end(&mut buf);
+        let _ = tx_out.send(buf);
+    });
+    let (tx_err, rx_err) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stderr).take(cap).read_to_end(&mut buf);
+        let _ = tx_err.send(buf);
+    });
+
+    let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if is_cancelled() {
+            guard.shutdown_and_reap();
+            return Err("stopped_by_owner: custom tool cancelled".into());
+        }
+        match guard.child_mut().try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                guard.shutdown_and_reap();
+                return Err(format!(
+                    "timed_out: custom tool {name:?} exceeded {} s",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                guard.shutdown_and_reap();
+                return Err(format!("wait for custom tool {name:?}: {e}"));
+            }
+        }
+    };
+    guard.shutdown_and_reap();
+
+    let out_bytes = rx_out
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
+    let err_bytes = rx_err
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
+    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+    if !err_bytes.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&String::from_utf8_lossy(&err_bytes));
+    }
+    let clean = sanitize_text(&combined);
+    let (bounded, omitted_bytes) = bound_output(&clean, cfg.max_output_bytes);
+    Ok(CustomToolOutput {
+        exit_code: status.code().unwrap_or(1),
+        output: bounded,
+        omitted_bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_all_14_optional_cli_tools_with_fallbacks() {
+        let discovered = discover_optional_tools();
+        assert_eq!(discovered.len(), 14);
+        let names: Vec<&str> = discovered.iter().map(|t| t.name).collect();
+        for expected in [
+            "rg",
+            "fd",
+            "ast-grep",
+            "jq",
+            "yq",
+            "difftastic",
+            "gh",
+            "uv",
+            "hyperfine",
+            "shellcheck",
+            "shfmt",
+            "bbedit",
+            "bbdiff",
+            "bbfind",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing optional tool {expected}"
+            );
+        }
+        for tool in &discovered {
+            assert!(!tool.fallback.is_empty());
+            assert!(!tool.bounded_usage.is_empty());
+            if tool.available {
+                assert!(tool.path.as_ref().is_some_and(|p| p.starts_with('/')));
+            }
+        }
+    }
+}

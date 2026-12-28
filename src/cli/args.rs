@@ -97,6 +97,14 @@ pub(super) const COMMANDS: &[Command] = &[
         run: super::setup::login,
     },
     Command {
+        name: "mcp",
+        usage: "[-j] [list | show name | add [--approve] [--timeout s] [--env var] name command [arg...] | discover name | approve name | revoke name | rm name]",
+        options: &["-j", "--approve", "--timeout:", "--about:", "--env+"],
+        takes: &["an action", "..."],
+        optional_operands: 2,
+        run: super::mcp::mcp_command,
+    },
+    Command {
         name: "model",
         usage: "[-aj] [-e effort] [-r role] [thread [route]]",
         options: &["-a", "-e:", "-j", "-r:"],
@@ -164,6 +172,14 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command { name: "stats", usage: "[-j] [--delete-records]", options: &["-j", "--delete-records"], takes: &[], optional_operands: 0, run: super::stats::stats },
     Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: super::desk::stop },
+    Command {
+        name: "tools",
+        usage: "[-j] [list | show name | add [--approve] [--description text] [--schema json] [--timeout s] [--env var] name command [arg...] | approve name | revoke name | rm name]",
+        options: &["-j", "--approve", "--description:", "--schema:", "--timeout:", "--env+"],
+        takes: &["an action", "..."],
+        optional_operands: 2,
+        run: super::mcp::tools_command,
+    },
     Command { name: "undo", usage: "[--change id] thread", options: &["--change:"], takes: &["a thread"], optional_operands: 0, run: super::desk::undo },
     Command {
         name: "unsend",
@@ -263,8 +279,10 @@ pub(super) fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
             .map(|()| 0)
             .map_err(Into::into);
     }
+    let variadic = c.takes.last() == Some(&"...");
     let least = c.takes.len() - c.optional_operands;
-    if !(least..=c.takes.len()).contains(&arguments.operands.len()) {
+    let too_many = !variadic && arguments.operands.len() > c.takes.len();
+    if arguments.operands.len() < least || too_many {
         let takes = if arguments.operands.len() < least {
             &c.takes[..least]
         } else {

@@ -688,6 +688,26 @@ pub fn execute(
     if cfg.clarify && stored_thread.is_some() && !cfg.subagent && folder.is_none() {
         tools.push(crate::clarify::tool_schema());
     }
+    let mut authorized_mcp_tools: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut authorized_custom_tools: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let (Some(config_dir), false, true) = (&cfg.config_dir, cfg.subagent, folder.is_none()) {
+        for (fn_name, server, info, schema) in
+            crate::mcp::authorized_tool_schemas(config_dir, &cfg.mcp)
+        {
+            authorized_mcp_tools.insert(fn_name, (server, info.name));
+            tools.push(schema);
+        }
+        for (fn_name, _, schema) in
+            crate::tools::authorized_custom_tool_schemas(config_dir, &cfg.custom_tools)
+        {
+            if let Some(tool_name) = crate::tools::parse_model_custom_tool_name(&fn_name) {
+                authorized_custom_tools.insert(fn_name.clone(), tool_name.to_string());
+                tools.push(schema);
+            }
+        }
+    }
     let with_tools = !tools.is_empty();
     let (max_requests, max_wall) = if with_tools {
         (
@@ -1212,6 +1232,102 @@ pub fn execute(
                                     continue 'run;
                                 }
                                 Err(error) => refuse(error),
+                            }
+                        } else if let (Some(config_dir), Some((server_name, tool_name))) = (
+                            cfg.config_dir.as_deref(),
+                            authorized_mcp_tools.get(&call.function.name),
+                        ) {
+                            let began = Instant::now();
+                            let cwd = cfg
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.read.first())
+                                .map(Path::new);
+                            let call_res = crate::mcp::call_tool(
+                                config_dir,
+                                server_name,
+                                tool_name,
+                                &call.function.arguments,
+                                view.as_ref(),
+                                cwd,
+                                wall,
+                            );
+                            took = began.elapsed();
+                            match call_res {
+                                Ok(out) => ToolResult {
+                                    ran: true,
+                                    error: out
+                                        .is_error
+                                        .then(|| format!("mcp_tool_error: {server_name}/{tool_name} reported an error")),
+                                    content: json!({
+                                        "server": server_name,
+                                        "tool": tool_name,
+                                        "untrusted": true,
+                                        "is_error": out.is_error,
+                                        "output": out.output,
+                                        "omitted_bytes": out.omitted_bytes,
+                                    })
+                                    .to_string(),
+                                    used: None,
+                                },
+                                Err(error) => ToolResult {
+                                    ran: !error.starts_with("mcp_not_approved:"),
+                                    error: Some(error.clone()),
+                                    content: json!({
+                                        "server": server_name,
+                                        "tool": tool_name,
+                                        "untrusted": true,
+                                        "error": error,
+                                    })
+                                    .to_string(),
+                                    used: None,
+                                },
+                            }
+                        } else if let (Some(config_dir), Some(tool_name)) = (
+                            cfg.config_dir.as_deref(),
+                            authorized_custom_tools.get(&call.function.name),
+                        ) {
+                            let began = Instant::now();
+                            let cwd = cfg
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.read.first())
+                                .map(Path::new);
+                            let call_res = crate::tools::run_custom_tool(
+                                config_dir,
+                                tool_name,
+                                &call.function.arguments,
+                                view.as_ref(),
+                                cwd,
+                                wall,
+                            );
+                            took = began.elapsed();
+                            match call_res {
+                                Ok(out) => ToolResult {
+                                    ran: true,
+                                    error: (out.exit_code != 0)
+                                        .then(|| format!("exit {}", out.exit_code)),
+                                    content: json!({
+                                        "tool": tool_name,
+                                        "untrusted": true,
+                                        "exit_code": out.exit_code,
+                                        "output": out.output,
+                                        "omitted_bytes": out.omitted_bytes,
+                                    })
+                                    .to_string(),
+                                    used: None,
+                                },
+                                Err(error) => ToolResult {
+                                    ran: !error.starts_with("tool_not_approved:"),
+                                    error: Some(error.clone()),
+                                    content: json!({
+                                        "tool": tool_name,
+                                        "untrusted": true,
+                                        "error": error,
+                                    })
+                                    .to_string(),
+                                    used: None,
+                                },
                             }
                         } else {
                             refuse(format!(

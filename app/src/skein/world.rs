@@ -1082,6 +1082,36 @@ impl World for Skein {
         write_session_file(&doc.to_string())
     }
 
+    fn mcp_text(&self, args: &[String]) -> Result<String, String> {
+        let mut cmd_args = vec!["mcp"];
+        cmd_args.extend(args.iter().map(String::as_str));
+        let out = command(&self.program)
+            .args(&cmd_args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| not_started(&self.program, &e))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(Failure::of(&out.stderr).error)
+        }
+    }
+
+    fn tools_text(&self, args: &[String]) -> Result<String, String> {
+        let mut cmd_args = vec!["tools"];
+        cmd_args.extend(args.iter().map(String::as_str));
+        let out = command(&self.program)
+            .args(&cmd_args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| not_started(&self.program, &e))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(Failure::of(&out.stderr).error)
+        }
+    }
+
     fn folder(&self) -> Option<String> {
         std::env::current_dir().ok()?.to_str().map(real::short)
     }

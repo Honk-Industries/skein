@@ -7,6 +7,7 @@ pub mod cost;
 pub mod desk;
 pub mod error;
 pub mod files;
+pub mod mcp;
 pub mod output;
 pub mod paths;
 pub mod prompt;

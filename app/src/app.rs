@@ -59,6 +59,10 @@ pub enum Destination {
     Refs(String),
     /// The permissions and settings of a role, for a copy of the given thread or for a new one.
     Role(Option<String>, String),
+    /// External local stdio MCP servers, discovered tools, schemas, and approval actions.
+    Mcp(Vec<String>),
+    /// Optional CLI tools, user-registered custom executable tools, and discovered MCP tools.
+    Tools(Vec<String>),
 }
 
 impl Destination {
@@ -339,6 +343,8 @@ pub struct App {
     stats: Stats,
     /// The role being displayed, with its permissions and prompt.
     role: RolePage,
+    /// Last formatted output of `/mcp` or `/tools`.
+    info_page: (String, String),
     /// The open menus, with the topmost one last.
     menus: Vec<Menu>,
     /// The messages listed in the open fork menu.
@@ -436,6 +442,7 @@ impl App {
             costs: Costs::default(),
             stats: Stats::default(),
             role: Default::default(),
+            info_page: Default::default(),
             menus: Vec::new(),
             disallowed_models: Vec::new(),
             granting_role: String::new(),

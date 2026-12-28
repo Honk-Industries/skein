@@ -1152,6 +1152,25 @@ pub(crate) fn commands(model: &Model, agent: &Agent) -> Option<String> {
     Some(format!("{n} · {time}{peak}"))
 }
 
+/// Render a plain-text status or tool-inspection page (`/mcp`, `/tools`) cleanly wrapped to `width`.
+pub fn info_page(title: &str, body: &str, width: usize) -> Page {
+    let mut page = Page::new();
+    put(&mut page, vec![vec![p(S::Bold, clean(title))]]);
+    gap(&mut page);
+    for line in body.lines() {
+        let cleaned = clean(line);
+        if cleaned.trim().is_empty() {
+            gap(&mut page);
+        } else {
+            put(
+                &mut page,
+                wrap_row(&vec![p(S::Plain, cleaned)], width.saturating_sub(2).max(8)),
+            );
+        }
+    }
+    page
+}
+
 /// Screen rows next to others, starting at column `at`.
 pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
     let count = left.len().max(right.len());

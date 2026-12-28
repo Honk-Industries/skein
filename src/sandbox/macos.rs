@@ -127,6 +127,89 @@ impl View {
 "#
         )
     }
+
+    /// Build a Seatbelt profile and `-D KEY=VALUE` parameter bindings for an external stdio MCP server
+    /// or custom executable tool running under this `View`. Never interpolates paths into profile text.
+    /// Denies network, secrets, credential files, and Skein's own directories while permitting read-only
+    /// access to the authorized view and to any explicit executable/script literals in `extra_read_files`.
+    pub(crate) fn mcp_sandbox_args(
+        &self,
+        temp_dir: &Path,
+        extra_read_files: &[String],
+    ) -> (String, Vec<String>) {
+        let mut params = Vec::new();
+        let mut folders = String::new();
+        let mut parents = String::new();
+        for (index, folder) in self.folders.iter().enumerate() {
+            folders.push_str(&format!(" (subpath (param \"FOLDER{index}\"))"));
+            parents.push_str(&format!(" (path-ancestors (param \"FOLDER{index}\"))"));
+            params.push(format!("FOLDER{index}={folder}"));
+        }
+        let mut extras = String::new();
+        for (index, file) in extra_read_files.iter().enumerate() {
+            extras.push_str(&format!(" (literal (param \"EXTRA{index}\"))"));
+            parents.push_str(&format!(" (path-ancestors (param \"EXTRA{index}\"))"));
+            params.push(format!("EXTRA{index}={file}"));
+        }
+        let mut own = String::new();
+        for (index, dir) in self.own.iter().enumerate() {
+            own.push_str(&format!(" (subpath (param \"OWN{index}\"))"));
+            params.push(format!("OWN{index}={dir}"));
+        }
+        let mut keys = String::new();
+        for (index, file) in self.keys.iter().enumerate() {
+            keys.push_str(&format!(" (prefix (param \"KEY{index}\"))"));
+            params.push(format!("KEY{index}={file}"));
+        }
+        params.push(format!("TMP={}", temp_dir.display()));
+        let git_config = git_config_rule();
+        let secrets = secret_rules();
+        let extra_rule = if extras.is_empty() {
+            String::new()
+        } else {
+            format!("(allow file-read* file-test-existence{extras})")
+        };
+        let folder_rule = if folders.is_empty() {
+            String::new()
+        } else {
+            format!("(allow file-read* file-test-existence{folders})")
+        };
+        let profile = format!(
+            r#"{BASE}
+(allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
+{folder_rule}
+{extra_rule}
+{git_config}
+(allow file-read* file-test-existence file-write* (subpath (param "TMP")))
+(deny file-write-flags file-write-setugid)
+(deny file-clone (vnode-type DIRECTORY))
+{secrets}
+(deny file-read* file-test-existence file-write*{own}{keys})
+"#
+        );
+        (profile, params)
+    }
+
+    /// Minimal Seatbelt profile for on-demand MCP discovery or non-file roles: no view directories,
+    /// no network, no access to Skein directories or secrets, writable private `$TMPDIR` only.
+    pub(crate) fn minimal_mcp_sandbox_args(
+        temp_dir: &Path,
+        extra_read_files: &[String],
+    ) -> Result<(String, Vec<String>), String> {
+        let homes = super::homes(std::env::var_os("HOME").as_deref())?;
+        let own = super::own_places(&homes)?;
+        let empty = View {
+            folders: Vec::new(),
+            writes: Vec::new(),
+            own,
+            keys: Vec::new(),
+            timeout: Duration::from_secs(30),
+            max_output: 16_384,
+            held: false,
+            pages: false,
+        };
+        Ok(empty.mcp_sandbox_args(temp_dir, extra_read_files))
+    }
 }
 
 /// The wrapper that starts each command, already sandboxed. Its standard input is a pipe that Skein keeps

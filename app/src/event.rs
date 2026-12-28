@@ -771,4 +771,15 @@ pub trait World {
     fn save_session(&self, _state: &SessionState) -> Result<(), String> {
         Ok(())
     }
+    /// Run `skein mcp ...` and return formatted text output for the `/mcp` page.
+    fn mcp_text(&self, _args: &[String]) -> Result<String, String> {
+        Ok("No external MCP servers configured.\nUse `skein mcp add NAME COMMAND [ARG...]` in the shell.".into())
+    }
+    /// Run `skein tools ...` and return formatted text output for the `/tools` page.
+    fn tools_text(&self, _args: &[String]) -> Result<String, String> {
+        Ok(
+            "Use `skein tools` in the shell to inspect discovered CLI tools and custom tools."
+                .into(),
+        )
+    }
 }

@@ -383,4 +383,15 @@ impl View {
     pub fn run(&self, _: &str, _: Duration, _: fn() -> bool) -> Result<Finished, String> {
         Err(UNSUPPORTED.to_string())
     }
+
+    pub(crate) fn mcp_sandbox_args(&self, _: &Path, _: &[String]) -> (String, Vec<String>) {
+        (String::new(), Vec::new())
+    }
+
+    pub(crate) fn minimal_mcp_sandbox_args(
+        _: &Path,
+        _: &[String],
+    ) -> Result<(String, Vec<String>), String> {
+        Ok((String::new(), Vec::new()))
+    }
 }

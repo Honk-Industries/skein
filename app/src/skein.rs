@@ -36,6 +36,8 @@ const KNOWN: &[&str] = &[
     "model",
     "role",
     "effort",
+    "mcp",
+    "tools",
     "cost",
     "stats",
     "diff",

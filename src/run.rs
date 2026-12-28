@@ -6,7 +6,7 @@ use crate::config::{
 use crate::role::Origin;
 use crate::search::SearchService;
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A view with runtime paths and restrictions resolved for one run.
 #[derive(Debug, Clone, Deserialize)]
@@ -96,6 +96,12 @@ pub struct RunConfig {
     pub pages: Option<ViewSettings>,
     /// Whether the model may pause the turn with `ask_user` to ask the user a clarification question.
     pub clarify: bool,
+    /// Approved external stdio MCP servers authorized by the role.
+    pub mcp: Vec<String>,
+    /// Approved custom executable tools authorized by the role.
+    pub custom_tools: Vec<String>,
+    /// User configuration directory (`~/.config/skein`) used to load authorized MCP/tool definitions.
+    pub config_dir: Option<PathBuf>,
     /// The origin of the role, unless it is one of the user's own.
     pub origin: Option<Origin>,
 }
@@ -115,6 +121,9 @@ impl From<SkeinConfig> for RunConfig {
             search: None,
             pages: None,
             clarify: false,
+            mcp: Vec::new(),
+            custom_tools: Vec::new(),
+            config_dir: None,
             origin: None,
         }
     }

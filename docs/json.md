@@ -21,6 +21,8 @@ version is not interpreted.
 | `skein stats -j` | `skein_stats: 1` |
 | `skein diff -j NAME` | `skein_diff: 1` |
 | `skein fork -j [-b N] NAME` | `skein_fork: 1` |
+| `skein mcp -j [ACTION ...]` | `skein_mcp: 1` |
+| `skein tools -j [ACTION ...]` | `skein_tools: 1` |
 
 ## Notation and presence
 

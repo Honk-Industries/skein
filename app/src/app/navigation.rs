@@ -156,6 +156,20 @@ impl App {
                     return false;
                 }
             },
+            Destination::Mcp(args) => match self.world.mcp_text(args) {
+                Ok(text) => self.info_page = ("MCP servers".into(), text),
+                Err(error) => {
+                    self.note = Some(error);
+                    return false;
+                }
+            },
+            Destination::Tools(args) => match self.world.tools_text(args) {
+                Ok(text) => self.info_page = ("Tools".into(), text),
+                Err(error) => {
+                    self.note = Some(error);
+                    return false;
+                }
+            },
             // Reuse a recent result.
             Destination::Desk
                 if self
@@ -433,6 +447,8 @@ impl App {
                 Destination::Diff(_) => "last change".into(),
                 Destination::Refs(_) => "sources".into(),
                 Destination::Role(_, name) => format!("role {name}"),
+                Destination::Mcp(_) => "mcp".into(),
+                Destination::Tools(_) => "tools".into(),
             });
         }
         out.iter()
@@ -743,6 +759,9 @@ impl App {
                 width,
                 Some(&self.source_pages),
             ),
+            Destination::Mcp(_) | Destination::Tools(_) => {
+                view::info_page(&self.info_page.0, &self.info_page.1, width)
+            }
         })
     }
 
