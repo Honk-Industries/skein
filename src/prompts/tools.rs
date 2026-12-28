@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_descriptions_cover_all_capability_combinations_clearly() {
+    fn tool_descriptions_reflect_permissions_and_online_capabilities() {
         let local_ro = exec_local_location("/repo", "/repo", &exec_read_only_permissions());
         assert!(local_ro.contains("Readable directories: /repo"));
         assert!(local_ro.contains("All files are read-only"));

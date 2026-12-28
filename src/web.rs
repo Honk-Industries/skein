@@ -1092,8 +1092,11 @@ pub(crate) fn open(
         "read": utc(got.at),
         "output": output,
     });
-    let mut set_optional =
-        |key: &str, value: Option<String>| value.into_iter().for_each(|v| content[key] = json!(v));
+    let mut set_optional = |key: &str, value: Option<String>| {
+        if let Some(value) = value {
+            content[key] = json!(value);
+        }
+    };
     set_optional("title", text.title.clone());
     set_optional("last_modified", got.dated.clone());
     set_optional("headings", Some(headings).filter(|o| !o.is_empty()));
@@ -1215,9 +1218,10 @@ fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
                 .any(|n| k == *n || k.ends_with(&format!("+{n}")))
         });
     if !of_text && !is_html || got.body.contains(&0) && !is_html {
-        return Err(match of_text {
-            true => crate::prompts::errors::WEB_BINARY_CONTENT.to_string(),
-            false => crate::prompts::errors::web_unsupported_content_type(kind),
+        return Err(if of_text {
+            crate::prompts::errors::WEB_BINARY_CONTENT.to_string()
+        } else {
+            crate::prompts::errors::web_unsupported_content_type(kind)
         });
     }
     let said = |s: &str| {

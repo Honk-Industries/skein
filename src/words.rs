@@ -76,46 +76,56 @@ fn is_plain(number: &str) -> bool {
 /// public information, or `None`. Search relies on this rather than on the text of the task, because it
 /// covers everything the lead could disclose. The role's prompt and directory names are not included;
 /// `private` checks for those.
-pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
-    let wrote = |r: &Record| {
-        matches!(
-            r,
-            Record::Receipt {
-                outcome: Outcome::Model(_),
+pub(crate) fn private_source(thread: &Thread) -> Option<&'static str> {
+    let last_reply_index = thread
+        .records
+        .iter()
+        .rposition(|record| {
+            matches!(
+                record,
+                Record::Receipt {
+                    outcome: Outcome::Model(_),
+                    ..
+                }
+            )
+        })
+        .unwrap_or(thread.records.len());
+    let mut last_delegate_id = "";
+    for record in &thread.records[..last_reply_index] {
+        match record {
+            Record::Say {
+                by: Some(Speaker::Owner),
+                piped: None,
+                pictures,
                 ..
+            } if pictures.is_empty() => {}
+            Record::Say { .. } => return Some(crate::prompts::errors::PRIVATE_NON_USER_INPUT),
+            Record::Undone { .. } => return Some(crate::prompts::errors::PRIVATE_UNDONE_CHANGES),
+            Record::Intent {
+                id,
+                effect: Effect::Tool(call),
+            } if call.function.name == subagents::NAME => {
+                last_delegate_id = id;
             }
-        )
-    };
-    let until = t.records.iter().rposition(wrote).unwrap_or(t.records.len());
-    let mut sends = "";
-    t.records[..until].iter().find_map(|r| match r {
-        Record::Say {
-            by: Some(Speaker::Owner),
-            piped: None,
-            pictures,
-            ..
-        } if pictures.is_empty() => None,
-        Record::Say { .. } => Some(crate::prompts::errors::PRIVATE_NON_USER_INPUT),
-        Record::Undone { .. } => Some(crate::prompts::errors::PRIVATE_UNDONE_CHANGES),
-        Record::Intent {
-            id,
-            effect: Effect::Tool(call),
-        } if call.function.name == subagents::NAME => {
-            sends = id;
-            None
+            // A command that didn't run can still reveal a file name. A rejected delegation reveals nothing new.
+            Record::Receipt {
+                id,
+                outcome: Outcome::Tool(result),
+                ..
+            } if result.ran || id != last_delegate_id => {
+                let results = subagents::subagent_results(&result.content);
+                let public = !results.is_empty()
+                    && results
+                        .iter()
+                        .all(|entry| entry.requests == 0 || entry.outside);
+                if !public {
+                    return Some(crate::prompts::errors::PRIVATE_LOCAL_DATA);
+                }
+            }
+            _ => {}
         }
-        // A command that didn't run can still reveal a file name. A rejected delegation reveals nothing new.
-        Record::Receipt {
-            id,
-            outcome: Outcome::Tool(result),
-            ..
-        } if result.ran || id != sends => {
-            let all = subagents::subagent_results(&result.content);
-            let public = !all.is_empty() && all.iter().all(|b| b.requests == 0 || b.outside);
-            (!public).then_some(crate::prompts::errors::PRIVATE_LOCAL_DATA)
-        }
-        _ => None,
-    })
+    }
+    None
 }
 
 /// Whether the task is a verbatim excerpt from the user's messages.

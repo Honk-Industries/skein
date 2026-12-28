@@ -422,7 +422,7 @@ fn subagents_at_different_providers_are_isolated() {
         .unwrap()
         .iter()
         .all(|r| r["key"] == "" && r["model"] == "strong"));
-    // The same work is shortened in the small context but not in the large one.
+    // Identical output is shortened in the small context but not in the large one.
     let made_room = |name: &str| {
         home.records(name)
             .iter()

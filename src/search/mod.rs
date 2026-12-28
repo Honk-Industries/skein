@@ -287,14 +287,12 @@ fn claim(
     if let Some(kept) = there.and_then(|raw| serde_json::from_slice(&raw).ok()) {
         return Ok(Claim::Finished(kept));
     }
-    let (this, all) = (
-        format!("search-{key}-not"),
-        format!("service-{service}-until"),
-    );
+    let query_block_key = format!("search-{key}-not");
+    let service_backoff_key = format!("service-{service}-until");
     // If the service requested a delay, wait for it. This search has not been sent yet, so nothing is
     // repeated.
-    while let Some((_, end)) =
-        web::blocked_until(&page_cache.file(&all)).filter(|_| !page_cache.file(&this).exists())
+    while let Some((_, end)) = web::blocked_until(&page_cache.file(&service_backoff_key))
+        .filter(|_| !page_cache.file(&query_block_key).exists())
     {
         let rest = Duration::from_secs(end.saturating_sub(now_ms() / 1000));
         if Instant::now() + rest + REQUEST_TIMEOUT > until {
@@ -302,9 +300,9 @@ fn claim(
         }
         thread::sleep(rest.min(Duration::from_millis(500)));
     }
-    let service_backoff = web::blocked_until(&page_cache.file(&all))
+    let service_backoff = web::blocked_until(&page_cache.file(&service_backoff_key))
         .map(|(reason, end)| (reason, end.saturating_sub(now_ms() / 1000)));
-    let query_blocked = web::blocked_until(&page_cache.file(&this));
+    let query_blocked = web::blocked_until(&page_cache.file(&query_block_key));
     match (service_backoff, query_blocked) {
         // Errors that can't be resolved within this turn are reported without a time.
         (Some((reason, left)), _) if left > 3600 => {
@@ -335,21 +333,19 @@ fn ask(
         counted: None,
         error: None,
     };
-    let not = |why: &str, name: &str, seconds: u64| {
-        web::block_until(&page_cache.file(name), now_ms() / 1000 + seconds, why);
+    let record_block = |reason: &str, name: &str, seconds: u64| {
+        web::block_until(&page_cache.file(name), now_ms() / 1000 + seconds, reason);
     };
-    let (this, all) = (
-        format!("search-{key}-not"),
-        format!("service-{}-until", service.name),
-    );
+    let query_block_key = format!("search-{key}-not");
+    let service_backoff_key = format!("service-{}-until", service.name);
     let header = match service.service {
         Kind::Parallel => parallel::KEY,
     };
     // Recorded before sending, so that other subagents don't repeat the search if this process dies before
     // recording a result.
-    not(
+    record_block(
         crate::prompts::errors::SEARCH_SENT_OUTCOME_UNKNOWN,
-        &this,
+        &query_block_key,
         REST_OF_TURN,
     );
     let (status, wait, raw) = match web::post(
@@ -363,9 +359,10 @@ fn ask(
         Err((sent, error)) => {
             // A request that was not sent can be repeated. One that may have been sent may also have been
             // counted.
-            match sent {
-                true => not(&error, &this, REST_OF_TURN),
-                false => drop(fs::remove_file(page_cache.file(&this))),
+            if sent {
+                record_block(&error, &query_block_key, REST_OF_TURN);
+            } else {
+                let _ = fs::remove_file(page_cache.file(&query_block_key));
             }
             (end.sent, end.error) = (sent, Some(error));
             return (end, None);
@@ -388,12 +385,16 @@ fn ask(
             )
         });
         let error = crate::prompts::errors::search_http_error(&service.name, status, &detail);
-        not(&error, &this, REST_OF_TURN);
+        record_block(&error, &query_block_key, REST_OF_TURN);
         match status {
             // Errors related to the key, billing or the account affect all searches until the user resolves
             // them.
-            401..=403 => not(&error, &all, REST_OF_TURN),
-            408 | 429 | 500.. => not(&error, &all, wait.unwrap_or(DEFAULT_DELAY).clamp(1, 3600)),
+            401..=403 => record_block(&error, &service_backoff_key, REST_OF_TURN),
+            408 | 429 | 500.. => record_block(
+                &error,
+                &service_backoff_key,
+                wait.unwrap_or(DEFAULT_DELAY).clamp(1, 3600),
+            ),
             _ => {}
         }
         end.error = Some(error);
@@ -404,7 +405,11 @@ fn ask(
     };
     match reply {
         Err(error) => {
-            not(&format!("{}: {error}", service.name), &this, REST_OF_TURN);
+            record_block(
+                &format!("{}: {error}", service.name),
+                &query_block_key,
+                REST_OF_TURN,
+            );
             end.error = Some(format!("{}: {error}", service.name));
             (end, None)
         }
@@ -453,15 +458,16 @@ pub(crate) fn run(
             used: None,
         }
     };
-    let not = |ran: bool, error: String| Ok::<_, String>((refuse(ran, error), None, false));
+    let refused_result =
+        |ran: bool, error: String| Ok::<_, String>((refuse(ran, error), None, false));
     let question = match parse_question(&call.function.arguments, service) {
         Ok(question) => question,
-        Err(error) => return not(false, error),
+        Err(error) => return refused_result(false, error),
     };
     let began = Instant::now();
     let until = began + SEARCH_TIMEOUT.min(context.left);
     let key = search_key(service, &question);
-    let mine = {
+    let claim_result = {
         let (page_cache, key, name) = (
             Arc::clone(context.page_cache),
             key.clone(),
@@ -471,24 +477,27 @@ pub(crate) fn run(
             move || claim(&page_cache, &key, &name, until),
             SEARCH_TIMEOUT.min(context.left),
         )
-        .and_then(|t| t)
+        .and_then(|inner| inner)
     };
-    let (kept, shared, used) = match mine {
-        Err(e) => return not(false, format!("nothing was sent: {e}")),
+    let (kept, shared, used) = match claim_result {
+        Err(e) => return refused_result(false, format!("nothing was sent: {e}")),
         Ok(Claim::Finished(kept)) => (kept, true, false),
         Ok(Claim::Acquired(held)) => {
             if context.searches == 0 {
-                return not(false, crate::prompts::errors::SEARCH_LIMIT_EXHAUSTED.into());
+                return refused_result(
+                    false,
+                    crate::prompts::errors::SEARCH_LIMIT_EXHAUSTED.into(),
+                );
             }
             if let Err(e) = may(journal) {
-                return not(false, format!("nothing was sent: {e}"));
+                return refused_result(false, format!("nothing was sent: {e}"));
             }
             let secret = match read_key(&service.credential_file) {
                 Ok(key) => key,
-                Err(e) => return not(false, format!("nothing was sent: {e}")),
+                Err(e) => return refused_result(false, format!("nothing was sent: {e}")),
             };
             let body = service.body(&question);
-            let of = format!("{id}-search");
+            let search_record_id = format!("{id}-search");
             let sent = Sent {
                 by: service.name.clone(),
                 url: service.url.clone(),
@@ -496,7 +505,7 @@ pub(crate) fn run(
                 price_usd: service.price_usd.clone(),
             };
             journal.append(Record::Intent {
-                id: of.clone(),
+                id: search_record_id.clone(),
                 effect: Effect::Search(sent),
             })?;
             let asked = Instant::now();
@@ -529,7 +538,7 @@ pub(crate) fn run(
             let (error, used) = (end.error.clone(), end.sent);
             let duration_ms = asked.elapsed().as_millis() as u64;
             journal.append(Record::Receipt {
-                id: of,
+                id: search_record_id,
                 duration_ms,
                 outcome: Outcome::Search(end),
             })?;

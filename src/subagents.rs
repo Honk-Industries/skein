@@ -122,7 +122,7 @@ pub struct Assignment {
     pub search: Option<bool>,
 }
 
-/// The value of `give` that stands for the user's message rather than a subagent's answer.
+/// The value of `give` that refers to the user's message rather than a subagent's answer.
 const USER: &str = "user";
 
 /// The schema must be identical in every request of a thread, or the provider's prompt cache is invalidated.
@@ -806,9 +806,11 @@ fn start(job: &SubagentJob) -> Result<Child, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(bad)?;
-    let told = serde_json::to_vec(job).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_vec(job).map_err(|e| e.to_string())?;
     // If the subagent rejected its input, it reports the reason itself.
-    let _ = child.stdin.take().map(|mut to| to.write_all(&told));
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&payload);
+    }
     let pid = child.id();
     std::thread::spawn(move || unsafe {
         // `WNOWAIT` leaves the process unreaped, so its ID stays reserved until its exit has been recorded
@@ -865,15 +867,19 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
         let over = began.elapsed() >= wait_limit;
         match asked {
             None if is_cancelled() || over => {
-                all.iter().for_each(|sent| sent.signal(libc::SIGTERM));
+                for sent in &all {
+                    sent.signal(libc::SIGTERM);
+                }
                 asked = Some(Instant::now());
             }
-            Some(at) if at.elapsed() >= Duration::from_secs(8) => all
-                .iter()
-                .filter(|sent| {
-                    at.elapsed() >= Duration::from_secs(40) || !is_renewing_sign_in(&sent.dir)
-                })
-                .for_each(|sent| sent.signal(libc::SIGKILL)),
+            Some(at) if at.elapsed() >= Duration::from_secs(8) => {
+                let elapsed = at.elapsed();
+                for sent in &all {
+                    if elapsed >= Duration::from_secs(40) || !is_renewing_sign_in(&sent.dir) {
+                        sent.signal(libc::SIGKILL);
+                    }
+                }
+            }
             _ => {}
         }
         let left = match asked {
@@ -886,10 +892,12 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
     }
     let back: Vec<SubagentResult> = all.iter_mut().map(result).collect();
     let finished = back.iter().any(|b| b.state == "finished");
-    let error = match () {
-        () if is_cancelled() => Some(crate::prompts::errors::EXEC_STOPPED.to_string()),
-        () if finished => None,
-        () => Some("no_answer: no subagent finished".to_string()),
+    let error = if is_cancelled() {
+        Some(crate::prompts::errors::EXEC_STOPPED.to_string())
+    } else if finished {
+        None
+    } else {
+        Some("no_answer: no subagent finished".to_string())
     };
     let ran = back.iter().any(|b| b.state != NOT_SENT);
     let content = json!({"subagents": back}).to_string();

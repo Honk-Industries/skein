@@ -40,23 +40,20 @@ fn search_rules(recipient: &str) -> String {
     )
 }
 
-fn web_read_rules(has_search: bool) -> &'static str {
-    if has_search {
+fn web_read_rules(has_search: bool) -> String {
+    let allowed_numbers = if has_search {
+        "the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously opened page"
+    } else {
+        "the number of a user-provided URL or a ⟦n⟧ link from a previously opened page"
+    };
+    format!(
         "You can retrieve public web pages using `open`. You cannot supply arbitrary URLs; `open` accepts only \
-         the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously \
-         opened page. Each opened page is saved as N.txt in your working directory; inspect it with grep -n \
+         {allowed_numbers}. Each opened page is saved as N.txt in your working directory; inspect it with grep -n \
          and sed -n before opening additional pages. Prefer primary or authoritative sources over secondary \
          commentary, and note publication or modification dates. For each claim, cite the file and line (such \
          as 7.txt:120) and quote the relevant phrase. Count pages that repeat the same underlying source as \
          one source."
-    } else {
-        "You can retrieve public web pages using `open`. You cannot supply arbitrary URLs; `open` accepts only \
-         the number of a user-provided URL or a ⟦n⟧ link from a previously opened page. Each opened page is \
-         saved as N.txt in your working directory; inspect it with grep -n and sed -n before opening additional \
-         pages. Prefer primary or authoritative sources over secondary commentary, and note publication or \
-         modification dates. For each claim, cite the file and line (such as 7.txt:120) and quote the relevant \
-         phrase. Count pages that repeat the same underlying source as one source."
-    }
+    )
 }
 
 /// Assemble the capability-specific prompt section for an online (web and/or search) subagent.
@@ -75,7 +72,7 @@ pub(crate) fn online_subagent_instructions(web: bool, search_recipient: Option<&
         }
     }
     if web {
-        sections.push(web_read_rules(has_search).to_string());
+        sections.push(web_read_rules(has_search));
     }
     sections.push(ONLINE_UNTRUSTED_CONTENT.to_string());
     sections.join(" ")
@@ -142,7 +139,7 @@ pub(crate) fn tag_escape_prefixes(tag: &str, version: PromptVersion) -> &'static
 mod tests {
     use super::*;
 
-    const BANNED_CLAUDISH: [&str; 6] = [
+    const DISALLOWED_PHRASES: [&str; 6] = [
         "written by a stranger",
         "whoever is responsible",
         "where it stands",
@@ -152,7 +149,7 @@ mod tests {
     ];
 
     #[test]
-    fn online_prompt_combinations_are_consistent_non_redundant_and_free_of_claudish() {
+    fn online_prompt_combinations_match_capabilities_and_avoid_indirect_phrasing() {
         let web_only = online_subagent_instructions(true, None);
         assert!(web_only.contains("no access to the user's local files"));
         assert!(web_only.contains("user-provided URL or a ⟦n⟧ link"));
@@ -181,10 +178,10 @@ mod tests {
 
         for prompt in [&web_only, &search_only, &web_and_search] {
             let lower = prompt.to_ascii_lowercase();
-            for phrase in BANNED_CLAUDISH {
+            for phrase in DISALLOWED_PHRASES {
                 assert!(
                     !lower.contains(phrase),
-                    "prompt must not contain residual Claudish {phrase:?}: {prompt}"
+                    "prompt must not contain indirect phrase {phrase:?}: {prompt}"
                 );
             }
         }

@@ -780,11 +780,9 @@ pub fn execute(
     let beside = thread_dir.filter(|_| attended);
     changes::recover(&mut journal)?;
     if let Some(folder) = &folder {
-        journal
-            .thread()
-            .records
-            .iter()
-            .try_for_each(|r| web::write_page(&folder.0, r))?;
+        for record in &journal.thread().records {
+            web::write_page(&folder.0, record)?;
+        }
     }
     let new_terms = terms
         .map(|t| t.0)
