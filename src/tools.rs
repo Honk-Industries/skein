@@ -38,6 +38,8 @@ pub struct DiscoveredTool {
     pub category: &'static str,
     pub fallback: &'static str,
     pub bounded_usage: &'static str,
+    pub sandbox_usable: bool,
+    pub limitation: &'static str,
 }
 
 struct OptionalToolSpec {
@@ -46,6 +48,8 @@ struct OptionalToolSpec {
     category: &'static str,
     fallback: &'static str,
     bounded_usage: &'static str,
+    sandbox_usable: bool,
+    limitation: &'static str,
 }
 
 const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
@@ -55,20 +59,26 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "search",
         fallback: "grep -rn",
         bounded_usage: "rg --no-heading --line-number --max-count 200 --max-columns 240",
+        sandbox_usable: true,
+        limitation: "respects .gitignore by default; pass --hidden -u only when needed",
     },
     OptionalToolSpec {
         name: "fd",
-        binaries: &["fd"],
+        binaries: &["fd", "fdfind"],
         category: "files",
         fallback: "find",
         bounded_usage: "fd --max-results 200",
+        sandbox_usable: true,
+        limitation: "respects .gitignore by default; use --hidden -I for ignored files",
     },
     OptionalToolSpec {
         name: "ast-grep",
         binaries: &["ast-grep", "sg"],
         category: "search",
         fallback: "rg or grep -rn",
-        bounded_usage: "sg --json=compact --pattern PATTERN",
+        bounded_usage: "ast-grep --json=compact --pattern PATTERN",
+        sandbox_usable: true,
+        limitation: "prefer ast-grep binary over deprecated sg alias",
     },
     OptionalToolSpec {
         name: "jq",
@@ -76,6 +86,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "data",
         fallback: "python3 -m json.tool",
         bounded_usage: "jq -c FILTER",
+        sandbox_usable: true,
+        limitation: "JSON only; slice large arrays before printing",
     },
     OptionalToolSpec {
         name: "yq",
@@ -83,6 +95,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "data",
         fallback: "python3",
         bounded_usage: "yq -o=json FILTER",
+        sandbox_usable: true,
+        limitation: "YAML/TOML/XML (v4 syntax); quote expressions",
     },
     OptionalToolSpec {
         name: "difftastic",
@@ -90,6 +104,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "diff",
         fallback: "diff -u",
         bounded_usage: "difft --color=never --display=inline LEFT RIGHT",
+        sandbox_usable: true,
+        limitation: "invoke as difft; disable color for clean output",
     },
     OptionalToolSpec {
         name: "gh",
@@ -97,6 +113,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "vcs",
         fallback: "none (networked GitHub CLI; blocked inside command sandbox)",
         bounded_usage: "gh pr view --json title,state,url",
+        sandbox_usable: false,
+        limitation: "network access is blocked inside the command sandbox",
     },
     OptionalToolSpec {
         name: "uv",
@@ -104,13 +122,17 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "python",
         fallback: "python3",
         bounded_usage: "uv run --offline SCRIPT",
+        sandbox_usable: true,
+        limitation: "offline only (--offline); cannot download packages or create outside $TMPDIR",
     },
     OptionalToolSpec {
         name: "hyperfine",
         binaries: &["hyperfine"],
         category: "benchmark",
         fallback: "time",
-        bounded_usage: "hyperfine --export-json OUT --runs 5 CMD",
+        bounded_usage: "hyperfine --runs 5 --export-json \"$TMPDIR/bench.json\" CMD",
+        sandbox_usable: true,
+        limitation: "write --export-json under $TMPDIR in read-only roles",
     },
     OptionalToolSpec {
         name: "shellcheck",
@@ -118,6 +140,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "lint",
         fallback: "sh -n",
         bounded_usage: "shellcheck -f json FILE",
+        sandbox_usable: true,
+        limitation: "static POSIX/bash shell linter only",
     },
     OptionalToolSpec {
         name: "shfmt",
@@ -125,6 +149,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "format",
         fallback: "none",
         bounded_usage: "shfmt -d FILE",
+        sandbox_usable: true,
+        limitation: "use -d to diff in read-only roles; -w requires write permission",
     },
     OptionalToolSpec {
         name: "bbedit",
@@ -132,6 +158,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "editor",
         fallback: "$VISUAL, $EDITOR, or vi",
         bounded_usage: "bbedit --wait --resume +LINE FILE",
+        sandbox_usable: false,
+        limitation: "macOS GUI/IPC tool unavailable inside the headless command sandbox",
     },
     OptionalToolSpec {
         name: "bbdiff",
@@ -139,6 +167,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "diff",
         fallback: "difft or diff -u",
         bounded_usage: "bbdiff --wait --resume LEFT RIGHT",
+        sandbox_usable: false,
+        limitation: "macOS GUI/IPC tool unavailable inside the headless command sandbox",
     },
     OptionalToolSpec {
         name: "bbfind",
@@ -146,6 +176,8 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
         category: "search",
         fallback: "rg or grep -rn",
         bounded_usage: "bbfind -S QUERY DIR",
+        sandbox_usable: false,
+        limitation: "macOS GUI/IPC tool unavailable inside the headless command sandbox",
     },
 ];
 
@@ -170,9 +202,145 @@ pub fn discover_optional_tools() -> Vec<DiscoveredTool> {
             category: spec.category,
             fallback: spec.fallback,
             bounded_usage: spec.bounded_usage,
+            sandbox_usable: spec.sandbox_usable,
+            limitation: spec.limitation,
         });
     }
     found
+}
+
+/// Discover optional CLI tools within an explicit list of directories (used by tests to simulate
+/// host inventory changes without mutating system directories).
+pub fn discover_optional_tools_in(dirs: &[&Path]) -> Vec<DiscoveredTool> {
+    let mut found = Vec::with_capacity(OPTIONAL_TOOLS.len());
+    for spec in OPTIONAL_TOOLS {
+        let mut resolved = None;
+        let mut matched_binary = spec.binaries[0];
+        'search: for bin in spec.binaries {
+            for dir in dirs {
+                let candidate = dir.join(bin);
+                if let Ok(meta) = fs::metadata(&candidate) {
+                    use std::os::unix::fs::PermissionsExt;
+                    if meta.is_file() && (meta.permissions().mode() & 0o111) != 0 {
+                        resolved = Some(candidate.display().to_string());
+                        matched_binary = bin;
+                        break 'search;
+                    }
+                }
+            }
+        }
+        found.push(DiscoveredTool {
+            name: spec.name,
+            binary: matched_binary,
+            available: resolved.is_some(),
+            path: resolved,
+            category: spec.category,
+            fallback: spec.fallback,
+            bounded_usage: spec.bounded_usage,
+            sandbox_usable: spec.sandbox_usable,
+            limitation: spec.limitation,
+        });
+    }
+    found
+}
+
+/// Render a deterministic, compact guidance block teaching models when and how to use authorized
+/// local CLI utilities inside `exec`, including bounded examples, aliases, limitations, Unix
+/// fallbacks, and network/GUI restrictions. Does not add per-command model tools.
+pub fn render_tool_guidance(discovered: &[DiscoveredTool], writable: bool) -> String {
+    let mut usable = Vec::new();
+    let mut missing = Vec::new();
+    let mut restricted = Vec::new();
+
+    for tool in discovered {
+        if !tool.sandbox_usable {
+            if tool.available {
+                restricted.push(tool.binary);
+            }
+            continue;
+        }
+        if tool.available {
+            // Adjust command example if an alias binary (e.g., `sg` or `fdfind`) was matched.
+            let example = if tool.name == "ast-grep" && tool.binary == "sg" {
+                "sg --json=compact --pattern PATTERN".to_string()
+            } else if tool.name == "fd" && tool.binary == "fdfind" {
+                "fdfind --max-results 200".to_string()
+            } else if tool.name == "shfmt" && writable {
+                "shfmt -d FILE (or shfmt -w FILE)".to_string()
+            } else {
+                tool.bounded_usage.to_string()
+            };
+            let note = match tool.name {
+                "uv" => "offline only",
+                "hyperfine" if !writable => "write exports to $TMPDIR",
+                "shfmt" if !writable => "read-only diff only",
+                "ast-grep" if tool.binary == "ast-grep" => "avoid deprecated sg alias",
+                _ => "",
+            };
+            let suffix = if note.is_empty() {
+                format!("fallback: {}", tool.fallback)
+            } else {
+                format!("{note}; fallback: {}", tool.fallback)
+            };
+            usable.push(format!(
+                "- {} ({}): `{example}` ({suffix})",
+                tool.binary, tool.category
+            ));
+        } else if tool.fallback != "none" {
+            missing.push(format!("{} -> {}", tool.name, tool.fallback));
+        }
+    }
+
+    let mut lines = Vec::new();
+    if !usable.is_empty() {
+        lines.push(
+            "Local CLI utilities available in `exec` (keep output bounded; no extra tool calls needed):"
+                .to_string(),
+        );
+        lines.extend(usable);
+    } else {
+        lines.push(
+            "No optional CLI utilities from Skein's catalog are installed; use standard Unix tools in `exec` (grep -rn, find, diff -u, python3, sh -n)."
+                .to_string(),
+        );
+    }
+    if !missing.is_empty() {
+        lines.push(format!(
+            "Not installed (use Unix fallbacks): {}.",
+            missing.join("; ")
+        ));
+    }
+    if !restricted.is_empty() {
+        lines.push(format!(
+            "Blocked in offline headless `exec` sandbox (do not invoke): {} (network/GUI disabled; use local Unix fallbacks).",
+            restricted.join(", ")
+        ));
+    } else {
+        lines.push(
+            "Networked and macOS GUI tools (such as gh, bbedit, bbdiff, bbfind) cannot run in the offline headless `exec` sandbox; use local Unix fallbacks."
+                .to_string(),
+        );
+    }
+    lines.join("\n")
+}
+
+/// Build the live deterministic tool guidance for this host's current trusted binary inventory.
+pub fn live_tool_guidance(writable: bool) -> String {
+    let discovered = discover_optional_tools();
+    render_tool_guidance(&discovered, writable)
+}
+
+/// Combine an optional role system prompt with optional persisted tool guidance deterministically.
+pub fn combine_system_prompt(system: Option<&str>, guidance: Option<&str>) -> Option<String> {
+    match (
+        system.filter(|s| !s.is_empty()),
+        guidance.filter(|g| !g.is_empty()),
+    ) {
+        (Some(s), Some(g)) => Some(format!("{s}\n\n{g}")),
+        (Some(s), None) => Some(s.to_string()),
+        (None, Some(g)) => Some(g.to_string()),
+        (None, None) => None,
+    }
 }
 
 // ---- custom executable tools ----
@@ -539,5 +707,49 @@ mod tests {
                 assert!(tool.path.as_ref().is_some_and(|p| p.starts_with('/')));
             }
         }
+    }
+
+    #[test]
+    fn tool_guidance_is_deterministic_bounded_and_enforces_aliases_network_and_gui_limits() {
+        let discovered = discover_optional_tools();
+        let ro_a = render_tool_guidance(&discovered, false);
+        let ro_b = render_tool_guidance(&discovered, false);
+        assert_eq!(ro_a, ro_b, "tool guidance must be deterministic");
+        assert!(
+            ro_a.len() <= 1600,
+            "prompt overhead must stay compact: {} bytes\n{ro_a}",
+            ro_a.len()
+        );
+        // Networked and GUI tools must never be recommended as runnable sandbox utilities.
+        assert!(ro_a.contains("Blocked in offline headless `exec` sandbox"));
+        assert!(!ro_a.contains("- gh ("));
+        assert!(!ro_a.contains("- bbedit ("));
+        assert!(!ro_a.contains("- bbdiff ("));
+        assert!(!ro_a.contains("- bbfind ("));
+
+        // Verify alias handling when only `sg` and `fdfind` exist in a synthetic dir.
+        let dir = std::env::temp_dir().join(format!("skein-tools-alias-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["sg", "fdfind", "jq"] {
+            let p = dir.join(name);
+            fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let synth = discover_optional_tools_in(&[dir.as_path()]);
+        let rendered = render_tool_guidance(&synth, false);
+        assert!(
+            rendered.contains("sg --json=compact --pattern PATTERN"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("fdfind --max-results 200"), "{rendered}");
+        assert!(rendered.contains("jq -c FILTER"), "{rendered}");
+        assert!(
+            rendered.contains("Not installed (use Unix fallbacks):"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("rg -> grep -rn"), "{rendered}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

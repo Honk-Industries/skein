@@ -73,6 +73,9 @@ struct RoleFile {
     /// Custom executable tools authorized for this role (defined in `~/.config/skein/tools/`).
     #[serde(default)]
     tools: Option<Vec<String>>,
+    /// Whether new threads in this role persist deterministic local CLI tool guidance (default: true).
+    #[serde(default)]
+    tool_guidance: Option<bool>,
     #[serde(default)]
     system_prompt: Option<String>,
     /// The preferred reasoning effort, if the model supports it.
@@ -143,6 +146,7 @@ pub struct Role {
     pub clarify: bool,
     pub mcp: Vec<String>,
     pub tools: Vec<String>,
+    pub tool_guidance: bool,
     pub system_prompt: Option<String>,
     view: Option<ViewConfig>,
     limits: Option<RunLimitsConfig>,
@@ -609,6 +613,7 @@ fn build(
             "clarify",
             "mcp",
             "tools",
+            "tool_guidance",
             "view",
             "stop",
         ]
@@ -741,6 +746,7 @@ fn whole(
         clarify: file.clarify.unwrap_or(false),
         mcp: file.mcp.unwrap_or_default(),
         tools: file.tools.unwrap_or_default(),
+        tool_guidance: file.tool_guidance.unwrap_or(true),
         system_prompt,
         view: file.view.flatten(),
         limits: file.limits,
@@ -1515,6 +1521,8 @@ fn settings_of(
         clarify: file.clarify,
         mcp: file.mcp,
         custom_tools: file.tools,
+        tool_guidance_enabled: file.tool_guidance,
+        tool_guidance: None,
         config_dir: Some(folder.to_path_buf()),
         origin,
     };

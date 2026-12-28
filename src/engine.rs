@@ -284,10 +284,14 @@ fn call_model(
     }
     crate::provider::prepare_params(api, &mut params, cfg.subagent, ignored_instruction);
     let records = &journal.thread().records;
+    let effective_system = crate::tools::combine_system_prompt(
+        cfg.system_prompt.as_deref(),
+        cfg.tool_guidance.as_deref(),
+    );
     let body = journal::request(
         api,
         &cfg.route.base_url,
-        cfg.system_prompt.as_deref(),
+        effective_system.as_deref(),
         &params,
         records,
     )?;
@@ -305,7 +309,7 @@ fn call_model(
         api,
         base_url: cfg.route.base_url.clone(),
         billing: Some(cfg.route.billing),
-        system: cfg.system_prompt.clone(),
+        system: effective_system,
         params,
         request_sha256: request_sha256.clone(),
         price: cfg.route.price.clone(),

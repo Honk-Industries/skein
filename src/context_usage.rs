@@ -25,7 +25,10 @@ pub fn take(context: &mut Context, record: &Record) {
         // Models can count the same text differently.
         Record::Terms(terms) => {
             if *context == Context::default() {
-                context.add(terms.system.as_ref().map_or(0, String::len));
+                context.add(
+                    terms.system.as_ref().map_or(0, String::len)
+                        + terms.tool_guidance.as_ref().map_or(0, String::len),
+                );
             }
             let measured = context.measured.take().unwrap_or(0);
             context.estimated = context.estimated.saturating_add(measured);

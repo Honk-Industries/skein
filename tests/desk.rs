@@ -121,6 +121,7 @@ fn terms() -> Terms {
     Terms {
         folder: "/".into(),
         system: None,
+        tool_guidance: None,
         reads: vec![],
         writes: vec![],
         web: false,

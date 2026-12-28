@@ -1653,6 +1653,12 @@ fn begin(order: &Order) -> Result<i32, Fail> {
                     location.role
                 ));
             }
+            if settled.tool_guidance_changed {
+                write_stderr(&format!(
+                    "  the local tool guidance has changed; this thread keeps its original guidance (use -C {} to adopt)",
+                    settled.terms.folder
+                ));
+            }
             if let Some(who) = &new_provider {
                 write_stderr(&format!(
                     "  {} hasn't received this thread before and is sent all of it",

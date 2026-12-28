@@ -109,6 +109,10 @@ pub struct RunConfig {
     pub mcp: Vec<String>,
     /// Approved custom executable tools authorized by the role.
     pub custom_tools: Vec<String>,
+    /// Whether this role includes persisted local CLI tool guidance on new threads with a local view.
+    pub tool_guidance_enabled: bool,
+    /// Persisted deterministic local CLI tool guidance for this thread (never mutated on inventory drift).
+    pub tool_guidance: Option<String>,
     /// User configuration directory (`~/.config/skein`) used to load authorized MCP/tool definitions.
     pub config_dir: Option<PathBuf>,
     /// The origin of the role, unless it is one of the user's own.
@@ -136,6 +140,8 @@ impl From<SkeinConfig> for RunConfig {
             clarify: false,
             mcp: Vec::new(),
             custom_tools: Vec::new(),
+            tool_guidance_enabled: false,
+            tool_guidance: None,
             config_dir: None,
             origin: None,
         }

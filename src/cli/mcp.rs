@@ -465,8 +465,9 @@ fn list_tools(config_dir: &Path, as_json: bool) -> Result<i32, Fail> {
     write_stdout("Optional local CLI tools:\n")?;
     for tool in &optional {
         let state = match &tool.path {
-            Some(path) => path.as_str(),
-            None => "not found",
+            Some(path) if tool.sandbox_usable => path.as_str().to_string(),
+            Some(path) => format!("{path} [blocked in exec sandbox: {}]", tool.limitation),
+            None => "not found".to_string(),
         };
         write_stdout(&format!(
             "  {:12}  {:10}  {}  (fallback: {})\n",

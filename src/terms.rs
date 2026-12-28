@@ -23,6 +23,9 @@ pub struct Terms {
     /// The role's prompt when the thread started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// Deterministic snapshot of local CLI tool guidance persisted when the thread started (or adopted via `-C`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_guidance: Option<String>,
     /// Canonical paths of the directories that commands can read. If empty, commands are not available.
     #[serde(default)]
     pub reads: Vec<String>,
@@ -125,6 +128,8 @@ pub struct RunSettings {
     pub terms: Terms,
     /// The role's prompt has changed since the thread started. The thread keeps its original prompt.
     pub prompt_changed: bool,
+    /// The host's local CLI tool guidance has changed since the thread started. The thread keeps its original guidance.
+    pub tool_guidance_changed: bool,
 }
 
 /// The keyword that removes a pinned effort.
@@ -258,6 +263,7 @@ impl Terms {
         Self {
             folder,
             system: cfg.system_prompt.clone(),
+            tool_guidance: cfg.tool_guidance.clone(),
             reads: cfg
                 .view
                 .as_ref()
@@ -296,6 +302,23 @@ impl Terms {
         requested: TermChanges,
         here: &Path,
     ) -> Result<RunSettings, String> {
+        Self::first_with_guidance(
+            config,
+            role,
+            requested,
+            here,
+            crate::tools::live_tool_guidance,
+        )
+    }
+
+    /// Like [`Terms::first`], but uses a caller-supplied tool-guidance generator (for deterministic tests).
+    pub fn first_with_guidance(
+        config: &Path,
+        role: &str,
+        requested: TermChanges,
+        here: &Path,
+        guidance_for: impl Fn(bool) -> String,
+    ) -> Result<RunSettings, String> {
         let folder = match requested.subagent {
             // Web subagents don't use the lead's directory, so it doesn't have to exist.
             Some(Subagent::Outside { .. }) => resolved(here).or_else(|_| plain_path(here))?,
@@ -303,6 +326,11 @@ impl Terms {
         };
         let (mut cfg, route) =
             resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
+        // Persist deterministic local CLI tool guidance only for local command views when enabled by the role.
+        if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
+            let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
+            cfg.tool_guidance = Some(guidance_for(writable));
+        }
         let effort = requested.effort.filter(|e| *e != UNPINNED);
         pin(&mut cfg, &route, effort)?;
         let mut terms = Self::of(&cfg, folder, route);
@@ -311,6 +339,7 @@ impl Terms {
             terms,
             cfg,
             prompt_changed: false,
+            tool_guidance_changed: false,
         })
     }
 
@@ -358,6 +387,25 @@ impl Terms {
         requested: TermChanges,
         stands: &Path,
     ) -> Result<RunSettings, String> {
+        Self::next_with_guidance(
+            old,
+            config,
+            role,
+            requested,
+            stands,
+            crate::tools::live_tool_guidance,
+        )
+    }
+
+    /// Like [`Terms::next`], but uses a caller-supplied tool-guidance generator (for deterministic tests).
+    pub fn next_with_guidance(
+        old: Option<&Self>,
+        config: &Path,
+        role: &str,
+        requested: TermChanges,
+        stands: &Path,
+        guidance_for: impl Fn(bool) -> String,
+    ) -> Result<RunSettings, String> {
         // A pinned effort persists until the user changes it, regardless of the settings.
         let effort = requested.effort.or(old.and_then(Self::pinned));
         // Choosing another directory doesn't imply consent to a changed route.
@@ -392,7 +440,7 @@ impl Terms {
         };
         if requested.here {
             let route = requested.route.or(old.map(|t| t.route.name.as_str()));
-            let settled = Self::first(
+            let settled = Self::first_with_guidance(
                 config,
                 role,
                 TermChanges {
@@ -401,6 +449,7 @@ impl Terms {
                     ..requested
                 },
                 stands,
+                guidance_for,
             )?;
             same_route(&settled.terms)?;
             return Ok(settled);
@@ -447,6 +496,10 @@ impl Terms {
             None => format!("{e}, to which this thread is pinned; choose another effort, or {UNPINNED}, with -e"),
             Some(_) => e,
         })?;
+        if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
+            let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
+            cfg.tool_guidance = Some(guidance_for(writable));
+        }
         let mut new = Self::of(&cfg, now, route);
         new.route.effort_pinned = effort.is_some();
         same_route(&new)?;
@@ -493,12 +546,19 @@ impl Terms {
             }
         }
         let prompt_changed = new.system != old.system;
+        // Keep the thread's original persisted tool guidance (including `None` for pre-guidance threads)
+        // so host inventory changes never mutate existing prompts, replay hashes, or provider reasoning continuity.
+        let tool_guidance_changed =
+            old.tool_guidance.is_some() && new.tool_guidance != old.tool_guidance;
         cfg.system_prompt.clone_from(&old.system);
         new.system.clone_from(&old.system);
+        cfg.tool_guidance.clone_from(&old.tool_guidance);
+        new.tool_guidance.clone_from(&old.tool_guidance);
         Ok(RunSettings {
             cfg,
             terms: new,
             prompt_changed,
+            tool_guidance_changed,
         })
     }
 }

@@ -1437,6 +1437,7 @@ fn with_setting(
                 json!(list(value))
             },
         ),
+        "tool_guidance" => ("tool_guidance".into(), json!(on()?)),
         "search" if value == "off" => ("search".into(), Value::Null),
         "search" => ("search".into(), json!(value)),
         "minutes" => part("limits", "max_wall_seconds", json!(count()?.saturating_mul(60))),
@@ -1448,7 +1449,7 @@ fn with_setting(
         "about" => ("about".into(), json!(value)),
         _ => {
             return Err(format!(
-                "unknown setting {key:?}; valid settings are files, web, clarify, mcp, tools, search, routes, default, preferred_model, effort, subagents, delegate_roles, auto_delegate, allow_project_roles, minutes, \
+                "unknown setting {key:?}; valid settings are files, web, clarify, mcp, tools, tool_guidance, search, routes, default, preferred_model, effort, subagents, delegate_roles, auto_delegate, allow_project_roles, minutes, \
                  requests, commands, concurrency, warn, stop and about"
             ))
         }
@@ -1473,6 +1474,7 @@ fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<Str
         | "clarify"
         | "mcp"
         | "tools"
+        | "tool_guidance"
         | "search"
         | "routes"
         | "preferred_model"
