@@ -109,13 +109,15 @@ impl Helper {
 }
 
 /// Appended to the role's prompt for helpers.
-const HELPER: &str = "You are a helper. Another model, the lead, sent you this task and waits for you. Only your last \
-    message goes back to it, not what you read or ran: put the result there, with the evidence for it, as file and \
-    line or as a command and what it showed. Say what you could not check. Do the task and nothing beside it; if it \
-    cannot be done as it stands, say why. Nobody is there to answer questions.";
-const CAN_ONLY_READ: &str = "You can read files here, not change them.";
+const HELPER: &str =
+    "You are a helper: another model, the lead, assigned you this task and is waiting for the result. \
+    Only your last message is returned to the lead, not your commands or their output. Include the result and its \
+    evidence: the file and line, or the command and its output. State what you could not verify. Do only the assigned \
+    task. If it cannot be done as described, explain why. You cannot ask questions.";
+const CAN_ONLY_READ: &str = "You can read files, but not change them.";
 const CAN_CHANGE_FILES: &str =
-    "You may change files here, and nobody else does while you work. Say at the end which you changed.";
+    "You can change files. No other helper changes files while you work. List the files you \
+    changed in your last message.";
 
 const CAN_READ_WEB: &str =
     "You read public pages, and you have none of the user's files. You cannot write an address: `open` \

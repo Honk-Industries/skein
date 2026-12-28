@@ -320,14 +320,14 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
             all.extend(paid.into_iter().chain(plan));
         }
         let mut role = json!({"routes": all, "view": {"read": ["."]},
-            "system_prompt": "Answer from the files, and name the file and line for each claim. If the folder has an AGENTS.md, read it first.",
+            "system_prompt": "Answer from the files, and cite the file and line for each claim. If the directory has an AGENTS.md, read it first.",
             "limits": {"max_requests": 20, "max_tool_calls": 40, "max_wall_seconds": 600}});
         if !exec::SANDBOX_AVAILABLE {
             say(
                 "On this system, Skein currently supports conversation only, because sandboxing is not implemented.\n",
             )?;
             role = json!({"routes": role["routes"], "view": null,
-                "system_prompt": "You cannot see any files. Go by what is in the question, and say what you would have to see."});
+                "system_prompt": "You cannot access files. Answer from the information in the question, and say what other information you need."});
         }
         write_new(&config, "roles/look.json", &role)?;
     }
@@ -342,7 +342,7 @@ pub fn config(_: &Given) -> Result<i32, Fail> {
                 folder.is_dir().then(|| folder.to_str().map(str::to_string))?
             }));
             let role = json!({"routes": routes, "view": {"read": read, "write": ["."], "timeout_seconds": 300},
-                "system_prompt": "Do what is asked by changing the files here, and change no more than it needs. If the folder has an AGENTS.md, read it first. Read a file before you change it, and look at the result afterwards. Build and test it if that works without a network. At the end, say what you changed and what you could not check.",
+                "system_prompt": "Implement the requested change in the files, without unrelated modifications. If the directory has an AGENTS.md, read it first. Read a file before you change it, and review the result. Build and test it if that is possible without network access. At the end, report what you changed and what you could not verify.",
                 "limits": {"max_requests": 40, "max_tool_calls": 80, "max_wall_seconds": 1800}});
             write_new(&config, "roles/edit.json", &role)?;
         }

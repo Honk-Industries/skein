@@ -260,7 +260,7 @@ fn role_is_created_only_if_the_template_was_edited() {
     // Editing a built-in role creates a copy of the user's own, starting with its prompt.
     assert!(write(add, &["role", "-e", "review"]).status.success());
     let text = fs::read_to_string(roles.join("review.md")).unwrap();
-    assert!(text.starts_with("# Looks for faults") && text.ends_with("More.\n"), "{text}");
+    assert!(text.starts_with("# Reviews a change") && text.ends_with("More.\n"), "{text}");
     let out = home.skein(&["role", "review"]);
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(said.contains("/roles/review.md"), "{said}");
@@ -437,7 +437,7 @@ fn new_role_inherits_without_additional_permissions() {
     assert!(!home.0.join(".config/skein/roles/theirs.json").exists());
     // Changing a built-in role creates a copy with its prompt.
     assert!(home.skein(&["role", "-s", "minutes=5", "review"]).status.success());
-    assert!(home.cfg("review").system_prompt.unwrap_or_default().contains("wrong with a change"));
+    assert!(home.cfg("review").system_prompt.unwrap_or_default().contains("Review a change for defects"));
 }
 
 #[test]
@@ -586,7 +586,7 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     let talk = home.cfg("talk");
     assert!(talk.view.is_none() && talk.helpers.is_empty() && !talk.web && talk.search.is_none());
     let words = talk.system_prompt.unwrap();
-    assert!(words.starts_with("Talk with the person.") && !words.contains("Look."), "{words}");
+    assert!(words.starts_with("Have a conversation with the user.") && !words.contains("Look."), "{words}");
     assert_eq!(home.about("talk"), "For conversation · no file access · deep, plain · inherits from look, built in");
 
     // Allowing web access creates the user's own copy, still without file access. The prompt is unchanged.

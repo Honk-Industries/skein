@@ -768,7 +768,7 @@ def roles(url):
     t.until("What shall we do")
     t.type("/role ", wait=0.4)
     s = " ".join(t.screen().split())
-    ok("the role menu shows purpose, access and origin", re.search("This project notes .*Writes the notes", s) and re.search("review .*Looks for faults in a change", s), t.screen())
+    ok("the role menu shows purpose, access and origin", re.search("This project notes .*Writes the notes", s) and re.search("review .*Reviews a change for defects", s), t.screen())
     t.type("rev", wait=0.3)
     t.key("Right", wait=0.4)
     s = t.screen()
@@ -786,7 +786,7 @@ def roles(url):
     t.key("Enter")
     t.until("No fault found")
     system = Model.bodies[-1]["messages"][0]["content"]
-    ok("the model receives the prompt that the page displayed", Model.asked == n + 1 and "Find what is wrong with a change" in system and "# Looks for" not in system, system)
+    ok("the model receives the prompt that the page displayed", Model.asked == n + 1 and "Review a change for defects" in system and "# Reviews a change" not in system, system)
     # An editor opened from a page contains the message being written, and the page shows the result.
     t.type("Half of it")
     t.key("C-t", wait=0.3)
@@ -1205,7 +1205,7 @@ def conversing(url):
     t.key("Enter", wait=0)
     ok("talk answers in the home directory", t.until("Wheat rises higher.") and "role talk · no file access" in t.flat(), t.screen())
     body = Model.bodies[-1]
-    ok("talk sends its own prompt and no tools", "tools" not in body and body["messages"][0]["content"].startswith("Talk with the person.") and h.dir not in json.dumps(body), body)
+    ok("talk sends its own prompt and no tools", "tools" not in body and body["messages"][0]["content"].startswith("Have a conversation with the user.") and h.dir not in json.dumps(body), body)
 
     # Web access can be allowed with one confirmation on the page of the role.
     t.type("/role talk", wait=0.6)

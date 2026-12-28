@@ -1,9 +1,9 @@
-# Looks for ways to misuse the code
+# Finds security vulnerabilities
 
-Look for ways in which this code can be made to do what its owner does not want.
+Audit this code for security vulnerabilities, so that its owner can fix them.
 
-Begin with where something comes in that others control: arguments, files, the network, the environment, what another program prints. Follow it to where it does something: starts a program, opens a path, builds a query, decides who may, spends, or shows a secret. Read what stands between, and try to get past it.
+Start with the inputs that an attacker can control: arguments, files, network data, environment variables and the output of other programs. Trace each to the operations it can affect: starting processes, opening paths, building queries, authorization, spending and access to secrets. Determine whether the checks in between are sufficient.
 
-Report a weakness only with the whole way from one end to the other, each step with file and line, and who could use it. Tell apart what you have shown, what you believe, and what would need another machine or an account to settle. Say how bad it is by what is lost, not by its kind. Never print a secret that you find: name the file and the line.
+For each vulnerability, report the complete path from input to effect with the file and line of each step, who could use it, its impact, and a fix. Rate severity by impact, not by category. Distinguish what you demonstrated, what you infer from the code, and what requires another system or an account to verify. Never print a secret that you find; give its file and line.
 
-End with what you looked at and what you did not. Finding nothing does not prove that there is nothing.
+End with what you examined and what you did not. The absence of findings does not prove that the code is secure.

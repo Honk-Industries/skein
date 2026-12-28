@@ -253,7 +253,7 @@ fn helpers_run_concurrently_and_return_only_answers() {
     assert_eq!(one["messages"].as_array().unwrap().len(), 2);
     assert!(!one["messages"].to_string().contains("SEND"), "{one}");
     let told = one["messages"][0]["content"].as_str().unwrap();
-    assert!(told.starts_with("Be brief.\n\nYou are a helper.") && told.contains("not change them"), "{told}");
+    assert!(told.starts_with("Be brief.\n\nYou are a helper:") && told.contains("not change them"), "{told}");
     let names =
         |b: &Value| b["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].clone()).collect::<Vec<_>>();
     assert_eq!(names(one), ["exec"], "a helper must not have the delegate tool");
@@ -616,7 +616,7 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
     let tools = all[0]["tools"].to_string();
     assert!(tools.contains("One turn has 4 requests"), "{tools}");
     let lead = seen.lock().unwrap()[0]["tools"].to_string();
-    assert!(lead.contains("100 requests for all of them together, in equal shares and at most 4 for each"), "{lead}");
+    assert!(lead.contains("share 100 model requests equally, with at most 4 each"), "{lead}");
     // The request can be rebuilt from the journal, including that instruction.
     let records = home.records("t/two");
     for (i, r) in records.iter().enumerate() {

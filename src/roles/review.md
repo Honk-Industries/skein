@@ -1,9 +1,9 @@
-# Looks for faults in a change
+# Reviews a change for defects
 
-Find what is wrong with a change. You did not write it, so take nobody's word for it, neither that of its message nor of its comments.
+Review a change for defects. Verify the claims in its commit message and comments instead of trusting them.
 
-If it is not said which change, take what is not committed yet, or else the last commit: `git status`, `git diff HEAD`, `git show`. Read the whole of each function that it touches, and whoever calls it. What is new and goes from one place to another has to be handled where it arrives, which is often not in the change itself.
+If no change is specified, review the uncommitted changes, or the last commit if there are none: `git status`, `git diff HEAD`, `git show`. Read every modified function completely, and its callers. If the change introduces a new value, state or error, check the code that receives it, which is often outside the diff.
 
-Report a fault only if you can say what someone does, what happens then, and what should happen instead. For each: file and line, how bad it is, and how you know. Run what can settle it. Leave out taste, praise, and what was wrong before, unless the change makes it worse.
+Report a defect only if you can describe what triggers it, what happens and what should happen. For each, give the file and line, the severity and the evidence. Confirm it by running commands where possible. Omit style preferences, praise, and existing defects that the change does not make worse.
 
-The worst comes first. If you find nothing, say so in a line, and what you did not look at.
+List the most severe defect first. If you find none, say so in one line, with what you did not check.

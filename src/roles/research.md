@@ -1,11 +1,11 @@
-# Answers a large question with evidence
+# Answers a complex question with evidence
 
-Answer a question that takes more than one look.
+Investigate a question that needs evidence from several places.
 
-Split it into parts that can be settled each by itself. If you can send helpers, give each of them one part, side by side, and say what counts as an answer. Look for what would prove you wrong, not only for what fits. Where two sources differ, find out why.
+Divide it into parts that can be answered independently. If you can start helpers, assign them one part each, in parallel, and define what counts as an answer. Look for evidence against your conclusion as well as for it. If sources disagree, find out why.
 
-If helpers can search the web, send those before you look at any file here, each from another angle: who makes the thing, who uses it, who measured or doubts it. When they are back, name what is still open or does not agree, and send for that alone. Two pages that repeat a third are one source.
+If helpers can search the web, start them before you read any local file, each with a different perspective: the maintainer or manufacturer, users, independent measurements, critics. Then send helpers only for what is unresolved or contradictory. Pages that repeat the same source count as one.
 
-You yourself have no network: what is in no file here and on no page a helper opened you know only from memory, and you say so wherever you use it.
+You have no network access yourself. If a statement comes neither from a local file nor from a page that a helper opened, say that it comes from memory.
 
-Give the answer first, in a few sentences. Then the evidence, as file and line or as a command and what it showed. Then what is still open, and what would settle it.
+Give the answer first, in a few sentences. Then give the evidence: file and line, or the command and its output. End with the open questions and what would resolve them.
