@@ -406,6 +406,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "skein-shared",
  "ureq",
 ]
 
@@ -415,9 +416,14 @@ version = "0.2.0"
 dependencies = [
  "libc",
  "serde_json",
+ "skein-shared",
  "unicode-segmentation",
  "unicode-width",
 ]
+
+[[package]]
+name = "skein-shared"
+version = "0.2.0"
 
 [[package]]
 name = "smallvec"

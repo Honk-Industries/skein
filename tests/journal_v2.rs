@@ -1,14 +1,15 @@
 //! Acceptance tests for journal version 2: a thread can continue after any interruption, no record is
 //! invented, every request can be rebuilt, and older threads stay readable. Offline.
 
+mod support;
 use serde_json::{json, Value};
-use skein::config::SkeinConfig;
 use skein::durability::sha256_hex;
-use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, RunOutcome};
+use skein::engine::{CancelBoundary, CrashStep, RunAction};
 use skein::frame::Tail;
-use skein::http_client::ReplyStatus;
 use skein::journal::{self, Effect, Journal, Next, Outcome, Record};
 use skein::money::BillingOutcome;
+use skein::provider::ReplyStatus;
+use skein::run::RunConfig;
 use skein::v1;
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,36 +17,14 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-
-/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
-/// directory simulates a different computer.
-fn execute_run(
-    cfg: &SkeinConfig,
-    op_id: &str,
-    go: Go,
-    thread: Option<&Path>,
-    crash: CrashStep,
-    cancel: CancelBoundary,
-) -> Result<RunOutcome, String> {
-    let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras {
-        anchors: anchors.as_deref(),
-        ..Extras::default()
-    };
-    execute(cfg, op_id, go, thread, crash, cancel, extras)
-}
+use support::{execute_run, temp_dir};
 
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("skein-j2-{}-{n}", std::process::id()));
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
+        Self(temp_dir("journal_v2"))
     }
 }
 impl Drop for Dir {
@@ -127,11 +106,11 @@ fn config_json(url: &str, ws: &Path) -> String {
     v.to_string()
 }
 
-fn config(url: &str, ws: &Path) -> SkeinConfig {
-    SkeinConfig::parse_strict_json(&config_json(url, ws)).unwrap()
+fn config(url: &str, ws: &Path) -> RunConfig {
+    RunConfig::parse_strict_json(&config_json(url, ws)).unwrap()
 }
 
-fn go(cfg: &SkeinConfig, op: &str, go: Go, thread: &Path) -> Result<String, String> {
+fn go(cfg: &RunConfig, op: &str, go: RunAction, thread: &Path) -> Result<String, String> {
     // A process started by a different test holds copies of all open locks until it has started.
     let began = std::time::Instant::now();
     loop {
@@ -151,8 +130,8 @@ fn go(cfg: &SkeinConfig, op: &str, go: Go, thread: &Path) -> Result<String, Stri
     }
 }
 
-fn run(cfg: &SkeinConfig, op: &str, prompt: &str, thread: &Path) -> Result<String, String> {
-    go(cfg, op, Go::Say(prompt), thread)
+fn run(cfg: &RunConfig, op: &str, prompt: &str, thread: &Path) -> Result<String, String> {
+    go(cfg, op, RunAction::Say(prompt), thread)
 }
 
 /// Byte offsets at which each record starts, plus the end.
@@ -197,7 +176,7 @@ fn assert_rebuilds(dir: &Path) -> usize {
 }
 
 /// A thread with a tool turn that has two calls, a large message stored as a blob, and a reply.
-fn recorded(dir: &Dir) -> (PathBuf, SkeinConfig, Arc<Mutex<Vec<Value>>>) {
+fn recorded(dir: &Dir) -> (PathBuf, RunConfig, Arc<Mutex<Vec<Value>>>) {
     let ws = dir.0.join("ws");
     fs::create_dir_all(&ws).unwrap();
     fs::write(ws.join("notes.txt"), "the notes").unwrap();
@@ -239,7 +218,7 @@ fn thread_continues_after_truncation_at_any_record() {
         assert_eq!(t.last_call_unanswered(), unanswered, "cut after record {n}");
         let stops = t.next() == Next::Wait;
         fs::write(cut.join("writer.lock"), "").unwrap();
-        let resumed = go(&cfg, "resume", Go::Resend, &cut);
+        let resumed = go(&cfg, "resume", RunAction::Resend, &cut);
         assert_eq!(resumed.is_err(), stops, "cut after record {n}: {resumed:?}");
         assert_eq!(
             seen.lock().unwrap().len() == before,
@@ -382,7 +361,7 @@ fn second_ctrl_c_ends_a_stuck_request() {
         return; // the handler is installed only with tools, which need Seatbelt
     }
     let dir = Dir::new();
-    let stuck = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let (file, ws) = (dir.0.join("cfg.json"), dir.0.join("ws"));
     fs::create_dir_all(&ws).unwrap();
     let write_cfg = |url: &str| {
@@ -390,7 +369,7 @@ fn second_ctrl_c_ends_a_stuck_request() {
             "view": {"read": [ws]}});
         fs::write(&file, v.to_string()).unwrap();
     };
-    write_cfg(&format!("http://{}/v1", stuck.local_addr().unwrap()));
+    write_cfg(&format!("http://{}/v1", silent.local_addr().unwrap()));
     let thread = dir.0.join("thread");
     let skein = |prompt: &str| {
         let mut c =
@@ -406,7 +385,7 @@ fn second_ctrl_c_ends_a_stuck_request() {
         c
     };
     let mut child = skein("hello").spawn().unwrap();
-    let _held = stuck.accept().unwrap(); // the request is in flight and will never be answered
+    let _held = silent.accept().unwrap(); // the request is in flight and will never be answered
     for _ in 0..2 {
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
         thread::sleep(std::time::Duration::from_millis(100));

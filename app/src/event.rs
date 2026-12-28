@@ -312,7 +312,7 @@ pub struct Fact {
     pub state: String,
     pub detail: String,
     /// The command that continues the thread in its current state.
-    pub go_on: Option<String>,
+    pub resume_command: Option<String>,
     /// Whether that command frees up context, because retrying would exceed it again.
     pub too_long: bool,
     /// A decision required from the user before the thread can continue, such as a directory or accepting an
@@ -361,7 +361,7 @@ pub struct Choice {
     /// Whether the thread uses this route with exactly these settings.
     pub current: bool,
     /// Whether the thread uses a route with this name, even if its settings have changed.
-    pub goes_by: bool,
+    pub selected: bool,
     /// The available efforts with a description, and which one is active.
     pub levels: Vec<(String, String, bool)>,
     pub new_provider: Option<String>,
@@ -650,7 +650,7 @@ pub trait World {
     fn routes(&self, _who: &str) -> Vec<Choice> {
         Vec::new()
     }
-    /// The roles available for a new thread. `goes_by` marks the selected one.
+    /// The roles available for a new thread. `selected` marks the current choice.
     fn roles(&self) -> Vec<Choice> {
         Vec::new()
     }

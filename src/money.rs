@@ -38,18 +38,18 @@ impl<'de> Deserialize<'de> for PicoUsd {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a non-negative integer pico-dollar count (u64 or integer string)")
             }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(PicoUsd(v as i128))
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(PicoUsd(value as i128))
             }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                PicoUsd::from_picos(v as i128).map_err(E::custom)
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                PicoUsd::from_picos(value as i128).map_err(E::custom)
             }
-            fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                let n: i128 = s
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                let number: i128 = value
                     .trim()
                     .parse()
-                    .map_err(|_| E::custom(format!("invalid pico integer string: {s:?}")))?;
-                PicoUsd::from_picos(n).map_err(E::custom)
+                    .map_err(|_| E::custom(format!("invalid pico integer string: {value:?}")))?;
+                PicoUsd::from_picos(number).map_err(E::custom)
             }
         }
         deserializer.deserialize_any(PicoVisitor)
@@ -85,32 +85,32 @@ impl PicoUsd {
     /// non-numeric values are rejected. Amounts with more than 12 decimal places are rejected as well, or
     /// rounded up if `ceil_round` is set.
     pub fn parse_decimal_str(raw: &str, ceil_round: bool) -> Result<Self, String> {
-        let s = raw.trim();
-        if s.is_empty() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             return Err("empty USD string".to_string());
         }
-        if s.starts_with('-') {
-            return Err(format!("negative USD rejected: {s:?}"));
+        if trimmed.starts_with('-') {
+            return Err(format!("negative USD rejected: {trimmed:?}"));
         }
-        let s = s.strip_prefix('+').unwrap_or(s);
-        let lower = s.to_ascii_lowercase();
+        let unsigned = trimmed.strip_prefix('+').unwrap_or(trimmed);
+        let lower = unsigned.to_ascii_lowercase();
         if lower == "nan" || lower == "inf" || lower == "infinity" {
-            return Err(format!("non-finite USD rejected: {s:?}"));
+            return Err(format!("non-finite USD rejected: {unsigned:?}"));
         }
 
         // Split optional scientific exponent (e.g. "7.725e-6")
-        let (mantissa, exp_val): (&str, i32) = if let Some(idx) = lower.find('e') {
-            let m = &s[..idx];
-            let e_str = &s[(idx + 1)..];
-            let e: i32 = e_str
+        let (mantissa, exponent): (&str, i32) = if let Some(index) = lower.find('e') {
+            let mantissa = &unsigned[..index];
+            let exponent_text = &unsigned[(index + 1)..];
+            let exponent: i32 = exponent_text
                 .parse()
-                .map_err(|_| format!("malformed USD exponent: {s:?}"))?;
-            if !(-30..=18).contains(&e) {
-                return Err(format!("USD exponent out of safe range: {s:?}"));
+                .map_err(|_| format!("malformed USD exponent: {unsigned:?}"))?;
+            if !(-30..=18).contains(&exponent) {
+                return Err(format!("USD exponent out of safe range: {unsigned:?}"));
             }
-            (m, e)
+            (mantissa, exponent)
         } else {
-            (s, 0)
+            (unsigned, 0)
         };
 
         let (int_part, frac_part) = match mantissa.split_once('.') {
@@ -121,7 +121,7 @@ impl PicoUsd {
             || !int_part.bytes().all(|b| b.is_ascii_digit())
             || !frac_part.bytes().all(|b| b.is_ascii_digit())
         {
-            return Err(format!("malformed decimal USD: {s:?}"));
+            return Err(format!("malformed decimal USD: {unsigned:?}"));
         }
 
         // Combine digits and track decimal shift relative to 10^-12
@@ -133,18 +133,18 @@ impl PicoUsd {
             return Ok(Self::ZERO);
         }
 
-        // Value = int(digits_trimmed) * 10^(exp_val - frac_part.len())
-        // In picos = int(digits_trimmed) * 10^(exp_val - frac_part.len() + 12)
-        let shift: i32 = exp_val - (frac_part.len() as i32) + (DECIMALS as i32);
+        // Value = int(digits_trimmed) * 10^(exponent - frac_part.len())
+        // In picos = int(digits_trimmed) * 10^(exponent - frac_part.len() + 12)
+        let shift: i32 = exponent - (frac_part.len() as i32) + (DECIMALS as i32);
 
         if shift >= 0 {
             let mut val: i128 = digits_trimmed
                 .parse()
-                .map_err(|_| format!("USD integer overflow: {s:?}"))?;
+                .map_err(|_| format!("USD integer overflow: {unsigned:?}"))?;
             for _ in 0..shift {
                 val = val
                     .checked_mul(10)
-                    .ok_or_else(|| format!("USD scale overflow: {s:?}"))?;
+                    .ok_or_else(|| format!("USD scale overflow: {unsigned:?}"))?;
             }
             Ok(Self(val))
         } else {
@@ -154,7 +154,9 @@ impl PicoUsd {
                 return if ceil_round {
                     Ok(Self(1))
                 } else {
-                    Err(format!("USD precision finer than 1e-12 rejected: {s:?}"))
+                    Err(format!(
+                        "USD precision finer than 1e-12 rejected: {unsigned:?}"
+                    ))
                 };
             }
             let keep_len = digits_trimmed.len() - drop_digits;
@@ -162,15 +164,17 @@ impl PicoUsd {
             let dropped_str = &digits_trimmed[keep_len..];
             let has_nonzero_dropped = dropped_str.bytes().any(|b| b != b'0');
             if has_nonzero_dropped && !ceil_round {
-                return Err(format!("USD precision finer than 1e-12 rejected: {s:?}"));
+                return Err(format!(
+                    "USD precision finer than 1e-12 rejected: {unsigned:?}"
+                ));
             }
             let mut val: i128 = keep_str
                 .parse()
-                .map_err(|_| format!("USD integer overflow: {s:?}"))?;
+                .map_err(|_| format!("USD integer overflow: {unsigned:?}"))?;
             if has_nonzero_dropped && ceil_round {
                 val = val
                     .checked_add(1)
-                    .ok_or_else(|| format!("USD ceiling overflow: {s:?}"))?;
+                    .ok_or_else(|| format!("USD ceiling overflow: {unsigned:?}"))?;
             }
             Ok(Self(val))
         }

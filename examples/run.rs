@@ -4,9 +4,9 @@
 //!   run --config FILE [--prompt TEXT] [--thread DIR | --no-store] [--op-id ID]
 //!       [--crash-step STEP] [--cancel-at STEP]
 
-use skein::config::SkeinConfig;
-use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go};
+use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions};
 use skein::interrupt::install_signal_handlers;
+use skein::run::RunConfig;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -25,8 +25,8 @@ fn run() -> Result<(), String> {
             .map(String::as_str)
     };
     let prompt = value("--prompt");
-    let go = prompt.map_or(Go::Resend, Go::Say);
-    let cfg = SkeinConfig::load_from_path(Path::new(value("--config").ok_or("no --config")?))?;
+    let go = prompt.map_or(RunAction::Resend, RunAction::Say);
+    let cfg = RunConfig::load_from_path(Path::new(value("--config").ok_or("no --config")?))?;
     if cfg.tools_enabled() {
         install_signal_handlers();
     }
@@ -41,9 +41,9 @@ fn run() -> Result<(), String> {
     let op = value("--op-id").map_or_else(|| format!("op-{}", std::process::id()), str::to_string);
     let crash = CrashStep::parse(value("--crash-step").unwrap_or("none"))?;
     let cancel = CancelBoundary::parse(value("--cancel-at").unwrap_or("none"))?;
-    let extras = Extras {
+    let extras = RunOptions {
         anchors: anchors.as_deref(),
-        ..Extras::default()
+        ..RunOptions::default()
     };
     let outcome = execute(&cfg, &op, go, thread, crash, cancel, extras)?;
     println!(

@@ -62,13 +62,13 @@ mod system {
         }
 
         fn add(&self, ident: usize, filter: i16, fflags: u32) -> io::Result<()> {
-            let mut e: libc::kevent = unsafe { std::mem::zeroed() };
-            (e.ident, e.filter, e.flags, e.fflags) =
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            (event.ident, event.filter, event.flags, event.fflags) =
                 (ident, filter, libc::EV_ADD | libc::EV_CLEAR, fflags);
             match unsafe {
                 libc::kevent(
                     self.0.as_raw_fd(),
-                    &e,
+                    &event,
                     1,
                     std::ptr::null_mut(),
                     0,
@@ -109,15 +109,15 @@ mod system {
         }
 
         pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
-            let time = timeout.map(|d| libc::timespec {
-                tv_sec: d.as_secs() as libc::time_t,
-                tv_nsec: d.subsec_nanos() as libc::c_long,
+            let time = timeout.map(|duration| libc::timespec {
+                tv_sec: duration.as_secs() as libc::time_t,
+                tv_nsec: duration.subsec_nanos() as libc::c_long,
             });
             let time = time
                 .as_ref()
-                .map_or(std::ptr::null(), |t| t as *const libc::timespec);
+                .map_or(std::ptr::null(), |time| time as *const libc::timespec);
             let mut got: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
-            let n = ready_count(unsafe {
+            let count = ready_count(unsafe {
                 libc::kevent(
                     self.0.as_raw_fd(),
                     std::ptr::null(),
@@ -127,13 +127,13 @@ mod system {
                     time,
                 )
             })?;
-            let what = |e: &libc::kevent| match e.filter {
+            let what = |event: &libc::kevent| match event.filter {
                 libc::EVFILT_PROC => Some(WakeReason::ProcessExited),
                 libc::EVFILT_VNODE => Some(WakeReason::FileChanged),
                 libc::EVFILT_SIGNAL => Some(WakeReason::Signal),
-                _ => (e.flags & libc::EV_EOF != 0).then_some(WakeReason::OutputClosed),
+                _ => (event.flags & libc::EV_EOF != 0).then_some(WakeReason::OutputClosed),
             };
-            Ok(got[..n].iter().filter_map(what).collect())
+            Ok(got[..count].iter().filter_map(what).collect())
         }
     }
 }
@@ -166,12 +166,12 @@ mod system {
             what: WakeReason,
         ) -> Result<(), String> {
             // Edge-triggered. Otherwise, a file that has grown once would wake every later wait immediately.
-            let mut e = libc::epoll_event {
+            let mut event = libc::epoll_event {
                 events: (events | libc::EPOLLET) as u32,
                 u64: what as u64,
             };
             match unsafe {
-                libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut e)
+                libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event)
             } {
                 0 => Ok(()),
                 _ => Err(wait_error(Error::last_os_error())),
@@ -226,15 +226,15 @@ mod system {
             };
             // Round up. Otherwise, waits of less than a millisecond would return immediately and be repeated
             // in a busy loop.
-            let time = timeout.map_or(-1, |d| {
-                d.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
+            let time = timeout.map_or(-1, |duration| {
+                duration.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
             });
             let mut got: [libc::epoll_event; 8] = unsafe { std::mem::zeroed() };
-            let n = ready_count(unsafe {
+            let count = ready_count(unsafe {
                 libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time)
             })?;
-            let what = |e: &libc::epoll_event| {
-                let is = e.u64;
+            let what = |event: &libc::epoll_event| {
+                let is = event.u64;
                 [
                     WakeReason::ProcessExited,
                     WakeReason::FileChanged,
@@ -244,7 +244,7 @@ mod system {
                 .into_iter()
                 .find(|w| *w as u64 == is)
             };
-            Ok(got[..n].iter().filter_map(what).collect())
+            Ok(got[..count].iter().filter_map(what).collect())
         }
     }
 }

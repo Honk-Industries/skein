@@ -82,10 +82,18 @@ impl App {
             };
             if applies { &mut near } else { &mut rest }.push(entry);
         };
-        for v in self.verbs() {
-            let name = format!("/{} {}", v.name, v.args).trim_end().to_string();
-            let applies = here.contains(&v.name);
-            add(applies, v.group, format!("/{}", v.name), name, v.does);
+        for verb in self.verbs() {
+            let name = format!("/{} {}", verb.name, verb.args)
+                .trim_end()
+                .to_string();
+            let applies = here.contains(&verb.name);
+            add(
+                applies,
+                verb.group,
+                format!("/{}", verb.name),
+                name,
+                verb.does,
+            );
         }
         for (group, keys) in [
             ("Keys in a conversation", talk),
@@ -127,21 +135,21 @@ impl App {
         }
         // Each group once, in the order in which it first appears.
         let mut groups: Vec<String> = Vec::new();
-        for i in &rest {
-            if !groups.contains(&i.group) {
-                groups.push(i.group.clone());
+        for item in &rest {
+            if !groups.contains(&item.group) {
+                groups.push(item.group.clone());
             }
         }
-        rest.sort_by_key(|i| groups.iter().position(|g| *g == i.group));
+        rest.sort_by_key(|item| groups.iter().position(|group| *group == item.group));
         near.append(&mut rest);
         near
     }
 
     /// The keys and commands relevant to the page from which help was opened, as named in the help text.
     fn useful(&self) -> Vec<&'static str> {
-        match self.place() {
-            Place::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
-            Place::Desk => vec![
+        match self.destination() {
+            Destination::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
+            Destination::Desk => vec![
                 "j k  ↑ ↓",
                 "l  → Enter",
                 "n i",
@@ -151,7 +159,7 @@ impl App {
                 "Ctrl-L",
                 "archive",
             ],
-            Place::Talk(w) | Place::Question(w) => {
+            Destination::Talk(w) | Destination::Question(w) => {
                 let Some(a) = self.m.get(w) else {
                     return Vec::new();
                 };
@@ -171,7 +179,7 @@ impl App {
                 });
                 out
             }
-            Place::Code(..) => vec![
+            Destination::Code(..) => vec![
                 "j k  ↑ ↓",
                 "l  → Enter",
                 "q  Esc h ←",
@@ -182,10 +190,10 @@ impl App {
                 "e",
                 "│ ┊",
             ],
-            Place::Turns(_) | Place::Lines(..) | Place::Subagents(_) => {
+            Destination::Turns(_) | Destination::Lines(..) | Destination::Subagents(_) => {
                 vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
             }
-            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
+            Destination::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
             _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
         }
     }

@@ -1,48 +1,27 @@
 //! The allowed destinations of requests, the key they use, and the responses that are accepted. Offline:
 //! every request is sent to a mock on this computer.
 
+mod support;
 use serde_json::{json, Value};
-use skein::config::SkeinConfig;
 use skein::credential::read_key;
-use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, RunOutcome};
-use skein::http_client::{explain_restriction, refused_cost, Api, ReplyStatus};
+use skein::engine::{CancelBoundary, CrashStep, RunAction, RunOutcome};
 use skein::journal::{self, Outcome, Record};
 use skein::money::BillingOutcome;
+use skein::provider::{explain_restriction, refused_cost, Api, ReplyStatus};
+use skein::run::RunConfig;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-
-/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
-/// directory simulates a different computer.
-fn execute_run(
-    cfg: &SkeinConfig,
-    op_id: &str,
-    go: Go,
-    thread: Option<&Path>,
-    crash: CrashStep,
-    cancel: CancelBoundary,
-) -> Result<RunOutcome, String> {
-    let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras {
-        anchors: anchors.as_deref(),
-        ..Extras::default()
-    };
-    execute(cfg, op_id, go, thread, crash, cancel, extras)
-}
+use support::{execute_run, temp_dir};
 
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("skein-route-{}-{n}", std::process::id()));
-        fs::create_dir_all(&p).unwrap();
-        Self(p.canonicalize().unwrap())
+        Self(temp_dir("route"))
     }
     fn file(&self, name: &str, mode: u32, content: &str) -> PathBuf {
         let p = self.0.join(name);
@@ -152,18 +131,18 @@ fn with_view(mut cfg: Value, folder: &Path) -> Value {
 }
 
 fn ask(cfg: &Value, op: &str, thread: &Path) -> Result<RunOutcome, String> {
-    let cfg = SkeinConfig::parse_strict_json(&cfg.to_string())?;
+    let cfg = RunConfig::parse_strict_json(&cfg.to_string())?;
     execute_run(
         &cfg,
         op,
-        Go::Say("hi"),
+        RunAction::Say("hi"),
         Some(thread),
         CrashStep::None,
         CancelBoundary::None,
     )
 }
 
-fn last_reply(thread: &Path) -> skein::http_client::ModelReply {
+fn last_reply(thread: &Path) -> skein::provider::ModelReply {
     let (t, _) = journal::read(thread).unwrap();
     match t.records.last() {
         Some(Record::Receipt {
@@ -188,7 +167,7 @@ fn route_requires_an_address_and_billing_type() {
                 v => r[*k] = v.clone(),
             }
         }
-        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string()).map(|_| ())
+        RunConfig::parse_strict_json(&json!({"route": r}).to_string()).map(|_| ())
     };
     let other = |url: &str| ("base_url", json!(url));
     assert_eq!(change(&[]), Ok(()));
@@ -196,15 +175,15 @@ fn route_requires_an_address_and_billing_type() {
     let told = |url: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
-        let cfg = SkeinConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap();
-        skein::http_client::attribution(&cfg.route)
+        let cfg = RunConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap();
+        skein::provider::attribution(&cfg.route)
     };
     // OpenRouter may add a date to the model name, which is still the same model. At other providers, it
     // isn't.
     let is = |url: &str, answered: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
-        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string())
+        RunConfig::parse_strict_json(&json!({"route": r}).to_string())
             .unwrap()
             .route
             .is_model(answered)
@@ -924,7 +903,7 @@ fn rejection_is_free_only_at_openrouter() {
     let route = |url: &str| {
         let r = json!({"base_url": url, "model": "m", "billing": "metered", "credential_file": "/keys/one",
             "provider_only": ["acme"], "expected_response_provider": "Acme"});
-        SkeinConfig::parse_strict_json(&json!({"route": r}).to_string())
+        RunConfig::parse_strict_json(&json!({"route": r}).to_string())
             .unwrap()
             .route
     };

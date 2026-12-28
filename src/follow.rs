@@ -11,9 +11,9 @@ use crate::credential::begun;
 use crate::durability::{hold, holder, own_file, plain_file};
 use crate::events::{Event, EventBuilder};
 use crate::frame::Tail;
-use crate::http_client::Api;
 use crate::interrupt::is_cancelled;
 use crate::journal::{self, Reader, Thread};
+use crate::provider::Api;
 use crate::wake::{Queue, WakeReason};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
@@ -35,7 +35,7 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// never opened or duplicated again.
 pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
     let open = || {
-        let f = own_file(
+        let file = own_file(
             &dir.join(LIVE),
             OpenOptions::new()
                 .read(true)
@@ -43,9 +43,9 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
                 .create(true)
                 .mode(0o600),
         )?;
-        hold(&f)?;
-        f.set_len(0)?;
-        Ok(f)
+        hold(&file)?;
+        file.set_len(0)?;
+        Ok(file)
     };
     open()
         .map(Arc::new)
@@ -57,11 +57,11 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
 
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
-    let f = attend(dir)?;
-    (&*f)
+    let file = attend(dir)?;
+    (&*file)
         .write_all(BRIEFLY)
-        .map_err(|e| format!("live_not_writable: {LIVE}: {e}"))?;
-    Ok(f)
+        .map_err(|error| format!("live_not_writable: {LIVE}: {error}"))?;
+    Ok(file)
 }
 
 const BRIEFLY: &[u8] = b"-";
@@ -205,8 +205,8 @@ impl Partial {
     /// because it is small and may contain a different response by now.
     fn new_text(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
         let mut raw = vec![0; live.metadata().ok()?.len() as usize];
-        let n = live.read_at(&mut raw, 0).ok()?;
-        raw.truncate(n);
+        let count = live.read_at(&mut raw, 0).ok()?;
+        raw.truncate(count);
         let end = raw.iter().position(|&b| b == b'\n')?;
         let effect = std::str::from_utf8(&raw[..end])
             .ok()
@@ -228,7 +228,7 @@ impl Partial {
 // ---- following ----
 
 /// What a follower receives.
-pub enum News<'a> {
+pub enum FollowUpdate<'a> {
     /// `seq` is the record from which the event was derived. `None` if the event describes the current state
     /// and isn't recorded.
     Event {
@@ -246,7 +246,7 @@ pub enum News<'a> {
 }
 
 pub trait Listener {
-    fn receive(&mut self, thread: &Thread, news: News) -> Result<(), String>;
+    fn receive(&mut self, thread: &Thread, news: FollowUpdate) -> Result<(), String>;
     /// Called before each wait. Return `false` to stop following.
     fn before_wait(&mut self) -> bool {
         true
@@ -265,29 +265,29 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
     loop {
         // The order ensures that nothing is missed: later changes wake the waiter, and if no process holds
         // the thread now, everything it wrote is read below.
-        if let Some(w) = &mut waiter {
-            w.update_watches(dir)?;
+        if let Some(watcher) = &mut waiter {
+            watcher.update_watches(dir)?;
         }
         let working = at_work(dir);
         let tail = reader.more();
-        let t = &reader.thread;
-        for (i, r) in t.records.iter().enumerate().skip(told) {
-            let seq = i as u64 + 1;
-            for event in teller.events_of(r) {
+        let thread = &reader.thread;
+        for (index, record) in thread.records.iter().enumerate().skip(told) {
+            let seq = index as u64 + 1;
+            for event in teller.events_of(record) {
                 if seq > after {
                     listener.receive(
-                        t,
-                        News::Event {
+                        thread,
+                        FollowUpdate::Event {
                             seq: Some(seq),
-                            at: t.times[i],
+                            at: thread.times[index],
                             event,
                         },
                     )?;
                 }
             }
         }
-        let new = t.records.len() > told;
-        told = t.records.len();
+        let new = thread.records.len() > told;
+        told = thread.records.len();
         if new && working == Ok(false) && tail == Ok(Tail::Clean) {
             // Reporting can take a long time if the reader is slow, so work may have started in the meantime.
             continue;
@@ -295,24 +295,24 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
         let is_readable = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
         let some = match waiter
             .as_ref()
-            .and_then(|w| w.live.as_ref())
+            .and_then(|watcher| watcher.live.as_ref())
             .filter(|_| working == Ok(true) && is_readable)
         {
             Some(live) => partial.new_text(live, |id| teller.is_open(id)),
             None => None,
         };
         if let Some((id, text)) = &some {
-            listener.receive(t, News::Partial { id, text })?;
+            listener.receive(thread, FollowUpdate::Partial { id, text })?;
         }
-        let Some(w) = waiter
+        let Some(watcher) = waiter
             .as_mut()
             .filter(|_| working == Ok(true) && is_readable)
         else {
             if working == Ok(false) {
                 for event in teller.rest() {
                     listener.receive(
-                        t,
-                        News::Event {
+                        thread,
+                        FollowUpdate::Event {
                             seq: None,
                             at: None,
                             event,
@@ -320,17 +320,17 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
                     )?;
                 }
             }
-            return listener.receive(t, News::State { working, tail });
+            return listener.receive(thread, FollowUpdate::State { working, tail });
         };
         if !stated {
-            listener.receive(t, News::State { working, tail })?;
+            listener.receive(thread, FollowUpdate::State { working, tail })?;
             stated = true;
         }
         if !listener.before_wait() {
             return Ok(());
         }
         let began = Instant::now();
-        if !w.wait()? {
+        if !watcher.wait()? {
             return Ok(());
         }
         if some.is_some() {
@@ -438,8 +438,8 @@ impl Waiter {
         queue.file(&journal)?;
         queue.signals()?;
         let pipe = unsafe {
-            let mut s: libc::stat = std::mem::zeroed();
-            libc::fstat(1, &mut s) == 0 && s.st_mode & libc::S_IFMT == libc::S_IFIFO
+            let mut metadata: libc::stat = std::mem::zeroed();
+            libc::fstat(1, &mut metadata) == 0 && metadata.st_mode & libc::S_IFMT == libc::S_IFIFO
         };
         if pipe {
             queue.output()?;

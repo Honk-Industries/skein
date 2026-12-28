@@ -25,14 +25,14 @@ fn width_given() -> usize {
 pub fn show(rows: impl IntoIterator<Item = Row>) {
     let look = TextStyle::detect(std::io::stdout().is_terminal());
     let mut out = String::new();
-    let w = columns();
-    for r in rows.into_iter().flat_map(|r| text::within(r, w)) {
-        out += look.paint(&r).trim_end();
+    let width = columns();
+    for row in rows.into_iter().flat_map(|row| text::within(row, width)) {
+        out += look.paint(&row).trim_end();
         out.push('\n');
     }
     print!("{out}");
 }
 
-pub fn page(p: view::Page) {
-    show(p.into_iter().map(|l| l.row));
+pub fn page(page: view::Page) {
+    show(page.into_iter().map(|l| l.row));
 }

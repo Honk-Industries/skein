@@ -47,30 +47,30 @@ pub fn exists(dir: &Path) -> bool {
 
 /// All intact events with their content, and the state of the end of the log.
 pub fn read(dir: &Path) -> Result<(Vec<Value>, Tail), String> {
-    let raw = fs::read(dir.join(FILE)).map_err(|e| format!("read {FILE}: {e}"))?;
+    let raw = fs::read(dir.join(FILE)).map_err(|error| format!("read {FILE}: {error}"))?;
     let (frames, tail) = frame::parse(&LAYOUT, &raw);
     let mut events = Vec::with_capacity(frames.len());
-    for f in frames {
-        let bytes = if f.meta[3] == "-" {
-            f.payload.to_vec()
+    for frame in frames {
+        let bytes = if frame.meta[3] == "-" {
+            frame.payload.to_vec()
         } else {
-            let len = f.meta[4]
+            let length = frame.meta[4]
                 .parse()
                 .map_err(|_| "bad blob length".to_string())?;
-            verify_blob_readonly(dir, f.meta[3], len)
-                .map_err(|e| format!("refused_dangling_blob (seq={}): {e}", f.seq))?
+            verify_blob_readonly(dir, frame.meta[3], length)
+                .map_err(|error| format!("refused_dangling_blob (seq={}): {error}", frame.seq))?
         };
         // Messages are plain text. All other types are JSON objects.
         let payload = match String::from_utf8(bytes) {
-            Err(e) => json!({"not_utf8_hex": hex_encode(e.as_bytes())}),
-            Ok(text) if f.meta[1].ends_with("_message") => Value::String(text),
+            Err(error) => json!({"not_utf8_hex": hex_encode(error.as_bytes())}),
+            Ok(text) if frame.meta[1].ends_with("_message") => Value::String(text),
             Ok(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
         };
         events.push(json!({
-            "seq": f.seq,
-            "op_id": f.meta[0],
-            "kind": f.meta[1],
-            "intent_id": (f.meta[2] != "-").then_some(f.meta[2]),
+            "seq": frame.seq,
+            "op_id": frame.meta[0],
+            "kind": frame.meta[1],
+            "intent_id": (frame.meta[2] != "-").then_some(frame.meta[2]),
             "payload": payload,
         }));
     }

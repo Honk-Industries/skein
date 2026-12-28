@@ -8,19 +8,15 @@
 //! invented for them.
 
 use crate::changes::Change;
-use crate::claude_code;
-use crate::config::{host, Billing, PriceConfig};
+use crate::config::{Billing, PriceConfig};
 use crate::durability::{
     durable_sync_dir, is_locked, plain_file, publish_blob, random_hex, sha256_hex, stage_blob,
     verify_blob_readonly, ExclusiveLock,
 };
 use crate::frame::{self, Layout, Log, Tail};
-use crate::http_client::{
-    request_body, Api, ChatMessage, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, THOUGHT,
-};
 use crate::money::PicoUsd;
 use crate::picture::Picture;
-use crate::responses;
+use crate::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
 use crate::search;
 use crate::spend::Spend;
 use crate::terms::Terms;
@@ -679,17 +675,17 @@ impl Thread {
     /// Whether the latest model request was sent, or may have been sent, without a usable response. Repeating
     /// it could cost money twice, so the user decides.
     pub fn last_call_unanswered(&self) -> bool {
-        for r in self.records.iter().rev() {
-            match r {
+        for record in self.records.iter().rev() {
+            match record {
                 Record::Say { .. } => return false,
                 Record::Intent {
                     effect: Effect::Model(_),
                     ..
                 } => return true,
                 Record::Receipt {
-                    outcome: Outcome::Model(m),
+                    outcome: Outcome::Model(reply),
                     ..
-                } => return !matches!(m.status, ReplyStatus::Completed | ReplyStatus::NotSent),
+                } => return !matches!(reply.status, ReplyStatus::Completed | ReplyStatus::NotSent),
                 _ => {}
             }
         }
@@ -808,20 +804,24 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
 /// A tool result without the command's output, or `None` if this would save little. The exit status is kept.
 /// `by_user`: requested by the user and not done automatically.
 pub fn shortened(content: &str, by_user: bool) -> Option<String> {
-    let mut v: Value = serde_json::from_str(content).ok()?;
-    let output = v["output"].as_str().filter(|o| o.len() > 300)?;
-    let more = v["omitted_bytes"]
+    let mut value: Value = serde_json::from_str(content).ok()?;
+    let output = value["output"]
+        .as_str()
+        .filter(|output| output.len() > 300)?;
+    let more = value["omitted_bytes"]
         .as_u64()
-        .map_or(String::new(), |n| format!(", and {n} bytes you never saw"));
-    v["output"] = json!(format!(
+        .map_or(String::new(), |bytes| {
+            format!(", and {bytes} bytes you never saw")
+        });
+    value["output"] = json!(format!(
         "[from Skein: {} lines, {} bytes{more}. {} left them out to make room. Read again what you need]",
         output.lines().count(),
         output.len(),
         if by_user { "The user has" } else { "Skein has" }
     ));
     // It refers to an omission within the output that is now removed.
-    v.as_object_mut()?.remove("omitted_bytes");
-    Some(v.to_string())
+    value.as_object_mut()?.remove("omitted_bytes");
+    Some(value.to_string())
 }
 
 /// One turn of the conversation as seen by the model, independent of the API format.
@@ -835,7 +835,7 @@ pub enum Turn<'a> {
 
 /// The position where output was last omitted, the record before which output is omitted since, and whether
 /// the user requested it.
-fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
+pub(crate) fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
     records.iter().enumerate().rev().find_map(|(i, r)| match r {
         Record::Shortened { kept: None } => Some((i, i, true)),
         Record::Shortened { kept: Some(k) } => {
@@ -890,7 +890,7 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     None
 }
 
-fn turns(records: &[Record]) -> Vec<Turn<'_>> {
+pub(crate) fn turns(records: &[Record]) -> Vec<Turn<'_>> {
     let mut out = Vec::new();
     let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
@@ -971,7 +971,7 @@ pub(crate) const ANSWER_NOW: &str =
     run in it. Answer now: give the result as far as you have it, and say what is missing.]";
 
 /// The history as sent with these parameters.
-fn sent<'a>(records: &'a [Record], params: &Value) -> Vec<Turn<'a>> {
+pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Vec<Turn<'a>> {
     let mut all = turns(records);
     tell_last(&mut all, params[LAST].as_str());
     all
@@ -994,75 +994,7 @@ pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
     last.collect()
 }
 
-/// The history as chat messages. The same records always produce the same bytes.
-///
-/// Reasoning is returned to the model that produced it. Claude binds its reasoning to everything sent before
-/// it and rejects it if the prompt, the tools or an output have changed. It also doesn't accept gaps, so all
-/// reasoning from before such a change is omitted.
-pub fn render(
-    base_url: &str,
-    system: Option<&str>,
-    params: &Value,
-    records: &[Record],
-) -> Vec<ChatMessage> {
-    let turns = sent(records, params);
-    let of_model = |r: &ModelRequest| r.params["model"] == params["model"];
-    let fits =
-        |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
-    let bound = params["model"]
-        .as_str()
-        .is_some_and(|m| m.contains("claude"));
-    // The DeepSeek API rejects a history with tool calls if `reasoning_content` is missing from any response,
-    // including responses from other models. An empty value is accepted.
-    let requires_reasoning_field = host(base_url) == "api.deepseek.com";
-    let changed = turns
-        .iter()
-        .rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
-    let short = last_shortened(records)
-        .filter(|_| bound)
-        .and_then(|s| self::turns(&records[..s.0]).len().checked_sub(1));
-    let changed = changed.max(short);
-    let system = system
-        .filter(|s| !s.is_empty())
-        .map(|s| ChatMessage::text("system", s));
-    let turns = turns.into_iter().enumerate().map(|(i, turn)| match turn {
-        Turn::User(text, pictures) => ChatMessage::user(text.into_owned(), pictures),
-        Turn::Reply(m, asked) => {
-            let mut message = if m.tool_calls.is_empty() {
-                ChatMessage::text("assistant", &m.text)
-            } else {
-                ChatMessage::assistant_tool_calls(
-                    (!m.text.is_empty()).then(|| m.text.clone()),
-                    m.tool_calls.clone(),
-                )
-            };
-            // Output items in the other API format aren't reasoning.
-            let kept = |v: &&Value| {
-                v["type"]
-                    .as_str()
-                    .is_some_and(|t| t.starts_with("reasoning."))
-            };
-            if asked.is_some_and(of_model) && changed.is_none_or(|c| i > c) {
-                message.reasoning_details = m.items.iter().filter(kept).cloned().collect();
-                // Some providers send both formats. One is sufficient.
-                let thought = m
-                    .items
-                    .iter()
-                    .find(|v| message.reasoning_details.is_empty() && v["type"] == THOUGHT);
-                message.reasoning_content =
-                    thought.and_then(|v| v["text"].as_str()).map(Into::into);
-            }
-            if requires_reasoning_field {
-                message.reasoning_content.get_or_insert_default();
-            }
-            message
-        }
-        Turn::Answer(c, content) => ChatMessage::tool_result(&c.id, &c.function.name, content),
-    });
-    system.into_iter().chain(turns).collect()
-}
-
-/// Build the exact request body for a history. All request bodies are built here.
+/// Build the exact request body for a history. The provider decides how to serialize it.
 pub fn request(
     api: Api,
     base_url: &str,
@@ -1070,28 +1002,7 @@ pub fn request(
     params: &Value,
     records: &[Record],
 ) -> Result<Vec<u8>, String> {
-    let mut wire = params.clone();
-    wire.as_object_mut().map(|p| p.remove(LAST));
-    match api {
-        Api::Chat => request_body(
-            &wire,
-            "messages",
-            json!(render(base_url, system, params, records)),
-        ),
-        Api::ClaudeCode => {
-            let mut conversation = wire;
-            conversation["system"] = json!(system.unwrap_or_default());
-            request_body(
-                &conversation,
-                "content",
-                claude_code::content(&sent(records, params), params),
-            )
-        }
-        Api::Responses => {
-            let input = responses::input(system, &params["model"], &sent(records, params));
-            request_body(&wire, "input", Value::Array(input))
-        }
-    }
+    crate::provider::request(api, base_url, system, params, records)
 }
 
 /// Rebuild the exact request body for the model intent at `index`.
@@ -1113,9 +1024,9 @@ pub fn rebuild_request(records: &[Record], index: usize) -> Result<Vec<u8>, Stri
 
 /// Read a thread without writing, locking or creating anything.
 pub fn read(dir: &Path) -> Result<(Thread, Tail), String> {
-    let mut r = Reader::new(dir);
-    let tail = r.more()?;
-    Ok((r.thread, tail))
+    let mut reader = Reader::new(dir);
+    let tail = reader.more()?;
+    Ok((reader.thread, tail))
 }
 
 /// Reads a thread, and then only the records added since.
@@ -1136,37 +1047,45 @@ impl Reader {
 
     /// Read new records. While another process is writing, an incomplete last record is normal.
     pub fn more(&mut self) -> Result<Tail, String> {
-        let bad = |e: std::io::Error| format!("read {FILE}: {e}");
+        let read_error = |error: std::io::Error| format!("read {FILE}: {error}");
         let mut file =
-            plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(bad)?;
-        if file.metadata().map_err(bad)?.len() < self.at {
+            plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(read_error)?;
+        if file.metadata().map_err(read_error)?.len() < self.at {
             return Err(format!(
                 "refused_corruption: {FILE} became shorter while it was read"
             ));
         }
-        file.seek(SeekFrom::Start(self.at)).map_err(bad)?;
+        file.seek(SeekFrom::Start(self.at)).map_err(read_error)?;
         let mut raw = Vec::new();
-        file.read_to_end(&mut raw).map_err(bad)?;
-        let t = &mut self.thread;
-        let last = t.shas.last().map_or(frame::GENESIS, |s| s).to_string();
-        let (frames, taken, tail) = frame::parse_after(&LAYOUT, &raw, t.shas.len() as u64, &last);
-        for f in frames {
-            let bad = |e: String| format!("refused_corruption: record {}: {e}", f.seq);
+        file.read_to_end(&mut raw).map_err(read_error)?;
+        let thread = &mut self.thread;
+        let last = thread
+            .shas
+            .last()
+            .map_or(frame::GENESIS, |sha| sha)
+            .to_string();
+        let (frames, taken, tail) =
+            frame::parse_after(&LAYOUT, &raw, thread.shas.len() as u64, &last);
+        for frame in frames {
+            let bad = |error: String| format!("refused_corruption: record {}: {error}", frame.seq);
             let stored;
-            let bytes = match serde_json::from_slice::<BlobRef>(f.payload) {
-                Ok(b) => {
-                    stored = verify_blob_readonly(&self.dir, &b.blob, b.len)
-                        .map_err(|e| format!("refused_dangling_blob (seq={}): {e}", f.seq))?;
+            let bytes = match serde_json::from_slice::<BlobRef>(frame.payload) {
+                Ok(reference) => {
+                    stored = verify_blob_readonly(&self.dir, &reference.blob, reference.len)
+                        .map_err(|error| {
+                            format!("refused_dangling_blob (seq={}): {error}", frame.seq)
+                        })?;
                     stored.as_slice()
                 }
-                Err(_) => f.payload,
+                Err(_) => frame.payload,
             };
-            let s: Stored = serde_json::from_slice(bytes).map_err(|e| bad(e.to_string()))?;
-            t.add_checked(s.record).map_err(bad)?;
-            t.times.push(s.at);
-            t.shas.push(f.sha.to_string());
+            let record: Stored =
+                serde_json::from_slice(bytes).map_err(|error| bad(error.to_string()))?;
+            thread.add_checked(record.record).map_err(bad)?;
+            thread.times.push(record.at);
+            thread.shas.push(frame.sha.to_string());
         }
-        if !t.records.is_empty() && t.id().is_empty() {
+        if !thread.records.is_empty() && thread.id().is_empty() {
             return Err("refused_corruption: a stored thread has no id".to_string());
         }
         let from = self.at;
@@ -1217,13 +1136,13 @@ pub type Watch = Box<dyn FnMut(&Record)>;
 impl Journal {
     /// Create a journal in memory, without any files.
     pub fn in_memory() -> Result<Self, String> {
-        let mut j = Self {
+        let mut journal = Self {
             thread: Thread::default(),
             store: None,
             anchor: None,
             watch: None,
         };
-        j.append(Record::Open {
+        journal.append(Record::Open {
             thread: String::new(),
             renderer: RENDERER,
             unix_ms: 0,
@@ -1231,7 +1150,7 @@ impl Journal {
             version: None,
             forked_from: None,
         })?;
-        Ok(j)
+        Ok(journal)
     }
 
     /// Open a thread for writing, creating it if it does not exist.
@@ -1276,18 +1195,18 @@ impl Journal {
         let last = thread
             .shas
             .last()
-            .map(|s| (thread.shas.len() as u64, s.clone()));
+            .map(|sha| (thread.shas.len() as u64, sha.clone()));
         let log = Log::attach(&path, &LAYOUT, last)?;
-        let mut j = Self {
+        let mut journal = Self {
             thread,
             store: Some((dir.to_path_buf(), log, held)),
             anchor: None,
             watch: None,
         };
-        if j.thread.records.is_empty() {
+        if journal.thread.records.is_empty() {
             let version = Some(env!("CARGO_PKG_VERSION").to_string());
             let role = role.map(str::to_string);
-            j.append(Record::Open {
+            journal.append(Record::Open {
                 thread: random_hex()?,
                 renderer: RENDERER,
                 unix_ms: now_ms(),
@@ -1296,13 +1215,13 @@ impl Journal {
                 forked_from,
             })?;
         }
-        if j.thread.role() != role {
-            return Err(match j.thread.role() {
+        if journal.thread.role() != role {
+            return Err(match journal.thread.role() {
                 Some(own) => format!("this thread uses role {own:?}"),
                 None => "this thread has no role".to_string(),
             });
         }
-        Ok(j)
+        Ok(journal)
     }
 
     /// Open an existing thread and complete any sync that was interrupted.
@@ -1310,11 +1229,11 @@ impl Journal {
         if !dir.join(FILE).is_file() || !dir.join(LOCK).is_file() {
             return Err("not a live thread: journal or writer lock is missing".to_string());
         }
-        let j = Self::open_for(dir, role)?;
-        if let Some((_, log, _)) = &j.store {
+        let journal = Self::open_for(dir, role)?;
+        if let Some((_, log, _)) = &journal.store {
             log.sync()?;
         }
-        Ok(j)
+        Ok(journal)
     }
 
     pub fn thread(&self) -> &Thread {
@@ -1444,21 +1363,26 @@ impl Journal {
         let origin = Origin {
             thread: t.id().to_string(),
             records: t.records.len() as u64 - 1,
-            not_copied: Some(not_copied).filter(|s| *s != Spend::default()),
+            not_copied: Some(not_copied).filter(|spend| *spend != Spend::default()),
         };
         let own = t.role().map(str::to_string);
-        let (role, terms) =
-            role.map_or((own.as_deref(), None), |(r, terms)| (Some(r), Some(terms)));
+        let (role, terms) = role.map_or((own.as_deref(), None), |(role, terms)| {
+            (Some(role), Some(terms))
+        });
         let mut new = Self::open_or_begin(to, role, Some(origin))?;
-        for r in &t.records {
+        for record in &t.records {
             // The files referenced by a change are stored in the thread.
-            let Record::Changed { files, .. } = r else {
+            let Record::Changed { files, .. } = record else {
                 continue;
             };
-            for k in files.iter().flat_map(|f| [&f.before, &f.after]).flatten() {
-                if let Some(b) = &k.blob {
-                    stage_blob(to, &verify_blob_readonly(from, b, k.len)?)
-                        .map_err(|e| format!("store blob: {e}"))?;
+            for file in files
+                .iter()
+                .flat_map(|change| [&change.before, &change.after])
+                .flatten()
+            {
+                if let Some(blob) = &file.blob {
+                    stage_blob(to, &verify_blob_readonly(from, blob, file.len)?)
+                        .map_err(|error| format!("store blob: {error}"))?;
                 }
             }
         }

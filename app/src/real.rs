@@ -13,7 +13,7 @@ use serde_json::Value;
 pub const VERSION: u64 = 2;
 
 /// A conversation, built from its events.
-pub struct Story {
+pub struct ThreadHistory {
     name: String,
     at: Ms,
     /// Whether the timestamp still matches the time the thread was copied.
@@ -63,18 +63,19 @@ pub fn short(path: &str) -> String {
 }
 
 /// A required field. If it were silently omitted, the display would be misleading.
-fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
-    v[k].as_str()
-        .ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {k:?}"))
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {key:?}"))
 }
 
 /// The subagents named in an event.
-fn sent(v: &Value) -> Vec<Sent> {
-    fn cited(h: &Value) -> impl Iterator<Item = &Value> {
-        h["cited"].as_array().into_iter().flatten()
+fn sent(value: &Value) -> Vec<Sent> {
+    fn cited(value: &Value) -> impl Iterator<Item = &Value> {
+        value["cited"].as_array().into_iter().flatten()
     }
     let words = |h: &Value, k: &str| h[k].as_str().unwrap_or_default().to_string();
-    let all = v["subagents"].as_array().into_iter().flatten();
+    let all = value["subagents"].as_array().into_iter().flatten();
     all.map(|h| Sent {
         name: words(h, "name"),
         task: words(h, "task"),
@@ -93,41 +94,42 @@ fn sent(v: &Value) -> Vec<Sent> {
     .collect()
 }
 
-fn number(v: &Value, k: &str) -> Result<u64, String> {
-    v[k].as_u64()
-        .ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {k:?}"))
+fn number(value: &Value, key: &str) -> Result<u64, String> {
+    value[key]
+        .as_u64()
+        .ok_or_else(|| format!("`skein` returned an event with a missing or invalid field {key:?}"))
 }
 
-fn used(v: &Value) -> Result<Option<Used>, String> {
-    if v.is_null() {
+fn used(value: &Value) -> Result<Option<Used>, String> {
+    if value.is_null() {
         return Ok(None);
     }
-    let cpu = number(v, "user_us")?.saturating_add(number(v, "system_us")?) / 1000;
+    let cpu = number(value, "user_us")?.saturating_add(number(value, "system_us")?) / 1000;
     Ok(Some(Used {
         cpu,
-        peak: v["peak_rss_bytes"].as_u64(),
+        peak: value["peak_rss_bytes"].as_u64(),
     }))
 }
 
 /// The context usage reported by an event or a thread.
-pub fn context(v: &Value) -> Result<Context, String> {
-    let measured = match v.get("context_measured") {
+pub fn context(value: &Value) -> Result<Context, String> {
+    let measured = match value.get("context_measured") {
         Some(Value::Null) => None,
-        _ => Some(number(v, "context_measured")?),
+        _ => Some(number(value, "context_measured")?),
     };
     Ok(Context {
         measured,
-        estimated: number(v, "context_estimated")?,
+        estimated: number(value, "context_estimated")?,
         ..Context::default()
     })
 }
 
-fn cost(v: &Value) -> Result<Cost, String> {
-    Ok(match text(v, "kind")? {
+fn cost(value: &Value) -> Result<Cost, String> {
+    Ok(match text(value, "kind")? {
         "settled" => Cost::Settled(
-            v["picos"]
+            value["picos"]
                 .as_u64()
-                .or_else(|| v["picos"].as_str()?.parse().ok())
+                .or_else(|| value["picos"].as_str()?.parse().ok())
                 .ok_or("`skein` returned a cost without an amount")?,
         ),
         "zero" => Cost::Settled(0),
@@ -137,7 +139,7 @@ fn cost(v: &Value) -> Result<Cost, String> {
     })
 }
 
-impl Story {
+impl ThreadHistory {
     /// `began`: the start time, for threads that don't contain it.
     pub fn new(name: &str, began: Ms) -> Self {
         Self {
@@ -195,41 +197,43 @@ impl Story {
     }
 
     /// Process one event line. Lines that describe the state of the thread are handled separately.
-    pub fn hear(&mut self, v: &Value) -> Result<(), String> {
-        if v["v"] != VERSION {
+    pub fn hear(&mut self, value: &Value) -> Result<(), String> {
+        if value["v"] != VERSION {
             return Err(crate::skein::OTHER_VERSION.into());
         }
-        if v["event"] == "partial" {
+        if value["event"] == "partial" {
             let (at, all) = self.partial.get_or_insert_default();
             *at = now();
-            all.push_str(text(v, "text")?);
+            all.push_str(text(value, "text")?);
             return Ok(());
         }
         // The next event either replaces this text or reports that it was interrupted.
         self.partial = None;
-        self.seq = v["seq"].as_u64().unwrap_or(self.seq);
-        let ms = v["ms"].as_u64().unwrap_or(0);
+        self.seq = value["seq"].as_u64().unwrap_or(self.seq);
+        let ms = value["ms"].as_u64().unwrap_or(0);
         // If the system clock was set back, preserve the order of the conversation.
-        self.at = v["at"].as_u64().map_or(self.at.saturating_add(ms), |at| {
-            if self.copied {
-                at
-            } else {
-                at.max(self.at)
-            }
-        });
+        self.at = value["at"]
+            .as_u64()
+            .map_or(self.at.saturating_add(ms), |at| {
+                if self.copied {
+                    at
+                } else {
+                    at.max(self.at)
+                }
+            });
         // Records copied from the original are older than the copy.
-        self.copied = v["forked_from"].is_object() || (self.copied && v["at"].is_null());
-        if v["event"] != "stopped" {
+        self.copied = value["forked_from"].is_object() || (self.copied && value["at"].is_null());
+        if value["event"] != "stopped" {
             self.add_pending_failure();
         }
-        match text(v, "event")? {
+        match text(value, "event")? {
             "began" => {
-                self.role = v["role"]
+                self.role = value["role"]
                     .as_str()
                     .map_or("no role recorded".into(), |r| format!("role {r}"));
                 self.reach.clone_from(&self.role);
                 // The cost of the part of the original that this thread doesn't contain.
-                let before = &v["forked_from"]["not_copied"];
+                let before = &value["forked_from"]["not_copied"];
                 if before.is_object() {
                     let count = |key: &str| before[key].as_u64().unwrap_or(0);
                     let picos = |key: &str| {
@@ -245,11 +249,11 @@ impl Story {
                     self.not_copied = Some(spend);
                 }
             }
-            "terms" => self.terms(v)?,
+            "terms" => self.terms(value)?,
             "model" => {
                 let now = (
-                    text(v, "model")?.to_string(),
-                    text(v, "base_url")?.to_string(),
+                    text(value, "model")?.to_string(),
+                    text(value, "base_url")?.to_string(),
                 );
                 if self.answers.as_ref() != Some(&now) {
                     let words = format!("{} at {}", now.0, now.1);
@@ -266,20 +270,20 @@ impl Story {
                     self.answers = Some(now);
                 }
             }
-            "said" => self.words(v)?,
+            "said" => self.words(value)?,
             "request" => {
-                let payer = text(v, "payer")?;
+                let payer = text(value, "payer")?;
                 self.local = payer == "local";
                 let may_cost = payer != "plan" && !(self.local && self.free == Some(true));
                 self.put(Ev::Request {
-                    id: text(v, "id")?.into(),
+                    id: text(value, "id")?.into(),
                     owed: may_cost,
                 })
             }
             "reply" => {
-                let count = |k: &str| v[k].as_u64();
-                let answered = count("tokens_out").is_some() || !text(v, "text")?.is_empty();
-                match cost(&v["cost"])? {
+                let count = |k: &str| value[k].as_u64();
+                let answered = count("tokens_out").is_some() || !text(value, "text")?.is_empty();
+                match cost(&value["cost"])? {
                     _ if !self.local => {}
                     Cost::Settled(0) if answered => self.free = self.free.or(Some(true)),
                     Cost::Settled(1..) => self.free = Some(false),
@@ -287,28 +291,28 @@ impl Story {
                     _ => {}
                 }
                 let reply = Ev::Reply {
-                    id: text(v, "id")?.into(),
-                    cost: cost(&v["cost"])?,
+                    id: text(value, "id")?.into(),
+                    cost: cost(&value["cost"])?,
                     tin: count("tokens_in"),
                     cached: count("tokens_cached"),
                     written: count("tokens_cache_written"),
                     tout: count("tokens_out"),
                 };
                 self.put(reply);
-                let differs = v["differs"].as_str().map(str::to_string);
+                let differs = value["differs"].as_str().map(str::to_string);
                 if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
                     self.put(Ev::Differs(d));
                 }
                 self.differs = differs;
-                let words = text(v, "text")?;
+                let words = text(value, "text")?;
                 if !words.trim().is_empty() {
                     // Some models end their output with empty lines.
                     self.put(Ev::Text(words.trim_end().into()));
                 }
             }
             "tool" => {
-                let (name, all) = (text(v, "name")?, sent(v));
-                let id = text(v, "id")?.to_string();
+                let (name, all) = (text(value, "name")?, sent(value));
+                let id = text(value, "id")?.to_string();
                 if !all.is_empty() {
                     let arg = crate::view::plural(all.len(), "subagent");
                     self.sent = all.iter().map(|h| h.name.clone()).collect();
@@ -321,10 +325,10 @@ impl Story {
                     return Ok(());
                 }
                 let (verb, arg) = match name {
-                    "exec" => ("ran", v["argument"].as_str().unwrap_or("?")),
-                    "read" => ("read", v["argument"].as_str().unwrap_or("?")),
-                    "open" => ("opened", v["argument"].as_str().unwrap_or("?")),
-                    "search" => ("searched", v["argument"].as_str().unwrap_or("?")),
+                    "exec" => ("ran", value["argument"].as_str().unwrap_or("?")),
+                    "read" => ("read", value["argument"].as_str().unwrap_or("?")),
+                    "open" => ("opened", value["argument"].as_str().unwrap_or("?")),
+                    "search" => ("searched", value["argument"].as_str().unwrap_or("?")),
                     _ => ("used", name),
                 };
                 self.put(Ev::Tool {
@@ -334,30 +338,30 @@ impl Story {
                 });
             }
             "tool_end" => {
-                let ok = v["ok"]
+                let ok = value["ok"]
                     .as_bool()
                     .ok_or("`skein` did not return whether a command succeeded")?;
                 let how = match ok {
-                    true if v["exit_code"] == 0 => How::Success,
+                    true if value["exit_code"] == 0 => How::Success,
                     true => How::Done,
-                    false if v["stopped"] == true => How::Stopped,
+                    false if value["stopped"] == true => How::Stopped,
                     false => How::Failed,
                 };
-                let out = text(v, "output")?.lines().map(str::to_string).collect();
+                let out = text(value, "output")?.lines().map(str::to_string).collect();
                 self.put(Ev::ToolEnd {
-                    id: text(v, "id")?.into(),
-                    end: text(v, "end")?.into(),
+                    id: text(value, "id")?.into(),
+                    end: text(value, "end")?.into(),
                     how,
                     out,
-                    cut: number(v, "omitted_bytes")?,
+                    cut: number(value, "omitted_bytes")?,
                     ms,
-                    used: used(&v["used"])?,
+                    used: used(&value["used"])?,
                 });
                 self.sent.clear();
-                let all = sent(v);
+                let all = sent(value);
                 if !all.is_empty() {
                     self.put(Ev::Sent {
-                        id: text(v, "id")?.into(),
+                        id: text(value, "id")?.into(),
                         all,
                     });
                 }
@@ -366,8 +370,8 @@ impl Story {
                 // The number of files per command that are shown as separate steps if there are others. A single
                 // additional file is shown as well.
                 const MAX_FILE_STEPS: usize = 8;
-                let at = v["id"].as_str().unwrap_or("").to_string();
-                let files = v["files"]
+                let at = value["id"].as_str().unwrap_or("").to_string();
+                let files = value["files"]
                     .as_array()
                     .ok_or("`skein` did not return the changed files")?;
                 let (mut more, mut named) = (Vec::new(), Vec::new());
@@ -402,7 +406,7 @@ impl Story {
                     );
                     self.put(Ev::Files { id, all: named });
                 }
-                for path in v["lost"]
+                for path in value["lost"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -417,7 +421,7 @@ impl Story {
                         Vec::new(),
                     );
                 }
-                if let Some(doubt) = v["doubt"].as_str() {
+                if let Some(doubt) = value["doubt"].as_str() {
                     self.put(Ev::Lost(format!(
                         "{doubt}. /undo is therefore not possible."
                     )));
@@ -425,7 +429,7 @@ impl Story {
             }
             "shortened" => {
                 // Skein reports how much output it kept if it did this automatically.
-                let now = match v["kept_tokens"].is_u64() {
+                let now = match value["kept_tokens"].is_u64() {
                     true => "older command output is no longer sent, to free up context. The model can read files again.",
                     false => "images and the output of the commands above are no longer sent. The model can read files again.",
                 };
@@ -437,7 +441,7 @@ impl Story {
                 });
             }
             "not_copied" => {
-                let files = number(v, "files")?;
+                let files = number(value, "files")?;
                 let (what, them) = if files == 1 {
                     ("1 file".into(), "it")
                 } else {
@@ -446,7 +450,7 @@ impl Story {
                 let now = format!(
                     "/undo can't restore {what} ({} MB) if this command changes {them}. From this volume, Skein \
                      copies at most 1 GB for a turn, and no file that is larger than 64 MB or is being modified.",
-                    number(v, "bytes")?.div_ceil(1 << 20)
+                    number(value, "bytes")?.div_ceil(1 << 20)
                 );
                 self.put(Ev::Moved {
                     what: "no undo",
@@ -455,12 +459,12 @@ impl Story {
                     blind: self.blind,
                 });
             }
-            "search" => self.put(Ev::Searched(number(v, "price")?)),
+            "search" => self.put(Ev::Searched(number(value, "price")?)),
             "busy" => {
-                let seconds = v["seconds"]
+                let seconds = value["seconds"]
                     .as_u64()
                     .ok_or("`skein` did not return the retry delay")?;
-                let why = text(v, "why")?.trim_end_matches('.');
+                let why = text(value, "why")?.trim_end_matches('.');
                 let now = format!("{why}. Retrying in {seconds} s.");
                 self.put(Ev::Moved {
                     what: "busy",
@@ -470,7 +474,7 @@ impl Story {
                 });
             }
             "undone" => {
-                let files = v["files"]
+                let files = value["files"]
                     .as_array()
                     .ok_or("`skein` did not return the restored files")?;
                 let files: Vec<String> = files
@@ -490,8 +494,8 @@ impl Story {
                     }
                     many => format!("{} and {} more files", many[..3].join(", "), many.len() - 3),
                 };
-                let asked = v["asked"].as_str().unwrap_or("").trim_end_matches('.');
-                let of = v["commands"]
+                let asked = value["asked"].as_str().unwrap_or("").trim_end_matches('.');
+                let of = value["commands"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -502,9 +506,9 @@ impl Story {
                 });
             }
             "lost" => {
-                let id = text(v, "id")?.to_string();
+                let id = text(value, "id")?.to_string();
                 self.sent.clear();
-                let what = if v["cost"].is_null() {
+                let what = if value["cost"].is_null() {
                     self.put(Ev::ToolEnd {
                         id,
                         end: "outcome unknown".into(),
@@ -518,7 +522,7 @@ impl Story {
                 } else {
                     self.put(Ev::Reply {
                         id,
-                        cost: cost(&v["cost"])?,
+                        cost: cost(&value["cost"])?,
                         tin: None,
                         cached: None,
                         written: None,
@@ -533,21 +537,21 @@ impl Story {
             "failed" => {
                 // The reason is written as part of a sentence for the shell, but displayed separately here.
                 // An address or file name is left unchanged.
-                let why = text(v, "why")?;
+                let why = text(value, "why")?;
                 let first = why
                     .split(' ')
                     .next()
                     .unwrap_or_default()
                     .trim_end_matches([',', ':', ';']);
                 let is_word = first.chars().all(|c| c.is_alphabetic() || c == '\'');
-                let n = usize::from(is_word);
+                let length = usize::from(is_word);
                 // An action of the user is not a failure, and is reported only once, by the event that follows.
-                self.stopped = v["stopped"] == true;
+                self.stopped = value["stopped"] == true;
                 self.failed = Some(
                     why.chars()
-                        .take(n)
+                        .take(length)
                         .flat_map(char::to_uppercase)
-                        .chain(why.chars().skip(n))
+                        .chain(why.chars().skip(length))
                         .collect(),
                 );
             }
@@ -555,12 +559,12 @@ impl Story {
                 let stopped = std::mem::take(&mut self.stopped);
                 self.failed = self.failed.take().filter(|_| !stopped);
                 self.add_pending_failure();
-                let by_user = v["by_user"]
+                let by_user = value["by_user"]
                     .as_bool()
                     .ok_or("`skein` did not return who stopped the thread")?;
                 self.put(Ev::Stopped {
                     by_user,
-                    why: text(v, "why")?.into(),
+                    why: text(value, "why")?.into(),
                 });
             }
             "finished" => self.put(Ev::Done),
@@ -607,10 +611,10 @@ impl Story {
     }
 
     /// Process the settings that apply to the thread from this point on.
-    fn terms(&mut self, v: &Value) -> Result<(), String> {
+    fn terms(&mut self, value: &Value) -> Result<(), String> {
         let folders = |key: &str| -> Option<Vec<String>> {
             Some(
-                v[key]
+                value[key]
                     .as_array()?
                     .iter()
                     .filter_map(Value::as_str)
@@ -620,22 +624,22 @@ impl Story {
         };
         let reads = folders("reads").ok_or("`skein` did not return the readable directories")?;
         let writes = folders("writes").ok_or("`skein` did not return the writable directories")?;
-        let sees = if let Some(who) = v["search"].as_str() {
-            let pages = if v["web"] == true {
+        let sees = if let Some(who) = value["search"].as_str() {
+            let pages = if value["web"] == true {
                 ", reads public pages"
             } else {
                 ""
             };
             format!("searches with {who}{pages}, none of your files")
-        } else if v["web"] == true {
+        } else if value["web"] == true {
             "reads public pages, none of your files".into()
         } else if reads.is_empty() {
             "no file access".into()
         } else {
             format!("can read {}", reads.join(", "))
         };
-        let (model, folder) = (text(v, "model")?, short(text(v, "folder")?));
-        let route = text(v, "brief")?.to_string();
+        let (model, folder) = (text(value, "model")?, short(text(value, "folder")?));
+        let route = text(value, "brief")?.to_string();
         // The ability to read the thread's own directory is not mentioned.
         let more: Vec<_> = reads.iter().filter(|r| **r != folder).cloned().collect();
         let mut sees = if reads.contains(&folder) {
@@ -672,7 +676,7 @@ impl Story {
         };
         (self.folder, self.reach, self.permissions, self.blind) =
             (folder, reach.clone(), sees, reads.is_empty());
-        self.answers = Some((model.into(), text(v, "base_url")?.into()));
+        self.answers = Some((model.into(), text(value, "base_url")?.into()));
         if self.open.is_some() {
             if self.route.as_ref() != Some(&route) {
                 self.put(Ev::Route(route.clone()));
@@ -690,10 +694,10 @@ impl Story {
         Ok(())
     }
 
-    fn words(&mut self, v: &Value) -> Result<(), String> {
-        let mut words = picture::brief(text(v, "text")?, &picture::names(&v["pictures"]));
-        let lead = v["by"] == "lead";
-        if let Some(p) = v["piped"].as_str() {
+    fn words(&mut self, value: &Value) -> Result<(), String> {
+        let mut words = picture::brief(text(value, "text")?, &picture::names(&value["pictures"]));
+        let lead = value["by"] == "lead";
+        if let Some(p) = value["piped"].as_str() {
             words += &match lead {
                 true => format!(
                     "\n\n[{} bytes were passed on verbatim with this message]",
@@ -702,11 +706,11 @@ impl Story {
                 false => format!("\n\n[{} bytes of piped input]", p.len()),
             };
         }
-        if v["by"] == "piped" {
+        if value["by"] == "piped" {
             words += "\n\n[piped input]";
         }
         if self.open.is_some() {
-            if v["midway"] != true {
+            if value["midway"] != true {
                 self.put(Ev::Turn);
                 // Reported once per question.
                 self.differs = None;
@@ -735,7 +739,7 @@ impl Story {
                 reach: self.reach.clone(),
                 blind: self.blind,
                 lead,
-                timed: v["at"].is_u64(),
+                timed: value["at"].is_u64(),
             });
             if let Some(spend) = self.not_copied.clone() {
                 self.put(Ev::NotCopied(spend));

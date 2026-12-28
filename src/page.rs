@@ -223,32 +223,33 @@ impl Out {
     }
 
     fn push_text(&mut self, words: &str) {
-        for c in words.chars().filter_map(plain) {
-            if std::mem::take(&mut self.code_starts) && c == '\n' {
+        for character in words.chars().filter_map(plain) {
+            if std::mem::take(&mut self.code_starts) && character == '\n' {
                 continue;
             }
-            if self.pre == 0 && c.is_whitespace() {
+            if self.pre == 0 && character.is_whitespace() {
                 self.gap = self.gap.max(Gap::Space);
             } else {
                 if self.gap != Gap::None || !self.front.is_empty() {
                     self.write_gap();
                 }
-                if std::mem::take(&mut self.number_ended) && c.is_ascii_digit() {
+                if std::mem::take(&mut self.number_ended) && character.is_ascii_digit() {
                     self.text.push(' ');
                 }
                 if let Some(mark) = self.script_mark.take() {
                     let last = self.text.chars().next_back();
-                    let is_part = c.is_alphanumeric() || mark == '^' && "+-−".contains(c);
+                    let is_part =
+                        character.is_alphanumeric() || mark == '^' && "+-−".contains(character);
                     if is_part
-                        && last.is_some_and(|l| {
-                            l.is_ascii_digit() || mark == '^' && l.is_alphanumeric()
+                        && last.is_some_and(|last| {
+                            last.is_ascii_digit() || mark == '^' && last.is_alphanumeric()
                         })
                     {
                         self.text.push(mark);
                         self.marked = true;
                     }
                 }
-                self.text.push(c);
+                self.text.push(character);
             }
         }
     }
@@ -256,17 +257,22 @@ impl Out {
 
 /// Whether an element is hidden by its own attributes. Style sheets are not evaluated.
 fn is_hidden(name: &str, attr: &dyn Fn(&str) -> Option<String>) -> bool {
-    let styled = |s: String| {
-        s.to_ascii_lowercase()
+    let styled = |style: String| {
+        style
+            .to_ascii_lowercase()
             .split(';')
-            .filter_map(|p| p.split_once(':'))
-            .any(|(k, v)| {
-                let v = v.trim().trim_end_matches("!important").trim();
-                let digits = v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
-                match k.trim() {
-                    "display" => v == "none",
-                    "visibility" => v == "hidden" || v == "collapse",
-                    "opacity" | "font-size" => digits.parse::<f32>().is_ok_and(|n| n == 0.0),
+            .filter_map(|declaration| declaration.split_once(':'))
+            .any(|(property, value)| {
+                let value = value.trim().trim_end_matches("!important").trim();
+                let digits = value.trim_end_matches(|character: char| {
+                    character.is_ascii_alphabetic() || character == '%'
+                });
+                match property.trim() {
+                    "display" => value == "none",
+                    "visibility" => value == "hidden" || value == "collapse",
+                    "opacity" | "font-size" => {
+                        digits.parse::<f32>().is_ok_and(|number| number == 0.0)
+                    }
                     _ => false,
                 }
             })
@@ -822,59 +828,74 @@ pub fn passages(text: &str, wanted: &str, room: usize) -> String {
         size += piece.1.len() + 1;
         parts.last_mut().into_iter().for_each(|p| p.push(piece));
     }
-    let shown = |p: &[(usize, &str)]| {
-        p.iter()
-            .map(|(n, l)| format!("{n}: {l}\n"))
+    let shown = |part: &[(usize, &str)]| {
+        part.iter()
+            .map(|(number, line)| format!("{number}: {line}\n"))
             .collect::<String>()
     };
-    let whole: String = parts.iter().map(|p| shown(p)).collect();
+    let mut whole = String::new();
+    for part in &parts {
+        whole.push_str(&shown(part));
+    }
     if whole.len() <= room {
         return whole.trim_end().to_string();
     }
-    let counts = |p: &Vec<(usize, &str)>| {
-        let mut c: HashMap<String, f64> = HashMap::new();
-        p.iter()
-            .flat_map(|l| words(l.1))
-            .for_each(|w| *c.entry(w).or_default() += 1.0);
-        c
+    let counts = |part: &Vec<(usize, &str)>| {
+        let mut counts: HashMap<String, f64> = HashMap::new();
+        for (_, line) in part {
+            for word in words(line) {
+                *counts.entry(word).or_default() += 1.0;
+            }
+        }
+        counts
     };
     let counted: Vec<_> = parts.iter().map(counts).collect();
     let many = counted.len() as f64;
-    let mean = counted.iter().map(|c| c.values().sum::<f64>()).sum::<f64>() / many;
+    let mean = counted
+        .iter()
+        .map(|counts| counts.values().sum::<f64>())
+        .sum::<f64>()
+        / many;
     let mut wanted: Vec<String> = words(wanted).collect();
     wanted.sort();
     wanted.dedup();
-    let weights: Vec<(String, f64)> = wanted
-        .into_iter()
-        .map(|w| {
-            let has = counted.iter().filter(|c| c.contains_key(&w)).count() as f64;
-            (w, (1.0 + (many - has + 0.5) / (has + 0.5)).ln())
-        })
-        .collect();
-    let score = |c: &HashMap<String, f64>| -> f64 {
-        let long = 1.2 * (0.25 + 0.75 * c.values().sum::<f64>() / mean.max(1.0));
-        weights
+    let mut weights: Vec<(String, f64)> = Vec::new();
+    for word in wanted {
+        let has = counted
             .iter()
-            .filter_map(|(w, weight)| c.get(w).map(|n| weight * n * 2.2 / (n + long)))
-            .sum()
+            .filter(|counts| counts.contains_key(&word))
+            .count() as f64;
+        let weight = (1.0 + (many - has + 0.5) / (has + 0.5)).ln();
+        weights.push((word, weight));
+    }
+    let score = |counts: &HashMap<String, f64>| -> f64 {
+        let long = 1.2 * (0.25 + 0.75 * counts.values().sum::<f64>() / mean.max(1.0));
+        let mut score = 0.0;
+        for (word, weight) in &weights {
+            if let Some(count) = counts.get(word) {
+                score += weight * count * 2.2 / (count + long);
+            }
+        }
+        score
     };
-    let mut order: Vec<(usize, f64)> = counted
-        .iter()
-        .map(score)
-        .enumerate()
-        .filter(|s| s.1 > 0.0)
-        .collect();
-    order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut order: Vec<(usize, f64)> = Vec::new();
+    for (index, counts) in counted.iter().enumerate() {
+        let value = score(counts);
+        if value > 0.0 {
+            order.push((index, value));
+        }
+    }
+    order.sort_by(|first, second| second.1.total_cmp(&first.1));
     if order.is_empty() {
         // If nothing matches, show the beginning.
-        order = (0..parts.len()).map(|i| (i, 0.0)).collect();
+        order = (0..parts.len()).map(|index| (index, 0.0)).collect();
     }
     let (mut chosen, mut used) = (Vec::new(), 0);
-    for (i, _) in order {
-        let len = shown(&parts[i]).len();
+    for (index, _) in order {
+        let len = shown(&parts[index]).len();
         if used + len <= room {
             used += len;
-            chosen.push(i);
+            chosen.push(index);
         } else if used * 5 >= room * 4 {
             break;
         }
@@ -882,12 +903,12 @@ pub fn passages(text: &str, wanted: &str, room: usize) -> String {
     chosen.sort_unstable();
     let mut out = String::new();
     let mut last = None;
-    for i in chosen {
-        if last.is_some_and(|l| l + 1 != i) {
+    for index in chosen {
+        if last.is_some_and(|last| last + 1 != index) {
             out.push_str("…\n");
         }
-        out.push_str(&shown(&parts[i]));
-        last = Some(i);
+        out.push_str(&shown(&parts[index]));
+        last = Some(index);
     }
     out.trim_end().to_string()
 }

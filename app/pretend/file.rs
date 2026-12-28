@@ -1,9 +1,9 @@
-//! Reads the output of `skein open NAME --json` from a file.
+//! Reads the output of `skein show -j NAME` from a file.
 
 use serde_json::{json, Value};
 use skein_app::event::{Ev, Event, Ms, World};
 use skein_app::model::Model;
-use skein_app::real::Story;
+use skein_app::real::ThreadHistory;
 use skein_app::text::{one_line, Row, S};
 use skein_app::view;
 
@@ -25,11 +25,11 @@ pub fn events(
     name: &str,
     play: Option<(Ms, u64)>,
 ) -> Result<(Vec<Event>, Option<String>), String> {
-    let mut story = Story::new(name, play.map_or(1, |p| p.0));
+    let mut story = ThreadHistory::new(name, play.map_or(1, |p| p.0));
     let (mut damaged, mut at, mut written) = (None, play.map_or(0, |p| p.0), Vec::new());
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let mut v: Value = serde_json::from_str(line)
-            .map_err(|e| format!("this is not what `skein open NAME --json` prints: {e}"))?;
+            .map_err(|e| format!("this is not what `skein show -j NAME` prints: {e}"))?;
         if v["event"] == "state" {
             damaged =
                 (v["state"] == "damaged").then(|| v["detail"].as_str().unwrap_or("?").to_string());

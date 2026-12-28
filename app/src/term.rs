@@ -106,19 +106,19 @@ fn raw(on: bool) {
     unsafe {
         let saved = &raw const SAVED;
         let Some(old) = (*saved).as_ref() else { return };
-        let mut t = *old;
+        let mut settings = *old;
         if on {
-            libc::cfmakeraw(&mut t);
-            t.c_oflag |= libc::OPOST | libc::ONLCR;
+            libc::cfmakeraw(&mut settings);
+            settings.c_oflag |= libc::OPOST | libc::ONLCR;
         }
-        libc::tcsetattr(0, libc::TCSADRAIN, &t);
+        libc::tcsetattr(0, libc::TCSADRAIN, &settings);
     }
 }
 
-fn write(s: &str) {
-    let mut o = std::io::stdout().lock();
-    let _ = o.write_all(s.as_bytes());
-    let _ = o.flush();
+fn write(text: &str) {
+    let mut output = std::io::stdout().lock();
+    let _ = output.write_all(text.as_bytes());
+    let _ = output.flush();
 }
 
 impl Term {
@@ -127,20 +127,20 @@ impl Term {
             if libc::isatty(0) == 0 || libc::isatty(1) == 0 {
                 return Err("the application requires a terminal".into());
             }
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut t) != 0 {
+            let mut settings: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut settings) != 0 {
                 return Err("failed to read the terminal settings".into());
             }
-            SAVED = Some(t);
-            let mut fds = [0; 2];
-            if libc::pipe(fds.as_mut_ptr()) != 0 {
+            SAVED = Some(settings);
+            let mut descriptors = [0; 2];
+            if libc::pipe(descriptors.as_mut_ptr()) != 0 {
                 return Err("failed to create a pipe".into());
             }
-            for fd in fds {
-                libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            for descriptor in descriptors {
+                libc::fcntl(descriptor, libc::F_SETFL, libc::O_NONBLOCK);
+                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
             }
-            PIPE.store(fds[1], Ordering::SeqCst);
+            PIPE.store(descriptors[1], Ordering::SeqCst);
             for sig in [libc::SIGWINCH, libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
@@ -168,7 +168,7 @@ impl Term {
                 content_hidden: false,
                 input: Vec::new(),
                 pasting: None,
-                pipe: fds[0],
+                pipe: descriptors[0],
                 watch: log.map_or(Ok(-1), watch)?,
                 out: String::new(),
                 taken: 0,
@@ -232,21 +232,21 @@ impl Term {
     /// input is kept for the application.
     fn await_position(&mut self) {
         while !self.position_requests.is_empty() {
-            let mut p = libc::pollfd {
+            let mut poll = libc::pollfd {
                 fd: 0,
                 events: libc::POLLIN,
                 revents: 0,
             };
-            if unsafe { libc::poll(&raw mut p, 1, 100) } < 1 {
+            if unsafe { libc::poll(&raw mut poll, 1, 100) } < 1 {
                 return;
             }
             let mut buf = [0u8; 256];
-            let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
+            let count = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+            if count <= 0 {
                 return;
             }
             take_position_replies(
-                &buf[..n as usize],
+                &buf[..count as usize],
                 &mut self.position_requests,
                 &mut self.input,
             );
@@ -271,23 +271,23 @@ impl Term {
     /// Process input typed before raw mode was enabled. In this input, Enter is a line feed, which
     /// corresponds to Ctrl-J here. Multiple lines are treated as pasted text and not sent automatically.
     fn typed_ahead(&mut self) {
-        let mut p = libc::pollfd {
+        let mut poll = libc::pollfd {
             fd: 0,
             events: libc::POLLIN,
             revents: 0,
         };
-        if unsafe { libc::poll(&raw mut p, 1, 0) } < 1 {
+        if unsafe { libc::poll(&raw mut poll, 1, 0) } < 1 {
             return;
         }
         let mut buf = [0u8; 4096];
-        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-        let typed = &mut buf[..n.max(0) as usize];
+        let count = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        let typed = &mut buf[..count.max(0) as usize];
         if typed
             .iter()
-            .position(|b| *b == b'\n')
-            .is_some_and(|i| i + 1 == typed.len())
+            .position(|byte| *byte == b'\n')
+            .is_some_and(|index| index + 1 == typed.len())
         {
-            typed[n as usize - 1] = b'\r';
+            typed[count as usize - 1] = b'\r';
         }
         self.input.extend_from_slice(typed);
     }
@@ -303,8 +303,8 @@ impl Term {
         self.out.push('\x07');
     }
 
-    pub fn title(&mut self, t: &str) {
-        self.out += &format!("\x1b]2;{t}\x07");
+    pub fn title(&mut self, text: &str) {
+        self.out += &format!("\x1b]2;{text}\x07");
     }
 
     // ---- waiting ----
@@ -335,40 +335,40 @@ impl Term {
             let timeout = if unfinished {
                 40
             } else {
-                ms.map_or(-1, |m| m.min(i32::MAX as u64) as i32)
+                ms.map_or(-1, |milliseconds| milliseconds.min(i32::MAX as u64) as i32)
             };
-            let mut p = [0, self.pipe, self.watch].map(|fd| libc::pollfd {
+            let mut polls = [0, self.pipe, self.watch].map(|fd| libc::pollfd {
                 fd,
                 events: libc::POLLIN,
                 revents: 0,
             });
-            let n = unsafe { libc::poll(p.as_mut_ptr(), 3, timeout) };
-            if n < 0 {
+            let count = unsafe { libc::poll(polls.as_mut_ptr(), 3, timeout) };
+            if count < 0 {
                 continue;
             }
-            if n == 0 {
+            if count == 0 {
                 match unfinished {
                     true => match self.take_key(true) {
-                        Some(k) => return Wake::Key(k),
+                        Some(key) => return Wake::Key(key),
                         None => continue,
                     },
                     false => return Wake::Time,
                 }
             }
             let mut buf = [0u8; 4096];
-            if p[1].revents != 0 {
+            if polls[1].revents != 0 {
                 unsafe { libc::read(self.pipe, buf.as_mut_ptr().cast(), 64) };
             }
-            if p[0].revents != 0 {
-                let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-                if n <= 0 {
+            if polls[0].revents != 0 {
+                let count = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+                if count <= 0 {
                     return Wake::End;
                 }
-                self.input.extend_from_slice(&buf[..n as usize]);
+                self.input.extend_from_slice(&buf[..count as usize]);
                 self.taken = 0;
                 continue;
             }
-            if p[2].revents != 0 {
+            if polls[2].revents != 0 {
                 drain(self.watch);
                 return Wake::World;
             }
@@ -379,9 +379,9 @@ impl Term {
         const STOP: &[u8] = b"\x1b[201~";
         if let Some(mut got) = self.pasting.take() {
             got.append(&mut self.input);
-            if let Some(i) = got.windows(STOP.len()).position(|w| w == STOP) {
-                self.input = got.split_off(i + STOP.len());
-                got.truncate(i);
+            if let Some(index) = got.windows(STOP.len()).position(|window| window == STOP) {
+                self.input = got.split_off(index + STOP.len());
+                got.truncate(index);
                 let text = String::from_utf8_lossy(&got)
                     .replace("\r\n", "\n")
                     .replace('\r', "\n");
@@ -390,37 +390,37 @@ impl Term {
             self.pasting = Some(got);
             return None;
         }
-        let b = *self.input.first()?;
-        let (key, used) = match b {
+        let byte = *self.input.first()?;
+        let (key, used) = match byte {
             b'\r' => (Some(Key::Enter), 1),
             b'\n' => (Some(Key::NewLine), 1),
             b'\t' => (Some(Key::Tab), 1),
             0x7f | 0x08 => (Some(Key::Backspace), 1),
             0x1b => match self.escape(give_up) {
-                Some(x) => x,
+                Some(escape_result) => escape_result,
                 None if self.pasting.is_some() => return self.take_key(false),
                 None => return None,
             },
-            0..=0x1f => (Some(Key::Ctrl((b + 0x60) as char)), 1),
+            0..=0x1f => (Some(Key::Ctrl((byte + 0x60) as char)), 1),
             _ => {
                 let end = self
                     .input
                     .iter()
-                    .position(|b| *b < 0x20 || *b == 0x7f)
+                    .position(|byte| *byte < 0x20 || *byte == 0x7f)
                     .unwrap_or(self.input.len());
                 match std::str::from_utf8(&self.input[..end]) {
-                    Ok(s) => (Some(Key::Text(s.to_string())), end),
-                    Err(e) if e.valid_up_to() > 0 => {
-                        let n = e.valid_up_to();
+                    Ok(text) => (Some(Key::Text(text.to_string())), end),
+                    Err(error) if error.valid_up_to() > 0 => {
+                        let count = error.valid_up_to();
                         (
                             Some(Key::Text(
-                                String::from_utf8_lossy(&self.input[..n]).into_owned(),
+                                String::from_utf8_lossy(&self.input[..count]).into_owned(),
                             )),
-                            n,
+                            count,
                         )
                     }
                     // The rest of the character hasn't arrived yet.
-                    Err(e) if e.error_len().is_none() && !give_up => return None,
+                    Err(error) if error.error_len().is_none() && !give_up => return None,
                     Err(_) => (None, 1),
                 }
             }
@@ -430,19 +430,19 @@ impl Term {
     }
 
     fn escape(&mut self, give_up: bool) -> Option<(Option<Key>, usize)> {
-        let i = &self.input;
-        if i.len() == 1 {
+        let input = &self.input;
+        if input.len() == 1 {
             return give_up.then_some((Some(Key::Esc), 1));
         }
-        match i[1] {
+        match input[1] {
             b'\r' | b'\n' => Some((Some(Key::NewLine), 2)),
             0x1b => Some((Some(Key::Esc), 1)),
             b'[' | b'O' => {
-                let end = i[2..].iter().position(|b| (0x40..=0x7e).contains(b));
+                let end = input[2..].iter().position(|b| (0x40..=0x7e).contains(b));
                 let Some(end) = end.map(|e| e + 2) else {
-                    return give_up.then_some((None, i.len()));
+                    return give_up.then_some((None, input.len()));
                 };
-                let key = match (&i[2..end], i[end]) {
+                let key = match (&input[2..end], input[end]) {
                     (b"200", b'~') => {
                         self.input.drain(..=end);
                         self.pasting = Some(Vec::new());
@@ -461,7 +461,9 @@ impl Term {
                     (b"5", b'~') => Some(Key::PageUp),
                     (b"6", b'~') => Some(Key::PageDown),
                     (at, b'R') if !self.position_requests.is_empty() => {
-                        let row = std::str::from_utf8(at).ok().and_then(|t| t.split_once(';'));
+                        let row = std::str::from_utf8(at)
+                            .ok()
+                            .and_then(|text| text.split_once(';'));
                         let row = row.and_then(|(row, _)| row.parse().ok());
                         self.position_received(row.unwrap_or(1));
                         None
@@ -597,7 +599,10 @@ impl Term {
             // If there isn't enough space, the terminal scrolls.
             self.above = Some(self.h.saturating_sub(live.len()).min(above + lines.len()));
         }
-        let text: Vec<String> = live.iter().map(|r| self.look.paint(r)).collect();
+        let text: Vec<String> = live
+            .iter()
+            .map(|request| self.look.paint(request))
+            .collect();
         if lines.is_empty() && text == self.live_text && cursor == self.cursor {
             self.flush();
             return;
@@ -616,10 +621,12 @@ impl Term {
             }
         } else {
             // A reply to an earlier request no longer applies.
-            self.position_requests.iter_mut().for_each(|r| *r = None);
+            self.position_requests
+                .iter_mut()
+                .for_each(|request| *request = None);
             self.erase_live();
-            for l in lines {
-                let painted = self.look.paint(l);
+            for line in lines {
+                let painted = self.look.paint(line);
                 self.out += &painted;
                 self.out += "\r\n";
             }

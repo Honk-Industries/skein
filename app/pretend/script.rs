@@ -270,7 +270,7 @@ impl<'a> AgentScript<'a> {
                 0,
             );
         }
-        for (place, text) in &found.reads {
+        for (screen, text) in &found.reads {
             let result = if found.command.is_empty() {
                 found.result.clone()
             } else {
@@ -278,7 +278,7 @@ impl<'a> AgentScript<'a> {
             };
             self.tool(
                 "read",
-                place,
+                screen,
                 if found.command.is_empty() { 300 } else { 40 },
                 (&result, true),
                 text,
@@ -460,8 +460,8 @@ impl<'a> AgentScript<'a> {
 
 /// The files that the long conversation claims to have read: the repository at the commit when this was
 /// written, which `tests/check.py` extracts from Git. This keeps the references valid when the code changes.
-fn as_written(place: &str) -> String {
-    let (path, lines) = place.split_once(':').unwrap_or((place, ""));
+fn as_written(screen: &str) -> String {
+    let (path, lines) = screen.split_once(':').unwrap_or((screen, ""));
     let folder = std::env::var_os("SKEIN_PRETEND_FILES")
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
@@ -1176,7 +1176,7 @@ fn heat_pumps(w: &Pretend) -> Vec<Event> {
         1. **Installation.** Quotes are $17,500 to $21,000, less $4,000 from the state. None includes electrical work.\n\
         2. **The coldest week.** A cold-climate model should manage: a field study of 23 homes held 68 F down to -2 F.\n\
         3. **Running costs.** Cheaper than gas only on the winter heating rate, which you must apply for.\n\
-        4. **Place.** Ten feet from the side boundary, and quiet after ten in the evening.\n\n\
+        4. **Screen.** Ten feet from the side boundary, and quiet after ten in the evening.\n\n\
         Not settled: what contracts commonly leave out. That subagent could not read its source.");
     lead.put(Ev::Done);
     out.extend(lead.converse());

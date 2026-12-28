@@ -4,11 +4,12 @@
 //! re-derived from the current settings or the current directory. If the recorded terms can't be
 //! verified or no longer match the settings, the thread can't continue until the user decides.
 
-use crate::claude_code;
-use crate::config::{Billing, RouteConfig, SkeinConfig, ViewConfig};
-use crate::exec::plain_path;
+use crate::config::{Billing, RouteConfig};
+use crate::provider::claude_code;
 use crate::role::{keys, settings, From, Origin};
-use crate::search::Service;
+use crate::run::{RunConfig, ViewSettings};
+use crate::sandbox::plain_path;
+use crate::search::SearchService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -33,7 +34,7 @@ pub struct Terms {
     pub web: bool,
     /// The search service the thread can use. Such a thread also has no access to the user's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search: Option<Box<Service>>,
+    pub search: Option<Box<SearchService>>,
     /// The origin of the role and the role it inherits from, unless it is one of the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
@@ -149,7 +150,7 @@ const CANNOT_OPEN_RESULTS: &str =
 /// The settings for a run, and the terms that apply to the thread from now on.
 #[derive(Debug, Clone)]
 pub struct RunSettings {
-    pub cfg: SkeinConfig,
+    pub cfg: RunConfig,
     pub terms: Terms,
     /// The role's prompt has changed since the thread started. The thread keeps its original prompt.
     pub prompt_changed: bool,
@@ -159,7 +160,7 @@ pub struct RunSettings {
 pub const UNPINNED: &str = "default";
 
 /// Apply a pinned effort. An unsupported effort is rejected, never replaced by a similar one.
-pub fn pin(cfg: &mut SkeinConfig, route: &str, effort: Option<&str>) -> Result<(), String> {
+pub fn pin(cfg: &mut RunConfig, route: &str, effort: Option<&str>) -> Result<(), String> {
     let Some(effort) = effort else { return Ok(()) };
     let levels = cfg.route.levels();
     if levels.iter().any(|l| l == effort) {
@@ -190,7 +191,7 @@ fn resolve_settings(
     route: Option<&str>,
     here: &str,
     subagent: Option<Subagent>,
-) -> Result<(SkeinConfig, String), String> {
+) -> Result<(RunConfig, String), String> {
     let (mut cfg, route) = settings(config, role, route, Path::new(here))?;
     if let Some(may) = subagent {
         // Subagents can't start subagents.
@@ -214,13 +215,13 @@ fn resolve_settings(
                 }
                 // Commands on downloaded pages use the timeout and output limit of the role's view, if it has one.
                 cfg.pages = Some(match cfg.view.take() {
-                    Some(v) => ViewConfig {
+                    Some(v) => ViewSettings {
                         read: Vec::new(),
                         ..v
                     },
-                    None => ViewConfig {
+                    None => ViewSettings {
                         keys: keys(config)?,
-                        ..ViewConfig::default()
+                        ..ViewSettings::default()
                     },
                 });
                 // The role's prompt is withheld as well, because it was written for models with file access.
@@ -288,7 +289,7 @@ impl Terms {
                 .is_some_and(|o| o.from == From::Project)
     }
 
-    fn of(cfg: &SkeinConfig, folder: String, route: String) -> Self {
+    fn of(cfg: &RunConfig, folder: String, route: String) -> Self {
         Self {
             folder,
             system: cfg.system_prompt.clone(),

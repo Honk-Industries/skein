@@ -4,13 +4,13 @@
 //! additional crates.
 
 use serde_json::{json, Value};
-use skein::config::SkeinConfig;
-use skein::engine::{execute, CancelBoundary, Extras, Go, RunOutcome};
+use skein::engine::{execute, CancelBoundary, RunAction, RunOptions, RunOutcome};
 use skein::frame::Tail;
-use skein::http_client::parse_usage_and_billing;
-use skein::http_client::ReplyStatus;
 use skein::journal::{self, Effect, Journal, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein::provider::parse_usage_and_billing;
+use skein::provider::ReplyStatus;
+use skein::run::RunConfig;
 use skein::spend::Spend;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -361,21 +361,21 @@ fn inspect_thread_clean(path: &Path) -> (usize, Vec<String>, Vec<&'static str>) 
 }
 
 fn execute_run(
-    cfg: &SkeinConfig,
+    cfg: &RunConfig,
     op_id: &str,
     prompt: &str,
     thread: Option<&Path>,
     crash: skein::engine::CrashStep,
 ) -> Result<RunOutcome, String> {
     let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras {
+    let extras = RunOptions {
         anchors: anchors.as_deref(),
-        ..Extras::default()
+        ..RunOptions::default()
     };
     execute(
         cfg,
         op_id,
-        Go::Say(prompt),
+        RunAction::Say(prompt),
         thread,
         crash,
         CancelBoundary::None,
@@ -499,8 +499,7 @@ fn response_cost_is_recorded_or_unknown() {
             .into(),
             body: body.clone().into_bytes(),
         });
-        let mut cfg =
-            SkeinConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
+        let mut cfg = RunConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
         cfg.route.stream = stream;
         let thread = dir.join("thread");
         let done = execute_run(
@@ -527,7 +526,7 @@ fn interrupted_turn_continues_without_repeating_or_losing_history() {
     let dir = TestDir::new("partial-turn");
     let mock =
         MockServer::start(|_, _| MockResponse::json(200, chat_json("MockProv", "ok", "0.0001")));
-    let cfg = SkeinConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
+    let cfg = RunConfig::parse_strict_json(&metered(&mock.base_url()).to_string()).unwrap();
     let thread = dir.join("thread");
     execute_run(&cfg, "one", "hello", Some(&thread), CrashStep::None).unwrap();
     let path = thread.join("journal.hlog");
@@ -1140,7 +1139,7 @@ fn lost_connection_is_recorded_with_unknown_cost() {
             read_http_request(&mut s).unwrap();
         }
     });
-    let cfg = SkeinConfig::parse_strict_json(&metered(&url).to_string()).unwrap();
+    let cfg = RunConfig::parse_strict_json(&metered(&url).to_string()).unwrap();
     let thread = root.join("thread");
     for op in ["one", "two"] {
         let e = execute_run(
@@ -1242,7 +1241,7 @@ fn rejection_keeps_the_provider_message_and_unknown_cost() {
                 )
                 .unwrap();
             });
-            let cfg = SkeinConfig::parse_strict_json(&v.to_string()).unwrap();
+            let cfg = RunConfig::parse_strict_json(&v.to_string()).unwrap();
             let thread = root.join(&format!("{i}-{local}"));
             let e = execute_run(
                 &cfg,
@@ -1300,7 +1299,7 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
                 write!(s, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        let cfg = SkeinConfig::parse_strict_json(&v.to_string()).unwrap();
+        let cfg = RunConfig::parse_strict_json(&v.to_string()).unwrap();
         let thread = root.join(&format!("thread-{i}"));
         let mut unknown = Vec::new();
         for op in ["one", "two", "three", "four", "five"] {
@@ -1530,7 +1529,7 @@ fn response_from_a_different_provider_is_rejected() {
     assert_eq!(reply.status, ReplyStatus::Failed);
     assert!(reply.error.as_deref().unwrap().contains("provider_escape"));
     assert!(
-        journal::render("", None, &json!({}), &t.records)
+        skein::provider::chat::render("", None, &json!({}), &t.records)
             .iter()
             .all(|m| m.role != "assistant"),
         "a rejected reply must not be sent to the model again"
@@ -1635,7 +1634,7 @@ fn disabled_storage_performs_no_io() {
 fn invalid_settings_fail_closed() {
     let route_ok = r#"{"base_url":"http://127.0.0.1:9/v1","model":"m","billing":"metered"}"#;
     let baseline = format!(r#"{{"route":{route_ok}}}"#);
-    assert!(SkeinConfig::parse_strict_json(&baseline).is_ok());
+    assert!(RunConfig::parse_strict_json(&baseline).is_ok());
 
     let dup_top = format!(r#"{{"route":{route_ok},"route":{route_ok}}}"#);
     let dup_nested = r#"{"route":{"base_url":"http://127.0.0.1:9/v1","base_url":"http://127.0.0.1:9/v1","model":"m","billing":"metered"}}"#;
@@ -1650,7 +1649,7 @@ fn invalid_settings_fail_closed() {
         ("allow_fallbacks", pinned_fallbacks),
     ] {
         assert!(
-            SkeinConfig::parse_strict_json(raw).is_err(),
+            RunConfig::parse_strict_json(raw).is_err(),
             "strict config must fail closed on {label}"
         );
     }
@@ -1662,8 +1661,8 @@ fn invalid_settings_fail_closed() {
         r#""policy":{}"#,
         r#""execution":{"backend":"seatbelt"}"#,
     ] {
-        let err = SkeinConfig::parse_strict_json(&format!(r#"{{"route":{route_ok},{old}}}"#))
-            .unwrap_err();
+        let err =
+            RunConfig::parse_strict_json(&format!(r#"{{"route":{route_ok},{old}}}"#)).unwrap_err();
         assert!(err.contains("unknown field"), "{old}: {err}");
     }
 

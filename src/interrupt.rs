@@ -1,11 +1,11 @@
 //! Cancellation by signals, and requests that can be abandoned when they are canceled.
 
-use crate::config::SkeinConfig;
 use crate::credential::begun;
 use crate::events::plain;
 use crate::follow::Live;
-use crate::http_client::{dispatch, unknown_cost, Api, ModelReply, ReplyStatus};
 use crate::money::PicoUsd;
+use crate::provider::{dispatch, unknown_cost, Api, ModelReply, ReplyStatus};
+use crate::run::RunConfig;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -71,13 +71,13 @@ fn prepare() -> Result<(), String> {
 
 fn wait(ms: libc::c_int) {
     let fd = WAKE[0].load(Ordering::SeqCst);
-    let mut p = libc::pollfd {
+    let mut poll = libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     };
     unsafe {
-        libc::poll(&mut p, 1, ms);
+        libc::poll(&mut poll, 1, ms);
         let mut taken = [0u8; 16];
         libc::read(fd, taken.as_mut_ptr().cast(), taken.len());
     }
@@ -126,7 +126,7 @@ pub(crate) fn run_cancellable<T: Send + 'static>(
 /// Send a request and wait for the response. If the user cancels, the rest of the response isn't awaited: the
 /// part received so far is kept, and the request counts as sent.
 pub(crate) fn send_cancellable(
-    cfg: &SkeinConfig,
+    cfg: &RunConfig,
     api_key: Option<&str>,
     session: &str,
     body: Vec<u8>,

@@ -2,7 +2,7 @@
 """Tests the interface of the application in a real terminal (a private tmux server) with demo data, and
 checks the content of the screen. `real.py` tests it together with the real engine.
 
-usage: check.py [FILE ...]     real threads, from `skein open NAME --json`
+usage: check.py [FILE ...]     real threads, from `skein show -j NAME`
 """
 from concurrent.futures import ThreadPoolExecutor
 import atexit, json, os, random, re, shutil, subprocess, sys, tempfile, time, unicodedata
@@ -54,7 +54,7 @@ def ok(name, cond, detail=""):
 
 
 def told(records):
-    """Expand abbreviated records to the event lines printed by `skein open NAME --json`. Events are unchanged."""
+    """Expand abbreviated records to the event lines printed by `skein show -j NAME`. Events are unchanged."""
     out, model = [], None
     for r in records:
         e = r.get("effect", {})

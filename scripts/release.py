@@ -43,7 +43,7 @@ def licences(tree, env, target):
 
 def version_of(tree, tags):
     """The version, if everything that states it agrees. `tags`: the version tags of the commit."""
-    found = {f: re.search(r'(?m)^version = "(.*)"', (tree / f).read_text())[1] for f in ("Cargo.toml", "app/Cargo.toml")}
+    found = {f: re.search(r'(?m)^version = "(.*)"', (tree / f).read_text())[1] for f in ("Cargo.toml", "app/Cargo.toml", "shared/Cargo.toml")}
     found |= {f"tag {t}": t.removeprefix("v") for t in tags}
     if len(set(found.values())) != 1:
         sys.exit("release: the versions differ: " + ", ".join(f"{k}: {v}" for k, v in found.items()))
@@ -78,7 +78,7 @@ def build(target):
             if str(Path.home()).encode() in data or str(room).encode() in data:
                 sys.exit(f"release: {name} contains the path of its build directory")
         put = lambda place, file, mode=0o644: files.__setitem__(place, ((tree / file).read_bytes(), mode))
-        put("bin/skein-login", "login/skein-login", 0o755)
+        put("bin/skein-login", "chatgpt-login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
         manual, mode = files["share/man/man1/skein.1"]
         stated = manual.replace(b"\n.Os\n", f"\n.Os Skein {version}\n".encode(), 1)

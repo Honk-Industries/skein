@@ -517,10 +517,10 @@ def one_thread(url):
     t.type("/retry")
     ok("/retry warns that the last request may already have been billed", "repeats the last request, which may already have been billed" in t.flat(), t.screen())
     t.key("C-u")
-    go_on = fifth["go_on"].split()
+    resume_command = fifth["resume_command"].split()
     Model.replies[:] = ["Found again."]
     Model.hold.set()
-    ok("the suggested command continues the thread", go_on[0] == "skein" and run(*go_on[1:])[0] == 0, go_on)
+    ok("the suggested command continues the thread", resume_command[0] == "skein" and run(*resume_command[1:])[0] == 0, resume_command)
     t.key("C-l", wait=0.4)
     s = t.history()
     ok("the application shows the continued work once", s.count("Found again.") == 1, s)
@@ -613,8 +613,8 @@ def one_thread(url):
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
         ok(f"{what} is rejected", r.returncode == 2 and not r.stdout, r)
     stands = lambda r: json.dumps({"v": 2, "thread": "0" * 32, "event": "state", **r}) + "\n"
-    row = {"name": "x", "role": "look", "state": "finished", "detail": None, "asked": "q", "answer": "a", "began_unix_ms": 1, "changed_unix_ms": 1, "go_on": None, "needs": None, "folder": None, "resend": False, "records": 1, "id": "", "away": False, "new_provider": None, "new_price": None, "waiting": [], "effort_used": None, "context_measured": None, "context_estimated": 0, "context_limit": None}
-    for gone in ("name", "role", "state", "asked", "changed_unix_ms", "go_on", "id", "away", "new_provider", "effort_used", "context_measured", "context_limit"):
+    row = {"name": "x", "role": "look", "state": "finished", "detail": None, "asked": "q", "answer": "a", "began_unix_ms": 1, "changed_unix_ms": 1, "resume_command": None, "resume_action": None, "needs": None, "folder": None, "resend": False, "records": 1, "id": "", "away": False, "new_provider": None, "new_price": None, "new_route": None, "subagent": False, "waiting": [], "effort_used": None, "context_measured": None, "context_estimated": 0, "context_limit": None}
+    for gone in ("name", "role", "state", "asked", "changed_unix_ms", "resume_command", "id", "away", "new_provider", "effort_used", "context_measured", "context_limit"):
         part = {k: v for k, v in row.items() if k != gone}
         open(alone + "/skein", "w").write("#!/bin/sh\necho '" + stands(part).strip() + "'\n")
         r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
@@ -1471,7 +1471,7 @@ def beginning(url):
 # Stands between the application and the engine, and replaces the text that is only displayed.
 REWORDED = """#!{python}
 import json, subprocess, sys
-SHOWN = "about reach payer error trouble stuck for end why detail state notes purpose".split()
+SHOWN = "about reach payer error trouble blocked_reason for end why detail state notes purpose".split()
 def reword(v, key=None, diff=False):
     if isinstance(v, dict):
         return {{k: reword(x, k, "skein_diff" in v) for k, x in v.items()}}

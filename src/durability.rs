@@ -38,25 +38,25 @@ pub fn durable_sync_file(file: &File) -> io::Result<()> {
 
 /// Synchronize a directory after a file was created, renamed or deleted.
 pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
-    let f = File::open(dir)?;
+    let directory = File::open(dir)?;
     #[cfg(target_os = "macos")]
     {
-        let fd = f.as_raw_fd();
-        let rc = unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) };
-        if rc == 0 {
+        let fd = directory.as_raw_fd();
+        let result = unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) };
+        if result == 0 {
             return Ok(DirSyncOutcome::FullFsync);
         }
-        let err = io::Error::last_os_error();
-        let raw = err.raw_os_error().unwrap_or(0);
+        let error = io::Error::last_os_error();
+        let raw = error.raw_os_error().unwrap_or(0);
         if raw == libc::ENOTSUP || raw == libc::EINVAL || raw == libc::ENOTTY {
-            f.sync_all()?;
+            directory.sync_all()?;
             return Ok(DirSyncOutcome::FsyncFallback);
         }
-        Err(err)
+        Err(error)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        f.sync_all()?;
+        directory.sync_all()?;
         Ok(DirSyncOutcome::Fsync)
     }
 }
@@ -77,8 +77,8 @@ pub fn plain_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
 /// because another process could then lock or modify it through a different path.
 pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     let file = plain_file(path, how)?;
-    let m = file.metadata()?;
-    match m.nlink() <= 1 && m.uid() == unsafe { libc::geteuid() } {
+    let metadata = file.metadata()?;
+    match metadata.nlink() <= 1 && metadata.uid() == unsafe { libc::geteuid() } {
         true => Ok(file),
         false => Err(io::Error::other(
             "the file has additional hard links or belongs to another user",
@@ -131,22 +131,22 @@ pub fn hold(file: &File) -> io::Result<()> {
 /// The process that acquired the lock with `hold`. Must not be called by that process itself.
 pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
     Ok(conflicting_lock(path, own_file)?
-        .map(|l| l.l_pid)
-        .filter(|&p| p > 0))
+        .map(|lock| lock.l_pid)
+        .filter(|&pid| pid > 0))
 }
 
 /// On Linux, the two types of locks are independent, but both are listed in `/proc/locks`.
 #[cfg(target_os = "linux")]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
-    let m = match fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+    let metadata = match fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         other => other?,
     };
     listed(
         &fs::read_to_string("/proc/locks")?,
-        libc::major(m.dev()),
-        libc::minor(m.dev()),
-        m.ino(),
+        libc::major(metadata.dev()),
+        libc::minor(metadata.dev()),
+        metadata.ino(),
     )
 }
 
@@ -251,28 +251,28 @@ pub fn trigger_sigkill() -> ! {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex_encode(&h.finalize())
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex_encode(&hasher.finalize())
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
     const LUT: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(LUT[(b >> 4) as usize] as char);
-        out.push(LUT[(b & 0x0f) as usize] as char);
+    for &byte in bytes {
+        out.push(LUT[(byte >> 4) as usize] as char);
+        out.push(LUT[(byte & 0x0f) as usize] as char);
     }
     out
 }
 
 /// 16 random bytes in hexadecimal.
 pub fn random_hex() -> Result<String, String> {
-    let mut b = [0u8; 16];
+    let mut bytes = [0u8; 16];
     File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("read /dev/urandom: {e}"))?;
-    Ok(hex_encode(&b))
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("read /dev/urandom: {error}"))?;
+    Ok(hex_encode(&bytes))
 }
 
 /// Store a blob under its digest, durably and before any record refers to it: write a temporary file,
@@ -321,7 +321,7 @@ fn store_blob(
     let tmp_name = format!(".tmp.{}.{}", std::process::id(), &digest[..16]);
     let tmp_path = blobs_dir.join(tmp_name);
     {
-        let mut f = plain_file(
+        let mut file = plain_file(
             &tmp_path,
             OpenOptions::new()
                 .create(true)
@@ -329,8 +329,8 @@ fn store_blob(
                 .write(true)
                 .mode(0o600),
         )?;
-        f.write_all(bytes)?;
-        sync(&f)?;
+        file.write_all(bytes)?;
+        sync(&file)?;
     }
 
     let check_bytes = fs::read(&tmp_path)?;
@@ -355,11 +355,11 @@ pub fn verify_blob_readonly(
     if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("invalid blob sha256: {expected_sha:?}"));
     }
-    let p = base_dir.join("blobs").join(expected_sha);
-    let f = plain_file(&p, OpenOptions::new().read(true))
-        .map_err(|e| format!("dangling blob {expected_sha}: {e}"))?;
+    let path = base_dir.join("blobs").join(expected_sha);
+    let file = plain_file(&path, OpenOptions::new().read(true))
+        .map_err(|error| format!("dangling blob {expected_sha}: {error}"))?;
     let mut buf = Vec::new();
-    f.take(expected_len.saturating_add(1))
+    file.take(expected_len.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| format!("read blob {expected_sha}: {e}"))?;
     if buf.len() as u64 != expected_len {

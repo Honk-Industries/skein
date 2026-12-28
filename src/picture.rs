@@ -86,10 +86,13 @@ fn base64(raw: &[u8]) -> String {
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
     for three in raw.chunks(3) {
-        let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
-        for i in 0..4 {
-            out.push(if i <= three.len() {
-                BASE64_ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char
+        let value = three
+            .iter()
+            .fold(0u32, |value, byte| value << 8 | u32::from(*byte))
+            << (8 * (3 - three.len()));
+        for index in 0..4 {
+            out.push(if index <= three.len() {
+                BASE64_ALPHABET[(value >> (18 - 6 * index) & 63) as usize] as char
             } else {
                 '='
             });
@@ -113,12 +116,12 @@ mod tests {
             ("fooba", "Zm9vYmE="),
         ] {
             assert_eq!(base64(raw.as_bytes()), text);
-            let p = Picture {
+            let picture = Picture {
                 name: String::new(),
                 kind: String::new(),
                 data: text.into(),
             };
-            assert_eq!(p.bytes(), raw.len());
+            assert_eq!(picture.bytes(), raw.len());
         }
         assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
     }

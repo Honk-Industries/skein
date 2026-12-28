@@ -1,0 +1,266 @@
+//! Low-level HTTP transport and JSON parsing for provider requests.
+
+use super::{ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
+use crate::credential::begun;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The maximum size of a response.
+const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The HTTP client for providers and price lists, without redirects, proxies or retries. Public web pages are
+/// requested separately (`web`).
+pub(super) fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .timeout(timeout)
+        .build()
+}
+
+/// Retrieve public JSON without a key. `None` if it doesn't exist.
+pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
+    get_json(url, None)
+}
+
+/// Request a JSON document, with an access token if one is given. `None`: it doesn't exist.
+pub(super) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, String> {
+    let mut asked = agent(Duration::from_secs(20))
+        .get(url)
+        .set("Accept", "application/json");
+    if let Some(token) = token {
+        asked = asked.set("Authorization", &format!("Bearer {token}"));
+    }
+    let reply = match asked
+        .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")))
+        .call()
+    {
+        Ok(r) if (200..300).contains(&r.status()) => r,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            return Err(format!("failed to retrieve {url}: HTTP {}", r.status()))
+        }
+        Err(ureq::Error::Transport(t)) => return Err(connection_error(url, &t)),
+    };
+    let mut raw = Vec::new();
+    let max_bytes = 8 << 20;
+    reply
+        .into_reader()
+        .take(max_bytes)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to retrieve {url}: {e}"))?;
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| format!("failed to retrieve {url}: {e}"))
+}
+
+/// The delay in seconds requested by a busy provider, or 0 if it didn't specify one. `None` if this is a
+/// different error or the provider indicates that a retry won't help.
+pub(super) fn retry_delay(status: u16, resp: &ureq::Response) -> Option<u64> {
+    if !matches!(status, 429 | 503) || resp.header("x-should-retry") == Some("false") {
+        return None;
+    }
+    const YEAR: f64 = 31_536_000.0;
+    let read = |s: &str| s.trim().parse::<f64>().ok().filter(|n| *n >= 0.0);
+    // If the value is a date or can't be parsed, don't retry.
+    let after = match resp.header("retry-after") {
+        Some(s) => Some(read(s)?.max(1.0)),
+        None => None,
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    // The first value is relative, the second is a Unix time in milliseconds.
+    let until =
+        || Some(read(resp.header("x-ratelimit-reset")?)? / 1000.0 - now).filter(|s| *s > 0.0);
+    Some(
+        after
+            .or_else(until)
+            .map_or(0, |seconds| seconds.min(YEAR).ceil() as u64),
+    )
+}
+
+/// Describe which host could not be reached and why, without the client library's wording.
+pub(super) fn connection_error(url: &str, transport: &ureq::Transport) -> String {
+    let host = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+    let why = std::error::Error::source(transport)
+        .map_or_else(|| transport.to_string(), |error| error.to_string());
+    let why = why.split(" (os error").next().unwrap_or_default();
+    match crate::config::is_loopback_base_url(url) && why.contains("refused") {
+        true => format!("no model server is reachable at {host}: {why}"),
+        false => format!("can't reach {host}: {why}"),
+    }
+}
+
+/// Whether a response contains the API key. Providers sometimes include it, usually in an error message, and
+/// it must never be stored. This protects against mistakes. It can't stop a malicious provider, which already
+/// has the key and could encode it. The parsed fields are checked, in which chunks have been joined, and the
+/// body or each event of a stream after decoding escapes. A key contains no characters that JSON escapes, so
+/// a plain search is sufficient. A truncated response may end in the middle of the key.
+pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
+    let cut = |s: &str| begun(s.trim_end(), key) > 0;
+    fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
+        match v {
+            Value::String(s) => f(s),
+            Value::Array(l) => l.iter().any(|v| any(v, f)),
+            Value::Object(m) => m.values().any(|v| any(v, f)),
+            _ => false,
+        }
+    }
+    let ends_in_it = || {
+        let mut events = reply
+            .raw
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("data:"));
+        cut(&reply.text)
+            || cut(&reply.raw)
+            || events.any(|e| serde_json::from_str(e).is_ok_and(|v| any(&v, &cut)))
+    };
+    if reply.status != ReplyStatus::Completed && ends_in_it() {
+        return true;
+    }
+    let holds = |v: serde_json::Result<String>| v.map_or(true, |s| s.contains(key));
+    let decoded_holds =
+        |s: &str| serde_json::from_str::<Value>(s).is_ok_and(|v| holds(serde_json::to_string(&v)));
+    holds(serde_json::to_string(reply))
+        || decoded_holds(&reply.raw)
+        || reply
+            .raw
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("data:"))
+            .any(decoded_holds)
+}
+
+/// Read a response to its end, or a stream until `[DONE]`. Data received before an error is kept.
+pub(super) fn read_reply(
+    reader: impl Read,
+    sse: bool,
+    line: &mut dyn FnMut(&[u8]),
+) -> (String, Option<String>) {
+    let mut lines = BufReader::new(reader.take(MAX_REPLY_BYTES));
+    let mut raw = Vec::new();
+    let cut = loop {
+        let start = raw.len();
+        match lines.read_until(b'\n', &mut raw) {
+            Ok(0) => break None,
+            Ok(_) if sse && raw[start..].trim_ascii() == b"data: [DONE]" => break None,
+            Ok(_) => line(&raw[start..]),
+            Err(e) => break Some(format!("the response was interrupted: {e}")),
+        }
+    };
+    let cut = cut.or_else(|| {
+        (raw.len() as u64 >= MAX_REPLY_BYTES).then(|| "the response exceeds 16 MiB".to_string())
+    });
+    (String::from_utf8_lossy(&raw).into_owned(), cut)
+}
+
+pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<ToolCall>, String> {
+    let Some(v) = raw_calls else {
+        return Ok(Vec::new());
+    };
+    if v.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = v
+        .as_array()
+        .ok_or_else(|| "invalid tool_calls: expected array".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    let mut ids = HashSet::new();
+    for entry in arr {
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| "invalid tool_calls entry: expected object".to_string())?;
+        let id = obj
+            .get("id")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "invalid tool_calls entry: missing non-empty id".to_string())?;
+        if !ids.insert(id) {
+            return Err(format!("invalid tool_calls: id {id:?} is used twice"));
+        }
+        let kind = obj
+            .get("type")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| "invalid tool_calls entry: missing type".to_string())?;
+        if kind != "function" {
+            return Err(format!(
+                "unsupported tool_call type {kind:?}: only function tools are supported"
+            ));
+        }
+        let func = obj
+            .get("function")
+            .and_then(|f| f.as_object())
+            .ok_or_else(|| "invalid tool_calls entry: missing function object".to_string())?;
+        let name = func
+            .get("name")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "invalid tool_calls entry: missing function.name".to_string())?;
+        let arguments = func
+            .get("arguments")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| {
+                "invalid tool_calls entry: missing string function.arguments".to_string()
+            })?;
+        out.push(ToolCall {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            function: ToolCallFunction {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+            },
+        });
+    }
+    Ok(out)
+}
+
+// Preserve the decimal number as sent. Conversion to f64 could turn an amount with more than 12 decimal
+// places into one that appears exact.
+pub(crate) fn reply_object(raw: &str) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        usage: Option<Usage<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Usage<'a> {
+        #[serde(borrow)]
+        cost: Option<&'a serde_json::value::RawValue>,
+    }
+    crate::config::validate_no_duplicate_json_keys(raw)
+        .map_err(|e| format!("invalid provider JSON: {e}"))?;
+    let mut val: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if !val.is_object() {
+        return Err("invalid provider JSON: not an object".into());
+    }
+    if val["usage"]["cost"].is_number() {
+        let envelope: Envelope = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let cost = envelope
+            .usage
+            .and_then(|u| u.cost)
+            .ok_or("missing numeric cost")?;
+        val["usage"]["cost"] = Value::String(cost.get().to_owned());
+    }
+    Ok(val)
+}
+
+/// An optional string. Any other type is an error and never ignored.
+pub(crate) fn optional_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, String> {
+    match v {
+        Value::Null => Ok(""),
+        Value::String(s) => Ok(s),
+        _ => Err(format!("invalid reply: {what} is not text")),
+    }
+}
+
+/// Later chunks may repeat a value but must not change it.
+pub(crate) fn keep_first(slot: &mut Option<String>, v: &Value, what: &str) -> Result<(), String> {
+    let new = optional_str(v, what)?;
+    if !new.is_empty() && slot.get_or_insert_with(|| new.to_string()) != new {
+        return Err(format!("invalid reply: {what} changed part way"));
+    }
+    Ok(())
+}

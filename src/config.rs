@@ -2,7 +2,6 @@
 //! errors. Duplicate keys are detected during parsing, because a map would silently keep only one of them.
 //! API keys are read only from the private files named in the settings, never from the environment.
 
-use crate::claude_code;
 use crate::money::PicoUsd;
 pub use crate::price::PriceConfig;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -29,25 +28,6 @@ pub struct SkeinConfig {
     /// When to stop spending on a remote metered route (default: warn at $1, stop at $5).
     #[serde(default)]
     pub stop: Option<StopConfig>,
-    /// The routes the model can use for subagents. If empty, the `delegate` tool isn't offered.
-    #[serde(skip)]
-    pub subagents: Vec<Offer>,
-    /// Whether this thread is a subagent.
-    #[serde(skip)]
-    pub subagent: bool,
-    /// Whether subagents can read public web pages.
-    #[serde(skip)]
-    pub web: bool,
-    /// The search service that subagents can use or, for a subagent, that this thread uses.
-    #[serde(skip)]
-    pub search: Option<crate::search::Service>,
-    /// Set for web subagents, which have no access to the user's files: the limits for commands that examine
-    /// downloaded pages.
-    #[serde(skip)]
-    pub pages: Option<ViewConfig>,
-    /// The origin of the role, unless it is one of the user's own.
-    #[serde(skip)]
-    pub origin: Option<crate::role::Origin>,
 }
 
 /// A route for subagents, with the description given to the lead.
@@ -117,18 +97,6 @@ pub struct ViewConfig {
     /// Maximum output kept from one command, in bytes (default 16_384; 256..=262_144).
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
-    /// `read` contains canonical paths. If one of them has been redirected since, nothing is run.
-    #[serde(skip)]
-    pub resolved: bool,
-    /// The credential files of all routes, which commands must not read.
-    #[serde(skip)]
-    pub keys: Vec<String>,
-    /// The lead already prevents other threads from changing files here.
-    #[serde(skip)]
-    pub held: bool,
-    /// The view contains only downloaded web pages.
-    #[serde(skip)]
-    pub pages: bool,
 }
 
 fn default_command_timeout_s() -> u64 {
@@ -142,10 +110,6 @@ impl Default for ViewConfig {
             write: Vec::new(),
             timeout_seconds: default_command_timeout_s(),
             max_output_bytes: default_max_output_bytes(),
-            resolved: false,
-            keys: Vec::new(),
-            held: false,
-            pages: false,
         }
     }
 }
@@ -231,9 +195,6 @@ fn default_max_subagent_requests() -> u32 {
 fn default_max_searches() -> u32 {
     40
 }
-
-/// The only address to which a ChatGPT subscription token may be sent.
-const PLAN_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// How a route is billed. Always configured explicitly, never inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,8 +430,7 @@ impl RouteConfig {
     }
 
     pub fn is_openrouter(&self) -> bool {
-        let host = host(&self.base_url);
-        host == "openrouter.ai" || host.ends_with(".openrouter.ai")
+        crate::provider::openrouter::is_openrouter_url(&self.base_url)
     }
 
     /// Validate the address, which receives the requests and any key.
@@ -499,33 +459,17 @@ impl RouteConfig {
         }
         self.validate_request()?;
         if self.claude_code.is_some() {
-            return self.validate_claude_code();
+            return crate::provider::claude_code::validate_route(self);
         }
         if self.billing == Billing::Subscription {
-            return self.validate_subscription();
+            return crate::provider::responses::validate_subscription_route(self);
         }
         if self.credits_blocked_on.is_some() {
             return Err("credits_blocked_on applies only to subscription routes".into());
         }
         self.validate_effort()?;
-        if let Some(tier) = &self.service_tier {
-            if self.provider_only.is_empty() || self.billing != Billing::Metered {
-                return Err(
-                    "service_tier requires a metered OpenRouter route with route.provider_only"
-                        .into(),
-                );
-            }
-            if !["default", "flex", "priority"].contains(&tier.as_str()) {
-                return Err(format!(
-                    "route.service_tier must be default, flex or priority, not {tier:?}"
-                ));
-            }
-        }
-        if self.prompt_cache && self.provider_only.is_empty() {
-            return Err(
-                "prompt_cache requires an OpenRouter route with route.provider_only".into(),
-            );
-        }
+        crate::provider::openrouter::validate_service_tier(self)?;
+        crate::provider::openrouter::validate_prompt_cache(self)?;
         if is_loopback_base_url(&self.base_url) {
             return Ok(());
         }
@@ -545,13 +489,7 @@ impl RouteConfig {
         if self.credential_file.is_none() {
             return Err("a metered route requires route.credential_file".to_string());
         }
-        if self.is_openrouter()
-            && (self.provider_only.is_empty() || self.expected_response_provider.is_none())
-        {
-            return Err("an OpenRouter route needs route.provider_only and \
-                        route.expected_response_provider, or it could be served by anyone"
-                .to_string());
-        }
+        crate::provider::openrouter::validate_pinned_provider(self)?;
         Ok(())
     }
 
@@ -637,7 +575,7 @@ impl RouteConfig {
         Ok(())
     }
 
-    fn validate_effort(&self) -> Result<(), String> {
+    pub(crate) fn validate_effort(&self) -> Result<(), String> {
         let plain = |e: &String| {
             !e.is_empty() && e != "default" && e.bytes().all(|b| b.is_ascii_lowercase())
         };
@@ -676,53 +614,8 @@ impl RouteConfig {
         self.billing == Billing::Subscription && self.claude_code.is_none()
     }
 
-    /// Claude Code uses its own address, sign-in and limits, so most settings don't apply.
-    fn validate_claude_code(&self) -> Result<(), String> {
-        if self.billing != Billing::Subscription || self.base_url != claude_code::BASE_URL {
-            return Err(format!(
-                "a route through claude_code requires billing \"subscription\" and base_url {:?}",
-                claude_code::BASE_URL
-            ));
-        }
-        if !self
-            .claude_code
-            .as_deref()
-            .is_some_and(|p| Path::new(p).is_absolute())
-        {
-            return Err("route.claude_code must be an absolute path".to_string());
-        }
-        if !self.model.starts_with("claude-") {
-            return Err(
-                "a route through claude_code requires the full name of a model, such as claude-opus-5-6".to_string()
-            );
-        }
-        if self.credits_blocked_on.as_deref().and_then(day).is_none() {
-            return Err(
-                "you haven't confirmed yet that extra usage is turned off; run skein config"
-                    .to_string(),
-            );
-        }
-        self.validate_effort()?;
-        if let Some(e) = self
-            .efforts
-            .iter()
-            .find(|e| !claude_code::EFFORTS.contains(&e.as_str()))
-        {
-            return Err(format!(
-                "route.efforts: Claude Code supports {}, not {e:?}",
-                claude_code::EFFORTS.join(", ")
-            ));
-        }
-        if self.credential_file.is_some() {
-            return Err(
-                "route.credential_file does not apply to a route through claude_code".to_string(),
-            );
-        }
-        self.reject_settings_without_effect()
-    }
-
     /// Reject settings that have no effect on a subscription, instead of ignoring them.
-    fn reject_settings_without_effect(&self) -> Result<(), String> {
+    pub(crate) fn reject_settings_without_effect(&self) -> Result<(), String> {
         for (set, name) in [
             (self.max_tokens.is_some(), "max_tokens"),
             (self.disable_provider_cache, "disable_provider_cache"),
@@ -741,30 +634,6 @@ impl RouteConfig {
                     "route.{name} does not apply to a subscription route"
                 ));
             }
-        }
-        Ok(())
-    }
-
-    /// Reject settings that this API doesn't support, instead of ignoring them.
-    fn validate_subscription(&self) -> Result<(), String> {
-        if self.base_url.trim_end_matches('/') != PLAN_BASE_URL
-            && !is_loopback_base_url(&self.base_url)
-        {
-            return Err(format!("a subscription route must use {PLAN_BASE_URL}"));
-        }
-        if self.credential_file.is_none() {
-            return Err("a subscription route requires route.credential_file".to_string());
-        }
-        if self.credits_blocked_on.as_deref().and_then(day).is_none() {
-            return Err(
-                "you haven't confirmed yet that this subscription can't incur additional charges; run skein config"
-                    .to_string(),
-            );
-        }
-        self.validate_effort()?;
-        self.reject_settings_without_effect()?;
-        if !self.stream {
-            return Err("a subscription route requires route.stream: true".to_string());
         }
         Ok(())
     }
@@ -829,7 +698,7 @@ impl SkeinConfig {
         }
         if let Some(stop) = &self.stop {
             stop.amounts()?;
-            if !self.spends_money() && self.search.is_none() {
+            if !self.spends_money() {
                 return Err("stop applies only to metered routes; use limits instead".to_string());
             }
         }

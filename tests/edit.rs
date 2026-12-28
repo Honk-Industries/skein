@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 use skein::config::ViewConfig;
-use skein::exec::{End, View};
 use skein::journal::{self, Effect, Outcome, Record};
+use skein::sandbox::{End, View};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -78,7 +78,7 @@ impl Home {
         let work = self.0.join("work");
         let cfg: ViewConfig =
             serde_json::from_value(json!({"read": [work], "write": [work]})).unwrap();
-        View::open(&cfg, None).unwrap()
+        View::open(&cfg.into(), None).unwrap()
     }
 }
 impl Drop for Home {
@@ -235,7 +235,7 @@ fn command_can_change_only_the_writable_directory() {
     );
     // Without the option, nothing can be changed.
     let cfg: ViewConfig = serde_json::from_value(json!({"read": [home.0.join("work")]})).unwrap();
-    let view = View::open(&cfg, None).unwrap();
+    let view = View::open(&cfg.into(), None).unwrap();
     assert_ne!(
         view.run("echo x >> a.txt", Duration::from_secs(20), || false)
             .unwrap()
@@ -252,7 +252,7 @@ fn directory_containing_keys_cannot_be_writable() {
     let open = |read: Value, write: Value, key: Option<&str>| {
         let cfg: ViewConfig =
             serde_json::from_value(json!({"read": read, "write": write})).unwrap();
-        View::open(&cfg, key).map(|_| ())
+        View::open(&cfg.into(), key).map(|_| ())
     };
     let key = home.work("deep/key.txt");
     assert!(open(json!([work]), json!([work]), key.to_str())
@@ -1730,7 +1730,7 @@ fn turn_continues_after_shortening_an_exceeded_context() {
         "{out}{err}"
     );
     let list: Value = serde_json::from_str(&home.skein(&["list", "-j"]).1).unwrap();
-    assert_eq!(list["threads"][0]["go_on"], "skein retry x");
+    assert_eq!(list["threads"][0]["resume_command"], "skein retry x");
     let (code, out, err) = home.skein(&["retry", "x"]);
     assert!(code == 0 && out.contains("done"), "{err}");
 

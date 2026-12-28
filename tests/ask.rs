@@ -3,10 +3,10 @@
 
 use serde_json::{json, Value};
 use skein::config::StopConfig;
-use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go};
-use skein::http_client::{Api, ModelReply, ReplyStatus};
+use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions};
 use skein::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein::provider::{Api, ModelReply, ReplyStatus};
 use skein::role::settings;
 use skein::spend::Spend;
 use std::fs;
@@ -84,7 +84,7 @@ impl Home {
     /// The command that the list suggests for its only thread, as arguments of `skein`.
     fn way(&self) -> Vec<String> {
         let list: Value = serde_json::from_slice(&self.skein(&["list", "-j"]).stdout).unwrap();
-        list["threads"][0]["go_on"]
+        list["threads"][0]["resume_command"]
             .as_str()
             .map_or_else(Vec::new, |w| {
                 w.split(' ').skip(1).map(String::from).collect()
@@ -655,15 +655,15 @@ fn concurrent_copies_of_a_thread_cannot_both_continue() {
                 s.spawn(move || {
                     start.wait();
                     let run = || {
-                        let extras = Extras {
+                        let extras = RunOptions {
                             anchors: Some(anchors),
                             role: Some("look"),
-                            ..Extras::default()
+                            ..RunOptions::default()
                         };
                         execute(
                             cfg,
                             "a",
-                            Go::Say("hi"),
+                            RunAction::Say("hi"),
                             Some(dir),
                             CrashStep::None,
                             CancelBoundary::None,
@@ -1438,8 +1438,7 @@ fn extra_request_fields_cannot_override_skein_fields() {
     let load = |request: Value| {
         let route = json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "metered",
             "provider_only": ["acme"], "request": request});
-        skein::config::SkeinConfig::parse_strict_json(&json!({"route": route}).to_string())
-            .map(|_| ())
+        skein::run::RunConfig::parse_strict_json(&json!({"route": route}).to_string()).map(|_| ())
     };
     let good = json!({"response_format": {"type": "json_object"}, "seed": 9, "provider": {"sort": "price"}});
     assert_eq!(load(good), Ok(()));
@@ -1482,7 +1481,7 @@ fn extra_request_fields_cannot_override_skein_fields() {
 fn price_requires_a_date_and_a_metered_route() {
     let load = |billing: &str, price: Value| {
         let route = json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": billing, "price": price});
-        skein::config::SkeinConfig::parse_strict_json(&json!({"route": route}).to_string())
+        skein::run::RunConfig::parse_strict_json(&json!({"route": route}).to_string())
             .map(|c| c.route.price.unwrap().words())
     };
     let price = |day: &str| json!({"input_usd": "1", "output_usd": "2.50", "checked_on": day});
@@ -2179,12 +2178,12 @@ fn metered_run_stops_at_the_threshold_before_sending() {
         .for_each(|r| j.append(r).unwrap());
     drop(j);
     let run = |op: &str| {
-        let go = Go::Say("hi");
+        let go = RunAction::Say("hi");
         let anchors = home.0.join("anchors");
         unlocked(|| {
-            let extras = Extras {
+            let extras = RunOptions {
                 anchors: Some(&anchors),
-                ..Extras::default()
+                ..RunOptions::default()
             };
             execute(
                 &cfg,
@@ -2388,15 +2387,15 @@ fn concurrent_copies_send_only_one_request() {
 fn stored_thread_requires_an_anchor() {
     let r = Runs::new(1);
     let thread = r.home.0.join("thread");
-    let cfg = skein::config::SkeinConfig::load_from_path(&r.settings).unwrap();
+    let cfg = skein::run::RunConfig::load_from_path(&r.settings).unwrap();
     let bare = execute(
         &cfg,
         "a",
-        Go::Say("hi"),
+        RunAction::Say("hi"),
         Some(&thread),
         CrashStep::None,
         CancelBoundary::None,
-        Extras::default(),
+        RunOptions::default(),
     );
     assert!(bare.unwrap_err().contains("requires an anchor directory"));
     let homeless = r

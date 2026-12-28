@@ -5,13 +5,14 @@
 //! any other thread. The lead waits without polling and receives the last message of each subagent. Subagents
 //! can't start other subagents.
 
-use crate::config::{validate_no_duplicate_json_keys, SkeinConfig};
+use crate::config::validate_no_duplicate_json_keys;
 use crate::events;
 use crate::follow;
-use crate::http_client::{ReplyStatus, ToolCall};
 use crate::interrupt::{is_cancelled, sleep, wake};
 use crate::journal::{self, Effect, Outcome, Record, Speaker, Thread, ToolResult};
+use crate::provider::{ReplyStatus, ToolCall};
 use crate::role::check_name;
+use crate::run::RunConfig;
 use crate::spend::Spend;
 use crate::{search, web, words};
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ pub fn lead(dir: &Path) -> Option<&Path> {
     lead.join(journal::FILE).is_file().then_some(lead)
 }
 
-pub fn place(lead: &Path, name: &str) -> PathBuf {
+pub fn subagent_directory(lead: &Path, name: &str) -> PathBuf {
     lead.join(FOLDER).join(name)
 }
 
@@ -95,7 +96,7 @@ pub fn is_starting(lead: &Path, name: &str) -> bool {
     if !named || !follow::at_work(lead).unwrap_or(false) {
         return false;
     }
-    let dir = place(lead, name);
+    let dir = subagent_directory(lead, name);
     let last = journal::read(&dir).ok().and_then(|(t, _)| t.last_time());
     last.is_none_or(|last| at.is_some_and(|at| last < at))
 }
@@ -125,7 +126,7 @@ pub struct Assignment {
 const USER: &str = "user";
 
 /// The schema must be identical in every request of a thread, or the provider's prompt cache is invalidated.
-pub fn tool_schema(cfg: &SkeinConfig) -> Option<Value> {
+pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     if cfg.subagents.is_empty() {
         return None;
     }
@@ -278,7 +279,7 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
         // Name the subagent after its route, if that name is free or belongs to a subagent that can continue with
         // this task.
         let fits = |name: &String| {
-            let there = place(dir, name);
+            let there = subagent_directory(dir, name);
             let own = || {
                 journal::read(&there)
                     .ok()
@@ -325,8 +326,8 @@ struct Wording {
 
 impl Wording {
     fn of(arguments: &str) -> &'static Self {
-        let v: Value = serde_json::from_str(arguments).unwrap_or_default();
-        if v.get(EARLIER_KEY).is_some() {
+        let value: Value = serde_json::from_str(arguments).unwrap_or_default();
+        if value.get(EARLIER_KEY).is_some() {
             &EARLIER_WORDING
         } else {
             &WORDING
@@ -356,35 +357,43 @@ const EARLIER_WORDING: Wording = Wording {
 /// The results of these subagents, as presented to the model together with the question.
 pub(crate) fn results_with_question(call: &ToolCall, back: &str, question: &str) -> String {
     let sent = read(&call.function.arguments).unwrap_or_default();
-    let v: Value = serde_json::from_str(back).unwrap_or_default();
-    let all: Vec<SubagentResult> = results_of(&v);
+    let value: Value = serde_json::from_str(back).unwrap_or_default();
+    let all: Vec<SubagentResult> = results_of(&value);
     let words = Wording::of(&call.function.arguments);
     let mut out = words.introduction.to_string();
     if all.is_empty() {
         out += &format!(
             "\n{}: {}",
             words.no_results,
-            v["error"].as_str().unwrap_or(words.no_reason)
+            value["error"].as_str().unwrap_or(words.no_reason)
         );
     }
-    for b in &all {
-        let task = sent.iter().find(|a| a.name == b.name && a.task != question);
-        let task = task.map_or(String::new(), |a| format!("Its task was: {}\n\n", a.task));
-        let said = match (&b.answer, &b.unfinished) {
+    for result in &all {
+        let task = sent
+            .iter()
+            .find(|assignment| assignment.name == result.name && assignment.task != question);
+        let task = task.map_or(String::new(), |assignment| {
+            format!("Its task was: {}\n\n", assignment.task)
+        });
+        let said = match (&result.answer, &result.unfinished) {
             (Some(answer), _) => answer.clone(),
-            (None, last) => {
-                let why = b.why.as_deref().unwrap_or(words.no_answer);
-                format!("{}: {why}\n{}", b.state, last.as_deref().unwrap_or(""))
+            (None, unfinished) => {
+                let why = result.why.as_deref().unwrap_or(words.no_answer);
+                format!(
+                    "{}: {why}\n{}",
+                    result.state,
+                    unfinished.as_deref().unwrap_or("")
+                )
             }
         };
-        let cut = b.omitted_bytes.map_or(String::new(), |n| {
-            format!("\n[{n} {}]", words.bytes_omitted)
+        let cut = result.omitted_bytes.map_or(String::new(), |omitted| {
+            format!("\n[{omitted} {}]", words.bytes_omitted)
         });
         out += &format!(
             "\n\n{}",
             part(
                 words.tag,
-                &format!(" name={:?}", b.name),
+                &format!(" name={:?}", result.name),
                 &format!("{task}{said}{cut}")
             )
         );
@@ -447,7 +456,7 @@ pub struct SubagentJob {
 
 /// The lead and its remaining limits.
 pub struct Lead<'a> {
-    pub cfg: &'a SkeinConfig,
+    pub cfg: &'a RunConfig,
     pub thread: &'a Thread,
     pub dir: &'a Path,
     pub requests: u32,
@@ -494,59 +503,67 @@ pub struct SubagentResult {
     pub cost: String,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// Parse the subagent results contained in a tool result, if any.
 pub(crate) fn subagent_results(content: &str) -> Vec<SubagentResult> {
-    let v: Value = serde_json::from_str(content).unwrap_or_default();
-    results_of(&v)
+    let value: Value = serde_json::from_str(content).unwrap_or_default();
+    results_of(&value)
 }
 
 impl Lead<'_> {
     /// Validate all subagents before starting any. Either all of them are started or none.
     pub fn prepare(&self, arguments: &str) -> Result<Vec<SubagentJob>, String> {
-        let mut all = read(arguments).map_err(|e| format!("invalid_tool_arguments: {e}"))?;
-        let n = all.len();
-        if n == 0 || n > MAX_SUBAGENTS {
+        let mut all =
+            read(arguments).map_err(|error| format!("invalid_tool_arguments: {error}"))?;
+        let count = all.len();
+        if count == 0 || count > MAX_SUBAGENTS {
             return Err(format!("name between 1 and {MAX_SUBAGENTS} subagents"));
         }
-        for a in &mut all {
-            check_name("name", &a.name)?;
+        for job in &mut all {
+            check_name("name", &job.name)?;
             // Determine this first, so that the rules for web subagents also apply when an existing one is
             // continued.
-            let dir = place(self.dir, &a.name);
-            if (a.web.is_none() || a.search.is_none()) && dir.join(journal::FILE).is_file() {
-                let (t, _) = journal::read(&dir)?;
-                a.web = a.web.or(Some(t.terms().is_some_and(|t| t.web)));
-                a.search = a
-                    .search
-                    .or(Some(t.terms().is_some_and(|t| t.search.is_some())));
+            let dir = subagent_directory(self.dir, &job.name);
+            if (job.web.is_none() || job.search.is_none()) && dir.join(journal::FILE).is_file() {
+                let (existing, _) = journal::read(&dir)?;
+                job.web = job
+                    .web
+                    .or(Some(existing.terms().is_some_and(|existing| existing.web)));
+                job.search = job.search.or(Some(
+                    existing
+                        .terms()
+                        .is_some_and(|existing| existing.search.is_some()),
+                ));
             }
-            if a.web == Some(true)
-                && a.search.is_none()
+            if job.web == Some(true)
+                && job.search.is_none()
                 && self.cfg.search.is_some()
                 && !self.by_user
             {
                 return Err(format!(
                     "say whether {:?} may search too: \"search\": true, or false",
-                    a.name
+                    job.name
                 ));
             }
-            if a.web.is_none() && self.cfg.web && !self.by_user && !web::written(&a.task).is_empty()
+            if job.web.is_none()
+                && self.cfg.web
+                && !self.by_user
+                && !web::written(&job.task).is_empty()
             {
                 return Err(format!(
                     "the task of {:?} names a web address, and without \"web\": true it has no network. Say true, or \
                      false if it is to look for that address in the files",
-                    a.name
+                    job.name
                 ));
             }
         }
         if self.cfg.view.is_none() {
-            if let Some(a) = all
+            if let Some(job) = all
                 .iter()
-                .find(|a| a.web != Some(true) && a.search != Some(true))
+                .find(|job| job.web != Some(true) && job.search != Some(true))
             {
                 let ways = match (self.cfg.web, self.cfg.search.is_some()) {
                     (true, true) => "\"web\": true or \"search\": true, or both",
@@ -555,33 +572,33 @@ impl Lead<'_> {
                 };
                 return Err(format!(
                     "there are no files here that {:?} could read, so say what it is sent out for: {ways}",
-                    a.name
+                    job.name
                 ));
             }
         }
-        if n > 1 && all.iter().any(|a| a.changes) {
+        if count > 1 && all.iter().any(|job| job.changes) {
             return Err("one that changes files is sent alone".into());
         }
-        if all.iter().any(|a| a.changes)
+        if all.iter().any(|job| job.changes)
             && self.cfg.view.as_ref().is_none_or(|v| v.write.is_empty())
         {
             return Err("you can change no files here, and neither can a subagent".into());
         }
-        if all.iter().any(|a| a.web == Some(true)) && !self.cfg.web {
+        if all.iter().any(|job| job.web == Some(true)) && !self.cfg.web {
             return Err(
                 "the role sends no subagents to the web (\"web\": true in its file)".into(),
             );
         }
-        if all.iter().any(|a| a.search == Some(true)) && self.cfg.search.is_none() {
+        if all.iter().any(|job| job.search == Some(true)) && self.cfg.search.is_none() {
             return Err("the role sends no subagents to search (\"search\" in its file)".into());
         }
         if all
             .iter()
-            .any(|a| (a.web == Some(true) || a.search == Some(true)) && a.changes)
+            .any(|job| (job.web == Some(true) || job.search == Some(true)) && job.changes)
         {
             return Err("one that reads the web or searches has none of the files here, so it can change none".into());
         }
-        let offers = if all.iter().any(|a| a.web == Some(true)) {
+        let offers = if all.iter().any(|job| job.web == Some(true)) {
             web::user_addresses(self.thread)
         } else {
             Vec::new()
@@ -593,7 +610,7 @@ impl Lead<'_> {
                 crate::engine::counted(limits.max_requests.into(), "request")
             ));
         }
-        let requests = limits.max_requests.min(self.requests / n as u32);
+        let requests = limits.max_requests.min(self.requests / count as u32);
         if requests < MIN_REQUESTS {
             return Err(format!(
                 "subagents have used what the role allows for one turn, {} requests (max_subagent_requests in its file); \
@@ -601,7 +618,7 @@ impl Lead<'_> {
                 limits.max_subagent_requests
             ));
         }
-        let searching = all.iter().filter(|a| a.search == Some(true)).count() as u32;
+        let searching = all.iter().filter(|job| job.search == Some(true)).count() as u32;
         let searches = self.searches.checked_div(searching).unwrap_or(0);
         if searching > 0 && searches == 0 {
             return Err(format!(
@@ -626,57 +643,67 @@ impl Lead<'_> {
             .ok_or("this thread does not say what it may read")?;
         let role = self.thread.role().ok_or("this thread belongs to no role")?;
         let mut out: Vec<SubagentJob> = Vec::new();
-        for a in all {
-            let (on_web, searches_too) = (a.web == Some(true), a.search == Some(true));
+        for job in all {
+            let (on_web, searches_too) = (job.web == Some(true), job.search == Some(true));
             let out_there = on_web || searches_too;
-            if a.name == USER {
+            if job.name == USER {
                 return Err(format!("{USER:?} is taken, for what the user said"));
             }
-            if out.iter().any(|o| o.name == a.name) {
-                return Err(format!("two subagents cannot both be {:?}", a.name));
+            if out.iter().any(|entry| entry.name == job.name) {
+                return Err(format!("two subagents cannot both be {:?}", job.name));
             }
-            if a.task.trim().is_empty() {
-                return Err(format!("subagent {:?} has no task", a.name));
+            if job.task.trim().is_empty() {
+                return Err(format!("subagent {:?} has no task", job.name));
             }
-            let dir = place(self.dir, &a.name);
+            let dir = subagent_directory(self.dir, &job.name);
             if let Some(what) = seen.filter(|_| searches_too) {
                 // Paraphrased information would pass any check of the text, so the origin of the text is what
                 // counts.
-                if !words::is_quoted_from_user(self.thread, &a.task)
-                    || a.give.iter().any(|g| g != USER)
+                if !words::is_quoted_from_user(self.thread, &job.task)
+                    || job.give.iter().any(|given| given != USER)
                 {
                     return Err(format!(
                         "you have seen {what}, so what you write yourself does not go to {:?}, which searches: its task \
-                         has to be words of the user, in a row and to the letter, with nothing given but \"user\". If \
+                         has to be words of the user, in job row and to the letter, with nothing given but \"user\". If \
                          that will not do, tell the user what you would have searched for, who can write it",
-                        a.name
+                        job.name
                     ));
                 }
             }
             if out_there {
-                let private = words::private(self.thread, &format!("{} {}", a.name, a.task));
+                let private = words::private(self.thread, &format!("{} {}", job.name, job.task));
                 if !private.is_empty() {
                     return Err(format!(
                         "the name and the task of {:?} would go out, and this in them stands only in files or in what \
                          commands printed: {}. Say it without them. If it cannot be done without them, tell the user, \
                          who can let them through by writing them",
-                        a.name,
+                        job.name,
                         private.join(", ")
                     ));
                 }
             }
-            let offered =
-                |r: &String| self.by_user || self.cfg.subagents.iter().any(|o| o.route == *r);
+            let offered = |route_name: &String| {
+                self.by_user
+                    || self
+                        .cfg
+                        .subagents
+                        .iter()
+                        .any(|entry| entry.route == *route_name)
+            };
             let route = if dir.join(journal::FILE).is_file() {
-                let (t, _) = journal::read(&dir)?;
-                let own = t
+                let (existing, _) = journal::read(&dir)?;
+                let own = existing
                     .terms()
-                    .ok_or_else(|| format!("subagent {:?} cannot go on", a.name))?;
-                if a.model.as_ref().is_some_and(|m| *m != own.route.name) {
+                    .ok_or_else(|| format!("subagent {:?} cannot go on", job.name))?;
+                if job
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| *model != own.route.name)
+                {
                     // Changing the model would require sending it the entire thread.
                     return Err(format!(
                         "subagent {:?} goes by {}; for another model send a new one, by another name",
-                        a.name, own.route.name
+                        job.name, own.route.name
                     ));
                 }
                 if (on_web, searches_too) != (own.web, own.search.is_some()) {
@@ -688,34 +715,34 @@ impl Lead<'_> {
                     };
                     return Err(format!(
                         "subagent {:?} {is}; for anything else send a new one",
-                        a.name
+                        job.name
                     ));
                 }
                 if let (Some(was), Some(now)) = (&own.search, &self.cfg.search) {
                     if !now.is(was) {
                         return Err(format!(
                             "subagent {:?} searched with {}, and now it would be {}; send a new one, by another name",
-                            a.name,
+                            job.name,
                             was.recipient(),
                             now.recipient()
                         ));
                     }
                 }
-                if a.changes == own.writes.is_empty() && !own.outside() {
-                    let may = if a.changes {
+                if job.changes == own.writes.is_empty() && !own.outside() {
+                    let may = if job.changes {
                         "can only read"
                     } else {
                         "may change files"
                     };
                     return Err(format!(
                         "subagent {:?} {may}; for anything else send a new one",
-                        a.name
+                        job.name
                     ));
                 }
                 if !offered(&own.route.name) {
                     return Err(format!(
                         "subagent {:?} goes by {}, which is not for subagents now; send a new one, by another name",
-                        a.name, own.route.name
+                        job.name, own.route.name
                     ));
                 }
                 None
@@ -727,34 +754,34 @@ impl Lead<'_> {
                             .into(),
                     );
                 }
-                let route = a.model.clone().filter(|m| !m.is_empty());
-                if let Some(other) = route.as_ref().filter(|r| !offered(r)) {
+                let route = job.model.clone().filter(|model| !model.is_empty());
+                if let Some(other) = route.as_ref().filter(|route_name| !offered(route_name)) {
                     let all: Vec<&str> = self
                         .cfg
                         .subagents
                         .iter()
-                        .map(|o| o.route.as_str())
+                        .map(|entry| entry.route.as_str())
                         .collect();
                     return Err(format!(
                         "there is no model {other:?} for subagents, only: {}",
                         all.join(", ")
                     ));
                 }
-                let own = Some(&terms.route.name).filter(|r| offered(r));
+                let own = Some(&terms.route.name).filter(|route_name| offered(route_name));
                 route.or(own
-                    .or(self.cfg.subagents.first().map(|o| &o.route))
+                    .or(self.cfg.subagents.first().map(|entry| &entry.route))
                     .cloned())
             };
             out.push(SubagentJob {
                 lead: self.dir.to_path_buf(),
                 pid: std::process::id(),
                 role: role.to_string(),
-                given: self.quoted_material(&a.give, out_there)?,
-                name: a.name,
-                task: a.task,
+                given: self.quoted_material(&job.give, out_there)?,
+                name: job.name,
+                task: job.task,
                 route,
-                effort: a.effort.filter(|e| !e.is_empty()),
-                changes: a.changes,
+                effort: job.effort.filter(|effort| !effort.is_empty()),
+                changes: job.changes,
                 web: on_web,
                 offers: if on_web { offers.clone() } else { Vec::new() },
                 search: searches_too,
@@ -773,7 +800,7 @@ impl Lead<'_> {
         let mut parts = Vec::new();
         for name in names {
             parts.push(if name == USER {
-                let said = self.thread.records.iter().rev().find_map(|r| match r {
+                let said = self.thread.records.iter().rev().find_map(|record| match record {
                     Record::Say { text, piped, by, .. } => Some((text, piped, by)),
                     _ => None,
                 });
@@ -781,18 +808,18 @@ impl Lead<'_> {
                 if out && (piped.is_some() || *by == Some(Speaker::Piped)) {
                     return Err("what the user piped in does not go to one that reads the web".into());
                 }
-                let piped = piped.as_ref().map_or(String::new(), |p| "\n\n".to_string() + &part("stdin", "", p));
+                let piped = piped.as_ref().map_or(String::new(), |piped| "\n\n".to_string() + &part("stdin", "", piped));
                 part("user", "", text) + &piped
             } else {
                 check_name("name", name)?;
-                let dir = place(self.dir, name);
-                let t = journal::read(&dir).map_err(|_| format!("there was no subagent {name:?} before this call"))?.0;
-                if out && !t.terms().is_some_and(|t| t.outside()) {
+                let dir = subagent_directory(self.dir, name);
+                let existing = journal::read(&dir).map_err(|_| format!("there was no subagent {name:?} before this call"))?.0;
+                if out && !existing.terms().is_some_and(|existing| existing.outside()) {
                     return Err(format!(
                         "subagent {name:?} read files, so its answer does not go to one that reads the web"
                     ));
                 }
-                let answer = answer(&t.records).filter(|_| events::ending(&t).state == "finished");
+                let answer = answer(&existing.records).filter(|_| events::ending(&existing).state == "finished");
                 let answer = answer.ok_or(format!("subagent {name:?} gave no answer"))?;
                 part("subagent", &format!(" name=\"{name}\""), answer)
             });
@@ -898,7 +925,7 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
     let mut all: Vec<Sent> = jobs
         .iter()
         .map(|job| {
-            let dir = place(&job.lead, &job.name);
+            let dir = subagent_directory(&job.lead, &job.name);
             Sent {
                 job,
                 before: records(&dir),
@@ -908,11 +935,12 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
             }
         })
         .collect();
-    let wait_limit = Duration::from_secs(jobs.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
+    let wait_limit =
+        Duration::from_secs(jobs.iter().map(|job| job.seconds).max().unwrap_or(0) + 10);
     let mut asked: Option<Instant> = None;
     loop {
-        for s in all.iter_mut().filter(|s| s.code.is_none()) {
-            s.code = match &mut s.child {
+        for sent in all.iter_mut().filter(|sent| sent.code.is_none()) {
+            sent.code = match &mut sent.child {
                 Ok(child) => match child.try_wait() {
                     Ok(None) => None,
                     Ok(Some(status)) => Some(status.code().unwrap_or(-1)),
@@ -921,20 +949,22 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
                 Err(_) => Some(-1),
             };
         }
-        if all.iter().all(|s| s.code.is_some()) {
+        if all.iter().all(|sent| sent.code.is_some()) {
             break;
         }
         // Subagents enforce their own time limits. This is a fallback for one that doesn't.
         let over = began.elapsed() >= wait_limit;
         match asked {
             None if is_cancelled() || over => {
-                all.iter().for_each(|s| s.signal(libc::SIGTERM));
+                all.iter().for_each(|sent| sent.signal(libc::SIGTERM));
                 asked = Some(Instant::now());
             }
             Some(at) if at.elapsed() >= Duration::from_secs(8) => all
                 .iter()
-                .filter(|s| at.elapsed() >= Duration::from_secs(40) || !is_renewing_sign_in(&s.dir))
-                .for_each(|s| s.signal(libc::SIGKILL)),
+                .filter(|sent| {
+                    at.elapsed() >= Duration::from_secs(40) || !is_renewing_sign_in(&sent.dir)
+                })
+                .for_each(|sent| sent.signal(libc::SIGKILL)),
             _ => {}
         }
         let left = match asked {
@@ -988,10 +1018,10 @@ fn is_renewing_sign_in(dir: &Path) -> bool {
 const NOT_SENT: &str = "not sent";
 
 /// Determine the result from the subagent's journal. Its error output is used only if nothing was recorded.
-fn result(s: &mut Sent) -> SubagentResult {
+fn result(sent: &mut Sent) -> SubagentResult {
     let mut said = String::new();
     let mut back = SubagentResult {
-        name: s.job.name.clone(),
+        name: sent.job.name.clone(),
         state: NOT_SENT.into(),
         why: None,
         answer: None,
@@ -1005,31 +1035,31 @@ fn result(s: &mut Sent) -> SubagentResult {
         requests: 0,
         cost: String::new(),
     };
-    match &mut s.child {
-        Err(e) => said.clone_from(e),
+    match &mut sent.child {
+        Err(error) => said.clone_from(error),
         Ok(child) => {
             let _ = child
                 .stderr
                 .take()
-                .map(|e| e.take(4096).read_to_string(&mut said));
+                .map(|error| error.take(4096).read_to_string(&mut said));
         }
     }
     // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating system.
     let said = said.lines().last().unwrap_or("it ended without a word");
     let told: Value = serde_json::from_str(said).unwrap_or_default();
     let said = told["error"].as_str().unwrap_or(said).to_string();
-    let read = journal::read(&s.dir).map(|(t, _)| t);
-    let t = match read {
-        Ok(t) if t.records.len() > s.before => t,
+    let read = journal::read(&sent.dir).map(|(thread, _)| thread);
+    let thread = match read {
+        Ok(thread) if thread.records.len() > sent.before => thread,
         _ => {
             back.why = Some(said);
             return back;
         }
     };
-    let new = &t.records[s.before..];
-    let is_begun = new.iter().any(|r| {
+    let new = &thread.records[sent.before..];
+    let is_begun = new.iter().any(|record| {
         matches!(
-            r,
+            record,
             Record::Say {
                 by: Some(Speaker::Lead),
                 ..
@@ -1040,12 +1070,14 @@ fn result(s: &mut Sent) -> SubagentResult {
         back.why = Some(said);
         return back;
     }
-    back.model = t.terms().map_or(String::new(), |t| t.route.model.clone());
+    back.model = thread
+        .terms()
+        .map_or(String::new(), |thread| thread.route.model.clone());
     back.requests = new
         .iter()
-        .filter(|r| {
+        .filter(|record| {
             matches!(
-                r,
+                record,
                 Record::Intent {
                     effect: Effect::Model(_),
                     ..
@@ -1053,10 +1085,10 @@ fn result(s: &mut Sent) -> SubagentResult {
             )
         })
         .count() as u32;
-    back.cost = cost(new, &t);
+    back.cost = cost(new, &thread);
     back.searched = search::sent_queries(new);
-    back.searches = Spend::of_records(new, &t).map_or(0, |s| s.searches);
-    let ending = events::ending(&t);
+    back.searches = Spend::of_records(new, &thread).map_or(0, |sent| sent.searches);
+    let ending = events::ending(&thread);
     back.state = ending.state.into();
     // The text is read by the model, for which "you" would refer to itself.
     back.why = if ending.by_user {
@@ -1064,16 +1096,16 @@ fn result(s: &mut Sent) -> SubagentResult {
     } else {
         ending.why
     };
-    let last = new.iter().rev().find_map(|r| match r {
+    let last = new.iter().rev().find_map(|record| match record {
         Record::Receipt {
-            outcome: Outcome::Model(m),
+            outcome: Outcome::Model(model),
             ..
-        } if !m.text.trim().is_empty() => Some(m.text.trim()),
+        } if !model.text.trim().is_empty() => Some(model.text.trim()),
         _ => None,
     });
-    if t.terms().is_some_and(|t| t.outside()) {
+    if thread.terms().is_some_and(|thread| thread.outside()) {
         back.outside = true;
-        back.sources = last.map_or(Vec::new(), |l| web::sources(l, &t.records));
+        back.sources = last.map_or(Vec::new(), |l| web::sources(l, &thread.records));
     }
     let words = last.map(|text| {
         let mut end = text.len().min(MAX_ANSWER_BYTES);
@@ -1092,8 +1124,8 @@ fn result(s: &mut Sent) -> SubagentResult {
 }
 
 /// The cost of these records only. Costs that were not reported remain unknown.
-fn cost(new: &[Record], t: &Thread) -> String {
-    let spend = Spend::of_records(new, t).unwrap_or_default();
+fn cost(new: &[Record], thread: &Thread) -> String {
+    let spend = Spend::of_records(new, thread).unwrap_or_default();
     let mut parts = Vec::new();
     if !spend.settled.is_zero() {
         parts.push(spend.settled.to_string());
@@ -1101,9 +1133,9 @@ fn cost(new: &[Record], t: &Thread) -> String {
     if spend.unknown > 0 {
         let asked = new
             .iter()
-            .filter(|r| {
+            .filter(|record| {
                 matches!(
-                    r,
+                    record,
                     Record::Intent {
                         effect: Effect::Model(_),
                         ..
@@ -1119,9 +1151,9 @@ fn cost(new: &[Record], t: &Thread) -> String {
     // `skein cost` explains that search prices are not reported, so it isn't repeated in every row.
     let searches = (spend.searches > 0).then(|| crate::spend::searches(spend.searches));
     if parts.is_empty() {
-        let plan = t
+        let plan = thread
             .terms()
-            .is_some_and(|t| t.route.billing == crate::config::Billing::Subscription);
+            .is_some_and(|thread| thread.route.billing == crate::config::Billing::Subscription);
         parts.push(if plan { "on a plan" } else { "$0" }.into());
     }
     parts.extend(searches);
@@ -1201,8 +1233,8 @@ mod tests {
     #[test]
     fn results_are_read_with_either_key() {
         for key in ["helpers", "subagents"] {
-            let v = serde_json::from_str(&output(key)).unwrap();
-            assert_eq!(results_of(&v).len(), 2, "{key}");
+            let value = serde_json::from_str(&output(key)).unwrap();
+            assert_eq!(results_of(&value).len(), 2, "{key}");
         }
     }
 }

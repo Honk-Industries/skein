@@ -2,9 +2,9 @@
 //! real program is checked manually after updates, see AGENTS.md.
 
 use serde_json::{json, Value};
-use skein::http_client::{ModelReply, ReplyStatus};
 use skein::journal::{self, Effect, Outcome, Record};
 use skein::money::BillingOutcome;
+use skein::provider::{ModelReply, ReplyStatus};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;

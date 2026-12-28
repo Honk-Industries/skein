@@ -11,12 +11,13 @@
 
 use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig,
-    SkeinConfig, StopConfig, ViewConfig,
+    StopConfig, ViewConfig,
 };
 use crate::events::{self, reworded};
-use crate::exec::{is_excluded, View, SANDBOX_AVAILABLE};
-use crate::models::subscription_model;
-use crate::search::Service;
+use crate::provider::models::subscription_model;
+use crate::run::{RunConfig, ViewSettings};
+use crate::sandbox::{is_excluded, View, SANDBOX_AVAILABLE};
+use crate::search::SearchService;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -175,14 +176,14 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
 
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
     // This pass reports syntax errors with their line. The next one detects duplicate names.
-    let v = serde_json::from_str::<Value>(raw)
-        .map_err(|e| plain(&e))
+    let value = serde_json::from_str::<Value>(raw)
+        .map_err(|error| plain(&error))
         .map_err(invalid)?;
     for (was, is_used, now) in [
-        ("helpers", v.get("helpers").is_some(), "subagents"),
+        ("helpers", value.get("helpers").is_some(), "subagents"),
         (
             "max_helper_requests",
-            v["limits"].get("max_helper_requests").is_some(),
+            value["limits"].get("max_helper_requests").is_some(),
             "max_subagent_requests",
         ),
     ] {
@@ -788,12 +789,12 @@ impl Role {
     /// The view, with `"."` resolved to the current directory.
     fn view(&self, here: &Path) -> Result<Option<ViewConfig>, String> {
         let mut view = self.view.clone();
-        for f in view
+        for path in view
             .iter_mut()
-            .flat_map(|v| v.read.iter_mut().chain(&mut v.write))
-            .filter(|f| *f == ".")
+            .flat_map(|config| config.read.iter_mut().chain(&mut config.write))
+            .filter(|path| *path == ".")
         {
-            *f = here
+            *path = here
                 .to_str()
                 .ok_or("the path of this directory is not valid UTF-8")?
                 .to_string();
@@ -814,9 +815,10 @@ impl Role {
 
     /// Why commands in this role can't run in the current directory, if so.
     pub fn blocked_reason(&self, config: &Path, here: &Path) -> Option<String> {
-        let open = |mut v: ViewConfig| {
-            v.keys = keys(config)?;
-            View::open(&v, None)
+        let open = |v: ViewConfig| {
+            let mut settings = ViewSettings::from(v);
+            settings.keys = keys(config)?;
+            View::open(&settings, None)
         };
         let why = self
             .view(here)
@@ -965,8 +967,8 @@ fn load_route(folder: &Path, name: &str) -> Result<RouteConfig, String> {
 }
 
 /// Load a search service from its file.
-pub fn search_file(folder: &Path, name: &str) -> Result<Service, String> {
-    let mut found: Service = load(folder, "search", name)?;
+pub fn search_file(folder: &Path, name: &str) -> Result<SearchService, String> {
+    let mut found: SearchService = load(folder, "search", name)?;
     let bad = |e: String| format!("search {name:?}: {e}");
     if !found.name.is_empty() {
         return Err(bad(
@@ -1004,25 +1006,25 @@ fn apply_preferred_effort(route: &mut RouteConfig, effort: Option<&str>) {
 fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
     let all = file.subagents.as_ref().unwrap_or(&file.routes).iter();
     let one = |name: &String| {
-        let r = route_file(folder, name)?;
+        let route = route_file(folder, name)?;
         // Metered routes other than the thread's own require explicit permission in the role.
-        if file.subagents.is_none() && name != own && r.spends_money() {
+        if file.subagents.is_none() && name != own && route.spends_money() {
             return None;
         }
-        let known = subscription_model(&r.model)
-            .filter(|_| r.billing == Billing::Subscription)
+        let known = subscription_model(&route.model)
+            .filter(|_| route.billing == Billing::Subscription)
             .map(|m| m.3);
-        let paid = match (r.billing, &r.price) {
+        let paid = match (route.billing, &route.price) {
             (Billing::Metered, Some(p)) => Some(p.for_models()),
             (Billing::Metered, None) => Some("metered".into()),
             (Billing::Local, _) => Some("on this computer".into()),
             (Billing::Subscription, _) => None,
         };
-        let levels = r.levels();
+        let levels = route.levels();
         let efforts = (!levels.is_empty()).then(|| format!("effort {}", levels.join("/")));
         let words = [
-            Some(r.model.clone()),
-            r.good_for.clone().or(known.map(Into::into)),
+            Some(route.model.clone()),
+            route.good_for.clone().or(known.map(Into::into)),
             paid,
             efforts,
         ];
@@ -1046,7 +1048,7 @@ pub fn settings(
     role: &str,
     route: Option<&str>,
     here: &Path,
-) -> Result<(SkeinConfig, String), String> {
+) -> Result<(RunConfig, String), String> {
     settings_of(folder, role, open(folder, role, here)?, route, here)
 }
 
@@ -1056,7 +1058,7 @@ fn settings_of(
     file: Role,
     route: Option<&str>,
     here: &Path,
-) -> Result<(SkeinConfig, String), String> {
+) -> Result<(RunConfig, String), String> {
     let first = file
         .routes
         .first()
@@ -1093,7 +1095,7 @@ fn settings_of(
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
     }
-    let mut view = file.view(here)?;
+    let mut view = file.view(here)?.map(ViewSettings::from);
     if let Some(view) = &mut view {
         view.keys = keys(folder)?;
     }
@@ -1103,7 +1105,7 @@ fn settings_of(
         .map(|name| search_file(folder, name))
         .transpose()?;
     let origin = file.origin_of();
-    let mut cfg = SkeinConfig {
+    let mut cfg = RunConfig {
         stop: file.stop,
         route,
         system_prompt: file.system_prompt,

@@ -1,50 +1,29 @@
 //! The ChatGPT subscription route with a mock on this computer. No live requests.
 
+mod support;
 use serde_json::{json, Value};
-use skein::config::SkeinConfig;
-use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, RunOutcome};
-use skein::http_client::{ModelReply, ReplyStatus};
+use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions, RunOutcome};
 use skein::journal::{self, Effect, Outcome, Record};
 use skein::money::BillingOutcome;
-use skein::plan;
+use skein::provider::chatgpt_auth;
+use skein::provider::{ModelReply, ReplyStatus};
+use skein::run::RunConfig;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use support::{execute_run, temp_dir};
 
 const TOKEN: &str = "eyJ.plan-token.sig";
-
-/// Like the program, with the anchors next to the thread. A test that restores a thread and deletes that
-/// directory simulates a different computer.
-fn execute_run(
-    cfg: &SkeinConfig,
-    op_id: &str,
-    go: Go,
-    thread: Option<&Path>,
-    crash: CrashStep,
-    cancel: CancelBoundary,
-) -> Result<RunOutcome, String> {
-    let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = Extras {
-        anchors: anchors.as_deref(),
-        ..Extras::default()
-    };
-    execute(cfg, op_id, go, thread, crash, cancel, extras)
-}
 
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("skein-plan-{}-{n}", std::process::id()));
-        fs::create_dir_all(&p).unwrap();
-        Self(p.canonicalize().unwrap())
+        Self(temp_dir("subscription"))
     }
     fn private(&self, name: &str, content: &str) -> PathBuf {
         let p = self.0.join(name);
@@ -170,8 +149,8 @@ fn config(url: &str, sign_in: &Path) -> Value {
         "credits_blocked_on": "2026-12-23", "reasoning_effort": "low"}})
 }
 
-fn parse(cfg: Value) -> Result<SkeinConfig, String> {
-    SkeinConfig::parse_strict_json(&cfg.to_string())
+fn parse(cfg: Value) -> Result<RunConfig, String> {
+    RunConfig::parse_strict_json(&cfg.to_string())
 }
 
 fn ask(cfg: &Value, op: &str, thread: &Path) -> Result<RunOutcome, String> {
@@ -179,7 +158,7 @@ fn ask(cfg: &Value, op: &str, thread: &Path) -> Result<RunOutcome, String> {
     execute_run(
         &cfg,
         op,
-        Go::Say(op),
+        RunAction::Say(op),
         Some(thread),
         CrashStep::None,
         CancelBoundary::None,
@@ -287,7 +266,7 @@ fn subscription_route_rejects_unsupported_settings() {
 fn credential_file_and_key_file_are_not_interchangeable() {
     let dir = Dir::new();
     let minute = Duration::from_secs(60);
-    let read = |p: &Path, d| plan::read_token(p.to_str().unwrap(), d);
+    let read = |p: &Path, d| chatgpt_auth::read_token(p.to_str().unwrap(), d);
     let good = dir.sign_in();
     assert_eq!(read(&good, minute).unwrap().as_deref(), Some(TOKEN));
     assert!(skein::credential::read_key(good.to_str().unwrap()).is_err());
@@ -833,7 +812,7 @@ fn token_is_renewed_only_for_a_request() {
     let idle = execute_run(
         &run,
         "c",
-        Go::Resend,
+        RunAction::Resend,
         Some(&thread),
         CrashStep::None,
         CancelBoundary::None,
@@ -926,9 +905,12 @@ fn failed_renewal_never_reuses_an_uncertain_token() {
 fn renewal_interrupted_by_a_crash_is_not_repeated() {
     let dir = Dir::new();
     // The server receives the request and never responds. The process is killed while it waits.
-    let stuck = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let file = expired(&dir, "a.json");
-    let cfg = config(&format!("http://{}/v1", stuck.local_addr().unwrap()), &file);
+    let cfg = config(
+        &format!("http://{}/v1", silent.local_addr().unwrap()),
+        &file,
+    );
     let cfg_file = dir.private("cfg.json", &cfg.to_string());
     let thread = dir.0.join("thread");
     let mut run = std::process::Command::new(
@@ -942,7 +924,7 @@ fn renewal_interrupted_by_a_crash_is_not_repeated() {
     .stderr(std::process::Stdio::null())
     .spawn()
     .unwrap();
-    let (mut asked, _) = stuck.accept().unwrap();
+    let (mut asked, _) = silent.accept().unwrap();
     assert!(asked.read(&mut [0u8; 512]).unwrap() > 0);
     run.kill().unwrap();
     run.wait().unwrap();
@@ -973,9 +955,9 @@ fn concurrent_processes_renew_the_token_once() {
         .map(|_| {
             let (path, url) = (
                 file.to_str().unwrap().to_string(),
-                plan::token_url(&url).unwrap(),
+                chatgpt_auth::token_url(&url).unwrap(),
             );
-            thread::spawn(move || plan::renew(&path, &url, Duration::from_secs(60)))
+            thread::spawn(move || chatgpt_auth::renew(&path, &url, Duration::from_secs(60)))
         })
         .collect();
     let done: Vec<_> = runs.into_iter().map(|r| r.join().unwrap()).collect();
@@ -997,7 +979,7 @@ fn files_next_to_the_credential_file_are_protected() {
         let other = dir.private(name, "x");
         let view: skein::config::ViewConfig =
             serde_json::from_value(json!({"read": [dir.0]})).unwrap();
-        let view = skein::exec::View::open(&view, Some(file)).unwrap();
+        let view = skein::sandbox::View::open(&view.into(), Some(file)).unwrap();
         let done = view
             .run(
                 &format!("cat {}", other.display()),
@@ -1012,7 +994,7 @@ fn files_next_to_the_credential_file_are_protected() {
         );
     }
     assert_eq!(
-        plan::token_url("https://api.openai.com/v1").unwrap(),
+        chatgpt_auth::token_url("https://api.openai.com/v1").unwrap(),
         "https://auth.openai.com/api/accounts/oauth/token"
     );
 }
@@ -1089,12 +1071,12 @@ fn subscription_route_receives_images_in_its_format() {
     fs::write(&file, b"\x89PNG1").unwrap();
     let anchors = thread.with_extension("anchors");
     let pictures = vec![skein::picture::Picture::read(&file).unwrap()];
-    let extras = Extras {
+    let extras = RunOptions {
         anchors: Some(&anchors),
         pictures,
-        ..Extras::default()
+        ..RunOptions::default()
     };
-    let go = Go::Say("what is it?");
+    let go = RunAction::Say("what is it?");
     execute(
         &cfg,
         "op",
@@ -1130,7 +1112,7 @@ fn chatgpt_models_are_read_from_the_account_list() {
     ]);
     let dir = Dir::new();
     let sign_in = dir.sign_in();
-    let request = || skein::responses::offered_models(&url, sign_in.to_str().unwrap());
+    let request = || skein::provider::responses::offered_models(&url, sign_in.to_str().unwrap());
     let all = request().unwrap();
     assert_eq!(all.len(), 1, "{all:?}");
     let m = &all[0];
@@ -1162,7 +1144,10 @@ fn refreshing_models_sends_no_token_to_another_address() {
     for expires_at in [99_999_999_999u64, 1] {
         let v = json!({"access_token": TOKEN, "refresh_token": "again", "expires_at": expires_at});
         let sign_in = dir.private("chatgpt.json", &v.to_string());
-        assert!(skein::responses::offered_models(&elsewhere, sign_in.to_str().unwrap()).is_err());
+        assert!(
+            skein::provider::responses::offered_models(&elsewhere, sign_in.to_str().unwrap())
+                .is_err()
+        );
         let routes = dir.0.join(".config/skein/routes");
         fs::create_dir_all(&routes).unwrap();
         for (base_url, confirmed) in [
@@ -1182,4 +1167,34 @@ fn refreshing_models_sends_no_token_to_another_address() {
         }
     }
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn sign_in_file_written_by_login_program_is_accepted_for_renewal() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chatgpt-token.json");
+    let text = fs::read_to_string(&fixture).unwrap();
+    let fixture_value: Value = serde_json::from_str(&text).unwrap();
+    let dir = Dir::new();
+    let file = dir.private("chatgpt.json", &text);
+    let (url, seen) = serve(vec![renewed()]);
+    let token_url = chatgpt_auth::token_url(&url).unwrap();
+    let renewal = chatgpt_auth::renew(file.to_str().unwrap(), &token_url, Duration::from_secs(60));
+    assert!(renewal.sent);
+    assert_eq!(renewal.token.as_ref().unwrap(), TOKEN);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let (_, form) = seen[0].split_once("\r\n\r\n").unwrap();
+    let client = fixture_value["client_id"].as_str().unwrap();
+    let refresh = fixture_value["refresh_token"].as_str().unwrap();
+    assert!(form.contains(&format!("client_id={client}")), "{form}");
+    assert!(form.contains(&format!("refresh_token={refresh}")), "{form}");
+    let saved = saved(&file);
+    assert_eq!(
+        (&saved["access_token"], &saved["refresh_token"]),
+        (&json!(TOKEN), &json!("new-refresh"))
+    );
+    assert_eq!(
+        &saved["ext_agent_host_id"],
+        &fixture_value["ext_agent_host_id"]
+    );
 }

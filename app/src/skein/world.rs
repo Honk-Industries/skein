@@ -1,0 +1,968 @@
+use super::*;
+
+impl World for Skein {
+    fn events(&self) -> Vec<Event> {
+        let told = |a: &Assignment| {
+            a.all
+                .as_ref()
+                .map_or_else(|| a.known(), ThreadHistory::all_events)
+        };
+        self.all
+            .iter()
+            .flat_map(|a| told(a).into_iter().chain(a.waits()))
+            .collect()
+    }
+
+    fn act(&mut self, act: Act) -> Result<PerformedAct, String> {
+        if let Some(why) = self.refuses(&act) {
+            return Err(why);
+        }
+        let seen = |s: &Self, who: &str| {
+            s.get(who)
+                .and_then(|a| a.all.as_ref())
+                .map_or(0, |s| s.seq)
+                .to_string()
+        };
+        let (done, who) = match &act {
+            Act::Start { name, text, with } => {
+                // The settings files may have changed since they were displayed.
+                let (fresh, may) = (self.load_new_thread_models(), self.load_new_thread_role());
+                if (&fresh, &may) != (&self.new_thread_models, &self.new_role_shown) {
+                    (self.new_thread_models, self.new_role_shown) = (fresh, may);
+                    if self.start_problem().is_none() {
+                        return Err(
+                            "Your settings have changed. The current ones are shown below. Press Enter again to send."
+                                .into(),
+                        );
+                    }
+                }
+                let (along, role) = (attached_images(text), self.role());
+                // Use the message displayed above the input line. `skein ask` might report a different
+                // problem first.
+                if let Some(lack) = self.start_problem() {
+                    return Err(lack.why);
+                }
+                // Specify the route by name, so that it is the one displayed to the user.
+                let shown = self
+                    .routes("")
+                    .into_iter()
+                    .find(|c| c.selected)
+                    .map(|c| c.name);
+                let effort = self.pinned.iter().flat_map(|e| ["-e", e]);
+                let role = role.iter().flat_map(|r| ["-r", r]);
+                let model = shown
+                    .iter()
+                    .flat_map(|m| ["-m", m])
+                    .chain(effort)
+                    .chain(role);
+                let args = ["ask", "-d", "--typed", "--after", "0", "-n", name]
+                    .into_iter()
+                    .chain(model)
+                    .chain(subagents(with))
+                    .chain(pictures(&along));
+                (
+                    self.run_with_input(&args.chain(["-"]).collect::<Vec<_>>(), text),
+                    name,
+                )
+            }
+            Act::Tell {
+                who,
+                text,
+                after,
+                with,
+            } => {
+                let along = attached_images(text);
+                let (seen, told) = (seen(self, who), self.notice_arguments(who));
+                let later = after.then_some("--later");
+                let args = ["reply", "-d", "--typed", "--after", &seen]
+                    .into_iter()
+                    .chain(later)
+                    .chain(told)
+                    .chain(subagents(with))
+                    .chain(pictures(&along));
+                (
+                    self.run_with_input(&args.chain([who, "-"]).collect::<Vec<_>>(), text),
+                    who,
+                )
+            }
+            Act::Again { who } => {
+                let (seen, told) = (seen(self, who), self.notice_arguments(who));
+                let args = ["retry", "-d", "--after", &seen].into_iter().chain(told);
+                (
+                    self.run_with_input(&args.chain([who.as_str()]).collect::<Vec<_>>(), ""),
+                    who,
+                )
+            }
+            Act::Route { who, route, effort } if who.is_empty() => {
+                let first = self
+                    .new_thread_models
+                    .iter()
+                    .flatten()
+                    .next()
+                    .is_some_and(|c| c.name == *route);
+                self.chosen = (!first).then(|| route.clone());
+                keep(NEW_MODEL, self.chosen.as_deref().unwrap_or(""))?;
+                if let Some(level) = effort {
+                    self.pinned = (level != UNPINNED).then(|| level.clone());
+                    keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
+                    (self.new_thread_models, self.new_role_shown) =
+                        (self.load_new_thread_models(), self.load_new_thread_role());
+                }
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Role { role } => {
+                self.role = (role != self.default_role_name()).then(|| role.clone());
+                // A project role may be different or missing in the directory of the next thread, so it isn't
+                // saved.
+                let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
+                keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
+                (self.new_thread_models, self.new_role_shown) =
+                    (self.load_new_thread_models(), self.load_new_thread_role());
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Effort { who, level } if who.is_empty() => {
+                self.pinned = (level != UNPINNED).then(|| level.clone());
+                keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
+                (self.new_thread_models, self.new_role_shown) =
+                    (self.load_new_thread_models(), self.load_new_thread_role());
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Effort { who, level } => (
+                self.run_with_input(&["effort", who, level], "")
+                    .map(|_| who.clone()),
+                who,
+            ),
+            Act::Route { who, route, effort } => {
+                let effort = effort.iter().flat_map(|e| ["-e", e]);
+                let args: Vec<_> = ["model"]
+                    .into_iter()
+                    .chain(effort)
+                    .chain([who.as_str(), route])
+                    .collect();
+                (self.run_with_input(&args, "").map(|_| who.clone()), who)
+            }
+            Act::Name { who, name } => {
+                let done = self
+                    .run_with_input(&["name", who, name], "")
+                    .map(|_| name.clone());
+                if let (Ok(_), Some(a)) = (&done, self.all.iter_mut().find(|a| a.name == *who)) {
+                    // Keep its position in the list.
+                    a.name.clone_from(name);
+                    self.unread.remove(who);
+                    let away = self.away.iter_mut().map(|x| &mut x.0.name);
+                    for old in away.chain(self.ended.iter_mut().map(|x| &mut x.0)) {
+                        if let Some(own) = old
+                            .strip_prefix(who.as_str())
+                            .filter(|x| x.is_empty() || x.starts_with('/'))
+                        {
+                            *old = format!("{name}{own}");
+                        }
+                    }
+                    let theirs = format!("{who}/");
+                    for assignment in &mut self.all {
+                        if let Some(own) = assignment.name.strip_prefix(&theirs) {
+                            assignment.name = format!("{name}/{own}");
+                        }
+                    }
+                }
+                (done, who)
+            }
+            Act::Fork {
+                who, role, before, ..
+            } => {
+                let before = before.map(|n| n.to_string());
+                let role = role.iter().flat_map(|r| ["-r", r]);
+                let end = before.iter().flat_map(|n| ["-b", n.as_str()]);
+                let args: Vec<_> = ["fork"]
+                    .into_iter()
+                    .chain(role)
+                    .chain(end)
+                    .chain([who.as_str()])
+                    .collect();
+                (self.run_with_input(&args, ""), who)
+            }
+            Act::PutAway { who } => {
+                self.run_with_input(&["put-away", who], "")?;
+                if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
+                    a.fact.away = true;
+                }
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Remove { who } => {
+                self.run_with_input(&["rm", who], "")?;
+                self.leave();
+                let theirs = format!("{who}/");
+                self.away
+                    .retain(|(f, _)| f.name != *who && !f.name.starts_with(&theirs));
+                self.ended
+                    .retain(|e| e.0 != *who && !e.0.starts_with(&theirs));
+                self.all
+                    .retain(|a| a.name != *who && !a.name.starts_with(&theirs));
+                self.unread.remove(who);
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Untell { id } => {
+                let holds = |a: &&Assignment| a.fact.waiting.iter().any(|w| w.0 == *id);
+                let who = &self
+                    .all
+                    .iter()
+                    .find(holds)
+                    .ok_or("The message has already been read.")?
+                    .name
+                    .clone();
+                return match self.run_with_input(&["unsend", "--note", id, who], "") {
+                    Ok(_) => {
+                        if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
+                            a.fact.waiting.retain(|w| w.0 != *id);
+                        }
+                        Ok(PerformedAct {
+                            at: now(),
+                            id: String::new(),
+                            act,
+                        })
+                    }
+                    Err(f) => self.need(who, true).and(Err(f.error)),
+                };
+            }
+            Act::Undo { who, change } => (
+                self.run_with_input(&["undo", "--change", change, who], "")
+                    .map(|_| who.clone()),
+                who,
+            ),
+            Act::Shorten { who } => (
+                self.run_with_input(&["shorten", who], "")
+                    .map(|_| who.clone()),
+                who,
+            ),
+            Act::Stop { who } => (ask(&self.program, &["stop", who]).map(|_| who.clone()), who),
+            _ => {
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                })
+            }
+        };
+        let who = who.clone();
+        let open = self.follower.as_ref().map(|f| f.name.clone());
+        let name = done.map_err(|e| {
+            // The error may be caused by a change that isn't displayed yet. Refresh, so that it can be
+            // explained in terms of the current state.
+            let _ = self.refresh_threads();
+            let _ = self.need(&who, true);
+            self.resume_following(open.as_deref().filter(|o| *o != who));
+            let asks = matches!(act, Act::Tell { .. } | Act::Again { .. });
+            self.refuses(&act)
+                .filter(|_| asks && self.fact(&who).is_some_and(|f| f.new_route.is_some()))
+                .unwrap_or(e.error)
+        })?;
+        if matches!(act, Act::Stop { .. }) && self.follower.as_ref().is_some_and(|f| f.name == who)
+        {
+            // The last events are still pending.
+            self.listen(Some(Duration::from_secs(1)))?;
+        } else if matches!(act, Act::Stop { .. }) && self.subagents.iter().any(|f| f.name == who) {
+            // A subagent of the open conversation was stopped, while the conversation continues.
+            self.process_subagent_events(Duration::from_millis(300));
+        } else {
+            // The action has been recorded. If it can't be displayed now, the next refresh reports the
+            // reason.
+            let _ = self.follow(&name);
+            // If the action doesn't open a different thread, continue to follow the one on screen.
+            let goes = matches!(
+                act,
+                Act::Start { .. } | Act::Tell { .. } | Act::Again { .. } | Act::Fork { .. }
+            );
+            self.resume_following(open.as_deref().filter(|o| !goes && *o != name));
+        }
+        let act = if let Act::Start { text, with, .. } = act {
+            // The selection applied only to this thread.
+            if self.chosen.take().is_some() {
+                let _ = keep(NEW_MODEL, "");
+            }
+            let (pinned, role) = (self.pinned.take(), self.role.take());
+            if pinned.is_some() || role.is_some() {
+                let _ = (keep(NEW_EFFORT, ""), keep(NEW_ROLE, ""));
+                (self.new_thread_models, self.new_role_shown) =
+                    (self.load_new_thread_models(), self.load_new_thread_role());
+            }
+            Act::Start { name, text, with }
+        } else if let Act::Fork { role, before, .. } = act {
+            Act::Fork {
+                who,
+                name,
+                before,
+                role: role.clone(),
+            }
+        } else {
+            act
+        };
+        Ok(PerformedAct {
+            at: now(),
+            id: String::new(),
+            act,
+        })
+    }
+
+    fn fact(&self, who: &str) -> Option<&Fact> {
+        self.get(who).map(|a| &a.fact)
+    }
+
+    fn wake(&mut self) -> Result<bool, String> {
+        let mut other = false;
+        self.check_left_threads();
+        while let Some(coming) = &self.loading {
+            match coming.try_recv() {
+                // The request was sent earlier, so newer information may be available.
+                Ok((name, asked_for, got)) => {
+                    if !self
+                        .all
+                        .iter()
+                        .any(|o| o.name == name && o.all.is_none() && same(&o.fact, &asked_for))
+                    {
+                        continue;
+                    }
+                    match got {
+                        Ok(a) => self.put(a),
+                        Err(e) => {
+                            self.unread.insert(name, e);
+                        }
+                    }
+                    other = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.loading = None,
+            }
+        }
+        self.listen(None).map(|()| other)
+    }
+
+    fn refresh_threads(&mut self) -> Result<(), String> {
+        self.check_left_threads();
+        let all = ask(&self.program, &["list", "-aj"])?;
+        let document = all.first().unwrap_or(&Value::Null);
+        let list = document["threads"]
+            .as_array()
+            .filter(|_| document["skein_list"] == real::VERSION)
+            .ok_or(OTHER_VERSION)?;
+        let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
+        self.leave();
+        for assignment in &mut all {
+            // Keep the conversation if the thread hasn't changed.
+            if let Some(old) = self
+                .all
+                .iter_mut()
+                .find(|o| o.name == assignment.name && same(&o.fact, &assignment.fact))
+            {
+                assignment.all = old.all.take();
+            }
+        }
+        // The list now shows these results.
+        self.ended.clear();
+        (self.all, self.asked_at) = (all, now());
+        (self.new_thread_models, self.new_role_shown) =
+            (self.load_new_thread_models(), self.load_new_thread_role());
+        self.unread.clear();
+        Ok(())
+    }
+
+    fn refreshed_at(&self) -> Option<Ms> {
+        Some(self.asked_at)
+    }
+
+    fn need(&mut self, who: &str, anew: bool) -> Result<(), String> {
+        self.listen(None)?;
+        let followed = self.follower.as_ref().is_some_and(|f| f.name == who);
+        let known = self.get(who).is_none_or(|a| a.all.is_some());
+        if !followed && (!known || anew) {
+            self.follow(who)?;
+        }
+        self.read_subagents(who)
+    }
+
+    fn leave(&mut self) {
+        let open = self.follower.take();
+        let goes_on = open
+            .as_ref()
+            .and_then(|f| self.get(&f.name))
+            .is_some_and(|a| a.fact.state == "working");
+        for follower in open.iter().chain(&self.subagents) {
+            if let Some(a) = self.all.iter_mut().find(|a| a.name == follower.name) {
+                (a.fact.live, a.fact.asked) = (false, now());
+            }
+        }
+        self.subagents.clear();
+        // Following is inexpensive, because the process sleeps. If there are more threads than this, the user
+        // has to check them.
+        if let Some(f) = open.filter(|_| goes_on && self.away.len() < 8) {
+            self.away.push((f, String::new()));
+        }
+    }
+
+    fn ended(&self) -> &[(String, String)] {
+        &self.ended
+    }
+
+    fn need_all(&mut self) {
+        let missing = self.missing();
+        if missing.is_empty() || self.loading.is_some() {
+            return;
+        }
+        let known: Vec<(String, Fact)> = self
+            .all
+            .iter()
+            .filter(|a| missing.contains(&a.name))
+            .map(|a| (a.name.clone(), a.fact.clone()))
+            .collect();
+        let (tx, rx) = channel();
+        let program = self.program.clone();
+        self.loading = Some(rx);
+        std::thread::spawn(move || {
+            for (name, fact) in known {
+                let got = read(&program, &name);
+                if tx.send((name, fact, got)).is_err() {
+                    return;
+                }
+            }
+            drop(tx);
+            term::request_wake();
+        });
+    }
+
+    fn is_reading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    fn unread(&self) -> usize {
+        self.unread.len()
+    }
+
+    fn refuses(&self, act: &Act) -> Option<String> {
+        let who = match act {
+            Act::Start { .. } | Act::Stop { .. } | Act::Seen { .. } => return None,
+            Act::PutAway { .. } | Act::Remove { .. } | Act::Role { .. } | Act::Fork { .. } => {
+                return None
+            }
+            Act::Undo { who, .. }
+            | Act::Shorten { who }
+            | Act::Route { who, .. }
+            | Act::Effort { who, .. }
+            | Act::Name { who, .. } => {
+                let busy = self.fact(who).is_some_and(|f| f.state == "working");
+                return busy
+                    .then(|| format!("{who} is working. This can be changed when it is done."));
+            }
+            Act::Untell { .. } => return None,
+            Act::Tell { who, .. } | Act::Again { who } => who,
+            _ => return Some("This is not supported here yet.".into()),
+        };
+        let fact = self.fact(who)?;
+        // While the thread is working, messages are queued.
+        if let ("working", Act::Tell { with, .. }) = (fact.state.as_str(), act) {
+            return (!with.is_empty()).then(|| {
+                format!("{who} is working. Subagents can be added to a question when it is done.")
+            });
+        }
+        // `skein` would reject this as well, but only after the message was sent.
+        if let Some((name, what)) = &fact.new_route {
+            return Some(format!(
+                "{name} has changed: {what}. To accept this: /model {name}"
+            ));
+        }
+        if fact.here {
+            return None;
+        }
+        Some(match (fact.state.as_str(), fact.needs.as_deref(), act) {
+            ("working", ..) => format!("{who} is working."),
+            ("unknown", ..) => "The thread may still be working.".into(),
+            (_, Some("folder"), _) => {
+                format!("The directory of {who} was not recorded. Specify one in the shell with reply -C.")
+            }
+            (_, Some("cost"), Act::Tell { text, .. }) => format!(
+                "Its cost is unknown. In the shell: skein reply --accept-unknown-cost {who} '{}'",
+                text.replace('\'', "'\\''")
+            ),
+            _ => match &fact.resume_command {
+                Some(command) => format!("This is only possible in the shell: {command}"),
+                None => "This thread can't be continued.".into(),
+            },
+        })
+    }
+
+    fn routes(&self, who: &str) -> Vec<Choice> {
+        if !who.is_empty() {
+            return if self.routes.0 == who {
+                self.routes.1.clone()
+            } else {
+                Vec::new()
+            };
+        }
+        let mut all = self.new_thread_models.clone().unwrap_or_default();
+        // The selected model may not be available in a different role.
+        if let Some(chosen) = self
+            .chosen
+            .as_ref()
+            .filter(|m| all.iter().any(|c| c.name == **m))
+        {
+            for choice in &mut all {
+                choice.selected = choice.name == *chosen;
+                choice.current = choice.selected && choice.trouble.is_none();
+            }
+        }
+        all
+    }
+
+    fn start_problem(&self) -> Option<StartProblem> {
+        let all = match &self.new_thread_models {
+            Err(f) => {
+                return Some(StartProblem {
+                    why: f.error.clone(),
+                    remedy: remedy(f.kind.as_deref()),
+                })
+            }
+            Ok(_) => self.routes(""),
+        };
+        let default_choice = all.iter().find(|c| c.selected)?;
+        let Some(why) = default_choice.trouble.clone() else {
+            // The model is available, but the role can't be used here. Selecting a different role is up to
+            // the user.
+            let (_, role) = self.new_role_shown.as_ref()?;
+            let why = role
+                .trouble
+                .as_ref()?
+                .trim_start_matches("Not here: ")
+                .trim_end_matches('.');
+            let why = format!(
+                "role {} cannot work here: {why}. For a conversation: /role talk",
+                role.name
+            );
+            return Some(StartProblem {
+                why,
+                remedy: Some(Remedy::OtherRole),
+            });
+        };
+        let remedy = default_choice.remedy;
+        // Suggest a different model that is available.
+        if let Some(c) = all.iter().find(|c| c.trouble.is_none()) {
+            return Some(StartProblem {
+                why: format!("{why}. Or choose a different model: /model {}", c.name),
+                remedy,
+            });
+        }
+        // If there is none, a sign-in may also solve the problem.
+        let sign_in = all
+            .iter()
+            .find(|c| matches!(c.remedy, Some(Remedy::Run(_))) && c.remedy != remedy);
+        Some(match sign_in.and_then(|c| c.trouble.as_ref()) {
+            Some(way) => StartProblem {
+                why: format!("{why}. Or {way}"),
+                remedy,
+            },
+            None => StartProblem { why, remedy },
+        })
+    }
+
+    fn need_routes(&mut self, who: &str) -> Result<(), String> {
+        if who.is_empty() {
+            (self.new_thread_models, self.new_role_shown) =
+                (self.load_new_thread_models(), self.load_new_thread_role());
+            return self
+                .new_thread_models
+                .as_ref()
+                .map(|_| ())
+                .map_err(|f| f.error.clone());
+        }
+        self.routes = (who.to_string(), choices(&self.program, who, None, None)?);
+        Ok(())
+    }
+
+    fn roles(&self) -> Vec<Choice> {
+        let mut all = self.roles.clone();
+        for role in &mut all {
+            role.selected = role.name == self.role.as_deref().unwrap_or(self.default_role_name());
+            role.current = role.selected && role.trouble.is_none();
+        }
+        all
+    }
+
+    fn role_of(&self, who: &str) -> Option<String> {
+        self.get(who).map(|a| a.role.clone())
+    }
+
+    fn role(&self) -> Option<String> {
+        self.role.clone().or(Some(self.default_role_name())
+            .filter(|r| *r != ROLE)
+            .map(str::to_string))
+    }
+
+    fn need_roles(&mut self, folder: Option<&str>) -> Result<(), String> {
+        self.roles = roles(&self.program, folder)?;
+        Ok(())
+    }
+
+    fn role_page(&self, name: &str, folder: Option<&str>) -> Result<RolePage, String> {
+        let all = ask_in(folder, &self.program, &["role", "-j", name])?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_role"] == 3)
+            .ok_or(OTHER_VERSION)?;
+        let some = |v: &Value| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or(OTHER_VERSION.to_string())
+        };
+        let facts = document["facts"].as_array().ok_or(OTHER_VERSION)?;
+        let facts = facts
+            .iter()
+            .map(|f| Ok((some(&f[0])?, some(&f[1])?)))
+            .collect::<Result<_, String>>()?;
+        let bad = || OTHER_VERSION.to_string();
+        let pick = |c: &Value| {
+            Ok(SettingChoice {
+                value: some(&c["value"])?,
+                sets: c["sets"].as_str().map(str::to_string),
+                description: some(&c["description"])?,
+                on: c["on"].as_bool().ok_or_else(bad)?,
+                extends: c["adds_permissions"].as_str().map(str::to_string),
+            })
+        };
+        let setting = |s: &Value| {
+            Ok(Setting {
+                group: some(&s["group"])?,
+                key: some(&s["key"])?,
+                label: some(&s["label"])?,
+                description: some(&s["about"])?,
+                current_value: some(&s["is"])?,
+                reset: match &s["reset"] {
+                    Value::Null => None,
+                    r => Some(SettingReset {
+                        value: some(&r["is"])?,
+                        extends: r["adds_permissions"].as_str().map(str::to_string),
+                    }),
+                },
+                choices: s["choices"]
+                    .as_array()
+                    .ok_or_else(bad)?
+                    .iter()
+                    .map(pick)
+                    .collect::<Result<_, String>>()?,
+                many: s["many"] == true,
+            })
+        };
+        let settings = document["settings"].as_array().ok_or_else(bad)?;
+        let followers = document["followers"].as_array().ok_or_else(bad)?;
+        Ok(RolePage {
+            facts,
+            prompt: some(&document["prompt"])?,
+            settings: settings
+                .iter()
+                .map(setting)
+                .collect::<Result<_, String>>()?,
+            followers: followers.iter().map(some).collect::<Result<_, String>>()?,
+            is_user_role: document["user"] == true,
+            project: document["project"] == true,
+        })
+    }
+
+    fn set_role(
+        &mut self,
+        name: &str,
+        folder: Option<&str>,
+        like: Option<&str>,
+        changes: &[String],
+    ) -> Result<(), String> {
+        let like = like.iter().flat_map(|l| ["-r", l]);
+        let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
+        let args: Vec<&str> = ["role"]
+            .into_iter()
+            .chain(like)
+            .chain(changes)
+            .chain([name])
+            .collect();
+        let out = at(folder, &self.program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output();
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
+        if !out.status.success() {
+            return Err(Failure::of(&out.stderr).error);
+        }
+        (self.new_thread_models, self.new_role_shown) =
+            (self.load_new_thread_models(), self.load_new_thread_role());
+        self.need_roles(folder)
+    }
+
+    fn others(&self, who: &str) -> Result<(Vec<Choice>, String), String> {
+        let role = self.role.as_deref().filter(|_| who.is_empty());
+        let (mut all, role) = models(&self.program, "-aj", who, role, None)?;
+        all.retain(|c| c.add.is_some());
+        Ok((all, role))
+    }
+
+    fn allow(&mut self, role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
+        let tier_arguments = tier.iter().flat_map(|t| ["-t", t]);
+        let args: Vec<&str> = ["add", "-r", role]
+            .into_iter()
+            .chain(tier_arguments)
+            .collect();
+        let first = self.run_with_input(&[args.as_slice(), &[model]].concat(), "");
+        if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
+            return first.map(|_| ()).map_err(String::from);
+        }
+        // A route for this model already exists with a different provider or tier, so the name of the new one
+        // includes the provider.
+        let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
+        let name = route_name(what, whom, tier);
+        self.run_with_input(&[args.as_slice(), &["-n", &name, model]].concat(), "")
+            .map(|_| ())
+            .map_err(String::from)
+    }
+
+    fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
+        named(&self.program, &["add", "-jl", ""], "models")
+    }
+
+    fn refresh_models(&self) -> Result<(), String> {
+        self.run_with_input(&["refresh", "--models"], "")
+            .map(|_| ())
+            .map_err(String::from)
+    }
+
+    fn providers(&self, model: &str) -> Result<Vec<(String, String)>, String> {
+        named(&self.program, &["add", "-j", model], "providers")
+    }
+
+    fn favorites(&self) -> Vec<String> {
+        read_draft(FAVORITES).lines().map(str::to_string).collect()
+    }
+
+    fn favor(&mut self, model: &str, on: bool) -> Result<(), String> {
+        let mut all = self.favorites();
+        all.retain(|m| m != model);
+        if on {
+            all.push(model.to_string());
+        }
+        keep(FAVORITES, &all.join("\n"))
+    }
+
+    fn recent(&self) -> Vec<String> {
+        let mut all: Vec<&Assignment> = self.all.iter().filter(|a| !a.route.is_empty()).collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.fact.changed));
+        let mut out: Vec<String> = Vec::new();
+        for assignment in all {
+            if !out.contains(&assignment.route) {
+                out.push(assignment.route.clone());
+            }
+        }
+        out
+    }
+
+    fn write_role(&self, name: &str, file: RoleFile, folder: Option<&str>) -> Result<(), String> {
+        let options: &[&str] = match file {
+            RoleFile::Prompt => &["role", "-e"],
+            RoleFile::Settings => &["role", "-e", "-j"],
+        };
+        let run = at(folder, &self.program)
+            .args(options)
+            .arg(name)
+            .stderr(Stdio::piped())
+            .spawn();
+        let out = run
+            .and_then(Child::wait_with_output)
+            .map_err(|e| not_started(&self.program, &e))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Failure::of(&out.stderr).error)
+    }
+
+    fn costs(&self) -> Result<Costs, String> {
+        let out = command(&self.program)
+            .args(["cost", "-j"])
+            .stdin(Stdio::null())
+            .output();
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
+        // The exit status is also nonzero if something could not be included.
+        if out.stdout.is_empty() {
+            return Err(Failure::of(&out.stderr).error);
+        }
+        let value: Value = serde_json::from_slice(&out.stdout).map_err(|_| OTHER_VERSION)?;
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        let sum = |v: &Value| {
+            Some(Sum {
+                settled: text(&v["settled"]),
+                unknown: v["unknown"].as_u64()?,
+                plan: v["plan"].as_u64()?,
+            })
+        };
+        let row = |r: &Value| {
+            let (day, model, through) = (text(&r["day"]), text(&r["model"])?, text(&r["through"])?);
+            Some(CostRow {
+                day,
+                model,
+                through,
+                sum: sum(&r["sum"])?,
+            })
+        };
+        let read = || {
+            let rows = value["rows"]
+                .as_array()
+                .filter(|_| value["skein_cost"] == 1)?
+                .iter()
+                .map(row)
+                .collect::<Option<_>>()?;
+            let missing = value["missing"]
+                .as_array()?
+                .iter()
+                .map(text)
+                .collect::<Option<_>>()?;
+            Some(Costs {
+                rows,
+                total: sum(&value["total"])?,
+                missing,
+            })
+        };
+        read().ok_or(OTHER_VERSION.to_string())
+    }
+
+    fn stats(&self) -> Result<Stats, String> {
+        let out = command(&self.program)
+            .args(["stats", "-j"])
+            .stdin(Stdio::null())
+            .output();
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
+        // The exit status is also nonzero if something could not be included.
+        if out.stdout.is_empty() {
+            return Err(Failure::of(&out.stderr).error);
+        }
+        let value: Value = serde_json::from_slice(&out.stdout).map_err(|_| OTHER_VERSION)?;
+        read_stats(&value).ok_or(OTHER_VERSION.to_string())
+    }
+
+    fn changes(&self) -> bool {
+        self.new_role_shown
+            .as_ref()
+            .is_some_and(|m| m.1.files.is_some_and(Files::can_change))
+    }
+
+    fn blind(&self) -> Option<bool> {
+        let role = &self.new_role_shown.as_ref()?.1;
+        (role.files == Some(Files::None)).then_some(role.web)
+    }
+
+    fn page(&self, who: &str, file: &str) -> Result<Option<(String, String)>, String> {
+        let out = command(&self.program)
+            .args(["show", who, file])
+            .stdin(Stdio::null())
+            .output();
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
+        if out.status.success() {
+            let [said, text] =
+                [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());
+            return Ok(Some((said, text)));
+        }
+        match Failure::of(&out.stderr) {
+            f if f.is("page_not_found") => Ok(None),
+            f => Err(f.error),
+        }
+    }
+
+    fn diff(&self, who: &str) -> Result<Diff, String> {
+        let all = ask(&self.program, &["diff", "-j", who])?;
+        let value = all
+            .first()
+            .filter(|v| v["skein_diff"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let text = |v: &Value| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or(OTHER_VERSION.to_string())
+        };
+        let notes = value["notes"].as_array().ok_or(OTHER_VERSION)?;
+        let about = std::iter::once(&value["state"])
+            .chain(notes)
+            .map(text)
+            .collect::<Result<_, _>>()?;
+        Ok(Diff {
+            asked: value["asked"].as_str().map(str::to_string),
+            about,
+            patch: text(&value["patch"])?,
+            undoable: value["change"]
+                .as_str()
+                .filter(|_| value["can_undo"] == true)
+                .map(str::to_string),
+        })
+    }
+
+    fn fork_points(&self, who: &str) -> Result<Vec<ForkPoint>, String> {
+        let all = ask(&self.program, &["fork", "-jl", who])?;
+        let messages = all
+            .first()
+            .filter(|v| v["skein_fork"] == 1)
+            .and_then(|v| v["messages"].as_array())
+            .ok_or(OTHER_VERSION)?;
+        let one = |m: &Value| {
+            Some(ForkPoint {
+                number: m["number"].as_u64()?,
+                at: m["at"].as_u64(),
+                text: m["text"].as_str()?.to_string(),
+                attachments: m["attachments"].as_u64()?,
+                requests_subagents: m["with"].as_array().is_some_and(|w| !w.is_empty()),
+                files_changed_since: m["files_changed_since"].as_bool()?,
+            })
+        };
+        messages
+            .iter()
+            .map(|m| one(m).ok_or(OTHER_VERSION.to_string()))
+            .collect()
+    }
+
+    fn draft(&self, who: &str) -> String {
+        self.draft_file(who).map_or(String::new(), read_draft)
+    }
+
+    fn keep_draft(&self, who: &str, text: &str) -> Result<(), String> {
+        // Drafts of threads that were deleted elsewhere are deleted as well.
+        let state = drafts()?.with_file_name("");
+        let file = match self.draft_file(who) {
+            None if who.is_empty() || self.get(who).is_some() => {
+                return Err("Your draft is not saved, because the thread can't be read.".into())
+            }
+            None => return Ok(()),
+            Some(id) => id,
+        };
+        // A new thread has no anchor. A stored one is deleted together with its anchor, also after its
+        // usage records were deleted.
+        if !who.is_empty() && !state.join("anchors").join(file).exists() {
+            return Ok(());
+        }
+        keep(file, text)
+    }
+
+    fn knows(&self, verb: &str) -> bool {
+        KNOWN.contains(&verb)
+    }
+
+    fn folder(&self) -> Option<String> {
+        std::env::current_dir().ok()?.to_str().map(real::short)
+    }
+}

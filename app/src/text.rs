@@ -38,9 +38,9 @@ const YARN: [u8; 7] = [31, 133, 100, 98, 30, 132, 67];
 const CODE: &str = "38;5;66";
 const YARN_DARK: [u8; 7] = [24, 96, 58, 61, 23, 89, 60];
 
-pub fn yarn_pair(n: u8) -> (u8, u8) {
-    let i = n as usize % YARN.len();
-    (YARN[i], YARN_DARK[i])
+pub fn yarn_pair(yarn: u8) -> (u8, u8) {
+    let index = yarn as usize % YARN.len();
+    (YARN[index], YARN_DARK[index])
 }
 
 pub type Row = Vec<(S, String)>;
@@ -146,15 +146,15 @@ impl TextStyle {
 /// Convert to ASCII without changing the width, because rows have already been measured.
 fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for (g, w) in clusters(text) {
-        let mut chars = g.chars();
-        let c = chars.next().unwrap_or(' ');
+    for (cluster, cluster_width) in clusters(text) {
+        let mut chars = cluster.chars();
+        let character = chars.next().unwrap_or(' ');
         // Text in other scripts is preserved. Only Skein's own symbols are replaced.
-        if g.is_ascii() || c.is_alphabetic() {
-            out += g;
+        if cluster.is_ascii() || character.is_alphabetic() {
+            out += cluster;
             continue;
         }
-        let mark = match c {
+        let mark = match character {
             '─' | '━' | '–' | '−' | '╵' => '-',
             '┄' | '·' => '.',
             '│' | '┃' | '╷' => '|',
@@ -170,7 +170,7 @@ fn ascii(text: &str) -> String {
             '…' => '~',
             _ => '?',
         };
-        out.extend(std::iter::repeat_n(mark, w));
+        out.extend(std::iter::repeat_n(mark, cluster_width));
     }
     out
 }
@@ -184,9 +184,9 @@ fn sanitized(mut row: Row) -> Row {
 }
 
 /// Characters that move the cursor, change colors, are invisible or reorder a line.
-fn is_unsafe(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+fn is_unsafe(character: char) -> bool {
+    character.is_control()
+        || matches!(character, '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
@@ -194,13 +194,13 @@ fn is_unsafe(c: char) -> bool {
 /// itself or reorder a line.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\n' => out.push(c),
+    for character in text.chars() {
+        match character {
+            '\n' => out.push(character),
             '\t' => out += "    ",
             '\r' => {}
-            c if is_unsafe(c) => out.push('\u{fffd}'),
-            c => out.push(c),
+            character if is_unsafe(character) => out.push('\u{fffd}'),
+            character => out.push(character),
         }
     }
     out
@@ -212,10 +212,11 @@ pub fn one_line(text: &str) -> String {
 
 /// Grapheme clusters with their display width.
 pub fn clusters(text: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
-    text.graphemes(true).map(|g| (g, g.width()))
+    text.graphemes(true)
+        .map(|grapheme| (grapheme, grapheme.width()))
 }
 
-pub fn width(text: &str) -> usize {
+pub fn display_width(text: &str) -> usize {
     if text.is_ascii() {
         return text.len();
     }
@@ -224,33 +225,39 @@ pub fn width(text: &str) -> usize {
 
 /// The edit distance between two words: insertions, deletions, substitutions and transpositions of adjacent
 /// letters.
-pub fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
-    for i in 0..=a.len() {
-        for j in 0..=b.len() {
-            d[i][j] = if i == 0 || j == 0 {
-                i + j
+pub fn edit_distance(first: &str, second: &str) -> usize {
+    let (first, second): (Vec<char>, Vec<char>) =
+        (first.chars().collect(), second.chars().collect());
+    let mut distances = vec![vec![0; second.len() + 1]; first.len() + 1];
+    for left in 0..=first.len() {
+        for right in 0..=second.len() {
+            distances[left][right] = if left == 0 || right == 0 {
+                left + right
             } else {
-                (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]))
-                    .min(d[i - 1][j] + 1)
-                    .min(d[i][j - 1] + 1)
+                (distances[left - 1][right - 1] + usize::from(first[left - 1] != second[right - 1]))
+                    .min(distances[left - 1][right] + 1)
+                    .min(distances[left][right - 1] + 1)
             };
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            if left > 1
+                && right > 1
+                && first[left - 1] == second[right - 2]
+                && first[left - 2] == second[right - 1]
+            {
+                distances[left][right] =
+                    distances[left][right].min(distances[left - 2][right - 2] + 1);
             }
         }
     }
-    d[a.len()][b.len()]
+    distances[first.len()][second.len()]
 }
 
 pub fn row_width(row: &Row) -> usize {
-    row.iter().map(|(_, t)| width(t)).sum()
+    row.iter().map(|(_, t)| display_width(t)).sum()
 }
 
 /// Truncate a label and mark it as truncated. Never used for text that the user has to agree to.
 pub fn cut(text: &str, max: usize) -> String {
-    if width(text) <= max {
+    if display_width(text) <= max {
         return text.to_string();
     }
     let (mut out, mut w) = (String::new(), 0);
@@ -269,12 +276,12 @@ pub fn cut(text: &str, max: usize) -> String {
 
 /// Truncate at the beginning, for example for a path.
 pub fn cut_front(text: &str, max: usize) -> String {
-    if width(text) <= max {
+    if display_width(text) <= max {
         return text.to_string();
     }
     let mut from = text.char_indices().map(|(i, _)| i).skip(1);
     let rest = from
-        .find(|&i| width(&text[i..]) < max)
+        .find(|&i| display_width(&text[i..]) < max)
         .map_or("", |i| &text[i..]);
     format!("…{rest}")
 }
@@ -288,8 +295,8 @@ pub fn within(row: Row, max: usize) -> Vec<Row> {
         return vec![row];
     }
     let mut out = wrap_row(&row, max.saturating_sub(2));
-    for r in out.iter_mut().skip(1) {
-        r.insert(0, (S::Plain, "  ".into()));
+    for line in out.iter_mut().skip(1) {
+        line.insert(0, (S::Plain, "  ".into()));
     }
     out
 }
@@ -300,10 +307,10 @@ pub fn fit(row: &Row, max: usize) -> Row {
         return row;
     }
     let (mut out, mut left) = (Row::new(), max);
-    for (s, t) in row {
-        let c = cut(&t, left);
-        left -= width(&c);
-        out.push((s, c));
+    for (style, text) in row {
+        let cut_text = cut(&text, left);
+        left -= display_width(&cut_text);
+        out.push((style, cut_text));
         if left == 0 {
             break;
         }
@@ -312,51 +319,52 @@ pub fn fit(row: &Row, max: usize) -> Row {
 }
 
 pub fn pad(text: &str, to: usize) -> String {
-    let t = cut(text, to);
-    let gap = to.saturating_sub(width(&t));
-    t + &" ".repeat(gap)
+    let text = cut(text, to);
+    let gap = to.saturating_sub(display_width(&text));
+    text + &" ".repeat(gap)
 }
 
 /// Wrap styled text at word boundaries. A word that contains several styles is kept together. A word longer
 /// than the line is split, never omitted.
 pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
     let max = max.max(4);
-    let add = |line: &mut Row, s: S, t: &str| match line.last_mut() {
-        Some((ls, lt)) if *ls == s => lt.push_str(t),
-        _ => line.push((s, t.to_string())),
+    let add = |line: &mut Row, style: S, text: &str| match line.last_mut() {
+        Some((ls, lt)) if *ls == style => lt.push_str(text),
+        _ => line.push((style, text.to_string())),
     };
     // Sequences of spaces and of other characters, regardless of style changes.
     let mut words: Vec<(bool, Row)> = Vec::new();
-    for (s, text) in row {
+    for (style, text) in row {
         let mut rest = text.as_str();
         while !rest.is_empty() {
             let space = rest.starts_with(' ');
             let end = rest.find(|c| (c == ' ') != space).unwrap_or(rest.len());
             match words.last_mut() {
-                Some((sp, w)) if *sp == space => add(w, *s, &rest[..end]),
-                _ => words.push((space, vec![(*s, rest[..end].to_string())])),
+                Some((same, w)) if *same == space => add(w, *style, &rest[..end]),
+                _ => words.push((space, vec![(*style, rest[..end].to_string())])),
             }
             rest = &rest[end..];
         }
     }
     let (mut out, mut line, mut w): (Vec<Row>, Row, usize) = (Vec::new(), Vec::new(), 0);
     for (space, word) in words {
-        let n = row_width(&word);
-        if w + n <= max {
-            word.iter().for_each(|(s, t)| add(&mut line, *s, t));
-            w += n;
+        let word_width = row_width(&word);
+        if w + word_width <= max {
+            word.iter()
+                .for_each(|(style, text)| add(&mut line, *style, text));
+            w += word_width;
         } else if space {
             out.push(std::mem::take(&mut line));
             w = 0;
         } else {
-            if w > 0 && n <= max {
+            if w > 0 && word_width <= max {
                 trim_end(&mut line);
                 out.push(std::mem::take(&mut line));
                 w = 0;
             }
             let all: Vec<(S, &str, usize)> = word
                 .iter()
-                .flat_map(|(s, t)| clusters(t).map(|(g, gw)| (*s, g, gw)))
+                .flat_map(|(style, text)| clusters(text).map(|(g, gw)| (*style, g, gw)))
                 .collect();
             let mut rest = all.as_slice();
             while !rest.is_empty() {
@@ -500,13 +508,15 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
     while let Some(raw) = lines.next() {
         let trimmed = raw.trim_start();
         if !code && trimmed.starts_with('|') {
-            let mut t = vec![cells(trimmed)];
-            while let Some(l) = lines.next_if(|l| l.trim_start().starts_with('|')) {
-                t.push(cells(l.trim_start()));
+            let mut table_rows = vec![cells(trimmed)];
+            while let Some(next_line) =
+                lines.next_if(|next_line| next_line.trim_start().starts_with('|'))
+            {
+                table_rows.push(cells(next_line.trim_start()));
             }
-            for r in table(t, base, room) {
+            for wrapped in table(table_rows, base, room) {
                 let mut line = vec![(S::Plain, " ".repeat(indent))];
-                line.extend(r);
+                line.extend(wrapped);
                 out.push(line);
             }
             continue;
@@ -533,24 +543,28 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
             let room = max.saturating_sub(indent + 2).max(8);
             // Continuation lines are indented to match the first one.
             let lead = lead.min(room / 2);
-            let hang = if lead + width(trimmed) > room { 2 } else { 0 };
+            let hang = if lead + display_width(trimmed) > room {
+                2
+            } else {
+                0
+            };
             let whole = vec![(style, trimmed.to_string())];
-            for (i, r) in wrap_row(&whole, room - lead - hang).into_iter().enumerate() {
+            for (i, wrapped) in wrap_row(&whole, room - lead - hang).into_iter().enumerate() {
                 let mut line = vec![(
                     S::Plain,
                     " ".repeat(indent + 2 + lead + if i > 0 { hang } else { 0 }),
                 )];
-                line.extend(r);
+                line.extend(wrapped);
                 out.push(line);
             }
             continue;
         }
         if let Some(quoted) = trimmed.strip_prefix('>') {
-            for r in wrap_row(&inline(quoted.trim_start(), base), room.saturating_sub(2)) {
+            for wrapped in wrap_row(&inline(quoted.trim_start(), base), room.saturating_sub(2)) {
                 out.push(
                     [
                         vec![(S::Plain, " ".repeat(indent)), (S::Dim, "│ ".into())],
-                        r,
+                        wrapped,
                     ]
                     .concat(),
                 );
@@ -574,9 +588,9 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
                 )],
             )
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            let mut r = vec![(S::Plain, raw[..lead + 2].to_string())];
-            r.extend(inline(&trimmed[2..], base));
-            (lead + 2, r)
+            let mut row = vec![(S::Plain, raw[..lead + 2].to_string())];
+            row.extend(inline(&trimmed[2..], base));
+            (lead + 2, row)
         } else {
             let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
             let listed = digits > 0 && trimmed[digits..].starts_with(". ");
@@ -585,13 +599,18 @@ pub fn prose(text: &str, base: S, indent: usize, max: usize) -> Vec<Row> {
                 inline(raw, base),
             )
         };
-        for (i, r) in wrap_row(&row, room.saturating_sub(hang.min(room / 2)))
+        for (line_index, row) in wrap_row(&row, room.saturating_sub(hang.min(room / 2)))
             .into_iter()
             .enumerate()
         {
-            let by = indent + if i > 0 { hang.min(room / 2) } else { 0 };
+            let by = indent
+                + if line_index > 0 {
+                    hang.min(room / 2)
+                } else {
+                    0
+                };
             let mut line = vec![(S::Plain, " ".repeat(by))];
-            line.extend(r);
+            line.extend(row);
             out.push(line);
         }
     }
@@ -603,76 +622,84 @@ fn cells(line: &str) -> Vec<String> {
     let line = line.strip_suffix('|').unwrap_or(line);
     line.replace("\\|", "\u{1}")
         .split('|')
-        .map(|c| c.trim().replace('\u{1}', "|"))
+        .map(|cell| cell.trim().replace('\u{1}', "|"))
         .collect()
 }
 
 /// Format a table in columns if it fits, wrapping the widest ones if necessary. Otherwise, format each row as
 /// a block, so that nothing is lost in a narrow terminal.
-fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
-    let rule = |r: &Vec<String>| {
-        r.iter()
-            .all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' ')))
+fn table(mut rows: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
+    let rule = |row: &Vec<String>| {
+        row.iter().all(|cell| {
+            !cell.is_empty()
+                && cell
+                    .chars()
+                    .all(|character| matches!(character, '-' | ':' | ' '))
+        })
     };
-    let headed = t.len() > 1 && rule(&t[1]);
-    t.retain(|r| !rule(r));
-    let n = t.iter().map(Vec::len).max().unwrap_or(0);
-    let seen = |c: &str| row_width(&inline(c, base));
-    let mut wide: Vec<usize> = (0..n)
-        .map(|i| {
-            t.iter()
-                .filter_map(|r| r.get(i))
-                .map(|c| seen(c))
+    let headed = rows.len() > 1 && rule(&rows[1]);
+    rows.retain(|row| !rule(row));
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let seen = |cell: &str| row_width(&inline(cell, base));
+    let mut wide: Vec<usize> = (0..columns)
+        .map(|column| {
+            rows.iter()
+                .filter_map(|row| row.get(column))
+                .map(|cell| seen(cell))
                 .max()
                 .unwrap_or(0)
         })
         .collect();
     // The minimum column width, chosen so that common words aren't split and the text remains readable.
-    let least = |i: usize| {
-        let word = |c: &String| {
-            inline(c, base)
+    let least = |column: usize| {
+        let word = |cell: &String| {
+            inline(cell, base)
                 .iter()
-                .flat_map(|x| x.1.split_whitespace())
-                .map(width)
+                .flat_map(|character| character.1.split_whitespace())
+                .map(display_width)
                 .max()
         };
-        t.iter()
-            .filter_map(|r| r.get(i))
+        rows.iter()
+            .filter_map(|row| row.get(column))
             .filter_map(word)
             .max()
             .unwrap_or(0)
-            .clamp(wide[i].min(14), wide[i].min(28))
+            .clamp(wide[column].min(14), wide[column].min(28))
     };
-    let least: Vec<usize> = (0..n).map(least).collect();
-    let gaps = 2 * n.saturating_sub(1);
+    let least: Vec<usize> = (0..columns).map(least).collect();
+    let gaps = 2 * columns.saturating_sub(1);
     while wide.iter().sum::<usize>() + gaps > room {
-        let Some(i) = (0..n)
-            .filter(|&i| wide[i] > least[i])
-            .max_by_key(|&i| wide[i])
+        let Some(column) = (0..columns)
+            .filter(|&column| wide[column] > least[column])
+            .max_by_key(|&column| wide[column])
         else {
             break;
         };
-        wide[i] -= 1;
+        wide[column] -= 1;
     }
     let mut out: Vec<Row> = Vec::new();
-    if n > 0 && wide.iter().sum::<usize>() + gaps <= room {
-        for (i, r) in t.iter().enumerate() {
-            let s = if headed && i == 0 { S::Bold } else { base };
-            let cell =
-                |j: usize| wrap_row(&inline(r.get(j).map_or("", String::as_str), s), wide[j]);
-            let cells: Vec<Vec<Row>> = (0..n).map(cell).collect();
-            for k in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
+    if columns > 0 && wide.iter().sum::<usize>() + gaps <= room {
+        for (column, row) in rows.iter().enumerate() {
+            let style = if headed && column == 0 { S::Bold } else { base };
+            let cell = |position: usize| {
+                wrap_row(
+                    &inline(row.get(position).map_or("", String::as_str), style),
+                    wide[position],
+                )
+            };
+            let cells: Vec<Vec<Row>> = (0..columns).map(cell).collect();
+            for line_index in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
                 let (mut row, mut gap) = (Row::new(), 0);
-                for (c, w) in cells.iter().zip(&wide) {
-                    let Some(l) = c.get(k).filter(|l| row_width(l) > 0) else {
-                        gap += w + 2;
+                for (cell, width) in cells.iter().zip(&wide) {
+                    let Some(line) = cell.get(line_index).filter(|line| row_width(line) > 0) else {
+                        gap += width + 2;
                         continue;
                     };
                     if gap > 0 {
                         row.push((S::Plain, " ".repeat(gap)));
                     }
-                    row.extend(l.iter().cloned());
-                    gap = (w + 2).saturating_sub(row_width(l));
+                    row.extend(line.iter().cloned());
+                    gap = (width + 2).saturating_sub(row_width(line));
                 }
                 out.push(row);
             }
@@ -680,23 +707,23 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
         return out;
     }
     // A table can consist only of separator rows.
-    let head = if headed && !t.is_empty() {
-        t.remove(0)
+    let head = if headed && !rows.is_empty() {
+        rows.remove(0)
     } else {
         Vec::new()
     };
-    for r in &t {
-        for (j, c) in r.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+    for row in &rows {
+        for (position, cell) in row.iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
             let label = head
-                .get(j)
-                .filter(|h| j > 0 && !h.is_empty() && n > 2)
-                .map(|h| format!("{h}: "));
+                .get(position)
+                .filter(|heading| position > 0 && !heading.is_empty() && columns > 2)
+                .map(|heading| format!("{heading}: "));
             let mut row = vec![(S::Dim, label.unwrap_or_default())];
-            row.extend(inline(c, if j == 0 { S::Bold } else { base }));
-            let by = if j == 0 { 0 } else { 2 };
-            for l in wrap_row(&row, room - by) {
+            row.extend(inline(cell, if position == 0 { S::Bold } else { base }));
+            let by = if position == 0 { 0 } else { 2 };
+            for line in wrap_row(&row, room - by) {
                 let mut whole = vec![(S::Plain, " ".repeat(by))];
-                whole.extend(l);
+                whole.extend(line);
                 out.push(whole);
             }
         }
@@ -707,15 +734,16 @@ fn table(mut t: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
 /// The part of a response being received whose rows won't change. A table is complete only when it is
 /// followed by other text, because its column widths can still change. Empty lines at the end are not
 /// included either.
-pub fn settled(t: &str) -> &str {
-    let last = |end: usize| t[..end].rfind('\n').map_or(0, |i| i + 1);
-    let mut end = t.rfind('\n').unwrap_or(0);
+pub fn settled(rows: &str) -> &str {
+    let last = |end: usize| rows[..end].rfind('\n').map_or(0, |index| index + 1);
+    let mut end = rows.rfind('\n').unwrap_or(0);
     while end > 0
-        && (t[last(end)..end].trim_start().starts_with('|') || t[last(end)..end].trim().is_empty())
+        && (rows[last(end)..end].trim_start().starts_with('|')
+            || rows[last(end)..end].trim().is_empty())
     {
         end = last(end).saturating_sub(1);
     }
-    &t[..end]
+    &rows[..end]
 }
 
 /// A label on the left and a value on the right. If both don't fit, the value is placed below.
@@ -792,7 +820,7 @@ mod tests {
                 .collect();
             assert!(rows[0].starts_with("  What  Where"), "{rows:?}");
             assert!(
-                rows.len() > 2 && rows.iter().all(|r| width(r) <= 80),
+                rows.len() > 2 && rows.iter().all(|r| display_width(r) <= 80),
                 "{rows:?}"
             );
         }

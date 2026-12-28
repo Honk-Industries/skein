@@ -10,14 +10,14 @@
 //! take turns running commands in a directory, so their changes are kept apart. Changes made by other
 //! programs while a command is running are attributed to the command.
 
-use crate::config::ViewConfig;
 use crate::durability::{
     durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock,
 };
-use crate::exec::{is_hidden, End, View, PATH};
-use crate::http_client::ReplyStatus;
 use crate::interrupt::is_cancelled;
 use crate::journal::{Journal, Outcome, Record, Speaker, FILE};
+use crate::provider::ReplyStatus;
+use crate::run::ViewSettings;
+use crate::sandbox::{is_hidden, End, View, COMMAND_PATH};
 use crate::subagents;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -247,7 +247,7 @@ impl Drop for Before {
 
 /// A read-only view for listing files.
 fn reader(folders: &[String]) -> Result<View, String> {
-    let cfg = ViewConfig {
+    let settings = ViewSettings {
         read: folders.to_vec(),
         write: Vec::new(),
         timeout_seconds: 60,
@@ -257,7 +257,7 @@ fn reader(folders: &[String]) -> Result<View, String> {
         held: false,
         pages: false,
     };
-    View::open(&cfg, None)
+    View::open(&settings, None)
 }
 
 /// For small files, most of the time is spent waiting for the disk, so four threads work in parallel.
@@ -336,7 +336,7 @@ impl Before {
         while let Some(folder) = folders.pop() {
             let quoted = folder.replace('\'', "'\\''");
             let done = self.view.run(
-                &format!("PATH={PATH}; cd -- '{quoted}' && {LIST_FILES}"),
+                &format!("PATH={COMMAND_PATH}; cd -- '{quoted}' && {LIST_FILES}"),
                 Duration::from_secs(60),
                 never,
             )?;
@@ -825,7 +825,7 @@ fn lock_folders(
 pub fn run_and_record<T>(
     before: &mut Option<Before>,
     view: &View,
-    j: &mut Journal,
+    journal: &mut Journal,
     id: &str,
     wall: Duration,
     run: impl FnOnce() -> (T, Option<String>),
@@ -849,21 +849,25 @@ pub fn run_and_record<T>(
             )
         }
     };
-    let b = match before {
-        Some(b) => b,
+    let before_state = match before {
+        Some(state) => state,
         None => {
-            let thread = j.dir().ok_or("changing files requires a stored thread")?;
+            let thread = journal
+                .dir()
+                .ok_or("changing files requires a stored thread")?;
             before.insert(Before::take(thread, view.writes())?)
         }
     };
     // After an error, the next command starts over and reports all files again. The changes of the commands so
     // far are already recorded.
-    let NotCopied { files, bytes } = b.update_copies().inspect_err(|_| *before = None)?;
+    let NotCopied { files, bytes } = before_state
+        .update_copies()
+        .inspect_err(|_| *before = None)?;
     if files > 0 {
-        j.append(Record::NotCopied { files, bytes })?;
+        journal.append(Record::NotCopied { files, bytes })?;
     }
     // Used for recovery if Skein is killed: the command starts now, not when it was requested.
-    let list = j
+    let list = journal
         .dir()
         .map(|d| d.join(COPIES).join(LIST))
         .and_then(|l| fs::File::options().write(true).open(l).ok());
@@ -872,7 +876,7 @@ pub fn run_and_record<T>(
     // The command has run, so errors from here on don't affect its result.
     let trouble = before
         .as_ref()
-        .map_or(Ok(()), |b| record(b, j, id.to_string(), None, doubt));
+        .map_or(Ok(()), |b| record(b, journal, id.to_string(), None, doubt));
     Ok((
         done,
         trouble.err().map(|e| format!("changes_not_kept: {e}")),
@@ -881,7 +885,7 @@ pub fn run_and_record<T>(
 
 fn record(
     b: &Before,
-    j: &mut Journal,
+    journal: &mut Journal,
     id: String,
     until: Option<i64>,
     doubt: Option<String>,
@@ -896,7 +900,7 @@ fn record(
             None if files.is_empty() && ignored.is_empty() && lost.is_empty() => Ok(()),
             // Skein was killed, but nothing has changed.
             Some(_) if until.is_some() && files.is_empty() => Ok(()),
-            doubt => j.append(Record::Changed {
+            doubt => journal.append(Record::Changed {
                 id,
                 files,
                 doubt,
@@ -906,23 +910,24 @@ fn record(
         },
         Err(e) => {
             let doubt = Some(format!("can't determine what a command changed: {e}"));
-            j.append(Record::Changed {
-                id,
-                files: Vec::new(),
-                doubt,
-                ignored: Vec::new(),
-                lost: Vec::new(),
-            })
-            .and(Err(e))
+            journal
+                .append(Record::Changed {
+                    id,
+                    files: Vec::new(),
+                    doubt,
+                    ignored: Vec::new(),
+                    lost: Vec::new(),
+                })
+                .and(Err(e))
         }
     }
 }
 
 /// If Skein was killed during a command, record what the command had changed.
-pub fn recover(j: &mut Journal) -> Result<(), String> {
+pub fn recover(journal: &mut Journal) -> Result<(), String> {
     const KILLED: &str =
         "Skein was killed while a command was running, so changes made shortly afterwards may not be its own";
-    let Some(thread) = j.dir().map(Path::to_path_buf) else {
+    let Some(thread) = journal.dir().map(Path::to_path_buf) else {
         return Ok(());
     };
     let copies = thread.join(COPIES);
@@ -933,12 +938,13 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
         .ok()
         .and_then(|l| serde_json::from_slice::<List>(&l).ok());
     let known = |id: &str| {
-        j.thread()
+        journal
+            .thread()
             .records
             .iter()
             .any(|r| matches!(r, Record::Changed { id: i, .. } if i == id))
     };
-    let open = j.thread().open_command().filter(|(id, _)| !known(id));
+    let open = journal.thread().open_command().filter(|(id, _)| !known(id));
     if let (Some(list), Some((id, at))) = (list, open) {
         // A command runs for at most ten minutes, but may have waited for the directory first. A subagent is
         // active as long as it writes to its journal.
@@ -953,12 +959,12 @@ pub fn recover(j: &mut Journal) -> Result<(), String> {
             // continue.
             Ok(view) => drop(record(
                 &Before::with(thread, list, view),
-                j,
+                journal,
                 id,
                 until,
                 Some(KILLED.into()),
             )),
-            Err(e) => j.append(Record::Changed {
+            Err(e) => journal.append(Record::Changed {
                 id,
                 files: Vec::new(),
                 doubt: Some(format!("{KILLED}: {e}")),
@@ -1034,13 +1040,13 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
     let is_empty = |t: &Turn| t.files.is_empty();
     let (mut turns, mut undone) = (vec![Turn::default()], None);
     let mut answered = false;
-    for r in records {
-        match r {
+    for record in records {
+        match record {
             Record::Receipt {
-                outcome: Outcome::Model(m),
+                outcome: Outcome::Model(reply),
                 ..
             } => {
-                answered = m.status == ReplyStatus::Completed && m.tool_calls.is_empty();
+                answered = reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty();
             }
             // Messages sent while the thread is working belong to the same turn.
             Record::Say { note, text, by, .. } if note.is_none() || answered => {
@@ -1050,7 +1056,7 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     ..Turn::default()
                 });
             }
-            Record::Terms(t) => writes = &t.writes,
+            Record::Terms(terms) => writes = &terms.writes,
             Record::Changed {
                 id,
                 files,
@@ -1062,28 +1068,28 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     continue;
                 };
                 turn.commands.push(id.clone());
-                let new: Vec<_> = writes
+                let new: Vec<String> = writes
                     .iter()
-                    .filter(|w| !turn.writes.contains(w))
+                    .filter(|write| !turn.writes.contains(write))
                     .cloned()
                     .collect();
                 turn.writes.extend(new);
                 turn.ignored.extend_from_slice(ignored);
                 turn.lost.extend_from_slice(lost);
                 turn.doubt = turn.doubt.take().or(doubt.clone());
-                for f in files {
-                    let known = turn.files.entry(&f.path).or_insert_with(|| Change {
+                for file in files {
+                    let known = turn.files.entry(&file.path).or_insert_with(|| Change {
                         added: 0,
                         removed: 0,
                         patch: String::new(),
-                        after: f.before.clone(),
-                        ..f.clone()
+                        after: file.before.clone(),
+                        ..file.clone()
                     });
                     // The user may have changed the file between two commands, and these changes must not be
                     // lost.
-                    if known.after != f.before {
-                        let name = relative_path(&f.path, folder);
-                        let what = match &f.before {
+                    if known.after != file.before {
+                        let name = relative_path(&file.path, folder);
+                        let what = match &file.before {
                             Some(SavedFile { blob: None, .. }) => {
                                 format!(
                                     "{name} was not copied between two commands that changed it"
@@ -1095,13 +1101,14 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                         };
                         turn.doubt.get_or_insert(what);
                     }
-                    known.after.clone_from(&f.after);
-                    known.added += f.added;
-                    known.removed += f.removed;
+                    known.after.clone_from(&file.after);
+                    known.added += file.added;
+                    known.removed += file.removed;
                 }
                 // A file that ends up in its original state counts as unchanged, if both states are known.
-                turn.files
-                    .retain(|_, c| c.before != c.after || c.why_not_restorable().is_some());
+                turn.files.retain(|_, change| {
+                    change.before != change.after || change.why_not_restorable().is_some()
+                });
             }
             Record::Undone { .. } => {
                 while let Some(turn) = turns.pop() {
@@ -1192,11 +1199,11 @@ impl Work {
     pub fn undo_status(&self, folder: &Path) -> (bool, String) {
         let (mut back, mut other) = (Vec::new(), Vec::new());
         let mut disk = Disk::new(&self.writes);
-        for c in &self.files {
-            match now(c, &mut disk) {
-                Ok((Now::AsBefore, _)) => back.push(relative_path(&c.path, folder)),
+        for change in &self.files {
+            match now(change, &mut disk) {
+                Ok((Now::AsBefore, _)) => back.push(relative_path(&change.path, folder)),
                 Ok((Now::AsAfter, _)) => {}
-                _ => other.push(relative_path(&c.path, folder)),
+                _ => other.push(relative_path(&change.path, folder)),
             }
         }
         let all_back = back.len() == self.files.len();
@@ -1243,14 +1250,17 @@ pub const FOR_LEAD: &str =
 /// undo can be repeated: files that were already restored are skipped, and it is recorded only after all
 /// files have been restored. `change`: the change that the user has seen, if any other must not be undone.
 /// Returns the result for each file.
-pub fn undo(j: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>), String> {
-    recover(j)?;
-    let thread = j.dir().ok_or("this thread is not stored")?.to_path_buf();
-    let folder = j
+pub fn undo(journal: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>), String> {
+    recover(journal)?;
+    let thread = journal
+        .dir()
+        .ok_or("this thread is not stored")?
+        .to_path_buf();
+    let folder = journal
         .thread()
         .terms()
         .map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
-    let work = last_changes(&j.thread().records, &folder).filter(|w| !w.undone);
+    let work = last_changes(&journal.thread().records, &folder).filter(|w| !w.undone);
     let work = work.ok_or("there are no changes left to undo in this thread")?;
     if change.is_some_and(|id| id != work.id()) {
         return Err(
@@ -1272,10 +1282,10 @@ pub fn undo(j: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>)
     let (mut back, mut todo) = (Vec::new(), Vec::new());
     let mut done = Vec::new();
     let mut disk = Disk::new(&work.writes);
-    for c in &work.files {
-        let name = relative_path(&c.path, &folder);
-        let now = match now(c, &mut disk) {
-            Err(e) => return refuse(format!("{name}: {e}")),
+    for change in &work.files {
+        let name = relative_path(&change.path, &folder);
+        let now = match now(change, &mut disk) {
+            Err(error) => return refuse(format!("{name}: {error}")),
             Ok((Now::Folder, _)) => {
                 return refuse(format!(
                     "{name} is now a directory; move it away and try again"
@@ -1289,14 +1299,16 @@ pub fn undo(j: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>)
             }
             Ok((Now::AsAfter, now)) => now,
         };
-        let content = match &c.before {
+        let content = match &change.before {
             None => None,
             Some(SavedFile {
-                blob: Some(b), len, ..
-            }) => Some(verify_blob_readonly(&thread, b, *len)?),
+                blob: Some(blob),
+                len,
+                ..
+            }) => Some(verify_blob_readonly(&thread, blob, *len)?),
             Some(_) => return refuse(format!("the earlier content of {name} was not stored")),
         };
-        todo.push((name, c, now, content));
+        todo.push((name, change, now, content));
     }
     if let Some(doubt) = work.doubt.as_ref().filter(|_| !todo.is_empty()) {
         return refuse(doubt.clone());
@@ -1334,7 +1346,7 @@ pub fn undo(j: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>)
         back.push(name);
     }
     let files = work.files.iter().map(|c| c.path.clone()).collect();
-    j.append(Record::Undone {
+    journal.append(Record::Undone {
         files,
         asked: work.asked.clone(),
         commands: work.commands.clone(),

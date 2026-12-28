@@ -33,23 +33,23 @@ fn main() {
 fn thread(name: &str, on: bool) -> Result<i32, String> {
     use skein_app::event::World;
     let (mut world, name) = Skein::one(name, on)?;
-    code::set_base_folder(world.fact(&name).and_then(|f| f.folder.as_deref()));
-    let w = columns();
+    code::set_base_folder(world.fact(&name).and_then(|fact| fact.folder.as_deref()));
+    let width = columns();
     // The number of entries printed, and of rows of the response being received.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
     loop {
         let sent = end.is_some() && world.with_subagents(&name)?;
-        let m = Model::build(&world, &world.events(), now());
-        let a = m.get(&name).ok_or("the thread no longer exists")?;
+        let model = Model::build(&world, &world.events(), now());
+        let agent = model.get(&name).ok_or("the thread no longer exists")?;
         if std::mem::take(&mut first) {
-            show(view::head(&m, a, &a.first_route, w));
+            show(view::head(&model, agent, &agent.first_route, width));
         }
-        while told < a.entries.len() {
-            let entry = &a.entries[told].1;
+        while told < agent.entries.len() {
+            let entry = &agent.entries[told].1;
             if end.is_none() && matches!(entry, Entry::Tool { end: None, .. }) {
                 break;
             }
-            let rows = view::entry_rows(a, told, w);
+            let rows = view::entry_rows(agent, told, width);
             let skip = if matches!(entry, Entry::Prose(_)) {
                 std::mem::take(&mut written).min(rows.len())
             } else {
@@ -63,27 +63,27 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                 )]]);
             }
             show(rows.into_iter().skip(skip));
-            told += view::span(a, told);
+            told += view::span(agent, told);
         }
         if let Some(code) = end {
-            if !a.pending.is_empty() {
+            if !agent.pending.is_empty() {
                 show([
                     vec![],
                     vec![(S::Bold, "Your messages that have not been read yet:".into())],
                 ]);
                 show(
-                    a.pending.iter().map(|(_, text, _)| {
+                    agent.pending.iter().map(|(_, text, _)| {
                         vec![(S::Plain, format!("  {}", text::one_line(text)))]
                     }),
                 );
             }
             let with = if sent { ", with its subagents" } else { "" };
-            let (stale, all_valid) = view::refs_page(a, m.now, w, false);
+            let (stale, all_valid) = view::refs_page(agent, model.now, width, false);
             show([
                 vec![],
                 vec![(
                     S::Dim,
-                    format!("Cost: {}{with}", view::cost(&m.total(&name))),
+                    format!("Cost: {}{with}", view::cost(&model.total(&name))),
                 )],
             ]);
             if !all_valid {
@@ -95,9 +95,14 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
             }
             return Ok(code);
         }
-        if let Some(t) = a.partial.as_deref().map(settled).filter(|t| !t.is_empty()) {
+        if let Some(t) = agent
+            .partial
+            .as_deref()
+            .map(settled)
+            .filter(|t| !t.is_empty())
+        {
             // Print only complete lines.
-            let rows = view::written(t, w);
+            let rows = view::written(t, width);
             if rows.len() > written {
                 let new = rows.len();
                 show(rows.into_iter().skip(written));

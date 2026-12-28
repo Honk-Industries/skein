@@ -1675,24 +1675,26 @@ fn identical_request_id_is_sent_once() {
 /// Two processes can both find that the question is new. The second one checks again once it has the lock.
 #[test]
 fn duplicate_check_is_repeated_under_the_lock() {
-    use skein::engine::{execute, CancelBoundary, CrashStep, Extras, Go, ALREADY_ACCEPTED};
+    use skein::engine::{
+        execute, CancelBoundary, CrashStep, RunAction, RunOptions, ALREADY_ACCEPTED,
+    };
     let m = Model::new(1, Duration::ZERO);
     let h = Home::new(&m);
     let cfg =
         json!({"route": {"base_url": m.url, "model": "mock", "billing": "local", "stream": true}})
             .to_string();
-    let cfg = skein::config::SkeinConfig::parse_strict_json(&cfg).unwrap();
+    let cfg = skein::run::RunConfig::parse_strict_json(&cfg).unwrap();
     let (dir, anchors) = (h.0.join("t"), h.0.join("anchors"));
     let once = |op: &str, words: &str| {
-        let extras = Extras {
+        let extras = RunOptions {
             anchors: Some(&anchors),
             after: Some(0),
-            ..Extras::default()
+            ..RunOptions::default()
         };
         execute(
             &cfg,
             op,
-            Go::Say(words),
+            RunAction::Say(words),
             Some(&dir),
             CrashStep::None,
             CancelBoundary::None,
@@ -1735,7 +1737,7 @@ fn running_work_is_not_interrupted_and_the_error_explains_how_to_follow_it() {
 #[test]
 fn key_in_a_streamed_response_is_not_displayed() {
     use skein::follow::Live;
-    use skein::http_client::Api;
+    use skein::provider::Api;
     let dir = std::env::temp_dir().join(format!("skein-live-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let file = skein::follow::attend(&dir).unwrap();
@@ -2026,7 +2028,7 @@ fn queued_question_uses_the_settings_in_effect_when_it_runs() {
     );
     // Once allowed again, it continues with the command suggested by the thread.
     h.role("Be brief.", &["."]);
-    assert_eq!(s["go_on"], json!("skein retry t"));
+    assert_eq!(s["resume_command"], json!("skein retry t"));
     assert!(h.skein("one", &["retry", &name]).status.success());
     assert_eq!(asked(&m).last().unwrap().last().unwrap(), "and then?");
 }

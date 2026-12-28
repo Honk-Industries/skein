@@ -59,13 +59,13 @@ pub fn leave(dir: &Path, note: &Note) -> Result<String, String> {
         random_hex()?
     );
     let part = to.join(format!("{id}.part"));
-    let mut f = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&part)
         .map_err(bad)?;
-    f.write_all(
+    file.write_all(
         serde_json::to_string(note)
             .map_err(|e| e.to_string())?
             .as_bytes(),

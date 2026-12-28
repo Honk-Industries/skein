@@ -3,9 +3,9 @@
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
-use skein::http_client::{Api, ModelReply, ReplyStatus};
 use skein::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein::provider::{Api, ModelReply, ReplyStatus};
 use skein::spend::Spend;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};

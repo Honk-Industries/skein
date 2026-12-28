@@ -31,25 +31,25 @@ static ROOTS: Mutex<Vec<Arc<Root>>> = Mutex::new(Vec::new());
 /// Resolve paths relative to this directory from now on, which is that of the open conversation. If it isn't
 /// known, use the repository in which the application was started, or that directory itself.
 pub fn set_base_folder(folder: Option<&str>) {
-    let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut roots = ROOTS.lock().unwrap_or_else(|error| error.into_inner());
     // The last entry is the current one.
-    if let Some(i) = roots.iter().position(|r| r.of.as_deref() == folder) {
-        let r = roots.remove(i);
-        roots.push(r);
+    if let Some(index) = roots.iter().position(|root| root.of.as_deref() == folder) {
+        let current_root = roots.remove(index);
+        roots.push(current_root);
         return;
     }
     // The recorded directory is already canonical. If the path now leads elsewhere, no files are found.
     let here = folder.map_or_else(
         || {
             std::env::current_dir()
-                .and_then(|d| d.canonicalize())
+                .and_then(|directory| directory.canonicalize())
                 .unwrap_or_default()
         },
         PathBuf::from,
     );
     let own = here
         .ancestors()
-        .find(|d| d.join(".git").exists())
+        .find(|directory| directory.join(".git").exists())
         .map(Path::to_path_buf);
     let listed = own.is_some();
     let path = own.filter(|_| folder.is_none()).unwrap_or(here);
@@ -62,8 +62,12 @@ pub fn set_base_folder(folder: Option<&str>) {
 }
 
 fn root() -> Arc<Root> {
-    if let Some(r) = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).last() {
-        return Arc::clone(r);
+    if let Some(root) = ROOTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .last()
+    {
+        return Arc::clone(root);
     }
     set_base_folder(None);
     root()
@@ -71,23 +75,23 @@ fn root() -> Arc<Root> {
 
 /// Whether this is the directory of new threads, so that a listed file belongs to it.
 pub fn starts_in(folder: &str) -> bool {
-    let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let roots = ROOTS.lock().unwrap_or_else(|error| error.into_inner());
     roots
         .iter()
-        .any(|r| r.of.is_none() && r.path == Path::new(folder))
+        .any(|root| root.of.is_none() && root.path == Path::new(folder))
 }
 
 /// Only regular files inside the directory are accepted, specified by a relative path without `..`.
 pub fn resolve(path: &str) -> Option<PathBuf> {
     let plain = Path::new(path)
         .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)));
-    if !plain || path.split('/').any(|p| p.starts_with('.')) {
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !plain || path.split('/').any(|segment| segment.starts_with('.')) {
         return None;
     }
-    let r = root();
-    let full = r.path.join(path).canonicalize().ok()?;
-    (full.starts_with(&r.path) && full.is_file()).then_some(full)
+    let root = root();
+    let full = root.path.join(path).canonicalize().ok()?;
+    (full.starts_with(&root.path) && full.is_file()).then_some(full)
 }
 
 /// Whether a file with this name can be opened. Long files refer to the same few names thousands of times, so
@@ -96,9 +100,9 @@ pub fn is_here(path: &str) -> bool {
     type Known = (std::time::Instant, PathBuf, HashMap<String, bool>);
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     let folder = root().path.clone();
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
     let known = match &mut *known {
-        Some(k) if k.0.elapsed().as_secs() == 0 && k.1 == folder => k,
+        Some(cached) if cached.0.elapsed().as_secs() == 0 && cached.1 == folder => cached,
         old => old.insert((std::time::Instant::now(), folder, HashMap::new())),
     };
     if let Some(is) = known.2.get(path) {
@@ -113,13 +117,13 @@ pub fn is_here(path: &str) -> bool {
 pub fn missing(path: &str) -> bool {
     let plain = path
         .split('/')
-        .all(|p| !p.is_empty() && !p.starts_with('.'));
+        .all(|segment| !segment.is_empty() && !segment.starts_with('.'));
     plain
         && root()
             .path
             .join(path)
             .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 type Lines = Arc<Vec<String>>;
@@ -132,7 +136,7 @@ pub fn read(path: &str) -> Option<Lines> {
     let full = resolve(path)?;
     let meta = full.metadata().ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = SEEN.lock().unwrap_or_else(|error| error.into_inner());
     let seen = seen.get_or_insert_with(HashMap::new);
     if let Some((at, len, lines)) = seen.get(&full) {
         if (*at, *len) == stamp {
@@ -160,9 +164,9 @@ pub fn refs(text: &str) -> Vec<Ref> {
 /// Also returns files that don't exist here if `known` returns true for them.
 pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
     let mut out: Vec<Ref> = Vec::new();
-    for (r, _) in refs_at(text, known) {
-        if !out.contains(&r) {
-            out.push(r);
+    for (reference, _) in refs_at(text, known) {
+        if !out.contains(&reference) {
+            out.push(reference);
         }
     }
     out
@@ -170,28 +174,31 @@ pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
 
 /// The references in a text with their positions. `a.rs:3-5, 9-12` contains two.
 pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::Range<usize>)> {
-    let part = |c: char| c.is_ascii_alphanumeric() || "_./:-–,".contains(c);
+    let part = |character: char| character.is_ascii_alphanumeric() || "_./:-–,".contains(character);
     // `3` or `3-5`. Anything else isn't a line number.
-    let lines = |t: &str| {
-        let (a, b) = t.split_once(['-', '–']).unwrap_or((t, t));
-        let (line, end) = (crate::cited::number(a)?, crate::cited::number(b)?);
+    let lines = |text: &str| {
+        let (start, end) = text.split_once(['-', '–']).unwrap_or((text, text));
+        let (line, end) = (crate::cited::number(start)?, crate::cited::number(end)?);
         (line <= end).then_some((line, end))
     };
-    let offset = |t: &str| t.as_ptr() as usize - text.as_ptr() as usize;
+    let offset = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
     let mut out: Vec<(Ref, std::ops::Range<usize>)> = Vec::new();
     // A path whose list of lines may continue after a comma and a space.
     let mut open: Option<(String, usize)> = None;
-    for whole in text.split(|c| !part(c)).filter(|w| !w.is_empty()) {
+    for whole in text
+        .split(|character| !part(character))
+        .filter(|word| !word.is_empty())
+    {
         let word = whole
-            .trim_end_matches(|c| ".:,-–".contains(c))
-            .trim_start_matches(|c| ":,-–".contains(c));
+            .trim_end_matches(|character| ".:,-–".contains(character))
+            .trim_start_matches(|character| ":,-–".contains(character));
         let at = offset(word);
         let goes_on = |end: usize| {
             text.get(end..at)
-                .and_then(|t| t.strip_prefix(','))
-                .is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace))
+                .and_then(|text| text.strip_prefix(','))
+                .is_some_and(|text| !text.is_empty() && text.chars().all(char::is_whitespace))
         };
-        if let Some((path, _)) = open.take().filter(|o| goes_on(o.1)) {
+        if let Some((path, _)) = open.take().filter(|candidate| goes_on(candidate.1)) {
             // `, 3 of them` isn't a line number. A range is, and so is a number at the end of the list.
             let rest = &text[at + word.len()..];
             let closed = !rest.starts_with(char::is_whitespace)
@@ -199,11 +206,11 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
             if !word.is_empty()
                 && word
                     .chars()
-                    .all(|c| c.is_ascii_digit() || "-–,".contains(c))
+                    .all(|character| character.is_ascii_digit() || "-–,".contains(character))
                 && (closed || word.contains(['-', '–']))
             {
-                for place in word.split(',') {
-                    if let Some((line, end)) = lines(place) {
+                for range in word.split(',') {
+                    if let Some((line, end)) = lines(range) {
                         out.push((
                             Ref {
                                 path: path.clone(),
@@ -211,7 +218,7 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
                                 end,
                                 file: false,
                             },
-                            offset(place)..offset(place) + place.len(),
+                            offset(range)..offset(range) + range.len(),
                         ));
                     }
                 }
@@ -222,16 +229,16 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
         if !word.contains('.') || word.len() <= 3 {
             continue;
         }
-        let (path, places) = word.split_once(':').unwrap_or((word, ""));
+        let (path, ranges) = word.split_once(':').unwrap_or((word, ""));
         // `a.rs:5:12` and `a.rs:5:text`, as printed by compilers and search tools.
-        let places = places.split_once(':').map_or(places, |p| p.0);
+        let ranges = ranges.split_once(':').map_or(ranges, |range| range.0);
         // Normalize the path, so that each file has only one name.
         let path = crate::cited::plain(path);
         // Without a line number, only a path is accepted, because `foo.rs` alone is ambiguous.
-        if (places.is_empty() && !word.contains('/')) || !(is_here(&path) || known(&path)) {
+        if (ranges.is_empty() && !word.contains('/')) || !(is_here(&path) || known(&path)) {
             continue;
         }
-        if places.is_empty() {
+        if ranges.is_empty() {
             out.push((
                 Ref {
                     path,
@@ -243,10 +250,10 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
             ));
             continue;
         }
-        let mut from = at;
-        for place in places.split(',') {
-            let end_of = offset(place) + place.len();
-            if let Some((line, end)) = lines(place) {
+        let mut start = at;
+        for range in ranges.split(',') {
+            let end_of = offset(range) + range.len();
+            if let Some((line, end)) = lines(range) {
                 out.push((
                     Ref {
                         path: path.clone(),
@@ -254,11 +261,11 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
                         end,
                         file: false,
                     },
-                    from..end_of,
+                    start..end_of,
                 ));
                 open = Some((path.clone(), end_of));
             }
-            from = end_of + 1;
+            start = end_of + 1;
         }
     }
     out
@@ -274,10 +281,10 @@ struct Folder {
 
 /// Read the file names in the background, so that the interface doesn't wait for them.
 pub fn begin() {
-    let r = root();
-    if r.files.get().is_none() {
+    let root = root();
+    if root.files.get().is_none() {
         std::thread::spawn(move || {
-            r.files.get_or_init(|| load(&r));
+            root.files.get_or_init(|| load(&root));
             crate::term::request_wake();
         });
     }
@@ -285,8 +292,8 @@ pub fn begin() {
 
 /// Wait for the file names. Used by commands, which have nothing else to do.
 pub fn wait() {
-    let r = root();
-    r.files.get_or_init(|| load(&r));
+    let root = root();
+    root.files.get_or_init(|| load(&root));
 }
 
 pub fn ready() -> bool {
@@ -295,7 +302,7 @@ pub fn ready() -> bool {
 
 /// Whether all file names are known.
 pub fn named() -> bool {
-    root().files.get().is_some_and(|f| f.named)
+    root().files.get().is_some_and(|folder| folder.named)
 }
 
 fn load(root: &Root) -> Folder {
@@ -310,21 +317,26 @@ fn load(root: &Root) -> Folder {
             named = false;
             continue;
         };
-        for e in entries.flatten() {
-            let (name, kind) = (e.file_name().to_string_lossy().into_owned(), e.file_type());
+        for entry in entries.flatten() {
+            let (name, kind) = (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.file_type(),
+            );
             if name.starts_with('.')
                 || ["target", "node_modules", "vendor"].contains(&name.as_str())
             {
                 continue;
             }
-            let path = e.path();
-            if kind.as_ref().is_ok_and(|k| k.is_dir()) {
+            let path = entry.path();
+            if kind.as_ref().is_ok_and(|file_type| file_type.is_dir()) {
                 todo.push(path);
-            } else if kind.is_ok_and(|k| k.is_file()) {
+            } else if kind.is_ok_and(|file_type| file_type.is_file()) {
                 if names.len() == MAX_FILES {
                     named = false;
-                } else if let Some(p) = path.strip_prefix(&root.path).ok().and_then(Path::to_str) {
-                    names.push(p.to_string());
+                } else if let Some(relative) =
+                    path.strip_prefix(&root.path).ok().and_then(Path::to_str)
+                {
+                    names.push(relative.to_string());
                 }
             }
         }

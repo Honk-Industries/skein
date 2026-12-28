@@ -110,16 +110,16 @@ const MINI_FLAP: Art = &["d..bbk.", "dd..s..", ".dbbb..", "..f.f.."];
 const MINI_HONK: Art = &["...bb.k", "....sk.", "dbbbb..", "..f.f.."];
 
 /// The color for a letter in a drawing. Black isn't used, because the terminal background may be black.
-pub fn shade(b: u8, yarn: u8) -> u8 {
-    let (y, dark) = yarn_pair(yarn);
-    match b {
+pub fn shade(byte: u8, yarn: u8) -> u8 {
+    let (bright, dark) = yarn_pair(yarn);
+    match byte {
         b'b' => 246,
         b'd' => 243,
         b'l' => 251,
         b'k' | b'f' => 172,
         b'e' => 235,
         b'w' => 255,
-        b's' => y,
+        b's' => bright,
         b'S' => dark,
         // Two black dogs: the coat, its sheen, brown eyes, brindle light and dark, two collars.
         b'n' => 239,
@@ -203,9 +203,9 @@ const WALK_IN: Ms = 960;
 
 /// At the door, which is the start page. `opened` and `key`: when Skein was opened and when a key was last pressed.
 pub fn greeting(now: Ms, opened: Ms, key: Ms, honk: Ms, letter: bool, yarn: u8) -> Look {
-    let t = now.saturating_sub(opened);
-    if t < WALK_IN {
-        let step = t / 120;
+    let elapsed = now.saturating_sub(opened);
+    if elapsed < WALK_IN {
+        let step = elapsed / 120;
         let art = if step.is_multiple_of(2) {
             STEP_1
         } else {
@@ -339,24 +339,24 @@ pub const SIT_AFTER: Ms = 10_000;
 
 /// A skein of geese: one bird for each subagent that is at work, in formation. They land when they
 /// are done. Wings move when something arrives.
-pub fn flock(birds: usize, pulse: u32, yarn: u8, w: usize) -> Vec<Row> {
+pub fn flock(birds: usize, pulse: u32, yarn: u8, width: usize) -> Vec<Row> {
     const H: usize = 5;
-    let fit = (w / 6).max(1) * H;
+    let fit = (width / 6).max(1) * H;
     let shown = birds.min(fit);
     let deep = shown.div_ceil(H);
     let width = deep * 6 + 6;
     let mut grid = vec![vec![' '; width]; H];
-    for i in 0..shown {
-        let (v, place) = (i / H, i % H);
+    for index in 0..shown {
+        let (column, row_in_wing) = (index / H, index % H);
         // The tip first, then alternately above and below it.
-        let off = place.div_ceil(2);
-        let row = if place % 2 == 1 {
-            H / 2 - off
+        let wing_offset = row_in_wing.div_ceil(2);
+        let row = if row_in_wing % 2 == 1 {
+            H / 2 - wing_offset
         } else {
-            H / 2 + off
+            H / 2 + wing_offset
         };
-        let x = (deep - 1 - v) * 6 + (H / 2 - off) * 2;
-        grid[row][x] = if (i as u32 * 7 + pulse / 2) % 5 < 2 {
+        let position = (deep - 1 - column) * 6 + (H / 2 - wing_offset) * 2;
+        grid[row][position] = if (index as u32 * 7 + pulse / 2) % 5 < 2 {
             '^'
         } else {
             'v'
@@ -381,27 +381,27 @@ fn mark() -> Option<std::path::PathBuf> {
 
 /// If the file can't be read, it may exist, so she stays away.
 pub fn is_away() -> bool {
-    mark().is_some_and(|f| f.try_exists().unwrap_or(true))
+    mark().is_some_and(|file| file.try_exists().unwrap_or(true))
 }
 
 pub fn keep(here: bool) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let f = mark().ok_or("HOME is not set")?;
+    let file = mark().ok_or("HOME is not set")?;
     let done = if here {
-        std::fs::remove_file(&f).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+        std::fs::remove_file(&file).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
             } else {
-                Err(e)
+                Err(error)
             }
         })
     } else {
-        let dir = f.parent().unwrap_or(&f);
+        let dir = file.parent().unwrap_or(&file);
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)
-            .and_then(|()| std::fs::write(&f, ""))
+            .and_then(|()| std::fs::write(&file, ""))
     };
-    done.map_err(|e| format!("{}: {e}", f.display()))
+    done.map_err(|error| format!("{}: {error}", file.display()))
 }

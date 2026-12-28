@@ -128,8 +128,9 @@ pub fn aside(text: &str, sent: &[&str], gap: &str) -> String {
 }
 
 /// The image names from an event.
-pub fn names(v: &Value) -> Vec<&str> {
-    v.as_array()
+pub fn names(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
         .into_iter()
         .flatten()
         .filter_map(|p| p["name"].as_str())

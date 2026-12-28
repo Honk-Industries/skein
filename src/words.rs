@@ -49,16 +49,18 @@ fn is_mark(c: char) -> bool {
 fn long_numbers(text: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut apart = 0;
-    for c in text.chars() {
-        match c.is_ascii_digit() {
+    for character in text.chars() {
+        match character.is_ascii_digit() {
             true => {
                 if apart > 1 {
                     out.push(String::new());
                 }
-                out.last_mut().into_iter().for_each(|n| n.push(c));
+                if let Some(last) = out.last_mut() {
+                    last.push(character);
+                }
                 apart = 0;
             }
-            false => apart += if c.is_alphabetic() { 2 } else { 1 },
+            false => apart += if character.is_alphabetic() { 2 } else { 1 },
         }
     }
     out
@@ -141,8 +143,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         hidden.push_str(&text.to_lowercase());
         hidden.push('\n');
     };
-    for r in &t.records {
-        match r {
+    for record in &t.records {
+        match record {
             Record::Say {
                 text, by, piped, ..
             } => {
@@ -153,17 +155,18 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                     }
                     _ => hide(text),
                 }
-                piped.iter().for_each(|p| hide(p));
+                if let Some(piped) = piped {
+                    hide(piped);
+                }
             }
             // The model knows these as well, except for the directory if it has no file access.
-            Record::Terms(t) => {
-                let folder = (!t.reads.is_empty()).then_some(&t.folder);
-                folder
-                    .into_iter()
-                    .chain(&t.system)
-                    .chain(&t.reads)
-                    .chain(&t.writes)
-                    .for_each(|w| hide(w));
+            Record::Terms(terms) => {
+                if !terms.reads.is_empty() {
+                    hide(&terms.folder);
+                }
+                for path in terms.system.iter().chain(&terms.reads).chain(&terms.writes) {
+                    hide(path);
+                }
             }
             Record::Receipt {
                 outcome: Outcome::Tool(result),
@@ -171,15 +174,15 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             } => match subagents::subagent_results(&result.content) {
                 all if all.is_empty() => {
                     // Use the decoded output, not its JSON encoding.
-                    let v: serde_json::Value =
+                    let value: serde_json::Value =
                         serde_json::from_str(&result.content).unwrap_or_default();
-                    hide(v["output"].as_str().unwrap_or(&result.content));
+                    hide(value["output"].as_str().unwrap_or(&result.content));
                 }
                 all => {
-                    for b in all {
+                    for result in all {
                         // Answers of web subagents are based on public information. All others are private.
-                        for text in [&b.answer, &b.unfinished].into_iter().flatten() {
-                            if b.outside {
+                        for text in [&result.answer, &result.unfinished].into_iter().flatten() {
+                            if result.outside {
                                 own.extend(words(text));
                                 said.push_str(&format!("{text}\n"));
                             } else {
@@ -213,40 +216,45 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             found.push(what);
         }
     };
-    for (i, w) in low.iter().enumerate() {
+    for (index, word) in low.iter().enumerate() {
         // A private word that was split. Two common words that happen to form one are allowed.
-        for n in 2..=4.min(low.len() - i) {
-            let whole = low[i..i + n].concat();
+        for length in 2..=4.min(low.len() - index) {
+            let whole = low[index..index + length].concat();
             if whole.len() > 5
-                && whole.contains(|c: char| c.is_ascii_digit())
+                && whole.contains(|character: char| character.is_ascii_digit())
                 && whole.contains(char::is_alphabetic)
                 && known.contains(&whole)
                 && !own.contains(&whole)
             {
-                hold(all[i..i + n].join(" "));
+                hold(all[index..index + length].join(" "));
             }
         }
-        let number = w.bytes().all(|b| b.is_ascii_digit());
-        if w.chars().count() < 2 || number && is_plain(w) || own.contains(w) || is_common(w) {
+        let number = word.bytes().all(|byte| byte.is_ascii_digit());
+        if word.chars().count() < 2
+            || number && is_plain(word)
+            || own.contains(word)
+            || is_common(word)
+        {
             continue;
         }
-        let inside = w.len() >= MIN_SUBSTRING_LENGTH
-            && (hidden.contains(w.as_str()) || long.iter().any(|l| w.contains(*l)));
+        let inside = word.len() >= MIN_SUBSTRING_LENGTH
+            && (hidden.contains(word.as_str()) || long.iter().any(|part| word.contains(*part)));
         // Characters can be encoded in two ways, only one of which would be found.
-        if known.contains(w) || inside || w.contains(is_mark) {
-            hold(all[i].to_string());
+        if known.contains(word) || inside || word.contains(is_mark) {
+            hold(all[index].to_string());
         }
     }
     let private: String = long_numbers(&hidden).join(" ");
     let own: String = long_numbers(&said).join(" ");
-    for n in long_numbers(task).into_iter().filter(|n| !is_plain(n)) {
-        if private.contains(&n) && !own.contains(&n) {
-            hold(n);
+    for number in long_numbers(task) {
+        if !is_plain(&number) && private.contains(&number) && !own.contains(&number) {
+            hold(number);
         }
     }
     // Detect sentences and passphrases, which consist of common words in a specific order.
     let line = |words: &mut dyn Iterator<Item = String>| {
-        " ".to_string() + &words.filter(|w| w.len() > 3).collect::<Vec<_>>().join(" ") + " "
+        let filtered: Vec<String> = words.filter(|word| word.len() > 3).collect();
+        format!(" {} ", filtered.join(" "))
     };
     let (private, own) = (line(&mut words(&hidden)), line(&mut words(&said)));
     let of_task: Vec<&String> = low.iter().filter(|w| w.len() > 3).collect();
@@ -293,10 +301,10 @@ mod tests {
 
     /// A thread whose only tool result is that of one subagent.
     fn thread(key: &str, outside: bool) -> Thread {
-        let mut t = Thread::default();
+        let mut thread = Thread::default();
         let content = json!({key: [{"name": "a", "state": "finished", "answer": "Quaggafinch.",
             "requests": 1, "outside": outside}]});
-        t.records.push(Record::Receipt {
+        thread.records.push(Record::Receipt {
             id: "c".into(),
             duration_ms: 0,
             outcome: Outcome::Tool(ToolResult {
@@ -306,7 +314,7 @@ mod tests {
                 used: None,
             }),
         });
-        t
+        thread
     }
 
     /// Threads recorded before 2026-12-28 use the key "helpers".

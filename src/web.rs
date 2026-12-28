@@ -13,11 +13,11 @@
 //! but it is not closed.
 
 use crate::durability::{sha256_hex, ExclusiveLock};
-use crate::exec::PrivateFolder;
-use crate::http_client::ToolCall;
 use crate::interrupt;
 use crate::journal::{now_ms, Record, Speaker, Thread, ToolResult};
 use crate::page;
+use crate::provider::ToolCall;
+use crate::sandbox::PrivateFolder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -91,8 +91,8 @@ impl Address {
         let path = path.split('#').next().unwrap_or("");
         let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
         let mut out = format!("https://{site}{}", without_dots(path));
-        for b in query.bytes() {
-            encode(&mut out, b);
+        for byte in query.bytes() {
+            encode(&mut out, byte);
         }
         Ok(Self(out))
     }
@@ -274,46 +274,46 @@ pub(crate) fn new_in(r: &Record) -> &[String] {
 
 /// The address to which a call of `open` refers.
 pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a str> {
-    let v: Value = serde_json::from_str(arguments).ok()?;
-    let n = usize::try_from(v["number"].as_u64()?).ok()?;
-    known.get(n.checked_sub(1)?).copied()
+    let arguments: Value = serde_json::from_str(arguments).ok()?;
+    let number = usize::try_from(arguments["number"].as_u64()?).ok()?;
+    known.get(number.checked_sub(1)?).copied()
 }
 
 /// The addresses in a message that a web subagent may open, if the user wrote them in this thread or in that of
 /// its lead. Only new addresses are returned.
 pub(crate) fn new_user_addresses(
-    t: &Thread,
+    thread: &Thread,
     by: Option<Speaker>,
     text: &str,
     of_lead: &[String],
 ) -> Vec<String> {
-    if !t.terms().is_some_and(|t| t.web) {
+    if !thread.terms().is_some_and(|terms| terms.web) {
         return Vec::new();
     }
     let own = by.is_none_or(|b| b == Speaker::Owner);
     let own = if own { written(text) } else { Vec::new() }.into_iter();
     let all = own.chain(of_lead.iter().filter_map(|a| Address::parse(a).ok()));
-    let known = known(t);
+    let known = known(thread);
     all.map(|a| a.0)
         .filter(|a| !known.contains(&a.as_str()))
         .collect()
 }
 
 /// The addresses that the user wrote in this thread. Piped input is not included.
-pub(crate) fn user_addresses(t: &Thread) -> Vec<String> {
+pub(crate) fn user_addresses(thread: &Thread) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for r in &t.records {
+    for record in &thread.records {
         if let Record::Say {
             text,
             by: None | Some(Speaker::Owner),
             ..
-        } = r
+        } = record
         {
-            let new = written(text).into_iter().map(|a| a.0);
-            new.for_each(|a| {
-                out.retain(|o| *o != a);
-                out.push(a);
-            });
+            for address in written(text) {
+                let address = address.0;
+                out.retain(|existing| *existing != address);
+                out.push(address);
+            }
         }
     }
     out.split_off(out.len().saturating_sub(MAX_USER_ADDRESSES))
@@ -368,16 +368,16 @@ impl Links {
             return None;
         }
         self.new.push(to.clone());
-        let n = self.known.len() + self.new.len();
-        self.numbers.insert(to, n);
-        Some(n)
+        let number = self.known.len() + self.new.len();
+        self.numbers.insert(to, number);
+        Some(number)
     }
 
-    fn of(&self, n: usize) -> &str {
+    fn of(&self, number: usize) -> &str {
         self.known
             .iter()
             .chain(&self.new)
-            .nth(n - 1)
+            .nth(number - 1)
             .map_or("", String::as_str)
     }
 }
@@ -387,27 +387,31 @@ impl Links {
 /// Whether an IP address is globally reachable, and not part of a private or reserved network.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation())
+        IpAddr::V4(address) => {
+            let [first, second, third, _] = address.octets();
+            !(address.is_private()
+                || address.is_loopback()
+                || address.is_link_local()
+                || address.is_documentation())
                 && !matches!(
-                    (a, b, c),
+                    (first, second, third),
                     (0 | 224.., ..) | (100, 64..=127, _) | (198, 18 | 19, _)
                 )
-                && !matches!((a, b, c), (192, 0, 0) | (192, 88, 99))
+                && !matches!((first, second, third), (192, 0, 0) | (192, 88, 99))
         }
-        IpAddr::V6(ip) => {
-            let s = ip.segments();
-            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        IpAddr::V6(address) => {
+            let segments = address.segments();
+            if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
                 // NAT64, which IPv6-only networks use to reach IPv4 addresses.
-                return is_public(Ipv4Addr::from(((s[6] as u32) << 16) | s[7] as u32).into());
+                let ipv4 = Ipv4Addr::from(((segments[6] as u32) << 16) | segments[7] as u32);
+                return is_public(ipv4.into());
             }
             // Global unicast addresses, except for ranges that embed an IPv4 address or are reserved for
             // documentation.
-            s[0] & 0xe000 == 0x2000
-                && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
-                && s[0] != 0x2002
-                && !(s[0] == 0x3fff && s[1] < 0x1000)
+            segments[0] & 0xe000 == 0x2000
+                && !(segments[0] == 0x2001 && (segments[1] < 0x200 || segments[1] == 0xdb8))
+                && segments[0] != 0x2002
+                && !(segments[0] == 0x3fff && segments[1] < 0x1000)
                 && ip != Ipv6Addr::UNSPECIFIED
         }
     }
@@ -441,10 +445,10 @@ struct Pretend {
 
 #[cfg(debug_assertions)]
 fn pretend() -> Option<Pretend> {
-    let v: Value = serde_json::from_str(&std::env::var("SKEIN_PRETEND_WEB").ok()?).ok()?;
+    let value: Value = serde_json::from_str(&std::env::var("SKEIN_PRETEND_WEB").ok()?).ok()?;
     Some(Pretend {
-        at: v["at"].as_str()?.parse().ok()?,
-        names: v["names"].clone(),
+        at: value["at"].as_str()?.parse().ok()?,
+        names: value["names"].clone(),
     })
 }
 
@@ -457,7 +461,7 @@ impl Pretend {
     /// Some names resolve to a different address each time.
     fn numbers(&self, site: &str) -> Vec<SocketAddr> {
         static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let count = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let own = json!(["93.184.215.14"]);
         let all = self
             .names
@@ -467,7 +471,7 @@ impl Pretend {
             .cloned()
             .unwrap_or_default();
         let all = all
-            .get(n % all.len().max(1))
+            .get(count % all.len().max(1))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or(all);
@@ -665,7 +669,8 @@ impl PageCache {
     /// is requested.
     pub(crate) fn lock(&self, name: &str, until: Instant) -> Result<ExclusiveLock, String> {
         let file = self.dir.join(format!("{name}.lock"));
-        let held = ExclusiveLock::acquire(&file).map_err(|e| format!("wait for a page: {e}"))?;
+        let held =
+            ExclusiveLock::acquire(&file).map_err(|error| format!("wait for a page: {error}"))?;
         if Instant::now() >= until {
             Err("its time was up".into())
         } else {
@@ -729,10 +734,11 @@ impl PageCache {
                 return Ok(FetchedPage { way, ..got });
             }
             way.push(at.0.clone());
-            let r = self.ask(&at, until)?;
-            let to =
-                r.to.as_deref()
-                    .filter(|_| matches!(r.status, 301 | 302 | 303 | 307 | 308));
+            let reply = self.ask(&at, until)?;
+            let to = reply
+                .to
+                .as_deref()
+                .filter(|_| matches!(reply.status, 301 | 302 | 303 | 307 | 308));
             let to = to
                 .map(|to| at.join(to).ok_or("it leads to nothing that can be opened"))
                 .transpose()?;
@@ -745,20 +751,20 @@ impl PageCache {
                     at = to;
                     continue;
                 }
-                None if !(200..300).contains(&r.status) => {
-                    return Err(format!("HTTP {}", r.status))
+                None if !(200..300).contains(&reply.status) => {
+                    return Err(format!("HTTP {}", reply.status))
                 }
                 _ => {}
             }
-            let cut = r.body.len() as u64 > MAX_PAGE_BYTES;
+            let cut = reply.body.len() as u64 > MAX_PAGE_BYTES;
             let mut got = FetchedPage {
                 way,
                 at: now_ms(),
-                kind: r.kind,
-                dated: r.dated,
+                kind: reply.kind,
+                dated: reply.dated,
                 elsewhere,
                 cut,
-                body: r.body,
+                body: reply.body,
             };
             got.body.truncate(MAX_PAGE_BYTES as usize);
             if got.way.len() > 1 {
@@ -784,12 +790,13 @@ impl PageCache {
     }
 
     /// Acquire one of the request slots of a site, preferably a free one.
-    fn place(&self, site: &str, until: Instant) -> Result<ExclusiveLock, String> {
+    fn lock_site(&self, site: &str, until: Instant) -> Result<ExclusiveLock, String> {
         let own = std::process::id() % MAX_REQUESTS_PER_SITE;
-        for n in (0..MAX_REQUESTS_PER_SITE).map(|n| (own + n) % MAX_REQUESTS_PER_SITE) {
-            let free = ExclusiveLock::try_acquire(&self.dir.join(format!("{site}-{n}.lock")));
-            if let Some(place) = free.map_err(|e| format!("wait for a page: {e}"))? {
-                return Ok(place);
+        for slot in 0..MAX_REQUESTS_PER_SITE {
+            let slot = (own + slot) % MAX_REQUESTS_PER_SITE;
+            let free = ExclusiveLock::try_acquire(&self.dir.join(format!("{site}-{slot}.lock")));
+            if let Some(lock) = free.map_err(|error| format!("wait for a page: {error}"))? {
+                return Ok(lock);
             }
         }
         self.lock(&format!("{site}-{own}"), until)
@@ -799,7 +806,7 @@ impl PageCache {
     /// caused by timeouts.
     fn ask(&self, address: &Address, by: Instant) -> Result<Reply, String> {
         let site = &sha256_hex(address.normalized_host().as_bytes())[..32];
-        let _place = self.place(site, by)?;
+        let _lock = self.lock_site(site, by)?;
         let (until, silent) = (self.until(address), self.dir.join(format!("{site}-silent")));
         let now = now_ms() / 1000;
         if let Some((why, till)) = blocked_until(&until) {
@@ -878,19 +885,21 @@ fn none_if_missing<T>(e: io::Error) -> io::Result<Option<T>> {
 fn sweep(dir: &Path) -> io::Result<()> {
     let Some(_alone) = ExclusiveLock::try_folder(dir, true)
         .or_else(none_if_missing)?
-        .filter(|h| h.is(dir))
+        .filter(|lock| lock.is(dir))
     else {
         return Ok(());
     };
     let temp = fs::canonicalize(std::env::temp_dir())?;
-    for e in fs::read_dir(dir)?
+    for entry in fs::read_dir(dir)?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("skein-"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("skein-"))
     {
         // Use the name of the entry instead of trusting the target of the link.
-        let folder = temp.join(e.file_name());
-        if fs::read_link(e.path()).is_ok_and(|to| to == folder)
-            && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+        let folder = temp.join(entry.file_name());
+        if fs::read_link(entry.path()).is_ok_and(|target| target == folder)
+            && folder
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())
         {
             drop(PrivateFolder(folder));
         }
@@ -1247,15 +1256,15 @@ fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
 }
 
 pub(crate) fn utc(unix_ms: u64) -> String {
-    let mut t: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::gmtime_r(&((unix_ms / 1000) as _), &mut t) };
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::gmtime_r(&((unix_ms / 1000) as _), &mut time) };
     format!(
         "{}-{:02}-{:02} {:02}:{:02} UTC",
-        t.tm_year + 1900,
-        t.tm_mon + 1,
-        t.tm_mday,
-        t.tm_hour,
-        t.tm_min
+        time.tm_year + 1900,
+        time.tm_mon + 1,
+        time.tm_mday,
+        time.tm_hour,
+        time.tm_min
     )
 }
 

@@ -55,21 +55,22 @@ impl App {
                     ));
                 }
                 (self.disallowed_models, self.granting_role) = self.world.others(&who)?;
-                let mut m = Menu::new(MenuKind::Model, format!("Model for {whose}"), self.models());
-                m.keys = vec![
+                let mut menu =
+                    Menu::new(MenuKind::Model, format!("Model for {whose}"), self.models());
+                menu.keys = vec![
                     "Enter selects",
                     "Esc closes",
                     "←→ effort",
                     "Tab favorite",
                     "Ctrl-O other providers",
                 ];
-                m.level_name = "effort";
-                m.can_mark_favorites = true;
-                Ok(m)
+                menu.level_name = "effort";
+                menu.can_mark_favorites = true;
+                Ok(menu)
             }
             MenuKind::Effort => {
                 self.world.need_routes(&who)?;
-                let route = self.routes("").into_iter().find(|r| r.goes_by);
+                let route = self.routes("").into_iter().find(|r| r.selected);
                 let route = route.ok_or_else(|| {
                     format!("No model is available: {}", self.describe_remedy(None))
                 })?;
@@ -105,30 +106,30 @@ impl App {
                         self.describe_remedy(None)
                     ));
                 }
-                let mut m = Menu::new(
+                let mut menu = Menu::new(
                     MenuKind::Role,
                     format!("Role for {whose}"),
                     self.role_items(""),
                 );
-                m.keys = vec![
+                menu.keys = vec![
                     "Enter selects",
                     "Esc closes",
                     "→ view and change",
                     "Ctrl-G edit prompt",
                 ];
-                Ok(m)
+                Ok(menu)
             }
             MenuKind::Help => {
-                let mut m = Menu::new(what.clone(), "Help", self.help_items());
-                m.keys = vec![
+                let mut menu = Menu::new(what.clone(), "Help", self.help_items());
+                menu.keys = vec![
                     "Enter types the command",
                     "Esc closes",
                     "man skein describes the shell commands",
                 ];
-                Ok(m)
+                Ok(menu)
             }
             MenuKind::Setting(key) => {
-                let Place::Role(_, name) = self.place() else {
+                let Destination::Role(_, name) = self.destination() else {
                     return Err("Open a role first.".into());
                 };
                 if self.role.project {
@@ -136,23 +137,23 @@ impl App {
                         "{name} is defined in this project and can only be changed in its files."
                     ));
                 }
-                let s = self
+                let setting = self
                     .role
                     .settings
                     .iter()
-                    .find(|s| s.key == *key)
+                    .find(|setting| setting.key == *key)
                     .ok_or("This setting can't be changed here.")?;
-                let mut m = Menu::new(
+                let mut menu = Menu::new(
                     what.clone(),
-                    format!("{name}: {}", s.label),
+                    format!("{name}: {}", setting.label),
                     self.picks(key, ""),
                 );
-                if s.many {
-                    m.sign = "✓";
-                    m.can_mark_favorites = true;
-                    m.keys = vec!["Enter turns it on or off", "Esc closes"];
+                if setting.many {
+                    menu.sign = "✓";
+                    menu.can_mark_favorites = true;
+                    menu.keys = vec!["Enter turns it on or off", "Esc closes"];
                 }
-                Ok(m)
+                Ok(menu)
             }
             MenuKind::Catalogue => {
                 if self.catalogue.is_empty() {
@@ -166,17 +167,17 @@ impl App {
                     about: vec![(S::Plain, format!("{name} · {about}"))],
                     ..item(name)
                 };
-                let mut m = Menu::new(
+                let mut menu = Menu::new(
                     what.clone(),
                     "Any model at OpenRouter",
                     self.catalogue.iter().map(one).collect(),
                 );
-                m.keys = vec![
+                menu.keys = vec![
                     "Enter shows its providers",
                     "Esc goes back",
                     "prices per million tokens",
                 ];
-                Ok(m)
+                Ok(menu)
             }
             MenuKind::Providers(model) => {
                 self.show_progress(&format!(
@@ -190,7 +191,7 @@ impl App {
                         S::Plain,
                         format!("{model} · {tag} at openrouter.ai · metered · usually {about}"),
                     )],
-                    levels: ["usual", "flex", "priority"].map(String::from).to_vec(),
+                    levels: ["default", "flex", "priority"].map(String::from).to_vec(),
                     needs_consent: Some(format!(
                         "Role {role} can then send the contents of its threads to {tag}, and you pay per request: {about}."
                     )),
@@ -198,15 +199,15 @@ impl App {
                 }
                 };
                 let all = self.world.providers(model)?.into_iter().map(one).collect();
-                let mut m = Menu::new(what.clone(), format!("Providers of {model}"), all);
-                m.keys = vec![
+                let mut menu = Menu::new(what.clone(), format!("Providers of {model}"), all);
+                menu.keys = vec![
                     "Enter adds it",
                     "←→ tier",
                     "Esc goes back",
                     "prices per million tokens",
                 ];
-                m.level_name = "tier";
-                Ok(m)
+                menu.level_name = "tier";
+                Ok(menu)
             }
             MenuKind::Fork(who) => {
                 let name = self.m.get(who).map_or(who.clone(), |a| a.name.clone());
@@ -257,9 +258,9 @@ impl App {
                         ..Item::default()
                     }
                 }));
-                let mut m = Menu::new(what.clone(), format!("Fork {name}"), all);
-                m.keys = vec!["Enter selects", "Esc closes"];
-                Ok(m)
+                let mut menu = Menu::new(what.clone(), format!("Fork {name}"), all);
+                menu.keys = vec!["Enter selects", "Esc closes"];
+                Ok(menu)
             }
             MenuKind::Past => {
                 let all: Vec<Item> = self
@@ -279,9 +280,9 @@ impl App {
                 if all.is_empty() {
                     return Err("The input history is empty.".into());
                 }
-                let mut m = Menu::new(MenuKind::Past, "Input history", all);
-                m.keys = vec!["Enter inserts it", "Esc closes"];
-                Ok(m)
+                let mut menu = Menu::new(MenuKind::Past, "Input history", all);
+                menu.keys = vec!["Enter inserts it", "Esc closes"];
+                Ok(menu)
             }
         }
     }
@@ -318,7 +319,7 @@ impl App {
             .into_iter()
             .chain(self.disallowed_models.iter().cloned())
             .collect();
-        let place = |c: &Choice| match () {
+        let destination = |c: &Choice| match () {
             () if kept.contains(&c.name) => (0, kept.iter().position(|n| *n == c.name)),
             () if recent.iter().take(3).any(|n| *n == c.name) => {
                 (1, recent.iter().position(|n| *n == c.name))
@@ -326,7 +327,7 @@ impl App {
             () if c.add.is_none() => (2, None),
             () => (3, None),
         };
-        let mut all: Vec<(_, Choice)> = all.into_iter().map(|c| (place(&c), c)).collect();
+        let mut all: Vec<(_, Choice)> = all.into_iter().map(|c| (destination(&c), c)).collect();
         all.sort_by_key(|x| x.0);
         let role = match self.model_of() {
             Some(a) => self.world.role_of(&a.who).unwrap_or_default(),
@@ -370,7 +371,7 @@ impl App {
                     format!("Its settings have changed: {what}. Enter accepts this."),
                 )
             }));
-            let grows = c.add.as_ref().map(|_| {
+            let permissions_gained = c.add.as_ref().map(|_| {
                 let paid = if c.metered { ", metered" } else { "" };
                 format!(
                     "Role {} doesn't allow {} yet. Allow it? Threads with this role, and with roles that inherit from it, can then use it{paid}.",
@@ -394,12 +395,12 @@ impl App {
                     _ => format!("Not allowed by role {role} yet"),
                 },
                 mark: kept.contains(&c.name),
-                now: c.goes_by,
+                now: c.selected,
                 about,
                 levels: levels.into_iter().map(|l| l.0).collect(),
                 level,
                 trouble: c.trouble.filter(|_| !lost),
-                needs_consent: grows,
+                needs_consent: permissions_gained,
                 name: c.name,
                 opens_menu: false,
             }
@@ -461,7 +462,7 @@ impl App {
         let mut out: Vec<Item> = all
             .iter()
             .map(|r| {
-                let now = own.as_ref().map_or(r.goes_by, |own| r.name == *own);
+                let now = own.as_ref().map_or(r.selected, |own| r.name == *own);
                 let what = match &of {
                     Some(name) if !now => {
                         let there = if r.files == Some(Files::None) { "" } else { &there };
@@ -589,7 +590,7 @@ impl App {
                 .find(|c| c.on)
                 .and_then(|c| c.value.parse::<f64>().ok())
                 .unwrap_or(0.0);
-            let means = if money {
+            let effect_text = if money {
                 format!("{} at ${}", s.label, text.trim())
             } else {
                 format!(
@@ -601,13 +602,13 @@ impl App {
             let gains = match key {
                 "warn" => format!("a thread warns at ${n} instead of ${now}"),
                 "stop" => format!("a thread stops at an estimated ${n} instead of ${now}"),
-                _ => format!("a turn can use {means} instead of {now}"),
+                _ => format!("a turn can use {effect_text} instead of {now}"),
             };
-            let grows = (n > now).then(|| asks(&gains));
+            let permissions_gained = (n > now).then(|| asks(&gains));
             out.push(Item {
-                cols: vec![means],
+                cols: vec![effect_text],
                 about: about.clone(),
-                needs_consent: grows,
+                needs_consent: permissions_gained,
                 opens_menu: true,
                 ..item(text.trim())
             });
@@ -631,63 +632,66 @@ impl App {
         }
     }
 
-    pub(super) fn menu_key(&mut self, k: Key) -> Result<bool, String> {
+    pub(super) fn menu_key(&mut self, key: Key) -> Result<bool, String> {
         let page = (self.term.h as isize / 2).max(3);
-        let Some(m) = self.menus.last_mut() else {
+        let Some(menu) = self.menus.last_mut() else {
             return Ok(false);
         };
-        let what = m.what.clone();
-        let typed = |m: &mut Menu, text: String| m.type_in(text);
-        match k {
-            Key::Text(t) => {
-                let text = m.text.clone() + &t;
-                typed(m, text);
+        let what = menu.what.clone();
+        let typed = |menu: &mut Menu, text: String| menu.type_in(text);
+        match key {
+            Key::Text(text) => {
+                let text = menu.text.clone() + &text;
+                typed(menu, text);
                 self.as_typed();
             }
-            Key::Paste(t) => {
-                let text = m.text.clone() + t.lines().next().unwrap_or("");
-                typed(m, text);
+            Key::Paste(text) => {
+                let text = menu.text.clone() + text.lines().next().unwrap_or("");
+                typed(menu, text);
                 self.as_typed();
             }
             Key::Backspace | Key::CutWordLeft | Key::Ctrl('w' | 'u') => {
-                let mut e = Editor::default();
-                e.set(&m.text);
-                let from = match k {
-                    Key::Backspace => e.prev(),
+                let mut editor = Editor::default();
+                editor.set(&menu.text);
+                let position = match key {
+                    Key::Backspace => editor.prev(),
                     Key::Ctrl('u') => 0,
-                    _ => e.word_back(),
+                    _ => editor.word_back(),
                 };
-                let text = m.text[..from].to_string();
-                typed(m, text);
+                let text = menu.text[..position].to_string();
+                typed(menu, text);
                 self.as_typed();
             }
-            Key::Up | Key::Ctrl('p' | 'k') => m.go(-1),
-            Key::Down | Key::Ctrl('n') | Key::NewLine => m.go(1),
-            Key::PageUp | Key::Ctrl('b') => m.go(-page),
-            Key::PageDown | Key::Ctrl('f') => m.go(page),
-            Key::Home => m.go(isize::MIN / 2),
-            Key::End => m.go(isize::MAX / 2),
+            Key::Up | Key::Ctrl('p' | 'k') => menu.go(-1),
+            Key::Down | Key::Ctrl('n') | Key::NewLine => menu.go(1),
+            Key::PageUp | Key::Ctrl('b') => menu.go(-page),
+            Key::PageDown | Key::Ctrl('f') => menu.go(page),
+            Key::Home => menu.go(isize::MIN / 2),
+            Key::End => menu.go(isize::MAX / 2),
             Key::Right if what == MenuKind::Role => self.show_selected_role(),
-            Key::Left => m.turn(-1),
-            Key::Right => m.turn(1),
+            Key::Left => menu.turn(-1),
+            Key::Right => menu.turn(1),
             Key::Tab => match &what {
                 MenuKind::Model => {
-                    if let Some(i) = m.marked_mut().filter(|i| !i.opens_menu) {
-                        i.mark = !i.mark;
-                        let (name, on) = (i.id.clone(), i.mark);
+                    if let Some(index) = menu.marked_mut().filter(|index| !index.opens_menu) {
+                        index.mark = !index.mark;
+                        let (name, on) = (index.id.clone(), index.mark);
                         self.note = self.world.favor(&name, on).err();
                     }
                 }
-                MenuKind::Setting(_) if m.sign == "✓" => return self.take(),
+                MenuKind::Setting(_) if menu.sign == "✓" => return self.take(),
                 _ => {}
             },
             Key::Enter => return self.take(),
-            Key::Esc if m.confirmation.is_some() => m.confirmation = None,
+            Key::Esc if menu.confirmation.is_some() => menu.confirmation = None,
             Key::Esc => drop(self.menus.pop()),
             Key::Ctrl('c') => self.menus.clear(),
             Key::Ctrl('o') if what == MenuKind::Role => self.show_selected_role(),
             Key::Ctrl('o') if what == MenuKind::Model => {
-                let id = m.marked().map(|i| i.id.clone()).unwrap_or_default();
+                let id = menu
+                    .marked()
+                    .map(|index| index.id.clone())
+                    .unwrap_or_default();
                 let all = self
                     .routes("")
                     .into_iter()
@@ -704,11 +708,11 @@ impl App {
                 }
             }
             Key::Ctrl('g') if what == MenuKind::Role => {
-                let marked = m.marked().map(|i| {
-                    if i.opens_menu {
-                        m.text.trim().to_string()
+                let marked = menu.marked().map(|index| {
+                    if index.opens_menu {
+                        menu.text.trim().to_string()
                     } else {
-                        i.id.clone()
+                        index.id.clone()
                     }
                 });
                 if let Some(name) = marked.filter(|n| !n.is_empty()) {
@@ -731,7 +735,7 @@ impl App {
         else {
             return;
         };
-        let (name, who) = (i.id.clone(), self.place().who().map(str::to_string));
+        let (name, who) = (i.id.clone(), self.destination().who().map(str::to_string));
         self.menus.clear();
         self.show_role(who, name);
     }
@@ -847,14 +851,14 @@ impl App {
                     self.note = Some("Type a name first.".into());
                     return Ok(false);
                 }
-                let folder = self.folder_of(self.place().who());
+                let folder = self.folder_of(self.destination().who());
                 match self
                     .world
                     .set_role(&text, folder.as_deref(), Some(PLAIN), &[])
                 {
                     Ok(()) => {
                         self.menus.clear();
-                        let who = self.place().who().map(str::to_string);
+                        let who = self.destination().who().map(str::to_string);
                         self.show_role(who, text.clone());
                         self.note = Some(format!(
                             "Role {text} was created, based on {PLAIN}. You can change it now."
@@ -883,7 +887,7 @@ impl App {
                 };
                 if let Some(Act::Fork { name, .. }) = self.act(act) {
                     self.menus.clear();
-                    self.go(Place::Talk(name));
+                    self.go(Destination::Talk(name));
                     if let Some(p) = point {
                         self.focus_input("");
                         self.editor().set(&p.text);
@@ -998,7 +1002,7 @@ impl App {
         match self.act(act) {
             Some(Act::Fork { name, .. }) => {
                 self.menus.clear();
-                self.go(Place::Talk(name));
+                self.go(Destination::Talk(name));
             }
             Some(_) => self.note = Some(format!("The next new thread uses role {role}.")),
             None => return false,
@@ -1025,18 +1029,18 @@ impl App {
         }
     }
 
-    fn set(&mut self, key: &str, i: &Item) {
-        let Place::Role(who, name) = self.place().clone() else {
+    fn set(&mut self, key: &str, item: &Item) {
+        let Destination::Role(who, name) = self.destination().clone() else {
             return;
         };
         let Some(s) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
             return;
         };
-        let value = match s.choices.iter().find(|c| c.value == i.id) {
+        let value = match s.choices.iter().find(|c| c.value == item.id) {
             // An empty value resets the setting.
-            None if i.id == RESET => String::new(),
-            None => i.id.clone(),
-            Some(_) if i.now => {
+            None if item.id == RESET => String::new(),
+            None => item.id.clone(),
+            Some(_) if item.now => {
                 self.menus.pop();
                 return;
             }
@@ -1052,7 +1056,7 @@ impl App {
         };
         // Apply the change only if the role is still as displayed when the user confirmed.
         let shown = self.role.settings.clone();
-        self.load_page(&Place::Role(who.clone(), name.clone()));
+        self.load_page(&Destination::Role(who.clone(), name.clone()));
         if self.role.settings != shown {
             self.menus.clear();
             self.note =
@@ -1067,11 +1071,11 @@ impl App {
             self.note = Some(e);
             return;
         }
-        self.load_page(&Place::Role(who, name.clone()));
+        self.load_page(&Destination::Role(who, name.clone()));
         if s.many {
             self.as_typed();
             if let Some(m) = self.menus.last_mut() {
-                m.go_to(&i.id);
+                m.go_to(&item.id);
             }
         } else {
             self.menus.pop();

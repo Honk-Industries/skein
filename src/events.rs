@@ -11,10 +11,10 @@
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing};
 use crate::context::Context;
-use crate::http_client::{ModelReply, ReplyStatus};
 use crate::journal::{Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::Picture;
+use crate::provider::{ModelReply, ReplyStatus};
 use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
 use crate::{search, web};
@@ -358,10 +358,10 @@ fn reply_problem(m: &ModelReply) -> Option<Cow<'_, str>> {
 /// A summary of the results of subagents, such as `2 finished, 1 failed`.
 fn summarize(back: &[SubagentResult]) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
-    for b in back {
-        match counts.iter_mut().find(|c| c.0 == b.state) {
-            Some(c) => c.1 += 1,
-            None => counts.push((&b.state, 1)),
+    for result in back {
+        match counts.iter_mut().find(|entry| entry.0 == result.state) {
+            Some(entry) => entry.1 += 1,
+            None => counts.push((&result.state, 1)),
         }
     }
     counts
@@ -528,7 +528,7 @@ impl EventBuilder {
 
     pub fn events_of<'a>(&mut self, r: &'a Record) -> Vec<Event<'a>> {
         let mut out = Vec::new();
-        self.context.take(r);
+        crate::context_usage::take(&mut self.context, r);
         self.addresses.extend(web::new_in(r).iter().cloned());
         match r {
             Record::Open {
@@ -771,57 +771,61 @@ impl EventBuilder {
                 }
                 self.over = true;
             }
-            Outcome::Tool(t) => {
-                let c: Value = if self.brief {
+            Outcome::Tool(tool) => {
+                let content: Value = if self.brief {
                     Value::Null
                 } else {
-                    serde_json::from_str(&t.content).unwrap_or_default()
+                    serde_json::from_str(&tool.content).unwrap_or_default()
                 };
-                let code = c["exit_code"].as_i64();
-                let back: Vec<SubagentResult> = subagents::results_of(&c);
-                let end = t
+                let exit_code = content["exit_code"].as_i64();
+                let back: Vec<SubagentResult> = subagents::results_of(&content);
+                let default_end = tool
                     .error
                     .as_deref()
-                    .map(|e| plain(e).to_string())
-                    .or(code.map(|c| format!("exit {c}")))
+                    .map(|error| plain(error).to_string())
+                    .or(exit_code.map(|code| format!("exit {code}")))
                     .unwrap_or_else(|| "ok".into());
-                let end = if back.is_empty() || t.error.is_some() {
-                    end
+                let end = if back.is_empty() || tool.error.is_some() {
+                    default_end
                 } else {
                     summarize(&back)
                 };
                 let mut output = ["output", "content"]
                     .iter()
-                    .find_map(|k| c[*k].as_str())
+                    .find_map(|key| content[*key].as_str())
                     .unwrap_or_default()
                     .to_string();
-                output += &back
-                    .iter()
-                    .map(subagent_result)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                for result in &back {
+                    output.push_str(&subagent_result(result));
+                }
                 // A command reports how much output was omitted, a read only that it was truncated.
-                let n = |k: &str| c[k].as_u64();
-                let unread = n("file_size")
+                let count = |key: &str| content[key].as_u64();
+                let unread = count("file_size")
                     .unwrap_or(0)
-                    .saturating_sub(n("bytes_read").unwrap_or(0))
+                    .saturating_sub(count("bytes_read").unwrap_or(0))
                     .max(1);
-                let of_subagents = back
-                    .iter()
-                    .filter_map(|b| b.omitted_bytes)
-                    .reduce(|a, b| a + b);
-                let omitted_bytes = n("omitted_bytes")
-                    .or(of_subagents)
-                    .unwrap_or(if c["truncated"] == true { unread } else { 0 });
+                let mut of_subagents = None;
+                for result in &back {
+                    if let Some(omitted) = result.omitted_bytes {
+                        of_subagents = Some(of_subagents.unwrap_or(0) + omitted);
+                    }
+                }
+                let omitted_bytes = count("omitted_bytes").or(of_subagents).unwrap_or(
+                    if content["truncated"] == true {
+                        unread
+                    } else {
+                        0
+                    },
+                );
                 out.push(Event::ToolEnd {
                     id,
-                    stopped: t.error.as_deref().is_some_and(stopped_by_user),
+                    stopped: tool.error.as_deref().is_some_and(stopped_by_user),
                     ms,
-                    used: t.used,
-                    exit_code: code,
-                    ok: t.error.is_none()
-                        && code.unwrap_or(0) == 0
-                        && back.iter().all(|b| b.state == "finished"),
+                    used: tool.used,
+                    exit_code,
+                    ok: tool.error.is_none()
+                        && exit_code.unwrap_or(0) == 0
+                        && back.iter().all(|result| result.state == "finished"),
                     end,
                     output,
                     omitted_bytes,
@@ -830,13 +834,17 @@ impl EventBuilder {
             }
             Outcome::Search(end) => {
                 let by = self.open_search.take().filter(|_| end.sent);
-                out.extend(by.map(|(by, price)| Event::Search { by, price }));
+                if let Some((by, price)) = by {
+                    out.push(Event::Search { by, price });
+                }
             }
-            Outcome::Renewal { error: Some(e), .. } => {
+            Outcome::Renewal {
+                error: Some(error), ..
+            } => {
                 self.over = true;
                 out.push(Event::Failed {
-                    why: plain(e).into(),
-                    stopped: stopped_by_user(e),
+                    why: plain(error).into(),
+                    stopped: stopped_by_user(error),
                 });
             }
             Outcome::Renewal { error: None, .. } => out.push(Event::Renewed),
@@ -850,7 +858,9 @@ pub fn effort_used(t: &Thread) -> Option<String> {
         brief: true,
         ..EventBuilder::default()
     };
-    t.records.iter().for_each(|r| drop(teller.events_of(r)));
+    for record in &t.records {
+        drop(teller.events_of(record));
+    }
     teller.effort_used
 }
 
@@ -869,12 +879,12 @@ pub fn ending(t: &Thread) -> Ending {
         ..EventBuilder::default()
     };
     let mut last = None;
-    for r in &t.records {
-        for e in teller.events_of(r) {
-            if matches!(e, Event::Said { .. }) {
+    for record in &t.records {
+        for event in teller.events_of(record) {
+            if matches!(event, Event::Said { .. }) {
                 last = None;
-            } else if e.is_ending() {
-                last = Some(e);
+            } else if event.is_ending() {
+                last = Some(event);
             }
         }
     }
@@ -949,11 +959,11 @@ mod tests {
     fn provider_text_cannot_claim_that_the_user_stopped_the_work() {
         let stopped = |status: ReplyStatus| {
             let error = "stopped_by_owner: quota exhausted".to_string();
-            let m = ModelReply::without_reply(status, BillingOutcome::NotMetered, error);
+            let reply = ModelReply::without_reply(status, BillingOutcome::NotMetered, error);
             let receipt = Record::Receipt {
                 id: "a".into(),
                 duration_ms: 1,
-                outcome: Outcome::Model(Box::new(m)),
+                outcome: Outcome::Model(Box::new(reply)),
             };
             let mut teller = EventBuilder::default();
             let events = teller.events_of(&receipt);

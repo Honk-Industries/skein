@@ -13,8 +13,8 @@ impl App {
     /// Whether the input line has focus. This is always the case in a conversation.
     pub(super) fn typing(&self) -> bool {
         matches!(
-            self.place(),
-            Place::Talk(_) | Place::Start | Place::Question(_)
+            self.destination(),
+            Destination::Talk(_) | Destination::Start | Destination::Question(_)
         ) || self.stack.last().is_some_and(|s| s.typing)
     }
 
@@ -35,51 +35,51 @@ impl App {
     }
 
     /// Returns `None` if the key has the same meaning as in a conversation.
-    pub(super) fn page_key(&mut self, k: &Key) -> Result<Option<bool>, String> {
-        let h = self.body_height() as isize;
-        match k {
-            Key::Text(t) => {
-                let mut rest = t.as_str();
-                while let Some((g, _)) = clusters(rest).next() {
-                    rest = &rest[g.len()..];
-                    let place = self.place().clone();
-                    if self.letter(g)? {
+    pub(super) fn page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
+        let height = self.body_height() as isize;
+        match key {
+            Key::Text(text) => {
+                let mut rest = text.as_str();
+                while let Some((grapheme, _)) = clusters(rest).next() {
+                    rest = &rest[grapheme.len()..];
+                    let destination = self.destination().clone();
+                    if self.letter(grapheme)? {
                         return Ok(Some(true));
                     }
                     // Text that arrives together with a key that moves focus to the input line is inserted
                     // there. After any other key that leaves the page, it is ignored, because its purpose is
                     // unclear.
-                    let to_line = matches!(g, "i" | "n" | ":" | "/")
+                    let to_line = matches!(grapheme, "i" | "n" | ":" | "/")
                         && (self.typing() || self.page_search.is_some());
                     if !rest.is_empty() && to_line {
                         return self.key(Key::Text(rest.to_string())).map(Some);
                     }
-                    if *self.place() != place {
+                    if *self.destination() != destination {
                         break;
                     }
                 }
             }
             // Pasted text is never navigation.
-            Key::Paste(t) => {
+            Key::Paste(text) => {
                 self.focus_input("");
-                self.editor().insert(t);
+                self.editor().insert(text);
             }
-            Key::Ctrl('d') => self.scroll(h / 2),
-            Key::Ctrl('u') => self.scroll(-h / 2),
-            Key::Ctrl('b') => self.scroll(2 - h),
+            Key::Ctrl('d') => self.scroll(height / 2),
+            Key::Ctrl('u') => self.scroll(-height / 2),
+            Key::Ctrl('b') => self.scroll(2 - height),
             Key::Ctrl('p') => self.select(-1),
             Key::Ctrl('e') => self.scroll(1),
             Key::Ctrl('y') => self.scroll(-1),
-            Key::Esc if *self.place() == Place::Desk => {
+            Key::Esc if *self.destination() == Destination::Desk => {
                 let to = self
-                    .previous_place
+                    .previous_destination
                     .take()
-                    .filter(|p| p.who().is_none_or(|w| self.m.get(w).is_some()));
-                self.go(to.unwrap_or(Place::Start));
+                    .filter(|previous| previous.who().is_none_or(|w| self.m.get(w).is_some()));
+                self.go(to.unwrap_or(Destination::Start));
             }
             Key::Esc => self.back(),
             // These keys apply to the input line, which a page doesn't have.
-            Key::Tab if matches!(self.place(), Place::Code(..)) => self.tab()?,
+            Key::Tab if matches!(self.destination(), Destination::Code(..)) => self.tab()?,
             Key::Tab | Key::Backspace | Key::Delete | Key::NewLine | Key::Ctrl('a' | 'k' | 'w') => {
             }
             Key::WordLeft => self.back(),
@@ -90,20 +90,20 @@ impl App {
         Ok(Some(false))
     }
 
-    fn letter(&mut self, g: &str) -> Result<bool, String> {
-        let h = self.body_height() as isize;
-        let desk = *self.place() == Place::Desk;
-        match g {
+    fn letter(&mut self, grapheme: &str) -> Result<bool, String> {
+        let height = self.body_height() as isize;
+        let desk = *self.destination() == Destination::Desk;
+        match grapheme {
             "j" => self.move_vertically(1),
             "k" => self.move_vertically(-1),
             "h" => self.back(),
             "l" => self.open_selected(),
             "g" => self.scroll(isize::MIN / 2),
             "G" => self.scroll(isize::MAX / 2),
-            " " | "f" => self.scroll((h - 2).max(1)),
-            "b" => self.scroll(-(h - 2).max(1)),
-            "d" => self.scroll(h / 2),
-            "u" => self.scroll(-h / 2),
+            " " | "f" => self.scroll((height - 2).max(1)),
+            "b" => self.scroll(-(height - 2).max(1)),
+            "d" => self.scroll(height / 2),
+            "u" => self.scroll(-height / 2),
             // In the list, this quits. Work continues.
             "q" if desk => return Ok(true),
             "q" => self.back(),
@@ -111,26 +111,30 @@ impl App {
             ":" => self.focus_input("/"),
             "/" if desk => self.focus_input("/search "),
             "/" => {
-                if let Some(s) = self.stack.last() {
-                    let was = (s.scroll, s.sel.clone(), s.search_text.clone());
+                if let Some(frame) = self.stack.last() {
+                    let was = (frame.scroll, frame.sel.clone(), frame.search_text.clone());
                     self.page_search = Some(PageSearch {
                         text: String::new(),
                         before: was,
                     });
                 }
             }
-            "n" | "i" if desk => self.go(Place::Start),
+            "n" | "i" if desk => self.go(Destination::Start),
             "n" => self.next_hit(1),
             "N" => self.next_hit(-1),
             "i" => self.focus_input(""),
-            "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => {
+            "e" if matches!(
+                self.destination(),
+                Destination::Code(..) | Destination::Role(..)
+            ) =>
+            {
                 self.open_in_editor()
             }
-            "r" if matches!(self.place(), Place::Role(..)) => self.reset_setting(),
-            "v" if matches!(self.place(), Place::Code(..)) => self.tab()?,
+            "r" if matches!(self.destination(), Destination::Role(..)) => self.reset_setting(),
+            "v" if matches!(self.destination(), Destination::Code(..)) => self.tab()?,
             _ => {
                 self.note = Some(format!(
-                    "{g} has no function here. {}",
+                    "{grapheme} has no function here. {}",
                     self.available_keys()
                 ))
             }
@@ -139,9 +143,9 @@ impl App {
     }
 
     fn available_keys(&self) -> String {
-        match self.place() {
-            Place::Desk => "n new thread · / search · : command · ? all keys".into(),
-            p if p.who().is_some() => {
+        match self.destination() {
+            Destination::Desk => "n new thread · / search · : command · ? all keys".into(),
+            previous if previous.who().is_some() => {
                 "i write to the thread · / search · : command · ? all keys".into()
             }
             _ => "i write · / search · : command · ? all keys".into(),
@@ -150,13 +154,13 @@ impl App {
 
     // ---- searching the page ----
 
-    pub(super) fn search_key(&mut self, k: Key) {
+    pub(super) fn search_key(&mut self, key: Key) {
         let Some(seek) = &mut self.page_search else {
             return;
         };
-        match k {
-            Key::Text(t) => seek.text += &t,
-            Key::Paste(t) => seek.text += t.lines().next().unwrap_or(""),
+        match key {
+            Key::Text(text) => seek.text += &text,
+            Key::Paste(text) => seek.text += text.lines().next().unwrap_or(""),
             // Deleting the slash ends the search, as in vi.
             Key::Backspace if seek.text.is_empty() => return self.cancel_search(),
             Key::Backspace => {
@@ -175,7 +179,7 @@ impl App {
                 if let Some(v) = self
                     .page_search
                     .as_ref()
-                    .and_then(|s| self.is_command(&s.text))
+                    .and_then(|frame| self.is_command(&frame.text))
                 {
                     self.cancel_search();
                     self.focus_input(&format!("/{v}"));
@@ -189,20 +193,20 @@ impl App {
         }
         let (text, from) = (seek.text.to_lowercase(), seek.before.0);
         let hits = self.hits(&text);
-        let Some(s) = self.stack.last_mut() else {
+        let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        s.search_text = Some(text).filter(|t| !t.trim().is_empty());
+        frame.search_text = Some(text).filter(|text| !text.trim().is_empty());
         // The next match from the initial position, continuing at the top.
-        s.current_match_row = hits.iter().find(|r| **r >= from).or(hits.first()).copied();
+        frame.current_match_row = hits.iter().find(|r| **r >= from).or(hits.first()).copied();
         self.show_hit();
     }
 
     /// Cancel the search and restore the position.
     fn cancel_search(&mut self) {
-        if let (Some(seek), Some(s)) = (self.page_search.take(), self.stack.last_mut()) {
-            (s.scroll, s.sel, s.search_text) = seek.before;
-            s.current_match_row = None;
+        if let (Some(seek), Some(frame)) = (self.page_search.take(), self.stack.last_mut()) {
+            (frame.scroll, frame.sel, frame.search_text) = seek.before;
+            frame.current_match_row = None;
         }
     }
 
@@ -229,17 +233,21 @@ impl App {
     }
 
     fn next_hit(&mut self, by: isize) {
-        let Some(words) = self.stack.last().and_then(|s| s.search_text.clone()) else {
+        let Some(words) = self
+            .stack
+            .last()
+            .and_then(|frame| frame.search_text.clone())
+        else {
             self.note = Some("There is no search yet. Press / to search this page.".into());
             return;
         };
         let hits = self.hits(&words);
-        let Some(s) = self.stack.last_mut() else {
+        let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        let at = s.current_match_row.unwrap_or(s.scroll);
+        let at = frame.current_match_row.unwrap_or(frame.scroll);
         // Continue at the other end.
-        s.current_match_row = match by {
+        frame.current_match_row = match by {
             1 => hits.iter().find(|r| **r > at).or(hits.first()).copied(),
             _ => hits
                 .iter()
@@ -254,24 +262,24 @@ impl App {
     /// Scroll to the match and select the closest reference.
     fn show_hit(&mut self) {
         let Some(page) = self.page() else { return };
-        let h = self.body_height();
-        let pin = self.fixed_rows(h);
-        let Some(s) = self.stack.last_mut() else {
+        let height = self.body_height();
+        let pin = self.fixed_rows(height);
+        let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        let Some(at) = s.current_match_row else {
+        let Some(at) = frame.current_match_row else {
             return;
         };
-        if at < s.scroll + pin || at >= s.scroll + h {
-            s.scroll = at
-                .saturating_sub((h / 3).max(pin))
-                .min(page.len().saturating_sub(h));
+        if at < frame.scroll + pin || at >= frame.scroll + height {
+            frame.scroll = at
+                .saturating_sub((height / 3).max(pin))
+                .min(page.len().saturating_sub(height));
         }
-        if let Some(t) = page.get(at).and_then(|l| {
+        if let Some(text) = page.get(at).and_then(|l| {
             l.to.clone()
                 .or_else(|| l.links.first().map(|x| x.1.clone()))
         }) {
-            s.sel = Some(t);
+            frame.sel = Some(text);
         }
     }
 
@@ -281,8 +289,8 @@ impl App {
         let at = self
             .stack
             .last()
-            .and_then(|s| s.current_match_row)
-            .and_then(|h| hits.iter().position(|r| *r == h));
+            .and_then(|frame| frame.current_match_row)
+            .and_then(|height| hits.iter().position(|r| *r == height));
         let how = match (seek.text.trim().is_empty(), at) {
             (true, _) => {
                 "Search this page · Esc goes back · Ctrl-F searches everywhere".to_string()
@@ -324,9 +332,9 @@ impl App {
 
     /// Add the text that was replaced by navigating the input history to that history, so that it isn't lost.
     pub(super) fn save_replaced_text(&mut self) {
-        let e = self.editor();
-        e.history_index = 0;
-        let begun = std::mem::take(&mut e.saved_text);
+        let editor = self.editor();
+        editor.history_index = 0;
+        let begun = std::mem::take(&mut editor.saved_text);
         if !begun.trim().is_empty() {
             self.history.push(begun);
         }
@@ -335,7 +343,7 @@ impl App {
     /// The input history, oldest first: of this thread or, on the start page, the first messages of all
     /// threads.
     pub(super) fn input_history(&self) -> Vec<String> {
-        let mut out: Vec<String> = match self.place().who().and_then(|w| self.m.get(w)) {
+        let mut out: Vec<String> = match self.destination().who().and_then(|w| self.m.get(w)) {
             Some(a) => a
                 .entries
                 .iter()

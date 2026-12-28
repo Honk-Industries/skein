@@ -1,11 +1,11 @@
-//! The commands that read, search and delete stored threads (`src/desk.rs`). Reading a thread must not have
+//! The commands that read, search and delete stored threads (`src/cli/desk.rs`). Reading a thread must not have
 //! side effects. The tests of the application are in `app/tests`.
 
 use serde_json::{json, Value};
 use skein::config::Billing;
-use skein::http_client::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
 use skein::journal::{self, Effect, Journal, ModelRequest, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
 use skein::spend::Spend;
 use skein::terms::{Route, Terms};
 use std::collections::BTreeMap;
@@ -297,7 +297,7 @@ fn thread_state_is_derived_from_the_journal() {
     assert_eq!(list.len(), 9);
 
     // The suggested command works as printed. A new question doesn't need one.
-    let way = |n: &str| list[n]["go_on"].as_str().unwrap_or("").to_string();
+    let way = |n: &str| list[n]["resume_command"].as_str().unwrap_or("").to_string();
     for name in ["lost-request", "between", "lost-command", "failed"] {
         assert_eq!(
             (way(name), &list[name]["needs"]),
@@ -323,13 +323,13 @@ fn thread_state_is_derived_from_the_journal() {
                 .contains("can't determine")
     );
     assert_eq!(
-        (&unknown["go_on"], &unknown["needs"]),
+        (&unknown["resume_command"], &unknown["needs"]),
         (&Value::Null, &Value::Null)
     );
 
     for name in list.keys() {
         let (_, one) = h.events(&["show", "-j", name]);
-        for field in ["name", "state", "detail", "go_on", "needs"] {
+        for field in ["name", "state", "detail", "resume_command", "needs"] {
             assert_eq!(one[field], list[name][field], "{name}: {field}");
         }
     }
@@ -585,7 +585,7 @@ fn missing_data_in_older_threads_stays_missing() {
         "the image type must come from the recorded format"
     );
     assert_eq!(
-        (&state["needs"], &state["go_on"]),
+        (&state["needs"], &state["resume_command"]),
         (&json!("folder"), &Value::Null),
         "a command record must not contain the directory"
     );

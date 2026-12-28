@@ -26,6 +26,7 @@ path = "pretend/main.rs"
 required-features = ["pretend"]
 
 [dependencies]
+skein-shared = { path = "../shared" }
 libc = "0.2"
 serde_json = "1"
 unicode-segmentation = "1.13"

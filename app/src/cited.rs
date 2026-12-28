@@ -143,17 +143,17 @@ impl Evidence {
 
     /// The content shown for lines `a` to `b` and adjacent ones before entry `by`, and the last entry that
     /// showed one of these lines.
-    pub fn before(&self, path: &str, a: usize, b: usize, by: usize) -> (Seen, Option<usize>) {
+    pub fn before(&self, path: &str, start: usize, end: usize, by: usize) -> (Seen, Option<usize>) {
         let (mut seen, mut last) = (Seen::new(), None);
         for (n, v) in self
             .lines
             .get(path)
             .into_iter()
-            .flat_map(|f| f.range(a.saturating_sub(REACH)..=b.saturating_add(REACH)))
+            .flat_map(|f| f.range(start.saturating_sub(REACH)..=end.saturating_add(REACH)))
         {
             if let Some((i, t)) = v.iter().rev().find(|(i, _)| *i < by) {
                 seen.insert(*n, t.clone());
-                if (a..=b).contains(n) {
+                if (start..=end).contains(n) {
                     last = last.max(Some(*i));
                 }
             }
@@ -163,12 +163,15 @@ impl Evidence {
 }
 
 /// Find the current position of lines `a` to `b`.
-pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> CitationStatus {
-    if a == 0 || a > b || b > MAX_LINE_NUMBER {
+pub fn follow(seen: &Seen, start: usize, end: usize, now: &[String]) -> CitationStatus {
+    if start == 0 || start > end || end > MAX_LINE_NUMBER {
         return CitationStatus::Unsure;
     }
     let is_long_enough = |t: &str| t.trim().chars().count() > 8;
-    let want: Vec<(usize, &str)> = seen.range(a..=b).map(|(n, t)| (*n, t.as_str())).collect();
+    let want: Vec<(usize, &str)> = seen
+        .range(start..=end)
+        .map(|(n, t)| (*n, t.as_str()))
+        .collect();
     // Start with the longest line, because it has the fewest matches.
     let Some(&(n0, t0)) = want.iter().rev().max_by_key(|w| w.1.chars().count()) else {
         return CitationStatus::Unseen;
@@ -185,29 +188,29 @@ pub fn follow(seen: &Seen, a: usize, b: usize, now: &[String]) -> CitationStatus
             .and_then(|i| now.get(i))
             .map(|l| l.trim_end())
     };
-    let places = now
+    let positions = now
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.trim_end() == t0)
-        .map(|(i, _)| i as isize + 1 - n0 as isize);
-    let places: Vec<isize> = places
+        .filter(|(_, line)| line.trim_end() == t0)
+        .map(|(index, _)| index as isize + 1 - n0 as isize);
+    let positions: Vec<isize> = positions
         .filter(|&by| want.iter().all(|&(n, t)| at(n, by) == Some(t)))
         .collect();
-    if places.is_empty() {
+    if positions.is_empty() {
         return CitationStatus::Changed;
     }
     let above = seen
-        .range(a.saturating_sub(REACH)..a)
+        .range(start.saturating_sub(REACH)..start)
         .rev()
         .filter(|x| is_long_enough(x.1))
         .take(CONTEXT_LINES);
     let below = seen
-        .range(b.saturating_add(1)..=b.saturating_add(REACH))
+        .range(end.saturating_add(1)..=end.saturating_add(REACH))
         .filter(|x| is_long_enough(x.1))
         .take(CONTEXT_LINES);
     let near: Vec<(usize, &str)> = above.chain(below).map(|(n, t)| (*n, t.as_str())).collect();
     let agree = |by: isize| near.iter().filter(|&&(n, t)| at(n, by) == Some(t)).count();
-    let mut best: Vec<(usize, isize)> = places.into_iter().map(|by| (agree(by), by)).collect();
+    let mut best: Vec<(usize, isize)> = positions.into_iter().map(|by| (agree(by), by)).collect();
     best.sort_unstable_by(|x, y| y.cmp(x));
     let (score, by) = best[0];
     let tie = best.get(1).is_some_and(|b| b.0 == score);
@@ -299,25 +302,25 @@ fn words(command: &str) -> Option<Vec<String>> {
                 out.push(format!("\0{mark}"));
             }
             '\'' => {
-                let w = word.get_or_insert_with(String::new);
+                let word = word.get_or_insert_with(String::new);
                 loop {
                     match chars.next()? {
                         '\'' => break,
-                        c => w.push(c),
+                        c => word.push(c),
                     }
                 }
             }
             '"' => {
-                let w = word.get_or_insert_with(String::new);
+                let word = word.get_or_insert_with(String::new);
                 loop {
                     match chars.next()? {
                         '"' => break,
                         '\\' => match chars.next()? {
-                            c @ ('"' | '\\') => w.push(c),
-                            c => w.extend(['\\', c]),
+                            c @ ('"' | '\\') => word.push(c),
+                            c => word.extend(['\\', c]),
                         },
                         '`' | '$' if chars.peek().is_some_and(|c| *c == '(') => return None,
-                        c => w.push(c),
+                        c => word.push(c),
                     }
                 }
             }
@@ -372,9 +375,9 @@ fn head(stage: &[&str]) -> Option<Option<usize>> {
 /// The ranges of `sed -n '3,9p;12p'`.
 fn ranges(spans: &str) -> Option<Vec<(usize, usize)>> {
     let mut out: Vec<(usize, usize)> = Vec::new();
-    for s in spans.split(';') {
-        let s = s.strip_suffix('p')?;
-        let (a, b) = s.split_once(',').unwrap_or((s, s));
+    for span in spans.split(';') {
+        let range = span.strip_suffix('p')?;
+        let (a, b) = range.split_once(',').unwrap_or((range, range));
         let (a, b) = (number(a)?, number(b)?);
         // `sed` prints lines in file order, regardless of the order of the ranges.
         if a > b || a <= out.last().map_or(0, |l| l.1) {
@@ -461,13 +464,13 @@ fn piece(stages: &[Vec<&str>]) -> Option<Vec<Piece>> {
             if listed {
                 return Some(vec![Piece::Names]);
             }
-            let places = if pattern {
+            let matching_names = if pattern {
                 names.as_slice()
             } else {
                 names.get(1..)?
             };
             numbered.then(|| {
-                vec![Piece::Hits(if let [one] = places {
+                vec![Piece::Hits(if let [one] = matching_names {
                     Some(plain(one)).filter(|p| !p.is_empty())
                 } else {
                     None
@@ -504,20 +507,20 @@ fn piece(stages: &[Vec<&str>]) -> Option<Vec<Piece>> {
 }
 
 /// `   12<tab>text`, as printed by `nl`.
-fn numbered(l: &str) -> Option<(usize, &str)> {
-    let (n, text) = l.split_once('\t')?;
+fn numbered(line: &str) -> Option<(usize, &str)> {
+    let (n, text) = line.split_once('\t')?;
     Some((number(n.trim_start())?, text))
 }
 
-pub fn number(t: &str) -> Option<usize> {
-    let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    t.parse()
+pub fn number(text: &str) -> Option<usize> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    text.parse()
         .ok()
         .filter(|n| digits && (1..=MAX_LINE_NUMBER).contains(n))
 }
 
-pub fn is_cut(l: &str) -> bool {
-    l.trim()
+pub fn is_cut(line: &str) -> bool {
+    line.trim()
         .strip_prefix('[')
         .and_then(|l| l.strip_suffix(" bytes omitted]"))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -527,8 +530,8 @@ pub fn is_cut(l: &str) -> bool {
 /// the others is unknown. An error message of `sed` would also count as a line.
 fn counted(plan: &[Piece], out: &[String]) -> Option<Vec<(String, usize, String)>> {
     let (mut got, mut left) = (Vec::new(), out);
-    for p in plan {
-        match p {
+    for piece in plan {
+        match piece {
             Piece::Span(file, a, b) => {
                 let (these, rest) = left.split_at_checked(b - a + 1)?;
                 if these.iter().any(|l| l.starts_with("sed: ") || is_cut(l)) {
@@ -570,8 +573,8 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     };
     let mut nl: Vec<(&str, usize, usize)> = Vec::new();
     let (mut searches, mut raw, mut words, mut names) = (Vec::new(), Vec::new(), Vec::new(), false);
-    for p in &plan {
-        match p {
+    for piece in &plan {
+        match piece {
             Piece::Lines(f, a, b) => nl.push((f, *a, b.unwrap_or(MAX_LINE_NUMBER))),
             Piece::Hits(at) => searches.push(at.as_deref()),
             Piece::Raw(files) => raw.extend(files.iter().cloned()),
@@ -655,31 +658,32 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     };
     let (n, m) = (lines.len(), nl.len());
     let mut before = vec![vec![false; m]; n];
-    for l in 0..n {
-        let mut earlier = l == 0;
-        for p in 0..m {
-            before[l][p] =
-                (earlier && begins(l, p)) || (l > 0 && before[l - 1][p] && goes_on(l, p));
-            earlier |= l > 0 && before[l - 1][p];
+    for line in 0..n {
+        let mut earlier = line == 0;
+        for column in 0..m {
+            before[line][column] = (earlier && begins(line, column))
+                || (line > 0 && before[line - 1][column] && goes_on(line, column));
+            earlier |= line > 0 && before[line - 1][column];
         }
     }
     let mut after = vec![true; m];
-    for l in (0..n).rev() {
+    for line in (0..n).rev() {
         let of: HashSet<&str> = (0..m)
-            .filter(|&p| before[l][p] && after[p])
-            .map(|p| nl[p].0)
+            .filter(|&column| before[line][column] && after[column])
+            .map(|column| nl[column].0)
             .collect();
         match of.iter().next() {
             Some(file) if of.len() == 1 => {
                 got.lines
-                    .push((file.to_string(), lines[l].0, text(lines[l].1)))
+                    .push((file.to_string(), lines[line].0, text(lines[line].1)))
             }
             _ => hazy.extend(nl.iter().map(|x| x.0.to_string())),
         }
-        if l > 0 {
+        if line > 0 {
             let next: Vec<bool> = (0..m)
-                .map(|p| {
-                    (after[p] && goes_on(l, p)) || (p + 1..m).any(|q| after[q] && begins(l, q))
+                .map(|column| {
+                    (after[column] && goes_on(line, column))
+                        || (column + 1..m).any(|later| after[later] && begins(line, later))
                 })
                 .collect();
             after = next;
@@ -693,23 +697,24 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             .flat_map(|(n, _)| nl.iter().map(move |f| (f.0.to_string(), n))),
     );
 
-    if let [place] = searches.as_slice() {
-        let own = |l: &str| {
-            words.iter().any(|w| {
-                l.trim() == *w
-                    || w.split(' ')
+    if let [search] = searches.as_slice() {
+        let own = |line: &str| {
+            words.iter().any(|word| {
+                line.trim() == *word
+                    || word
+                        .split(' ')
                         .next_back()
-                        .is_some_and(|f| !f.is_empty() && l.trim_end().ends_with(f))
+                        .is_some_and(|part| !part.is_empty() && line.trim_end().ends_with(part))
             })
         };
-        for l in head
+        for line in head
             .iter()
             .chain(tail)
-            .filter(|l| nl.is_empty() || numbered(l).is_none())
+            .filter(|line| nl.is_empty() || numbered(line).is_none())
         {
-            match hit(l, *place) {
+            match hit(line, *search) {
                 Some((path, n, t)) => got.lines.push((path, n, text(t))),
-                None if l.trim().is_empty() || own(l) => {}
+                None if line.trim().is_empty() || own(line) => {}
                 // The output contains something that can't be interpreted.
                 None => {
                     return Shown {
@@ -722,7 +727,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
         got.incomplete_lines.extend(
             beside
                 .iter()
-                .filter_map(|l| hit(l, *place))
+                .filter_map(|line| hit(line, *search))
                 .map(|(path, n, _)| (path, n)),
         );
     }
@@ -732,23 +737,27 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     got
 }
 
-fn text(t: &str) -> String {
-    clean(t).trim_end().to_string()
+fn text(text: &str) -> String {
+    clean(text).trim_end().to_string()
 }
 
 /// A match with a line number: `12:text` for a single file, or `src/a.rs:12:text`.
-fn hit<'a>(l: &'a str, place: Option<&str>) -> Option<(String, usize, &'a str)> {
-    let (name, rest) = l.split_once(':')?;
-    if let (Some(file), Some(n)) = (place, number(name)) {
-        return Some((file.to_string(), n, rest));
+fn hit<'a>(line: &'a str, search: Option<&str>) -> Option<(String, usize, &'a str)> {
+    let (name, rest) = line.split_once(':')?;
+    if let (Some(file), Some(number)) = (search, number(name)) {
+        return Some((file.to_string(), number, rest));
     }
-    let (n, t) = rest.split_once(':')?;
+    let (line_number, text) = rest.split_once(':')?;
     let path = plain(name);
-    let inside =
-        place.is_none_or(|p| path == p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
-    let named =
-        !name.contains(char::is_whitespace) && name.contains(|c: char| c.is_ascii_alphabetic());
-    (inside && named).then_some((path, number(n)?, t))
+    let inside = search.is_none_or(|prefix| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|remainder| remainder.starts_with('/'))
+    });
+    let named = !name.contains(char::is_whitespace)
+        && name.contains(|character: char| character.is_ascii_alphabetic());
+    (inside && named).then_some((path, number(line_number)?, text))
 }
 
 /// A file that was read directly: `src/a.rs`, or `src/a.rs:20-40`.
@@ -783,8 +792,8 @@ fn whole(arg: &str, out: &[String], cut: bool) -> Shown {
 mod tests {
     use super::*;
 
-    fn lines(t: &str) -> Vec<String> {
-        t.lines().map(str::to_string).collect()
+    fn lines(text: &str) -> Vec<String> {
+        text.lines().map(str::to_string).collect()
     }
 
     const FILE: &str = "use std::fs;\n\nfn lock(path: &str) {\n    if rc == 0 {\n        return Ok(guard);\n    }\n    let err = last_error();\n}\n\nfn sync(path: &str) {\n    if rc == 0 {\n        return Ok(FullSync);\n    }\n    let raw = err.code();\n}\n";
@@ -1140,18 +1149,27 @@ mod tests {
             follow(&far, MAX_LINE_NUMBER, MAX_LINE_NUMBER, &lines(FILE)),
             CitationStatus::Changed
         );
-        for n in [1 << 63, usize::MAX] {
+        for number in [1 << 63, usize::MAX] {
             assert_eq!(
-                follow(&Seen::from([(n, FILE.to_string())]), n, n, &lines(FILE)),
+                follow(
+                    &Seen::from([(number, FILE.to_string())]),
+                    number,
+                    number,
+                    &lines(FILE)
+                ),
                 CitationStatus::Unsure
             );
             assert_eq!(
-                whole(&format!("a.rs:{n}"), &lines("one\ntwo"), false).lines,
+                whole(&format!("a.rs:{number}"), &lines("one\ntwo"), false).lines,
                 []
             );
         }
-        for place in ["a.rs:20-10", "a.rs:20-20", "a.rs:0-3", "a.rs:20-"] {
-            assert_eq!(whole(place, &lines("one\ntwo"), false).lines, [], "{place}");
+        for argument in ["a.rs:20-10", "a.rs:20-20", "a.rs:0-3", "a.rs:20-"] {
+            assert_eq!(
+                whole(argument, &lines("one\ntwo"), false).lines,
+                [],
+                "{argument}"
+            );
         }
         assert_eq!(
             whole("a.rs:20-21", &lines("one\ntwo"), false).lines,

@@ -2,7 +2,7 @@
 //! the selection, Enter confirms, Tab marks a favorite and Escape goes back. The complete description of the
 //! selected entry is shown below the list, so that the rows can be short.
 
-use crate::text::{clean, cut, row_width, width, wrap_row, Row, S};
+use crate::text::{clean, cut, display_width, row_width, wrap_row, Row, S};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuKind {
@@ -170,12 +170,17 @@ impl Menu {
     }
 
     /// The menu in at most `h` rows, and the cursor position after the filter text.
-    pub fn rows(&self, w: usize, h: usize, note: Option<&str>) -> (Vec<Row>, (usize, usize)) {
+    pub fn rows(
+        &self,
+        width: usize,
+        height: usize,
+        note: Option<&str>,
+    ) -> (Vec<Row>, (usize, usize)) {
         let fits = self.fits();
-        let title = cut(&self.title, w.saturating_sub(14));
+        let title = cut(&self.title, width.saturating_sub(14));
         let typed = clean(&self.text);
         let mut head = vec![(S::Bold, format!("{title} ")), (S::Dim, "› ".into())];
-        let at = row_width(&head) + width(&typed);
+        let at = row_width(&head) + display_width(&typed);
         let invite = if self.items.len() > 6 {
             "type to search"
         } else {
@@ -186,37 +191,43 @@ impl Menu {
         } else {
             (S::Plain, typed)
         });
-        let mut foot = self.foot(w, note);
+        let mut foot = self.foot(width, note);
         if self.confirmation.is_some() {
             // The confirmation takes precedence over the list. It can't be accepted unless it is completely
             // visible.
-            if foot.len() + 2 > h {
+            if foot.len() + 2 > height {
                 foot.remove(0);
             }
-            if !self.confirmation_fits(w, h) {
+            if !self.confirmation_fits(width, height) {
                 foot = vec![vec![(
                     S::Need,
-                    cut("  This window is too small to show the full question.", w),
+                    cut(
+                        "  This window is too small to show the full question.",
+                        width,
+                    ),
                 )]];
             }
         }
         // If there is very little space, the selected entry and the action of Enter take precedence over the
         // list.
         if self.confirmation.is_none() {
-            foot.truncate(h.saturating_sub(3).max(1));
+            foot.truncate(height.saturating_sub(3).max(1));
         }
-        let list_rows = h.saturating_sub(foot.len() + 1).max(1);
-        let (list, here) = self.list(&fits, w);
+        let list_rows = height.saturating_sub(foot.len() + 1).max(1);
+        let (list, here) = self.list(&fits, width);
         let from = (here + 1)
             .saturating_sub(list_rows.saturating_sub(1).max(1))
             .min(list.len().saturating_sub(list_rows));
-        let n = fits.iter().filter(|i| !i.opens_menu).count();
+        let visible_count = fits.iter().filter(|i| !i.opens_menu).count();
         let count = if list.len() > list_rows {
-            format!("{}/{n}", (self.at + 1).min(n.max(1)))
+            format!(
+                "{}/{visible_count}",
+                (self.at + 1).min(visible_count.max(1))
+            )
         } else {
             String::new()
         };
-        let room = w.saturating_sub(row_width(&head) + width(&count) + 1);
+        let room = width.saturating_sub(row_width(&head) + display_width(&count) + 1);
         if !count.is_empty() && room > 0 {
             head.push((S::Plain, " ".repeat(room)));
             head.push((S::Dim, count));
@@ -227,43 +238,43 @@ impl Menu {
         (out, (0, at))
     }
 
-    fn name_width(&self, w: usize) -> usize {
+    fn name_width(&self, width: usize) -> usize {
         self.items
             .iter()
-            .map(|i| width(&i.name))
+            .map(|i| display_width(&i.name))
             .max()
             .unwrap_or(0)
-            .min((w / 3).max(12))
+            .min((width / 3).max(12))
     }
 
     /// The rows of the list, and the index of the selected one.
-    fn list(&self, fits: &[&Item], w: usize) -> (Vec<Row>, usize) {
+    fn list(&self, fits: &[&Item], width: usize) -> (Vec<Row>, usize) {
         if fits.is_empty() {
             return (vec![vec![(S::Dim, "  No matches.".into())]], 0);
         }
         // The column widths are based on all entries, so that they don't change while the user is typing.
-        let name = self.name_width(w);
+        let name = self.name_width(width);
         let columns = self.items.iter().map(|i| i.cols.len()).max().unwrap_or(0);
         let mut wide: Vec<usize> = (0..columns)
             .map(|c| {
                 self.items
                     .iter()
                     .filter_map(|i| i.cols.get(c))
-                    .map(|t| width(t))
+                    .map(|t| display_width(t))
                     .max()
                     .unwrap_or(0)
             })
             .collect();
         // At the right edge: the current value, and the level of the selected entry.
         let levels = self.items.iter().any(|i| i.levels.len() > 1);
-        let turns = if w >= 80 {
+        let turns = if width >= 80 {
             format!("{} ", self.level_name)
         } else {
             String::new()
         };
         let side = if levels { 17 + turns.len() } else { 6 };
         let marks = usize::from(self.can_mark_favorites || self.items.iter().any(|i| i.mark)) * 2;
-        let room = w.saturating_sub(name + 4 + marks + side);
+        let room = width.saturating_sub(name + 4 + marks + side);
         // The first column adds the least information to the name, so omit it first.
         while wide.len() > 1
             && wide.iter().map(|n| n + 2).sum::<usize>() > room + wide[wide.len() - 1].min(room / 2)
@@ -282,7 +293,7 @@ impl Menu {
             if self.text.trim().is_empty() && i.group != group {
                 group = &i.group;
                 if !group.is_empty() {
-                    out.push(vec![(S::Dim, cut(&format!("  {group}"), w))]);
+                    out.push(vec![(S::Dim, cut(&format!("  {group}"), width))]);
                 }
             }
             let at = n == self.at;
@@ -312,7 +323,7 @@ impl Menu {
                 } else {
                     0
                 };
-                let left = (w.saturating_sub(edge + 1)).saturating_sub(to);
+                let left = (width.saturating_sub(edge + 1)).saturating_sub(to);
                 if left < 6 {
                     break;
                 }
@@ -332,7 +343,11 @@ impl Menu {
             if !right.is_empty() {
                 row.push((
                     S::Plain,
-                    " ".repeat(w.saturating_sub(row_width(&row) + width(&right) + 1).max(1)),
+                    " ".repeat(
+                        width
+                            .saturating_sub(row_width(&row) + display_width(&right) + 1)
+                            .max(1),
+                    ),
                 ));
                 row.push((S::Bold, right));
             }
@@ -345,19 +360,19 @@ impl Menu {
     }
 
     /// Whether the entire confirmation fits in this space.
-    pub fn confirmation_fits(&self, w: usize, h: usize) -> bool {
+    pub fn confirmation_fits(&self, width: usize, height: usize) -> bool {
         // The filter row and the selected entry are always displayed. The empty row above the confirmation
         // can be omitted.
-        self.confirmation.is_some() && self.foot(w, None).len() < h
+        self.confirmation.is_some() && self.foot(width, None).len() < height
     }
 
     /// The description of the selected entry, followed by the action of Enter and the other keys.
-    fn foot(&self, w: usize, note: Option<&str>) -> Vec<Row> {
+    fn foot(&self, width: usize, note: Option<&str>) -> Vec<Row> {
         let mut out: Vec<Row> = vec![Row::new()];
-        let room = w.saturating_sub(3).max(10);
+        let room = width.saturating_sub(3).max(10);
         let mut say = |s: S, t: &str| {
-            for r in wrap_row(&vec![(s, clean(t).replace('\n', " "))], room) {
-                out.push([vec![(S::Plain, "  ".into())], r].concat());
+            for row in wrap_row(&vec![(s, clean(t).replace('\n', " "))], room) {
+                out.push([vec![(S::Plain, "  ".into())], row].concat());
             }
         };
         // Display only the confirmation, so that it isn't overlooked.
@@ -370,7 +385,7 @@ impl Menu {
             // Don't repeat information that is completely visible in the row.
             let beside = |t: &str| {
                 matches!(&i.cols[..], [only] if only == t)
-                    && width(t) + self.name_width(w) + 14 <= w
+                    && display_width(t) + self.name_width(width) + 14 <= width
             };
             for (s, t) in i.about.iter().filter(|t| !t.1.is_empty() && !beside(&t.1)) {
                 say(*s, t);
@@ -384,17 +399,17 @@ impl Menu {
         }
         // As many complete key descriptions as fit in one row.
         let mut keys = String::new();
-        for k in self
+        for key in self
             .keys
             .iter()
             .filter(|k| self.blocked_reason.is_none() || !k.starts_with("Enter"))
         {
             let more = if keys.is_empty() {
-                k.to_string()
+                key.to_string()
             } else {
-                format!("{keys} · {k}")
+                format!("{keys} · {key}")
             };
-            if width(&more) > room {
+            if display_width(&more) > room {
                 break;
             }
             keys = more;
@@ -419,32 +434,32 @@ mod tests {
 
     #[test]
     fn name_filter_prefers_an_exact_match() {
-        let mut m = menu(&["claude-old", "old-luna", "luna"]);
-        m.type_in("luna".into());
-        assert_eq!(m.marked().map(|i| i.id.as_str()), Some("luna"));
-        m.type_in("lu".into());
-        assert_eq!(m.marked().map(|i| i.id.as_str()), Some("luna"));
-        m.type_in("nothing".into());
-        assert_eq!(m.marked(), None);
+        let mut menu = menu(&["claude-old", "old-luna", "luna"]);
+        menu.type_in("luna".into());
+        assert_eq!(menu.marked().map(|i| i.id.as_str()), Some("luna"));
+        menu.type_in("lu".into());
+        assert_eq!(menu.marked().map(|i| i.id.as_str()), Some("luna"));
+        menu.type_in("nothing".into());
+        assert_eq!(menu.marked(), None);
     }
 
     #[test]
     fn typed_number_is_not_matched_as_a_prefix() {
-        let mut m = menu(&["10", "60", "120"]);
-        m.items.push(Item {
+        let mut menu = menu(&["10", "60", "120"]);
+        menu.items.push(Item {
             id: "20".into(),
             name: "20".into(),
             opens_menu: true,
             ..Item::default()
         });
-        m.type_in("20".into());
-        assert_eq!(m.marked().map(|i| i.id.as_str()), Some("20"));
+        menu.type_in("20".into());
+        assert_eq!(menu.marked().map(|i| i.id.as_str()), Some("20"));
     }
 
     #[test]
     fn question_must_be_fully_visible_to_be_answered() {
-        let mut m = menu(&["one", "two", "three"]);
-        m.confirmation = Some(
+        let mut menu = menu(&["one", "two", "three"]);
+        menu.confirmation = Some(
             "This gives the role more than it has: ".to_string() + &"word ".repeat(30) + "end.",
         );
         for (w, h) in [
@@ -456,43 +471,43 @@ mod tests {
             (30, 9),
             (30, 12),
         ] {
-            let (rows, _) = m.rows(w, h, None);
+            let (rows, _) = menu.rows(w, h, None);
             let text: String = rows.iter().flatten().map(|x| x.1.as_str()).collect();
             assert!(rows.len() <= h, "{w}x{h}: {text}");
             assert_eq!(
-                m.confirmation_fits(w, h),
+                menu.confirmation_fits(w, h),
                 text.contains("end.") && text.contains("Enter confirms"),
                 "{w}x{h}: {text}"
             );
             assert!(
-                m.confirmation_fits(w, h) || text.contains("too small"),
+                menu.confirmation_fits(w, h) || text.contains("too small"),
                 "{w}x{h}: {text}"
             );
         }
-        assert!(m.confirmation_fits(60, 7) && !m.confirmation_fits(60, 4));
+        assert!(menu.confirmation_fits(60, 7) && !menu.confirmation_fits(60, 4));
     }
 
     #[test]
     fn selection_and_enter_hint_stay_visible() {
         let names: Vec<String> = (0..60).map(|n| format!("model-{n:02}")).collect();
-        let mut m = menu(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        for h in [5, 8, 14, 40] {
+        let mut menu = menu(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for height in [5, 8, 14, 40] {
             for at in [0, 1, 30, 58, 59] {
-                m.at = at;
-                let (rows, _) = m.rows(60, h, None);
+                menu.at = at;
+                let (rows, _) = menu.rows(60, height, None);
                 let text: Vec<String> = rows
                     .iter()
                     .map(|r| r.iter().map(|x| x.1.as_str()).collect())
                     .collect();
-                assert!(rows.len() <= h, "{h} {at}: {text:?}");
+                assert!(rows.len() <= height, "{height} {at}: {text:?}");
                 assert!(
                     text.iter()
                         .any(|t| t.contains(&names[at]) && t.starts_with('›')),
-                    "{h} {at}: {text:?}"
+                    "{height} {at}: {text:?}"
                 );
                 assert!(
                     text.iter().any(|t| t.contains("Enter")),
-                    "{h} {at}: {text:?}"
+                    "{height} {at}: {text:?}"
                 );
             }
         }

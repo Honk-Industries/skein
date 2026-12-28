@@ -6,16 +6,11 @@
 //! continued.
 
 use crate::changes;
-use crate::claude_code;
-use crate::config::{validate_no_duplicate_json_keys, Billing, SkeinConfig, ViewConfig};
-use crate::context::{Context, WARN};
+use crate::config::{validate_no_duplicate_json_keys, Billing};
+use crate::context::WARN;
 use crate::credential::read_key;
 use crate::durability::{sha256_hex, trigger_sigkill};
-use crate::exec::{plain_path, End, PrivateFolder, View};
 use crate::follow::{attend, Live};
-use crate::http_client::{
-    dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER,
-};
 use crate::interrupt::{self, is_cancelled, send_cancellable};
 use crate::journal::{
     self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker, ToolResult, Watch, Why,
@@ -23,7 +18,13 @@ use crate::journal::{
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::notes;
 use crate::picture::Picture;
-use crate::plan;
+use crate::provider::chatgpt_auth;
+use crate::provider::claude_code;
+use crate::provider::{
+    dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER,
+};
+use crate::run::{RunConfig, ViewSettings};
+use crate::sandbox::{plain_path, End, PrivateFolder, View};
 use crate::search;
 use crate::spend::Spend;
 use crate::subagents;
@@ -168,30 +169,41 @@ struct Step {
 
 /// Record the next message that arrived during the turn. `done` includes messages queued for after the turn.
 /// Duplicates are detected here, because only the process that holds the lock sees all messages.
-fn record_next_message(j: &mut Journal, beside: Option<&Path>, done: bool) -> Result<bool, String> {
+fn record_next_message(
+    journal: &mut Journal,
+    beside: Option<&Path>,
+    done: bool,
+) -> Result<bool, String> {
     let Some(dir) = beside else { return Ok(false) };
-    let n = loop {
-        let Some(n) = notes::take(dir, done, j.thread())? else {
+    let note = loop {
+        let Some(note) = notes::take(dir, done, journal.thread())? else {
             return Ok(false);
         };
-        let words = (n.text.as_str(), n.piped.as_deref(), n.pictures.as_slice());
-        if !n.after.is_some_and(|a| j.thread().has_said(a, words)) {
-            break n;
+        let words = (
+            note.text.as_str(),
+            note.piped.as_deref(),
+            note.pictures.as_slice(),
+        );
+        if !note
+            .after
+            .is_some_and(|after| journal.thread().has_said(after, words))
+        {
+            break note;
         }
-        notes::forget(dir, &n.id);
+        notes::forget(dir, &note.id);
     };
-    let offers = web::new_user_addresses(j.thread(), n.by, &n.text, &[]);
-    j.append(Record::Say {
-        text: n.text,
-        by: n.by,
-        piped: n.piped,
-        pictures: n.pictures,
-        note: Some(n.id.clone()),
+    let offers = web::new_user_addresses(journal.thread(), note.by, &note.text, &[]);
+    journal.append(Record::Say {
+        text: note.text,
+        by: note.by,
+        piped: note.piped,
+        pictures: note.pictures,
+        note: Some(note.id.clone()),
         offers,
         with: Vec::new(),
-        after: n.after,
+        after: note.after,
     })?;
-    notes::forget(dir, &n.id);
+    notes::forget(dir, &note.id);
     Ok(true)
 }
 
@@ -200,7 +212,7 @@ const MAX_ANSWER_TIME: Duration = Duration::from_secs(180);
 
 /// The parameters of a model call, apart from its content.
 struct Call<'a> {
-    cfg: &'a SkeinConfig,
+    cfg: &'a RunConfig,
     api_key: Option<&'a str>,
     tools: &'a [Value],
     crash_step: CrashStep,
@@ -245,7 +257,7 @@ fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
 fn call_model(
     call: &Call,
     id: &str,
-    j: &mut Journal,
+    journal: &mut Journal,
     timeout: Duration,
     claude: &mut Option<claude_code::Session>,
 ) -> Result<Step, String> {
@@ -263,19 +275,11 @@ fn call_model(
     } = *call;
     let api = Api::of(&cfg.route);
     let mut params = api.params(&cfg.route, tools);
-    if cfg.subagent && api == Api::ClaudeCode {
-        // Subagents are short-lived, and the one-hour cache uses more of the subscription's allowance.
-        params["cache"] = json!("5m");
-    }
     if last {
         params[journal::LAST] = json!(journal::ANSWER_NOW);
     }
-    // Only on the second attempt, because it is expensive: some providers then omit the tool definitions, which
-    // invalidates the prompt cache. DeepSeek's template also drops the model's earlier reasoning.
-    if ignored_instruction && api == Api::Chat {
-        params["tool_choice"] = json!("none");
-    }
-    let records = &j.thread().records;
+    crate::provider::prepare_params(api, &mut params, cfg.subagent, ignored_instruction);
+    let records = &journal.thread().records;
     let body = journal::request(
         api,
         &cfg.route.base_url,
@@ -303,7 +307,7 @@ fn call_model(
         price: cfg.route.price.clone(),
         reserved: PicoUsd::ZERO,
     };
-    j.append(Record::Intent {
+    journal.append(Record::Intent {
         id: id.to_string(),
         effect: Effect::Model(request),
     })?;
@@ -323,7 +327,7 @@ fn call_model(
     let sane = PicoUsd::parse_decimal_str("1000.00", false).ok();
     let request_bytes = body.len();
     let mut text = Live::begin(live, id, api_key, api);
-    let session = j.thread().id();
+    let session = journal.thread().id();
     let mut reply = if let Some(program) = &cfg.route.claude_code {
         claude_code::step(claude, program, &body, &results, timeout, &mut text)
     } else if prompt_stop {
@@ -353,7 +357,7 @@ fn call_model(
     {
         if (bare || reason == NO_ANSWER)
             && cfg.route.billing == Billing::Local
-            && Spend::local_is_free(j.thread())
+            && Spend::local_is_free(journal.thread())
         {
             reply.billing = BillingOutcome::VerifiedZero {
                 reason: format!("local_route: {reason}"),
@@ -400,7 +404,7 @@ fn call_model(
 
     if reply.status == ReplyStatus::Completed
         && reply.tool_calls.is_empty()
-        && is_untranslated_call(&reply.text)
+        && crate::provider::chat::is_untranslated_call(&reply.text)
     {
         reply.status = ReplyStatus::Failed;
         reply.error = Some(
@@ -442,7 +446,7 @@ fn call_model(
     {
         errors = vec![format!("upstream HTTP {http}: {}", errors.join("; "))];
     }
-    let kept = j.append(receipt(&reply));
+    let kept = journal.append(receipt(&reply));
     Live::end(live);
     if let Err(e) = kept {
         // Without a durable receipt, the outcome is unknown.
@@ -550,20 +554,20 @@ fn renewal_id(op_id: &str, n: u32) -> String {
 
 /// Renew an expired sign-in token. Like every other action, this is recorded.
 fn renew_sign_in(
-    cfg: &SkeinConfig,
+    cfg: &RunConfig,
     file: &str,
     id: String,
-    j: &mut Journal,
+    journal: &mut Journal,
     needed_for: Duration,
 ) -> Result<String, String> {
-    let url = plan::token_url(&cfg.route.base_url)?;
-    j.append(Record::Intent {
+    let url = chatgpt_auth::token_url(&cfg.route.base_url)?;
+    journal.append(Record::Intent {
         id: id.clone(),
         effect: Effect::Renewal { url: url.clone() },
     })?;
     let began = Instant::now();
-    let done = plan::renew(file, &url, needed_for);
-    j.append(Record::Receipt {
+    let done = chatgpt_auth::renew(file, &url, needed_for);
+    journal.append(Record::Receipt {
         id,
         duration_ms: began.elapsed().as_millis() as u64,
         outcome: Outcome::Renewal {
@@ -576,7 +580,7 @@ fn renew_sign_in(
 
 /// How the user continues a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Go<'a> {
+pub enum RunAction<'a> {
     Say(&'a str),
     /// Continue from the last record and repeat a request that has no response. Only the user can decide
     /// this.
@@ -585,7 +589,7 @@ pub enum Go<'a> {
 
 /// Optional parameters of a run.
 #[derive(Default)]
-pub struct Extras<'a> {
+pub struct RunOptions<'a> {
     /// The directory for anchors, which are used to detect copies of a thread. Required for stored threads.
     pub anchors: Option<&'a Path>,
     pub role: Option<&'a str>,
@@ -594,13 +598,13 @@ pub struct Extras<'a> {
     pub watch: Option<Watch>,
     /// The new terms of the thread, and its terms at the time they were determined.
     pub terms: Option<(Terms, Option<Terms>)>,
-    /// The author of the message in `Go::Say`, and its piped input.
+    /// The author of the message in `RunAction::Say`, and its piped input.
     pub by: Option<Speaker>,
     pub piped: Option<String>,
     pub pictures: Vec<Picture>,
     /// The number of records when the request was made, used to detect duplicates.
     pub after: Option<u64>,
-    /// Subagents requested by the user together with `Go::Say`. They run before the model is asked, so the
+    /// Subagents requested by the user together with `RunAction::Say`. They run before the model is asked, so the
     /// model can't skip them.
     pub with: Vec<String>,
     /// For web subagents: the addresses from the user's messages in the lead's thread.
@@ -612,13 +616,13 @@ pub struct Extras<'a> {
 
 /// Run a thread until it needs the user. If a turn was started, its end is recorded.
 pub fn execute(
-    cfg: &SkeinConfig,
+    cfg: &RunConfig,
     op_id: &str,
-    go: Go,
+    action: RunAction,
     thread_dir: Option<&Path>,
     crash_step: CrashStep,
     cancel_at: CancelBoundary,
-    extras: Extras,
+    extras: RunOptions,
 ) -> Result<RunOutcome, String> {
     let start = Instant::now();
     // Failures before the thread is opened leave nothing behind.
@@ -628,7 +632,7 @@ pub fn execute(
         );
     }
     cfg.validate()?;
-    let place = match (thread_dir, extras.anchors) {
+    let stored_thread = match (thread_dir, extras.anchors) {
         (Some(dir), Some(anchors)) => Some((dir, anchors)),
         (Some(_), None) => return Err("a stored thread requires an anchor directory".to_string()),
         (None, _) => None,
@@ -647,7 +651,7 @@ pub fn execute(
         (page_cache, folder) = (Some(all), Some(own));
     }
     let pages = cfg.pages.as_ref().zip(folder.as_ref()).map(|(v, f)| {
-        Ok::<_, String>(ViewConfig {
+        Ok::<_, String>(ViewSettings {
             read: vec![plain_path(&f.0)?],
             write: Vec::new(),
             resolved: true,
@@ -677,7 +681,7 @@ pub fn execute(
         tools.extend(cfg.search.as_ref().map(|s| search::tool_schema(s, cfg.web)));
         tools.extend(cfg.web.then(web::tool_schema));
     }
-    tools.extend(subagents::tool_schema(cfg).filter(|_| place.is_some()));
+    tools.extend(subagents::tool_schema(cfg).filter(|_| stored_thread.is_some()));
     let with_tools = !tools.is_empty();
     let (max_requests, max_wall) = if with_tools {
         (
@@ -710,11 +714,11 @@ pub fn execute(
         .filter(|_| cfg.route.billing == Billing::Subscription);
     let mut api_key = match (cfg.route.credential_file.as_deref(), sign_in) {
         (None, _) => None,
-        (_, Some(file)) => plan::read_token(file, one_request)?,
+        (_, Some(file)) => chatgpt_auth::read_token(file, one_request)?,
         (Some(file), None) => Some(read_key(file)?),
     };
 
-    let Extras {
+    let RunOptions {
         watch,
         terms,
         by,
@@ -730,7 +734,7 @@ pub fn execute(
     // This lock identifies the worker to processes that follow or stop it. It is declared before the journal,
     // so that it is released after it.
     let attended = live.is_some();
-    let live = match (live, place) {
+    let live = match (live, stored_thread) {
         (Some(kept), Some((dir, _))) => {
             if kept.get().is_none() {
                 let _ = kept.set(attend(dir)?);
@@ -739,62 +743,67 @@ pub fn execute(
         }
         _ => None,
     };
-    let mut j = match place {
+    let mut journal = match stored_thread {
         None => Journal::in_memory()?,
         Some((dir, anchors)) => {
-            let mut j = match go {
-                Go::Say(_) => Journal::open_for(dir, extras.role)?,
-                Go::Resend => Journal::open_existing(dir, extras.role)?,
+            let mut journal = match action {
+                RunAction::Say(_) => Journal::open_for(dir, extras.role)?,
+                RunAction::Resend => Journal::open_existing(dir, extras.role)?,
             };
-            j.anchor(anchors)?;
-            j
+            journal.anchor(anchors)?;
+            journal
         }
     };
     // The thread is locked now. Check that the assumptions made before are still true.
     if let Some(after) = after {
-        let words = if let Go::Say(text) = go {
+        let words = if let RunAction::Say(text) = action {
             Some((text, piped.as_deref(), pictures.as_slice()))
         } else {
             None
         };
-        if j.thread().has_taken(after, words)? {
+        if journal.thread().has_taken(after, words)? {
             return Err(ALREADY_ACCEPTED.to_string());
         }
     }
     if let Some((_, seen)) = &terms {
-        if j.thread().terms() != seen.as_ref() {
+        if journal.thread().terms() != seen.as_ref() {
             return Err("the thread was changed by another process; try again".to_string());
         }
     }
     if let Some(watch) = watch {
-        j.watch(watch);
+        journal.watch(watch);
     }
     // A run that reached a sign-in renewal has already recorded its message.
-    if j.thread().has_effect(&model_id(1)) || j.thread().has_effect(&renewal_id(op_id, 1)) {
+    if journal.thread().has_effect(&model_id(1))
+        || journal.thread().has_effect(&renewal_id(op_id, 1))
+    {
         return Err(format!("duplicate op_id rejected: {op_id}"));
     }
     let beside = thread_dir.filter(|_| attended);
-    changes::recover(&mut j)?;
+    changes::recover(&mut journal)?;
     if let Some(folder) = &folder {
-        j.thread()
+        journal
+            .thread()
             .records
             .iter()
             .try_for_each(|r| web::write_page(&folder.0, r))?;
     }
-    let new_terms = terms.map(|t| t.0).filter(|t| j.thread().terms() != Some(t));
-    match go {
-        Go::Say(text) => {
+    let new_terms = terms
+        .map(|t| t.0)
+        .filter(|t| journal.thread().terms() != Some(t));
+    match action {
+        RunAction::Say(text) => {
             if let Some(t) = new_terms {
-                j.append(Record::Terms(t))?;
+                journal.append(Record::Terms(t))?;
             }
             // Record earlier unread messages first, in their original order.
-            while record_next_message(&mut j, beside, false)? {}
+            while record_next_message(&mut journal, beside, false)? {}
             // These can include the current message, if a previous worker was killed before reading it.
             let words = (text, piped.as_deref(), pictures.as_slice());
-            if !with.is_empty() || !after.is_some_and(|a| j.thread().has_said(a, words)) {
+            if !with.is_empty() || !after.is_some_and(|a| journal.thread().has_said(a, words)) {
                 let by = by.or(Some(Speaker::Owner));
-                let offers = web::new_user_addresses(j.thread(), by, text, &offers);
-                j.append(Record::Say {
+                let offers = web::new_user_addresses(journal.thread(), by, text, &offers);
+                journal.append(Record::Say {
                     text: text.to_string(),
                     by,
                     piped,
@@ -806,19 +815,19 @@ pub fn execute(
                 })?
             }
         }
-        Go::Resend => {
-            let done = j.thread().next() == Next::Wait;
+        RunAction::Resend => {
+            let done = journal.thread().next() == Next::Wait;
             let next = beside
                 .filter(|_| done)
-                .map(|dir| notes::waiting(dir, Some(j.thread())));
+                .map(|dir| notes::waiting(dir, Some(journal.thread())));
             if done && next.is_none_or(|n| n.is_empty()) {
                 return Err(NOTHING.to_string());
             }
             if let Some(t) = new_terms {
-                j.append(Record::Terms(t))?;
+                journal.append(Record::Terms(t))?;
             }
             // The turn is done. A message that arrived in the meantime starts the next one.
-            if done && !record_next_message(&mut j, beside, true)? {
+            if done && !record_next_message(&mut journal, beside, true)? {
                 return Err(NOTHING.to_string());
             }
         }
@@ -847,7 +856,7 @@ pub fn execute(
         let send = thread_dir
             .filter(|_| with_tools)
             .map_or_else(Vec::new, |d| {
-                subagents::requested_by_user(&j.thread().records, d)
+                subagents::requested_by_user(&journal.thread().records, d)
             });
         let mut by_user = (!send.is_empty()).then(|| ToolCall {
             id: "by-user".to_string(),
@@ -859,24 +868,24 @@ pub fn execute(
         });
         loop {
             let is_by_user = by_user.is_some();
-            match by_user
-                .take()
-                .map_or_else(|| j.thread().next(), |call| Next::RunTools(vec![call]))
-            {
+            match by_user.take().map_or_else(
+                || journal.thread().next(),
+                |call| Next::RunTools(vec![call]),
+            ) {
                 Next::Wait => {
                     let step = last.ok_or(NOTHING)?;
-                    let r = step.reply;
+                    let reply = step.reply;
                     return Ok(RunOutcome {
                         op_id: op_id.to_string(),
-                        assistant_text: r.text,
-                        http_status: r.http_status.unwrap_or(0),
-                        response_provider: r.response_provider,
-                        response_model: r.response_model,
-                        prompt_tokens: r.prompt_tokens,
-                        cached_tokens: r.cached_tokens,
-                        completion_tokens: r.completion_tokens,
-                        reasoning_tokens: r.reasoning_tokens,
-                        billing: r.billing,
+                        assistant_text: reply.text,
+                        http_status: reply.http_status.unwrap_or(0),
+                        response_provider: reply.response_provider,
+                        response_model: reply.response_model,
+                        prompt_tokens: reply.prompt_tokens,
+                        cached_tokens: reply.cached_tokens,
+                        completion_tokens: reply.completion_tokens,
+                        reasoning_tokens: reply.reasoning_tokens,
+                        billing: reply.billing,
                         wire_request_bytes: step.request_bytes,
                         wire_request_sha256: step.request_sha256,
                         requests_executed: with_tools.then_some(requests),
@@ -896,8 +905,8 @@ pub fn execute(
                     if cfg.spends_money() {
                         thread_dir
                             .map_or_else(
-                                || Spend::of(j.thread()),
-                                |dir| Spend::of_all(j.thread(), dir),
+                                || Spend::of(journal.thread()),
+                                |dir| Spend::of_all(journal.thread(), dir),
                             )?
                             .may_send_request(
                                 &cfg.stop.clone().unwrap_or_default(),
@@ -913,26 +922,26 @@ pub fn execute(
                         )));
                     }
                     check_wall_remaining(start, max_wall).map_err(limit)?;
-                    while record_next_message(&mut j, beside, false)? {
+                    while record_next_message(&mut journal, beside, false)? {
                         // There is more new content than the tool results it is waiting for, so the whole
                         // conversation has to be sent again.
                         claude = None;
                     }
-                    if let Some(kept) = output_to_omit(cfg, &j) {
-                        j.append(Record::Shortened { kept: Some(kept) })?;
+                    if let Some(kept) = output_to_omit(cfg, &journal) {
+                        journal.append(Record::Shortened { kept: Some(kept) })?;
                         claude = None;
                     }
                     if let Some(file) = sign_in {
                         let needed =
                             one_request.min(check_wall_remaining(start, max_wall).map_err(limit)?);
-                        api_key = plan::read_token(file, needed)?;
+                        api_key = chatgpt_auth::read_token(file, needed)?;
                         if api_key.is_none() {
                             renewals += 1;
                             api_key = Some(renew_sign_in(
                                 cfg,
                                 file,
                                 renewal_id(op_id, renewals),
-                                &mut j,
+                                &mut journal,
                                 needed,
                             )?);
                         }
@@ -955,17 +964,16 @@ pub fn execute(
                         last: answer_now,
                         ignored_instruction,
                     };
-                    let step =
-                        call_model(&call, &id, &mut j, timeout, &mut claude).map_err(|error| {
-                            Ended {
-                                why: if attended && is_cancelled() {
-                                    Why::Stopped
-                                } else {
-                                    Why::Failed
-                                },
-                                error,
-                            }
-                        })?;
+                    let step = call_model(&call, &id, &mut journal, timeout, &mut claude).map_err(
+                        |error| Ended {
+                            why: if attended && is_cancelled() {
+                                Why::Stopped
+                            } else {
+                                Why::Failed
+                            },
+                            error,
+                        },
+                    )?;
                     settled = match (settled, &step.reply.billing) {
                         (Some(sum), BillingOutcome::Settled { cost_picos }) => {
                             Some(sum.checked_add(*cost_picos)?)
@@ -993,7 +1001,7 @@ pub fn execute(
                         let wall = left.saturating_sub(reserve);
                         tool_calls += 1;
                         let id = format!("{op_id}-t{tool_calls}");
-                        j.append(Record::Intent {
+                        journal.append(Record::Intent {
                             id: id.clone(),
                             effect: Effect::Tool(call.clone()),
                         })?;
@@ -1028,8 +1036,14 @@ pub fn execute(
                                 took = began.elapsed();
                                 done
                             };
-                            match changes::run_and_record(&mut before, view, &mut j, &id, wall, run)
-                            {
+                            match changes::run_and_record(
+                                &mut before,
+                                view,
+                                &mut journal,
+                                &id,
+                                wall,
+                                run,
+                            ) {
                                 Err(e) => refuse(format!("not_run: {e}")),
                                 Ok((done, None)) => done,
                                 Ok((done, trouble)) => ToolResult {
@@ -1057,10 +1071,10 @@ pub fn execute(
                                 searches: limits.max_searches.saturating_sub(searches),
                             };
                             // Searches cost money regardless of how the model is billed.
-                            let may = |j: &Journal| {
+                            let may = |journal: &Journal| {
                                 let all = thread_dir.map_or_else(
-                                    || Spend::of(j.thread()),
-                                    |d| Spend::of_all(j.thread(), d),
+                                    || Spend::of(journal.thread()),
+                                    |d| Spend::of_all(journal.thread(), d),
                                 )?;
                                 all.may_send_request(
                                     &cfg.stop.clone().unwrap_or_default(),
@@ -1068,23 +1082,24 @@ pub fn execute(
                                 )
                             };
                             let (done, found, sent) =
-                                search::run(&context, &call, &id, &mut j, may)?;
+                                search::run(&context, &call, &id, &mut journal, may)?;
                             took = began.elapsed();
                             searches += u32::from(sent);
                             if let Some(found) = found {
                                 web::write_page(&folder.0, &found)?;
-                                j.append(found)?;
+                                journal.append(found)?;
                             }
                             done
                         } else if let (Some(folder), Some(page_cache), true, web::NAME) =
                             (&folder, &page_cache, cfg.web, call.function.name.as_str())
                         {
                             let began = Instant::now();
-                            let (done, page) = web::open(j.thread(), page_cache, &call, &id, wall);
+                            let (done, page) =
+                                web::open(journal.thread(), page_cache, &call, &id, wall);
                             took = began.elapsed();
                             if let Some(page) = page {
                                 web::write_page(&folder.0, &page)?;
-                                j.append(page)?;
+                                journal.append(page)?;
                             }
                             done
                         } else if let (Some(dir), subagents::NAME, false) = (
@@ -1094,7 +1109,7 @@ pub fn execute(
                         ) {
                             let lead = subagents::Lead {
                                 cfg,
-                                thread: j.thread(),
+                                thread: journal.thread(),
                                 dir,
                                 requests: limits.max_subagent_requests.saturating_sub(of_subagents),
                                 searches: limits.max_searches.saturating_sub(searches),
@@ -1129,7 +1144,7 @@ pub fn execute(
                                         Some(view) => changes::run_and_record(
                                             &mut before,
                                             view,
-                                            &mut j,
+                                            &mut journal,
                                             &id,
                                             wall,
                                             run,
@@ -1155,7 +1170,7 @@ pub fn execute(
                         if crash_step == CrashStep::AfterToolExecBeforeReceipt {
                             trigger_sigkill();
                         }
-                        j.append(Record::Receipt {
+                        journal.append(Record::Receipt {
                             id,
                             duration_ms: took.as_millis() as u64,
                             outcome: Outcome::Tool(result),
@@ -1190,7 +1205,7 @@ pub fn execute(
         // If the response itself contains the reason for the failure, it isn't recorded twice.
         let said = why == Why::Failed
             && matches!(
-                j.thread().records.last(),
+                journal.thread().records.last(),
                 Some(Record::Receipt {
                     outcome: Outcome::Model(_) | Outcome::Renewal { .. },
                     ..
@@ -1205,7 +1220,7 @@ pub fn execute(
                 _ => error.clone(),
             };
             // If this can't be written either, the thread is shown as interrupted, which is correct.
-            let _ = j.append(Record::End { why, detail });
+            let _ = journal.append(Record::End { why, detail });
         }
         error
     })
@@ -1222,19 +1237,10 @@ fn with_note(result: &str) -> String {
     }
 }
 
-/// DeepSeek requests tools in a format of its own, which the provider has to translate. If the provider
-/// doesn't, the request appears as text and would be mistaken for an answer.
-fn is_untranslated_call(text: &str) -> bool {
-    let last = text.trim_end().lines().last().unwrap_or("");
-    text.lines().any(|l| l.starts_with("<｜DSML｜"))
-        && last.contains("</｜DSML｜")
-        && last.ends_with("calls>")
-}
-
 /// Whether older command output should be omitted now, and which output to keep. For the user's threads, only
 /// if the route is configured for it; subagents always do it, because no user is present to free up context.
 /// Done in few large steps, because each one invalidates part of the provider's cache.
-fn output_to_omit(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
+fn output_to_omit(cfg: &RunConfig, journal: &Journal) -> Option<journal::Newest> {
     let own = || {
         cfg.route
             .context_tokens
@@ -1242,11 +1248,11 @@ fn output_to_omit(cfg: &SkeinConfig, j: &Journal) -> Option<journal::Newest> {
             .map(|all| all / 100 * WARN)
     };
     let at = cfg.route.shorten_at.or_else(own)?;
-    let context = Context::of(j.thread());
+    let context = crate::context_usage::of_thread(journal.thread());
     if context.measured.unwrap_or(0) + context.estimated < at {
         return None;
     }
-    journal::newest(&j.thread().records, at / 4)
+    journal::newest(&journal.thread().records, at / 4)
         .filter(|k| context.outputs.saturating_sub(k.tokens) >= at / 10)
 }
 

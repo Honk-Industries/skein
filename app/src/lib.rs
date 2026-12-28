@@ -4,18 +4,13 @@
 pub mod app;
 pub mod cited;
 pub mod code;
-/// Shared with the engine, so that both use the same wording.
-#[path = "../../src/context.rs"]
-pub mod context;
+pub use skein_shared::{context, name};
 pub mod dogs;
 pub mod edit;
 pub mod event;
 pub mod goose;
 pub mod menu;
 pub mod model;
-/// Shared with the engine, so that both derive the same thread name.
-#[path = "../../src/name.rs"]
-pub mod name;
 pub mod picture;
 pub mod real;
 pub mod shell;

@@ -41,16 +41,16 @@ pub enum Tail {
 
 fn digest(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) -> String {
     let mut head = format!("{}|{seq}|", layout.magic);
-    for m in meta {
-        head.push_str(m);
+    for part in meta {
+        head.push_str(part);
         head.push('|');
     }
     head.push_str(prev);
     head.push('|');
-    let mut h = Sha256::new();
-    h.update(head.as_bytes());
-    h.update(payload);
-    hex_encode(&h.finalize())
+    let mut hasher = Sha256::new();
+    hasher.update(head.as_bytes());
+    hasher.update(payload);
+    hex_encode(&hasher.finalize())
 }
 
 fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) -> bool {
@@ -279,11 +279,20 @@ pub fn repair_torn_tail(path: &Path, layout: &Layout) -> Result<u64, String> {
         Tail::Clean => Ok(0),
         Tail::Corrupt { detail, .. } => Err(format!("refused_corruption: {detail}")),
         Tail::Torn { offset, .. } => {
-            let f = own_file(path, OpenOptions::new().write(true))
-                .map_err(|e| format!("open for repair: {e}"))?;
-            f.set_len(offset).map_err(|e| format!("truncate: {e}"))?;
-            durable_sync_file(&f).map_err(|e| format!("sync repaired log: {e}"))?;
+            let file = own_file(path, OpenOptions::new().write(true))
+                .map_err(|error| format!("open for repair: {error}"))?;
+            file.set_len(offset)
+                .map_err(|error| format!("truncate: {error}"))?;
+            durable_sync_file(&file).map_err(|error| format!("sync repaired log: {error}"))?;
             Ok(raw.len() as u64 - offset)
         }
+    }
+}
+
+/// Why only the first part of a log could be read.
+pub fn tail_problem(tail: &Tail) -> Option<String> {
+    match tail {
+        Tail::Clean => None,
+        Tail::Torn { detail, .. } | Tail::Corrupt { detail, .. } => Some(detail.clone()),
     }
 }

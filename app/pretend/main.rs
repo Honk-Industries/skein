@@ -38,7 +38,7 @@ Usage: skein-pretend [command]          Everything here is pretend.
   put-away NAME
   name NAME NEW-NAME
 
-  read FILE                 show a real thread: skein export --thread DIR | skein-pretend read -
+  read FILE                 show a real thread: skein show -j NAME > FILE; skein-pretend read FILE
   refs --file FILE          the same for a real thread
   real FILE...              open real threads in the interface
   real --play SPEED FILE... the same, played again from the start, SPEED times faster
@@ -105,7 +105,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 files => (None, files),
             };
             if files.is_empty() {
-                return Err("which files? make them with: skein open NAME --json > FILE".into());
+                return Err("which files? make them with: skein show -j NAME > FILE".into());
             }
             let mut all = Vec::new();
             let mut last = String::new();

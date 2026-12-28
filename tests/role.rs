@@ -81,7 +81,7 @@ impl Home {
                 .to_string()
         })
     }
-    fn cfg(&self, role: &str) -> skein::config::SkeinConfig {
+    fn cfg(&self, role: &str) -> skein::run::RunConfig {
         settings(
             &self.0.join(".config/skein"),
             role,
@@ -738,7 +738,7 @@ fn role_setting_can_be_reset() {
     let text = "{\n  \"like\": \"look\",\n  \"effort\": \"high\",   \"limits\": {\"max_requests\": 5, \"max_wall_seconds\": 60}\n}\n";
     home.user_config("roles/mine.json", text);
     assert!(setting("mine", "files")["reset"].is_null());
-    assert!(setting("mine", "requests")["reset"]["grows"]
+    assert!(setting("mine", "requests")["reset"]["adds_permissions"]
         .as_str()
         .unwrap()
         .contains("requests instead of 5"));
@@ -846,7 +846,7 @@ fn role_details_mark_settings_that_extend_permissions() {
             .find(|c| c["value"] == value)
             .cloned();
         let pick = pick.unwrap_or_else(|| panic!("{key}={value}: {row}"));
-        pick["grows"].as_str().unwrap_or("").to_string()
+        pick["adds_permissions"].as_str().unwrap_or("").to_string()
     };
     assert_eq!(
         gains(&look, "files", "change"),
@@ -1188,18 +1188,18 @@ fn talk_is_the_default_where_files_cannot_be_read() {
         all.map(|r| r["name"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(is("", "usual"), ["talk"]);
+    assert_eq!(is("", "default"), ["talk"]);
     assert_eq!(
-        is("", "stuck"),
+        is("", "blocked_reason"),
         ["edit", "look", "audit", "plan", "research", "review"]
     );
     assert_eq!(
-        (is("work", "usual"), is("work", "stuck")),
+        (is("work", "default"), is("work", "blocked_reason")),
         (vec!["look".to_string()], vec![])
     );
     // Other errors in the settings are still reported.
     home.user_config("routes/torn.json", "{");
-    assert_eq!(is("work", "usual"), ["look"]);
+    assert_eq!(is("work", "default"), ["look"]);
     let said = begun("work", &["-n", "torn"]);
     assert!(said.contains("torn.json"), "{said}");
     fs::remove_file(home.0.join(".config/skein/routes/torn.json")).unwrap();

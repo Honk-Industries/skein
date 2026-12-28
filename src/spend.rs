@@ -6,12 +6,10 @@
 //! that was not reported.
 
 use crate::config::{Billing, StopConfig};
-use crate::context::Context;
 use crate::frame::Tail;
-use crate::http_client::ReplyStatus;
-use crate::journal::{shortened, Effect, Outcome, Record, Thread};
+use crate::journal::{Effect, Outcome, Record, Thread};
 use crate::money::{BillingOutcome, PicoUsd};
-use crate::picture::TOKENS;
+use crate::provider::ReplyStatus;
 use crate::{follow, journal, subagents};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -67,23 +65,23 @@ impl Spend {
 
     /// The cost of some of a thread's records.
     pub fn of_records(records: &[Record], thread: &Thread) -> Result<Self, String> {
-        let mut s = Self::default();
-        for r in records {
-            match r {
+        let mut total = Self::default();
+        for record in records {
+            match record {
                 Record::Receipt {
-                    outcome: Outcome::Model(m),
+                    outcome: Outcome::Model(reply),
                     ..
-                } if m.status != ReplyStatus::NotSent => match m.billing {
+                } if reply.status != ReplyStatus::NotSent => match reply.billing {
                     BillingOutcome::Settled { cost_picos } => {
-                        s.settled = s.settled.checked_add(cost_picos)?;
-                        s.largest = s.largest.max(cost_picos);
+                        total.settled = total.settled.checked_add(cost_picos)?;
+                        total.largest = total.largest.max(cost_picos);
                     }
                     BillingOutcome::Unknown {
                         reported_cost_picos,
                         ..
                     } => {
-                        s.unknown += 1;
-                        s.largest = s.largest.max(reported_cost_picos.unwrap_or_default());
+                        total.unknown += 1;
+                        total.largest = total.largest.max(reported_cost_picos.unwrap_or_default());
                     }
                     BillingOutcome::VerifiedZero { .. } | BillingOutcome::NotMetered => {}
                 },
@@ -91,25 +89,37 @@ impl Spend {
                     id,
                     effect: Effect::Search(sent),
                 } => {
-                    let of_it =
-                        |r: &&Record| matches!(r, Record::Receipt { id: of, .. } if of == id);
-                    let end = records.iter().find(of_it);
-                    if !matches!(end, Some(Record::Receipt { outcome: Outcome::Search(e), .. }) if !e.sent)
-                    {
-                        s.searches += 1;
-                        s.searched = s
+                    let mut finished = None;
+                    for candidate in records {
+                        if let Record::Receipt { id: of, .. } = candidate {
+                            if of == id {
+                                finished = Some(candidate);
+                                break;
+                            }
+                        }
+                    }
+                    let not_sent = matches!(
+                        finished,
+                        Some(Record::Receipt {
+                            outcome: Outcome::Search(end),
+                            ..
+                        }) if !end.sent
+                    );
+                    if !not_sent {
+                        total.searches += 1;
+                        total.searched = total
                             .searched
                             .checked_add(PicoUsd::parse_decimal_str(&sent.price_usd, false)?)?;
                     }
                 }
                 Record::Intent {
                     id,
-                    effect: Effect::Model(m),
-                } if m.may_cost() && thread.is_open(id) => s.unknown += 1,
+                    effect: Effect::Model(effect),
+                } if effect.may_cost() && thread.is_open(id) => total.unknown += 1,
                 _ => {}
             }
         }
-        Ok(s)
+        Ok(total)
     }
 
     /// The combined cost of all threads that share a spending threshold: a lead and its subagents. A subagent's
@@ -131,15 +141,15 @@ impl Spend {
             if !other.join(journal::FILE).is_file() {
                 continue;
             }
-            let (t, tail) = journal::read(other).map_err(bad)?;
+            let (thread, tail) = journal::read(other).map_err(bad)?;
             if let Tail::Corrupt { detail, .. } = tail {
                 return Err(bad(detail));
             }
-            let mut s = Self::of(&t)?;
-            if busy && s.unknown > 0 && t.awaits_reply() {
-                (s.unknown, s.under_way) = (s.unknown - 1, 1);
+            let mut spent = Self::of(&thread)?;
+            if busy && spent.unknown > 0 && thread.awaits_reply() {
+                (spent.unknown, spent.under_way) = (spent.unknown - 1, 1);
             }
-            all = all.plus(&s)?;
+            all = all.plus(&spent)?;
         }
         Ok(all)
     }
@@ -148,18 +158,18 @@ impl Spend {
     /// forward requests to a paid service, which only its responses reveal.
     pub fn local_is_free(thread: &Thread) -> bool {
         let (mut local, mut free) = (false, false);
-        for r in &thread.records {
-            match r {
+        for record in &thread.records {
+            match record {
                 Record::Intent {
-                    effect: Effect::Model(m),
+                    effect: Effect::Model(model),
                     ..
-                } => local = m.billing == Some(Billing::Local),
+                } => local = model.billing == Some(Billing::Local),
                 Record::Receipt {
-                    outcome: Outcome::Model(m),
+                    outcome: Outcome::Model(reply),
                     ..
                 } if local => {
-                    let answered = m.status == ReplyStatus::Completed;
-                    match &m.billing {
+                    let answered = reply.status == ReplyStatus::Completed;
+                    match &reply.billing {
                         BillingOutcome::VerifiedZero { .. } => free |= answered,
                         BillingOutcome::Unknown {
                             reported_cost_picos: None,
@@ -227,91 +237,6 @@ impl Spend {
                 }
             )),
             Some(_) => Ok(()),
-        }
-    }
-}
-
-impl Context {
-    /// The context used by a thread in its next request.
-    pub fn of(thread: &Thread) -> Self {
-        let mut c = Self::default();
-        thread.records.iter().for_each(|r| c.take(r));
-        c
-    }
-
-    /// Whether omitting command output would free up enough context to justify the loss of information.
-    pub fn can_be_shortened(&self) -> bool {
-        self.outputs > 0 && self.outputs * 20 >= self.measured.unwrap_or(0) + self.estimated
-    }
-
-    pub fn take(&mut self, r: &Record) {
-        match r {
-            // Models can count the same text differently.
-            Record::Terms(t) => {
-                if *self == Self::default() {
-                    self.add(t.system.as_ref().map_or(0, String::len));
-                }
-                self.estimated = self
-                    .estimated
-                    .saturating_add(self.measured.take().unwrap_or(0));
-            }
-            Record::Say {
-                text,
-                piped,
-                pictures,
-                ..
-            } => {
-                self.add(text.len() + piped.as_ref().map_or(0, String::len));
-                let shown = pictures.len() as u64 * TOKENS;
-                self.estimated = self.estimated.saturating_add(shown);
-                self.outputs = self.outputs.saturating_add(shown);
-            }
-            Record::Receipt {
-                outcome: Outcome::Tool(t),
-                ..
-            } => {
-                self.add(t.content.len());
-                let saved = shortened(&t.content, true)
-                    .map_or(0, |s| t.content.len().saturating_sub(s.len()))
-                    as u64
-                    / 4;
-                self.outputs = self.outputs.saturating_add(saved);
-                self.rest = self.rest.saturating_sub(saved);
-            }
-            // The measured count can be higher than an estimate based on length, but the result is never
-            // lower than the estimate of what remains.
-            Record::Shortened { kept } => {
-                let all = self
-                    .estimated
-                    .saturating_add(self.measured.take().unwrap_or(0));
-                let kept = kept.map_or(0, |k| k.tokens);
-                let gone = std::mem::replace(&mut self.outputs, kept).saturating_sub(kept);
-                self.estimated = all.saturating_sub(gone).max(self.rest.saturating_add(kept));
-            }
-            // Includes the surrounding text.
-            Record::Undone { files, asked, .. } => {
-                self.add(130 + asked.len() + files.iter().map(|f| f.len() + 2).sum::<usize>())
-            }
-            Record::Receipt {
-                outcome: Outcome::Model(m),
-                ..
-            } if m.status == ReplyStatus::Completed => {
-                let calls = m
-                    .tool_calls
-                    .iter()
-                    .map(|c| c.function.arguments.len())
-                    .sum::<usize>();
-                self.add(m.text.len() + calls);
-                if let Some(sent) = m.prompt_tokens {
-                    self.measured = Some(sent.saturating_add(m.completion_tokens.unwrap_or(0)));
-                    self.estimated = if m.completion_tokens.is_some() {
-                        0
-                    } else {
-                        (m.text.len() + calls).div_ceil(4) as u64
-                    };
-                }
-            }
-            _ => {}
         }
     }
 }

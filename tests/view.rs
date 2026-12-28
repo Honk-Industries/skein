@@ -2,9 +2,10 @@
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
-use skein::config::{SkeinConfig, ViewConfig};
-use skein::exec::{is_hidden, End, View};
+use skein::config::ViewConfig;
 use skein::journal::{self, Effect, Outcome, Record};
+use skein::run::RunConfig;
+use skein::sandbox::{is_hidden, End, View};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
@@ -49,7 +50,7 @@ impl Drop for Dir {
 fn open(folders: &[&Path], credential: Option<&Path>, max_output: usize) -> View {
     let cfg: ViewConfig =
         serde_json::from_value(json!({"read": folders, "max_output_bytes": max_output})).unwrap();
-    View::open(&cfg, credential.map(|c| c.to_str().unwrap())).unwrap()
+    View::open(&cfg.into(), credential.map(|c| c.to_str().unwrap())).unwrap()
 }
 
 fn never() -> bool {
@@ -253,7 +254,7 @@ fn only_configured_directories_are_readable() {
     // A different spelling of the path of the key file doesn't circumvent the rules.
     let data_key = format!("/System/Volumes/Data{}", key.display());
     let cfg: ViewConfig = serde_json::from_value(json!({"read": [&inside]})).unwrap();
-    assert!(View::open(&cfg, Some(&data_key))
+    assert!(View::open(&cfg.into(), Some(&data_key))
         .unwrap_err()
         .contains("canonical path"));
     // The list of mounted volumes contains the names of backups and disks.
@@ -871,7 +872,7 @@ fn truncated_output_keeps_its_start_and_end() {
 /// The home directory known to the system is never exposed, regardless of the value of `HOME`.
 #[test]
 fn changed_home_variable_does_not_bypass_home_protection() {
-    use skein::exec::homes;
+    use skein::sandbox::homes;
     use std::ffi::OsStr;
     let [own, named] = homes(None).unwrap();
     assert!(own.is_absolute() && own == named);
@@ -898,7 +899,7 @@ fn invalid_view_settings_are_rejected() {
     let load = |view: Value| {
         let mut v = base.clone();
         v["view"] = view;
-        SkeinConfig::parse_strict_json(&v.to_string()).map(|_| ())
+        RunConfig::parse_strict_json(&v.to_string()).map(|_| ())
     };
     assert_eq!(load(json!({"read": ["/usr/share"]})), Ok(()));
     for (view, why) in [
@@ -922,7 +923,7 @@ fn invalid_view_settings_are_rejected() {
     remote["view"] = json!({"read": ["/usr/share"]});
     remote["route"] = json!({"base_url": "https://provider.example/v1", "model": "m",
         "billing": "metered", "credential_file": "/k"});
-    let load_remote = |v: &Value| SkeinConfig::parse_strict_json(&v.to_string());
+    let load_remote = |v: &Value| RunConfig::parse_strict_json(&v.to_string());
     assert!(
         load_remote(&remote).unwrap().spends_money(),
         "a metered route must have a stop line"
@@ -1225,7 +1226,7 @@ fn directory_named_like_a_public_key_cannot_be_moved_to_read_its_content() {
     }
     let cfg: ViewConfig =
         serde_json::from_value(json!({"read": [inside], "write": [inside]})).unwrap();
-    let view = View::open(&cfg, None).unwrap();
+    let view = View::open(&cfg.into(), None).unwrap();
     for folder in ["id_rsa.pub", "id_dsa", "id_dsa/id_rsa_a.pub"] {
         let (_, text) = sh(
             &view,

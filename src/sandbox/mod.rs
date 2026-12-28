@@ -1,0 +1,406 @@
+//! Shell commands and their sandboxed execution.
+//!
+//! A view defines the directories a command may read and write. Commands run in a temporary directory and have
+//! no network access. Platform-specific sandboxing is implemented in `macos`.
+
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+mod macos;
+mod rules;
+#[cfg(target_os = "macos")]
+mod spawn;
+
+pub use rules::is_hidden;
+
+use self::rules::SKEIN_FOLDERS;
+use crate::journal::Used;
+use crate::run::ViewSettings;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Whether commands can be sandboxed on this system. If not, no commands are run.
+pub const SANDBOX_AVAILABLE: bool = cfg!(target_os = "macos");
+const UNSUPPORTED: &str =
+    "commands require macOS, because sandboxing is not implemented on this system. Only roles whose view is null can \
+                        be used";
+
+/// A view whose directories have been validated.
+#[derive(Debug, Clone)]
+pub struct View {
+    folders: Vec<String>,
+    /// The directories in which commands can change files.
+    writes: Vec<String>,
+    /// Skein's own directories, which commands can never access.
+    own: Vec<String>,
+    /// Credential files. Any path that starts with one of these is inaccessible.
+    keys: Vec<String>,
+    timeout: Duration,
+    max_output: usize,
+    /// The lead already holds the lock on the directories, so this subagent doesn't acquire it.
+    held: bool,
+    /// The view contains only downloaded pages, and none of the user's files.
+    pages: bool,
+}
+
+/// How a command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Exited(i32),
+    Signalled(i32),
+    TimedOut,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub struct Finished {
+    pub end: End,
+    pub output: Output,
+    /// Why a process started by the command may still be running, if so.
+    pub left: Option<String>,
+    pub used: Option<Used>,
+    /// The temporary directory, if it was kept because it contains a protected file or directory, or because
+    /// its contents could not be checked.
+    pub kept: Option<String>,
+}
+
+/// The beginning and end of a command's output. To see the omitted part, a read-only command can be run
+/// again.
+#[derive(Debug, Default)]
+pub struct Output {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    total: u64,
+}
+
+impl Output {
+    pub(crate) fn push(&mut self, bytes: &[u8], max: usize) {
+        self.total += bytes.len() as u64;
+        let (first, rest) =
+            bytes.split_at(bytes.len().min((max / 2).saturating_sub(self.head.len())));
+        self.head.extend_from_slice(first);
+        self.tail
+            .extend(&rest[rest.len().saturating_sub(max - max / 2)..]);
+        self.tail
+            .drain(..self.tail.len().saturating_sub(max - max / 2));
+    }
+
+    pub fn omitted(&self) -> u64 {
+        self.total - (self.head.len() + self.tail.len()) as u64
+    }
+
+    pub fn text(&self) -> String {
+        let mut all = self.head.clone();
+        if self.omitted() > 0 {
+            all.extend(format!("\n[{} bytes omitted]\n", self.omitted()).bytes());
+        }
+        all.extend(&self.tail);
+        String::from_utf8_lossy(&all).into_owned()
+    }
+}
+
+/// Skein's own directories, which commands can never access.
+pub(super) fn own_places(homes: &[PathBuf]) -> Result<Vec<String>, String> {
+    let all = homes.iter().flat_map(|h| SKEIN_FOLDERS.map(|o| h.join(o)));
+    all.map(|o| plain_path(&o.canonicalize().unwrap_or(o)))
+        .collect()
+}
+
+/// Why this directory can't be part of any view, regardless of the role.
+fn exclusion_reason(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'static str> {
+    if homes.iter().any(|h| h.starts_with(real)) {
+        return Some("would expose the entire home directory");
+    }
+    own.iter()
+        .any(|o| real.starts_with(o))
+        .then_some("contains Skein's keys and threads")
+}
+
+pub fn is_excluded(folder: &Path) -> bool {
+    let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
+    let own = own_places(&homes).unwrap_or_default();
+    folder
+        .canonicalize()
+        .is_ok_and(|real| exclusion_reason(&real, &homes, &own).is_some())
+}
+
+impl View {
+    pub fn open(cfg: &ViewSettings, credential_file: Option<&str>) -> Result<Self, String> {
+        if !SANDBOX_AVAILABLE {
+            return Err(UNSUPPORTED.to_string());
+        }
+        let homes = homes(std::env::var_os("HOME").as_deref())?;
+        let own = own_places(&homes)?;
+        let mut folders = Vec::new();
+        for folder in &cfg.read {
+            let real = real_path("view directory", folder)?;
+            if !real.is_dir() {
+                return Err(format!("view directory {folder:?} is not a directory"));
+            }
+            if cfg.resolved && plain_path(&real)? != *folder {
+                return Err(format!(
+                    "view directory {folder:?} was redirected to {} in the meantime; nothing was run",
+                    real.display()
+                ));
+            }
+            if let Some(why) = exclusion_reason(&real, &homes, &own) {
+                return Err(format!("view directory {folder:?} {why}"));
+            }
+            folders.push(plain_path(&real)?);
+        }
+        let mut keys = Vec::new();
+        if let Some(file) = credential_file {
+            keys.push(plain_path(&real_path("credential_file", file)?)?);
+        }
+        // Credential files of unused routes may be missing.
+        for file in cfg.keys.iter().filter(|f| Path::new(f).exists()) {
+            keys.push(plain_path(&real_path("credential_file", file)?)?);
+        }
+        let mut writes = Vec::new();
+        for folder in &cfg.write {
+            let real = real_path("view directory", folder)?;
+            if !real.is_dir() || !folders.iter().any(|f| real.starts_with(f)) {
+                return Err(format!(
+                    "view.write: {folder:?} is not inside a directory listed in view.read"
+                ));
+            }
+            if cfg.resolved && plain_path(&real)? != *folder {
+                return Err(format!(
+                    "view directory {folder:?} was redirected in the meantime; nothing was run"
+                ));
+            }
+            // If a parent directory of a protected path were writable, a command could rename it and access
+            // the path under its new name.
+            if let Some(p) = own
+                .iter()
+                .chain(&keys)
+                .find(|p| Path::new(p).starts_with(&real))
+            {
+                return Err(format!(
+                    "view.write: {folder:?} contains {p}, which commands must not access"
+                ));
+            }
+            writes.push(plain_path(&real)?);
+        }
+        Ok(Self {
+            folders,
+            writes,
+            own,
+            keys,
+            timeout: Duration::from_secs(cfg.timeout_seconds),
+            max_output: cfg.max_output_bytes,
+            held: cfg.held,
+            pages: cfg.pages,
+        })
+    }
+
+    pub fn lead_holds_lock(&self) -> bool {
+        self.held
+    }
+
+    /// The directories in which commands can change files.
+    pub fn writes(&self) -> &[String] {
+        &self.writes
+    }
+
+    /// The tool definition. `requests` is the limit for one turn. Models that aren't told about it tend to
+    /// use all requests for reading.
+    pub fn tool_schema(&self, requests: u32) -> Value {
+        self.schema(
+            requests,
+            &format!(
+                "in {}. Readable folders: {}. {}",
+                self.folders[0],
+                self.folders.join(", "),
+                self.describe_permissions()
+            ),
+        )
+    }
+
+    /// The tool definition for web subagents. It omits the path of the page directory, which changes every time
+    /// and is irrelevant to the model.
+    pub fn pages_schema(&self, requests: u32, what: &str) -> Value {
+        let there = format!(
+            "in the folder of {what}. Beside them there is nothing to read, nothing \
+             can be changed, commands have no network, and there are no programs but {}",
+            PAGE_PROGRAMS.join(", ")
+        );
+        self.schema(requests, &there)
+    }
+
+    fn describe_permissions(&self) -> String {
+        match self.writes.as_slice() {
+            // Otherwise the model only answers that it can't change files, without mentioning that another
+            // role can.
+            [] => "Nothing there can be changed and there is no network. If the user asks for a change, say what it \
+                   would be, and that they can go on in a role that may make it: /role lists them"
+                .to_string(),
+            some => format!(
+                "Files in {} can be changed, for example with git apply, perl -pi or a here-document. Each change is \
+                 kept and shown to the user, who can undo it. Nothing else can be changed, and neither can .git or \
+                 the settings of editors and agents. There is no network",
+                some.join(", ")
+            ),
+        }
+    }
+
+    fn schema(&self, requests: u32, location: &str) -> Value {
+        json!({
+            "type": "function",
+            "function": {
+                "name": "exec",
+                "description": format!(
+                    "Run a shell command (sh, with [[ ]] and <( )) {location}. $TMPDIR is writable and deleted afterwards. \
+                     If the output is longer than {} bytes, its middle is omitted, and omitted_bytes gives the \
+                     number of omitted bytes. You have not seen that part: read it in smaller pieces before you make \
+                     any statement about its content. One turn has {requests} requests, and the last one is reserved \
+                     for your answer: put commands that do not depend on each other into one reply. A message from \
+                     Skein tells you when to answer.",
+                    self.max_output
+                ),
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["command"],
+                    "properties": {"command": {"type": "string"}}
+                }
+            }
+        })
+    }
+}
+
+/// The programs that commands of a web subagent can run. Interpreters are excluded because they could
+/// make arbitrary system calls.
+pub(super) const PAGE_PROGRAMS: [&str; 20] = [
+    "awk", "cat", "comm", "cut", "diff", "echo", "egrep", "fgrep", "grep", "head", "jq", "ls",
+    "nl", "paste", "sed", "sort", "tail", "tr", "uniq", "wc",
+];
+
+/// The home directories that no view can include: the one in the user database and the one in `HOME`. `HOME`
+/// can be set by anyone, so it must not replace the first.
+pub fn homes(named: Option<&OsStr>) -> Result<[PathBuf; 2], String> {
+    let own = passwd()?.1;
+    let named = named
+        .filter(|h| !h.is_empty())
+        .map_or_else(|| own.clone(), PathBuf::from);
+    let real = |what: &str, home: PathBuf| {
+        let has_parent_component = home
+            .components()
+            .any(|c| c == std::path::Component::ParentDir);
+        if !home.is_absolute() || has_parent_component || plain_path(&home).is_err() {
+            return Err(format!("{what} is not a valid path: {home:?}"));
+        }
+        Ok(home.canonicalize().unwrap_or(home))
+    };
+    Ok([
+        real("the home directory in the user database", own)?,
+        real("HOME", named)?,
+    ])
+}
+
+/// The name and the home directory of the user, from the user database.
+pub(super) fn passwd() -> Result<(String, PathBuf), String> {
+    let mut buf = vec![0u8; 16_384];
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        match rc {
+            0 if !found.is_null() && !pwd.pw_dir.is_null() && !pwd.pw_name.is_null() => {
+                let text = |p| unsafe { std::ffi::CStr::from_ptr(p) };
+                let name = text(pwd.pw_name).to_string_lossy().into_owned();
+                return Ok((
+                    name,
+                    PathBuf::from(OsStr::from_bytes(text(pwd.pw_dir).to_bytes())),
+                ));
+            }
+            0 => return Err("the user database has no home directory for this user".to_string()),
+            libc::EINTR => {}
+            libc::ERANGE if buf.len() < 1_048_576 => buf.resize(buf.len() * 2, 0),
+            _ => {
+                return Err(format!(
+                    "home directory in the user database: {}",
+                    std::io::Error::from_raw_os_error(rc)
+                ))
+            }
+        }
+    }
+}
+
+/// The path as the kernel checks it. `/System/Volumes/Data` is an alias for every user directory that isn't
+/// removed by canonicalization and wouldn't match the sandbox rules.
+pub(super) fn real_path(what: &str, path: &str) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(path).map_err(|e| format!("{what} {path:?}: {e}"))?;
+    if real.starts_with("/System/Volumes") {
+        return Err(format!("{what} {path:?}: use its canonical path"));
+    }
+    Ok(real)
+}
+
+pub(crate) fn plain_path(path: &Path) -> Result<String, String> {
+    match path.to_str() {
+        Some(p) if !p.bytes().any(|b| b.is_ascii_control()) => Ok(p.to_string()),
+        _ => Err(format!("path {path:?} is not valid UTF-8")),
+    }
+}
+
+/// A temporary directory for a single command, or for Claude Code.
+pub(crate) struct PrivateFolder(pub(crate) PathBuf);
+
+impl PrivateFolder {
+    pub(crate) fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = fs::canonicalize(std::env::temp_dir())
+            .map_err(|e| format!("temporary directory: {e}"))?;
+        let path = base.join(format!("skein-{}", crate::durability::random_hex()?));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| format!("create temporary directory: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        // A command can remove the permission to delete files.
+        if fs::remove_dir_all(&self.0).is_err() {
+            unlock(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Restore write permission on this directory and all its subdirectories. Never follows symlinks.
+fn unlock(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            unlock(&entry.path());
+        }
+    }
+}
+
+/// The fixed PATH for commands that run outside the macOS sandbox.
+pub const COMMAND_PATH: &str =
+    "/opt/homebrew/bin:/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+#[cfg(not(target_os = "macos"))]
+impl View {
+    pub fn run(&self, _: &str, _: Duration, _: fn() -> bool) -> Result<Finished, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+}

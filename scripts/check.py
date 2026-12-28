@@ -51,6 +51,7 @@ ALLOWED_DIRECT_DEPS = frozenset({
 
 MAX_APP_LOC = 9_000
 ALLOWED_APP_DEPS = frozenset({"libc", "serde_json", "unicode-segmentation", "unicode-width"})
+ALLOWED_WORKSPACE_DEPS = frozenset({"skein-shared"})
 
 BANNED_CRATES = frozenset({
     "tokio",
@@ -271,6 +272,13 @@ def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
             violations.append("cargo metadata did not contain root package for Cargo.toml")
         else:
             root_id = root_pkg.get("id")
+            workspace_names = {
+                pkg.get("name")
+                for pkg in metadata["packages"]
+                if isinstance(pkg, dict)
+                and pkg.get("id") in metadata.get("workspace_members", [])
+                and pkg.get("id") != root_id
+            }
             deps = root_pkg.get("dependencies")
             if not isinstance(deps, list):
                 violations.append("cargo metadata root package missing dependencies array")
@@ -288,7 +296,9 @@ def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
                     "source": d.get("source"),
                 })
                 if not d.get("source"):
-                    violations.append(f"non-registry direct dependency rejected: {name}")
+                    allowed_local = name in ALLOWED_WORKSPACE_DEPS and name in workspace_names
+                    if not allowed_local:
+                        violations.append(f"non-registry direct dependency rejected: {name}")
             direct = sorted({e["package"] for e in direct_entries})
             for pkg in metadata["packages"]:
                 if not isinstance(pkg, dict):
@@ -304,7 +314,7 @@ def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
                 lic = pkg.get("license")
                 metadata_licenses[key] = lic if isinstance(lic, str) else ""
 
-    disallowed_direct = sorted(set(direct) - ALLOWED_DIRECT_DEPS)
+    disallowed_direct = sorted(set(direct) - ALLOWED_DIRECT_DEPS - ALLOWED_WORKSPACE_DEPS)
     if disallowed_direct:
         violations.append(f"unallowlisted direct dependencies: {disallowed_direct}")
 
@@ -372,7 +382,7 @@ def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
         "host_target": _host_triple(),
         "direct_dependencies": direct,
         "direct_dependency_entries": direct_entries,
-        "allowed_direct_dependencies": sorted(ALLOWED_DIRECT_DEPS),
+        "allowed_direct_dependencies": sorted(ALLOWED_DIRECT_DEPS | ALLOWED_WORKSPACE_DEPS),
         "disallowed_direct": disallowed_direct,
         "banned_crates_found": banned_found,
         "cargo_lock_external_count": len(external_pkgs),
@@ -473,7 +483,14 @@ def check_app(repo_root: Path) -> dict[str, Any]:
     deps = sorted({d["name"] for p in own for d in p["dependencies"]})
     if err or len(own) != 1:
         violations.append(err or "cargo metadata does not contain the application")
-    if set(deps) - ALLOWED_APP_DEPS or any(not d.get("source") for p in own for d in p["dependencies"]):
+    disallowed = set(deps) - ALLOWED_APP_DEPS - ALLOWED_WORKSPACE_DEPS
+    bad_local = [
+        d["name"]
+        for p in own
+        for d in p.get("dependencies", [])
+        if not d.get("source") and d["name"] not in ALLOWED_WORKSPACE_DEPS
+    ]
+    if disallowed or bad_local:
         violations.append(f"application: dependencies not allowed: {deps}")
 
     # Always the current working tree, regardless of CARGO_TARGET_DIR.
@@ -507,7 +524,7 @@ def check_app(repo_root: Path) -> dict[str, Any]:
 def run_login_tests(repo_root: Path) -> dict[str, Any]:
     """Run all tests of the sign-in program, which is separate from the core."""
     proc = subprocess.run(
-        [sys.executable, "-B", "-W", "ignore", str(repo_root / "login" / "test_login.py")],
+        [sys.executable, "-B", "-W", "ignore", str(repo_root / "chatgpt-login" / "test_login.py")],
         capture_output=True, text=True, check=False, timeout=300,
     )
     ran = re.search(r"(?m)^Ran (\d+) tests? in ", proc.stderr)

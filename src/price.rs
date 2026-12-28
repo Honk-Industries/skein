@@ -573,19 +573,19 @@ mod tests {
     #[test]
     fn each_charge_is_compared_by_value() {
         let changes: [fn(&mut PriceConfig); 5] = [
-            |p| p.request_usd = Some("0.006".into()),
-            |p| p.conditional[0].above_tokens = Some(200_000),
-            |p| p.conditional[0].output_usd = Some("15.01".into()),
-            |p| p.conditional[1].hours[1][1] = "11:00".into(),
-            |p| drop(p.conditional[1].days.pop()),
+            |price| price.request_usd = Some("0.006".into()),
+            |price| price.conditional[0].above_tokens = Some(200_000),
+            |price| price.conditional[0].output_usd = Some("15.01".into()),
+            |price| price.conditional[1].hours[1][1] = "11:00".into(),
+            |price| drop(price.conditional[1].days.pop()),
         ];
-        for (i, change) in changes.iter().enumerate() {
-            let mut p = charged();
-            change(&mut p);
-            assert!(!p.costs_the_same(&charged()), "change {i}");
+        for (index, change) in changes.iter().enumerate() {
+            let mut price = charged();
+            change(&mut price);
+            assert!(!price.costs_the_same(&charged()), "change {index}");
         }
-        let mut p = charged();
-        p.conditional[0].input_usd = Some("4".into());
-        assert!(p.costs_the_same(&charged()));
+        let mut price = charged();
+        price.conditional[0].input_usd = Some("4".into());
+        assert!(price.costs_the_same(&charged()));
     }
 }
