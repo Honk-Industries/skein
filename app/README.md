@@ -1,29 +1,38 @@
-# The terminal application
+# The terminal application (`skein-app`)
 
-`skein` without arguments opens this application. `skein show` also uses it to print a thread as text. Its design is described in [`docs/design/interface.md`](../docs/design/interface.md), and the guarantees it has to keep in [`DESIGN.md`](../DESIGN.md).
+Running `skein` with no arguments launches `skein-app`. `skein show` also reuses its renderer to print threads to the shell.
 
-| Source | Purpose |
+The application never opens thread journals directly and never touches provider credentials. It invokes `skein`, consumes its versioned JSON event stream, and renders pages from those events. See [`docs/design/interface.md`](../docs/design/interface.md) for the UI design and [`DESIGN.md`](../DESIGN.md) for the normative rules.
+
+## Layout
+
+| Path | Responsibility |
 |---|---|
-| `src/skein.rs` | The production backend. Runs `skein` as a subprocess, stores unsent drafts, and never opens a thread's files |
-| `src/real.rs` | Converts a thread's event stream into the data the pages need |
-| `src/event.rs` | Events, actions, and the `World` trait that separates the interface from its backend |
-| `src/model.rs` | Derives the current state from events |
-| `src/view.rs`, `src/cited.rs`, `src/code.rs` | Render pages for the application and the shell, including citations and source files |
-| `src/app.rs`, `src/term.rs`, `src/text.rs` | Input handling, terminal control and text layout |
-| `src/goose.rs`, `src/dogs.rs` | Gossamer, Frank and Wayne |
-| `pretend/` | A simulated backend with features that Skein doesn't provide yet, such as questions from the model. Built only for tests |
-
-The interface supports more than the engine does: steering, answering questions from the model, and displaying a swarm. These parts are reviewed and tested, but can't be reached with the production backend, and their text says that they are not available yet.
+| `src/skein.rs`, `src/skein/world.rs` | Production backend: spawns `skein`, parses versioned JSON streams, persists unsent drafts and UI state |
+| `src/real.rs` | Translates engine events into display models and pages |
+| `src/event.rs` | Events, user actions, and the `World` trait separating UI logic from the backend |
+| `src/model.rs` | Derived thread, subagent, cost, and clarification state |
+| `src/view/`, `src/cited.rs`, `src/code.rs` | Page rendering for conversations, roles, costs, diffs, source citations, and web citations |
+| `src/app.rs`, `src/app/` | Key handling, menus, navigation, background/restore (`Ctrl-X`), and terminal rendering |
+| `src/text.rs`, `src/term.rs`, `src/edit.rs` | Width-aware layout, ANSI/color handling, raw terminal control, and `$VISUAL`/`$EDITOR` integration |
+| `src/goose.rs`, `src/dogs.rs` | Gossamer, Frank, and Wayne (idle desk art; zero CPU once settled) |
+| `pretend/` | Scripted simulated backend used by `tests/check.py` to test UI edge cases quickly and offline |
 
 ## Tests
 
-`tests/check.py` drives the interface with the simulated backend in a private tmux server. `tests/real.py` runs the real programs end to end with a scripted local model, and also runs every example in `skein.1`. The gate runs both. `tests/measure.py` reads the system's performance counters.
+- `python3 app/tests/check.py` drives the pretend build (`--features pretend`) inside an isolated tmux server, covering layout, citations, resize stability, colors, keyboard navigation, and `Ctrl-X` background/restore.
+- `python3 app/tests/real.py` drives the real `skein` and `skein-app` binaries end-to-end against a local scripted HTTP model, including subagents, forks, undo, clarification (`ask_user`), zsh completions, and every example in `skein.1`.
+- `python3 app/tests/measure.py` reads macOS process wakeups and memory usage to verify idle zero-CPU behavior.
 
-`check.py` can also replay a real conversation: run `skein show -j NAME > one`, then `check.py one`. It fails if any line changes after it was printed.
+You can also replay any recorded thread through `check.py`:
+
+```sh
+skein show -j NAME > thread.jsonl
+python3 app/tests/check.py thread.jsonl
+```
 
 ## Known limitations
 
-- The thread list is a snapshot from when it was opened. Only the open conversation is updated continuously.
-- Opening the thread list reads every thread completely into memory, one at a time. This takes 2.6 seconds for 1,000 threads on the development Mac.
-- Threads created before 2026-12-24 contain neither their directory nor the time of each step, so these are not shown.
-- The interface has not been inspected visually in Terminal.app or on a phone.
+- The thread list is a snapshot captured when opened; only the currently open conversation streams live updates.
+- Threads recorded before 2026-12-24 lack directory and timestamp metadata, so those columns remain blank.
+- Visual layout has been verified in modern desktop terminal emulators and tmux; Terminal.app and mobile SSH clients have not been visually audited.

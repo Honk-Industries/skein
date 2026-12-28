@@ -16,4 +16,4 @@ These documents explain why Skein is built the way it is: the problems, the alte
 | [Rejected alternatives](alternatives.md) | What was left out, and the reasons |
 | [Lessons](lessons.md) | Defects that were found, and what they have in common |
 
-Most of the work described here was done between 2026-12-23 and 2026-12-27. Measurements were taken on one computer, a MacBook Pro with an M5 Pro running macOS 27, unless stated otherwise. Statements about other programs and services describe their documentation or source code as of 2026-12-26.
+Most of the core design work was recorded between 2026-12-23 and 2026-12-28. Measurements were taken on one Apple Silicon MacBook Pro (M5 Pro, macOS 27) unless stated otherwise. Statements about external tools and services reflect their documentation or behavior at the time they were checked.

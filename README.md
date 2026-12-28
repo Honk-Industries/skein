@@ -1,32 +1,35 @@
 # Skein
 
-A small agent runtime that tells you the truth about what it did.
+A personal Unix agent runtime that keeps receipts.
 
-*Skein: a length of thread, or a flock of geese in flight. From Honk Industries, naturally.*
+*Skein: a length of yarn, or a flock of geese in flight. Built at Honk Industries, naturally.*
 
-Skein lets you ask a language model of your choice about the files in a directory. The model examines them with shell commands and answers. Those commands can't change anything unless you choose a role that allows it. In your home directory, Skein doesn't expose any files, and you simply have a conversation. Skein records each action before performing it, performs it once, records the result, and stops. When it doesn't know something, it says so.
+Skein lets you run language models against local directories inside an operating-system sandbox, from the shell or in a terminal UI. Commands are read-only by default. In your home directory, no files are exposed at all and you simply have a conversation. Every model request, command, and file change is recorded in an append-only, hash-chained journal.
 
 ![The greeting: nothing needs you, and a goose](art/screens/greeting.webp)
 
-- **Costs are reported or unknown.** An estimate is never presented as a fact.
-- **Nothing runs behind your back.** No generated titles and no silent switch to another model. When there is no work, there is no process.
-- **Nothing happens twice by accident.** If a response is lost, the outcome is unknown, and Skein doesn't just try again and hope for the best.
-- **If Skein can't enforce a rule, it refuses to proceed.**
+Skein is built around a few hard rules:
 
-## What it looks like
+- Costs are reported by the provider, counted against a subscription, or marked `unknown`. Skein never turns a price-table estimate into a bill and never prints an unknown cost as `$0`.
+- Nothing runs behind your back. There is no background daemon, no auto-generated thread title, and no silent switch to another model. Active turns finish on their own if you close the window; idle threads hold zero processes and burn zero CPU.
+- Actions do not repeat by accident. Skein writes an intent record before running a request or command and writes the receipt afterwards. OpenRouter and local HTTP 429/503 errors retry only when the failed attempt could not have been billed. Lost or ambiguous outcomes stay `unknown` until you retry by hand.
+- History stays verifiable. Each model request records its `request_sha256` and prompt version in the journal, so old requests remain byte-for-byte reproducible across Skein upgrades and host tool changes.
+- Rules fail closed. If Skein cannot enforce a sandbox rule, route pin, or permission boundary, it refuses to run.
 
-An answer, the command that was run for it, and the cost:
+## Interface
+
+Running `skein` with no arguments opens `skein-app`. Every subcommand (`skein ask`, `skein list`, `skein show`, and so on) works from the shell and accepts `-j` for machine-readable JSON. `skein-app` never reads thread journals directly and never touches provider credentials; it drives `skein` over that same versioned JSON stream.
 
 ![A question, the command that was run, the answer with the lines it names, and the cost](art/screens/answer.webp)
 
-Conversations are printed to your terminal, so you can scroll, search and copy them as usual. To take a closer look, press →, select a file or command output with ↑ and ↓, and open it with Enter. ← goes back. All pages support the usual pager keys: `j`, `k`, `/`, `n`, `q`.
+Conversations print into ordinary terminal scrollback, so scrolling, searching, and copying work with your terminal's own bindings. Press `→` to inspect cited files, diffs, command output, or subagent results (`↑`/`↓` to pick, `Enter` to open, `←` to go back). Pager views use `j`, `k`, `/`, `n`, and `q`. Press `Ctrl-X` (or `/bg` and `/fg`) to park the open thread and return later to its exact draft, selection, and scroll position. Press `?` for searchable help.
 
-Source files open at the cited line. If that line has moved or changed since, Skein says so:
+Cited source files open at the referenced line. If the file changed or the line moved since the model read it, Skein says so instead of pointing at the wrong line:
 
 ![Source code, open at the line cited in the answer](art/screens/line.webp)
 
 <details>
-<summary>More: models, roles, subagents, the thread list, work in progress, help, a mistyped command, a narrow window, the dogs</summary>
+<summary>More screenshots: models, roles, subagents, thread list, live output, help, typos, narrow windows, the dogs</summary>
 
 ![Favorite models, recently used models, and models the role doesn't allow yet, with their prices](art/screens/model.webp)
 ![A role, with a description of what a change would allow, before it takes effect](art/screens/role.webp)
@@ -40,154 +43,169 @@ Source files open at the cited line. If that line has moved or changed since, Sk
 
 </details>
 
-The screenshots show the real application, with a script in place of the model.
+*Screenshots show the real application driven by a scripted local model.*
 
-## Status
+## Platform support and current limits
 
-Skein is at an early stage. It runs on macOS (arm64), as a command-line tool and as a terminal application. Subagents are new: with Claude as the lead and DeepSeek reading, two real questions about this repository were answered in about two minutes each, for one cent plus some of the Claude subscription's allowance. With other providers, subagents have only been tested with scripted models.
+Full command sandboxing and web access target **Apple Silicon macOS (`arm64`)**. Linux supports conversation-only roles (`view: null`). FreeBSD support is parked indefinitely.
 
-With Skein, you can:
+A few practical limits to know up front:
 
-- Ask, follow up, interrupt, change your mind. If you close the window, the work continues.
-- Use a ChatGPT or Claude subscription, a model on your own computer, or metered models through OpenRouter, and switch between them within a thread.
-- See what a thread cost and how much of the context it uses, and free up context. `/stats` shows requests, tokens, cache use and cost by period and model, as reported by the providers.
-- Drag a screenshot into the window and ask about it.
-- Let the model change files, review each change in place, and undo a whole turn.
-- Let the model start subagents that work in parallel: small models to read a lot of material, or a more capable one for a second opinion. You can also start them yourself. You can see what each subagent does and costs, and open, stop or question any of them.
-- Let subagents read public web pages, starting from an address you provide or found through a search service with which you have an account. These subagents have no access to your files, so there is little they could disclose. Cited pages open as they were retrieved, at the text that appears to match the quotation. Reading pages has been tested with a real model; search has only been tested with a simulated service.
-
-Commands have no access to the network or to your home directory as a whole, so projects that need either can't be built or tested. Support for Claude subscriptions is new: renewing a sign-in, reaching the usage limit and encountering extra usage have not been observed in practice yet.
-
-**Check the answers.** Skein is careful about recording what it did. It doesn't verify that the model is right.
+- Sandboxed commands have no network access and cannot read your home directory as a whole, so builds or test suites that fetch dependencies will fail inside `exec`.
+- Specialist delegation, web search services, and Claude subscription renewal or usage-limit edge cases have thorough offline test coverage but limited live real-model mileage.
+- Check the answers. Skein guarantees an accurate record of what ran, not that the model's conclusion is right.
 
 ## Installation
 
-Commands and web access currently require macOS on Apple silicon. On Linux, Skein supports conversation only; FreeBSD support is parked indefinitely.
-
-On Apple silicon macOS, install from the private Homebrew tap:
+On Apple Silicon macOS, install from the private Homebrew tap:
 
 ```sh
 brew install honk-industries/tap/skein
 ```
 
-To build from source with Rust:
+To build and install from source with Rust:
 
 ```sh
 cargo build --release --locked
 install -m 755 target/release/skein target/release/skein-app chatgpt-login/skein-login ~/.local/bin/
 install -d ~/.local/share/man/man1 && install -m 644 skein.1 ~/.local/share/man/man1/
-install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion; any directory in fpath works
-install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion; or source skein.bash
+install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion
+install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion
 ```
 
-To install Skein on a computer without Rust, build a standalone reproducible archive and unpack it there:
+To build a reproducible standalone archive for a Mac without Rust:
 
 ```sh
-scripts/release.py out                              # built from the last commit, with a SHA-256 checksum
-scripts/release.py --check out/skein-*.tar.gz       # tests install, active-work upgrade, reinstall and removal
+python3 scripts/release.py out                              # builds from HEAD with SHA-256 checksum
+python3 scripts/release.py --check out/skein-*.tar.gz       # tests install, active-work upgrade, reinstall, removal
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 
-The same `tar` command upgrades an existing installation. After an upgrade, close any open Skein windows and run `skein` again. Threads that are working finish, but can't start subagents until your next message if the old programs were deleted. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
+Upgrading uses the same `tar` command (or `brew upgrade honk-industries/tap/skein`). If `~/.local/bin` is a symbolic link, macOS `tar` also needs `-P`. Close open `skein-app` windows after upgrading; running threads finish normally, though they cannot launch new subagents until your next message if the old binaries were deleted. Configuration lives in `~/.config/skein` and thread state in `~/.local/state/skein`; neither is touched by upgrades or uninstalls.
 
-## Usage
+## Basic usage
 
-Set up Skein and sign in:
+Initialize configuration and sign in:
 
 ```sh
-skein                 # offers to create the settings on first use
+skein                 # opens the TUI and offers first-time setup
 skein login chatgpt   # or claude, or openrouter
-skein config          # checks the configuration and asks for missing information
+skein config          # validates routes and roles, confirms subscription settings
 ```
 
-Then, in the directory you want to ask about:
+Ask about the current directory, add routes, inspect costs, or edit files:
 
 ```sh
 skein ask "Where are timeouts handled?"
-skein add opus                  # another model included in your subscription
-skein add google/gemini-helium  # lists its providers at OpenRouter, with prices
-skein refresh --models          # lists the current models of your subscriptions
-```
+skein reply timeouts "And who calls that?"
+skein add opus                  # add a subscription model
+skein add google/gemini-helium  # inspect OpenRouter providers and prices
+skein refresh --models          # refresh subscription model lists on demand
+skein cost                      # provider-reported costs and unknown counts
+skein stats                     # requests, tokens, cache hit rates, and spend by period
 
-To let the model change files, use the `edit` role:
-
-```sh
 skein ask -r edit -n names "Rename step to stage in lib"
-skein diff names      # shows what the last turn changed
-skein undo names      # restores the previous state, or explains why it can't
+skein diff names                # unified diff for the last turn
+skein undo names                # revert the turn if files were not changed externally
 ```
 
-For a conversation without file access, start `skein` in your home directory or use the role `talk` anywhere. You can allow it to look things up on the web, which still doesn't give it access to files. To continue such a thread with access to a project, run `skein fork -r look NAME` in the project's directory.
+Other day-to-day workflows:
+
+- **Detached and queued messages:** close the terminal while a turn runs, steer mid-turn with `skein reply`, queue a follow-up with `--later`, or interrupt with `Ctrl-C` / `skein stop`.
+- **Images and context control:** attach PNG, JPEG, GIF, or WebP files with `-p` (or drag-and-drop into the TUI), and drop old command output on demand with `skein shorten` (`/omit-output`) without model-written summaries.
+- **Conversations without files:** start `skein` in your home directory or pass `-r talk` anywhere. Enable web access on `talk` with `skein role -s web=on talk`, or fork a conversation into a project later with `skein fork -r look my-chat`.
+- **Clarification pauses:** opt in with `skein role -s clarify=on ROLE` or `skein ask --clarify` so a model can pause with `ask_user` instead of guessing; answer in the TUI or with `skein answer`.
+- **Interactive menus:** `/model` and `/role` in the TUI inspect and change routes and permissions. Any change that widens access or increases potential spend is summarized first and requires a second confirmation.
+
+## Routes, roles, and subagents
+
+Settings are plain files in `~/.config/skein`:
+
+- A **route** (`routes/<name>.json`) pins one provider, model, service tier, and billing method. You can mix ChatGPT subscriptions, Claude subscriptions (via sandboxed Claude Code), local loopback servers, and pinned OpenRouter routes in the same thread; switching to a new recipient prints a notice before anything is sent.
+- A **role** (`roles/<name>.json` and optional `<name>.md`) sets the prompt, file view, allowed routes, turn limits, and delegation policy.
+
+Skein ships with seven built-in roles (`audit`, `debug`, `plan`, `research`, `review`, `talk`, and `test`) that inherit routes and permissions from your `look` role (`talk` drops file access). Repositories may include role prompts under `.skein/roles`, but **only your own roles grant permissions, routes, spending limits, or delegation authority**.
 
 ```sh
-skein role -s web=on talk
+skein role review     # source, precedence, inheritance, routes, permissions, delegation status
+skein role -e docs    # create or edit a personal role prompt
 ```
 
-Skein also includes the built-in roles `audit`, `debug`, `plan`, `research`, `review`, `talk` and `test`, which inherit permissions from `look` (with `talk` removing file access). To define a reusable specialist role, add a Markdown and/or JSON file to `~/.config/skein/roles` or to `.skein/roles` in a project. Only your own settings determine which files a role can access, which providers receive them, which specialist roles a lead may delegate to, and how much can be spent.
+### Subagents and specialist delegation
+
+By default, subagents inherit the lead thread's role. You can also define specialist roles with their own prompts, preferred models, reasoning effort, and limits, then explicitly allow a lead role to delegate to them:
 
 ```sh
-skein role review     # shows source, precedence, inheritance, routes, permissions, and delegation eligibility
-skein ask -r review "What is wrong with this change?"
-skein role -e docs    # creates or edits your own role
+# Define a fast read-only explorer specialist
+skein role -r look \
+  -s preferred_model=deepseek \
+  -s effort=low \
+  -s about="Fast repository exploration" \
+  explore
+
+# Allow specialists on a lead role and cap concurrency
+skein role -s subagents=deepseek,helium,astra \
+  -s delegate_roles=explore,review,test \
+  -s concurrency=4 \
+  edit
+
+# Opt in to a project-defined specialist (automatically scoped to this project's canonical root)
+skein role -s delegate_roles=explore,review,test,proj-arch \
+  -s allow_project_roles=proj-arch \
+  edit
+
+# Optional: disable model-chosen delegation so only direct -w / /with invokes specialists
+skein role -s auto_delegate=off edit
 ```
 
-To have parts of the work done in parallel, ask for subagents or allow a lead to choose from explicitly authorized specialist roles:
+Dispatch subagents directly from the shell (or with `/with` in the TUI), overriding specialist role, route, or effort within policy:
 
 ```sh
-skein ask -n audit "Have a small model check each folder of src for unhandled errors. Then judge what they found."
-skein list audit             # lists its subagents
-skein reply audit/net "Which of these can a user cause?"
-skein ask -w luna -w claude "Is this lock needed?"          # direct route selection; in the app, /with luna,claude
-skein ask -w @review/astra/high:Check\ auth.rs "Review it"  # direct specialist role, route, and effort override
+skein ask -w deepseek -w claude "Is this lock needed?"
+skein ask -w @review/astra/high:Check\ auth.rs "Review the auth changes"
+skein ask -w @debug//high "Isolate why the retry test flakes"
+skein list my-thread
+skein reply my-thread/review "Which of these is user-triggerable?"
 ```
 
-Example specialist delegation setup: define reusable specialists with preferred models and efforts, allow selected specialists on your lead role, cap concurrency, and explicitly opt in to a project role if desired:
+Delegation boundaries are enforced on every dispatch, continuation, and fork:
 
-```sh
-skein role -r look -s preferred_model=deepseek -s effort=low -s about="Fast repository explorer" explore
-skein role -s subagents=deepseek,helium,astra -s delegate_roles=explore,review,test -s concurrency=4 edit
-skein role -s delegate_roles=explore,review,test,proj-arch -s allow_project_roles=proj-arch edit  # scoped to this project's canonical root
-skein role -s auto_delegate=off edit   # disable automatic role selection; allow -w @ROLE only
-```
+- Subagents receive the **intersection** of the lead's permissions, the specialist's restrictions, and your delegation policy. A specialist can narrow file access, routes, or limits, never widen them.
+- `allow_project_roles` entries are pinned to canonical project roots (`"/canonical/project/path:role"`), so opting into `proj-arch` in one repository never authorizes a role with the same name in another.
+- Existing threads and subagents keep their recorded role. Subagents cannot start further subagents.
+- Lead and subagents share one wall-clock deadline, one request pool, and one spending threshold. Only a single subagent dispatched alone may edit files, and its changes roll into the lead's `skein diff` and `skein undo`.
 
-Effective subagent permissions, routes, and limits are always enforced as the intersection of the lead's permissions, the specialist's restrictions, and your delegation policy. New threads with local file access also persist deterministic guidance for Skein's 14-tool local CLI catalog (`skein tools`) so models know bounded examples, fallbacks, and offline/headless sandbox restrictions without adding per-command tools or mutating existing threads when installed tools change (adopt updates explicitly with `-C DIR`, or disable per role with `skein role -s tool_guidance=off ROLE`).
+### Web and search subagents
 
-So far, the best results have come from a capable model as the lead and an inexpensive one for reading:
+When a role enables `web` (or a configured search service), web subagents fetch public HTTPS pages pinned to public IP addresses (no cross-site redirects) or run searches with zero access to local files, piped input, role prompts, or images. Tasks that copy names, numbers, or phrases seen only in local files or command output are rejected and shown to you.
 
-```sh
-skein add -n deepseek -r look deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8:high
-```
+## Local tools, MCP servers, and custom tools
 
-Capable models tend to choose subagents of their own kind, so specify which route subagents should use. With `web` enabled, subagents can also read public web pages:
+New threads with local file access store deterministic guidance for Skein's 14-tool local CLI catalog (`rg`, `fd`, `ast-grep`, `jq`, `yq`, `difft`, `gh`, `uv`, `hyperfine`, `shellcheck`, `shfmt`, `bbedit`, `bbdiff`, `bbfind`), covering bounded flags, Unix fallbacks, and offline/headless sandbox restrictions without adding per-command model tools. Installing or removing tools on your machine never alters existing threads, replay hashes, or prompt caches. Adopt updated guidance explicitly with `-C DIR`, or disable it per role with `skein role -s tool_guidance=off ROLE`.
 
-```sh
-skein role -s subagents=deepseek -s web=on look
-```
-
-```sh
-skein ask "Have a subagent read https://sqlite.org/limits.html. How many columns can a table have?"
-```
-
-Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models (with model accent colors from a centralized sRGB/Display P3 palette and truecolor/256-color/light-dark/`NO_COLOR` fallbacks), and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.
-
-Press `Ctrl-X` (or run `/bg` and `/fg`) to send the current thread to the background and restore it later at its exact draft, selection, and reading position without breaking `Ctrl-B` paging or shell editing. Enable persistent interactive clarification with `skein role -s clarify=on ROLE` or `skein ask --clarify`, and answer paused questions in the application or with `skein answer`. Configure external local stdio MCP servers and custom executable tools with `skein mcp` and `skein tools` (or `/mcp` and `/tools` in the application); servers remain external, require explicit approval and user-role authorization, never auto-run project configs or receive credentials, and run inside Skein's sandbox and journaled bounds.
-
-Settings are small files in `~/.config/skein`. A **route** defines how to reach a model and how it is billed. A **role** defines the prompt, which files can be read or changed, and which routes may receive them. The complete reference is in `man skein`, and the JSON documents written by `-j` are described in [docs/json.md](docs/json.md).
+External local stdio MCP servers and custom executable tools are configured with `skein mcp` and `skein tools` (or `/mcp` and `/tools` in the TUI). Both live strictly under `~/.config/skein/{mcp,tools}`. Skein never auto-runs project `.mcp.json` files, requires explicit approval and user-role authorization, strips Skein credentials from the environment, and runs servers and tools inside Seatbelt with stripped Mach ports and full process-group and detached-child reaping.
 
 ## Security and privacy
 
-**Whatever the model reads is sent to the provider.** Files whose names usually indicate secrets are not accessible: `.env`, `.env.*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, and the directories `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes` and `Keychains`. This includes copies with a recognizable name, such as `.env~`, `id_rsa.bak` or `server.key.old`, but not public keys (`id_*.pub`). The list is not complete: `prod.env` and `secrets.json`, for example, are accessible. A key in any other file can be sent, and so can one that was ever committed to the repository.
+- **Everything a command reads can be sent to the active route's provider.** Skein hides common secret filenames and their backups (`.env`, `.env.*`, `.envrc`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.credentials.json`, `.cargo/credentials.toml`, `.git/config`, `.docker/config.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, plus `.ssh`, `.aws`, `.gnupg`, `.kube`, `.hermes`, and `Keychains`, while keeping `id_*.pub` readable). Filename matching is incomplete: secrets in arbitrary files such as `prod.env` or `secrets.json`, or anything committed to git history, remain readable inside the view.
+- **Files and web pages are untrusted input.** On macOS, commands run under `sandbox-exec` (Seatbelt) with no network access, no access to `launchd` (Mach bootstrap, registered, and exception ports are stripped), write protection on `.git`, hook configs, and editor/agent config directories, and sandbox-marked teardown that reaps even `setsid()`-detached descendants. A writable role can still modify scripts or source files you execute later, so inspect `skein diff` before running changed code.
+- **Claude subscriptions run through Claude Code.** Skein confines Claude Code's sandbox and tool surface and halts all Claude routes if extra usage is reported, but exact upstream handling and billing remain under Anthropic and Claude Code.
+- **Metered thresholds are estimates, not hard caps.** Threads warn at `$1` and stop at `$5` by default. Set a spending limit on your provider API key if you need a hard cap.
 
-**Files can contain prompt injections.** Commands have no network access, which limits the consequences but doesn't eliminate them. Review the output of `skein diff` before running anything that a turn has changed.
+## The desk
 
-**With a Claude subscription, Skein doesn't control everything.** It stops using the subscription once extra usage is reported. Exactly what is sent and what is ultimately billed depend on Claude Code and Anthropic.
+Gossamer, a goose, occasionally naps on an idle desk, and Frank and Wayne wander in if you step away long enough. Once settled they use zero CPU, and none of them touch your threads. Run `/goose` if you prefer a strictly bird-free terminal. Their portraits live in [`art/`](art).
 
-**On metered routes,** a thread warns at $1 and stops at $5 by default, based on an estimate. Only a spending limit on the provider's API key is a real cap.
+## Reference
 
-A goose may be asleep on your desk. `/goose` sends her away, and she stays away. Her portrait, and the dogs', are in [`art/`](art).
+| Document | Contents |
+|---|---|
+| `man skein` ([`skein.1`](skein.1)) | Complete CLI, TUI, and configuration reference |
+| [`docs/json.md`](docs/json.md) | Machine-readable `-j` JSON event and document contracts |
+| [`DESIGN.md`](DESIGN.md) | Normative guarantees and architecture |
+| [`docs/design/README.md`](docs/design/README.md) | Design rationale, measurements, and rejected alternatives |
+| [`AGENTS.md`](AGENTS.md) | Engineering rules, writing standards, and verification commands |
 
-## More
-
-[`DESIGN.md`](DESIGN.md) documents the rules and design decisions, [`docs/design`](docs/design/README.md) the reasons, evidence and rejected alternatives, and [`AGENTS.md`](AGENTS.md) the development process. Skein is mostly written by language models, supervised by one person.
+Skein is mostly written by language models, supervised and held to account by one person.
 
 Apache-2.0.

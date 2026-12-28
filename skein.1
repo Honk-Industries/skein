@@ -874,6 +874,20 @@ of the thread that started the subagent.
 Changes that a subagent makes in response to your own message are undone in the
 subagent's thread.
 .Pp
+By default, subagents inherit the lead thread's role.
+When a user-owned lead role sets
+.Cm delegate_roles ,
+the lead may assign a subagent to an explicitly listed specialist role
+.Pq or only via Fl w No or Ic /with No when Cm auto_delegate No is Li false .
+Effective subagent permissions, file views, routes, turn limits, concurrency,
+and spending thresholds are always the intersection of the lead's permissions,
+the specialist's restrictions, and your delegation policy.
+Project-defined roles in
+.Pa .skein/roles
+require explicit per-project, per-role opt-in in
+.Cm allow_project_roles .
+Existing subagent threads keep their recorded role on continuation and fork.
+.Pp
 In a role with
 .Cm web ,
 a subagent can read public web pages instead of files.
