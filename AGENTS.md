@@ -95,13 +95,17 @@ Build examples before individual Rust integration tests. Application tests requi
 
 - Use mocks by default.
 - Run simulated web and search tests only with debug builds. Release builds can send real requests.
-- Run focused tests during development.
 - Include regression tests for bug fixes.
 - Preserve tests that enforce guarantees.
-- Run the full verification gate before pushing code to main.
-- Ordinary Markdown changes do not require the gate. Compiled role prompts do.
-- Validate manual-page changes with application tests and mandoc -T lint skein.1.
-- Report the explicit gate result. Fix failures and repeat verification.
+- Match verification to the scope and risk of the change instead of running the full gate after every edit:
+  - Ordinary Markdown and documentation changes require no code tests.
+  - Validate manual-page (`skein.1`) changes with `mandoc -T lint skein.1` and `python3 app/tests/real.py`.
+  - Validate `scripts/*` changes with `python3 -m py_compile` and `python3 scripts/test_release.py` (plus `python3 scripts/release.py --publish --dry-run --skip-gate` when archive packaging, formula generation, or workspace manifests change).
+  - Validate `chatgpt-login/*` changes with `python3 chatgpt-login/test_login.py`.
+  - Validate Rust core, `shared/*`, compiled role prompt, or `Cargo.toml`/`Cargo.lock` changes with `cargo fmt --all --check`, `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`, and the affected Rust tests.
+  - Validate `app/*` changes with `cargo fmt --all --check`, Clippy, `cargo test --offline --locked -p skein-app`, and the relevant application suite (`app/tests/check.py` and/or `app/tests/real.py`).
+- Reserve the full verification gate (`python3 scripts/check.py`) for releases (`scripts/release.py --publish`, which still enforces it), major milestones, cross-cutting refactors, or substantial changes to security boundaries, permissions, credentials, accounting, persistent storage, or dependencies.
+- Report the exact verification commands run and their results. Fix failures and repeat the relevant checks before pushing.
 
 After Claude Code updates, obtain approval before manually checking tool restrictions, process termination, session isolation and subscription billing.
 
