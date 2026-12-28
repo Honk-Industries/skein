@@ -35,37 +35,38 @@ Run these checks manually, and only with the owner's approval, because they use 
 
 ## Writing
 
-This applies to documentation, comments, identifiers, test names, commit messages and everything the program prints. A reader must be able to understand Skein without first learning a dialect.
+These rules apply to everything in the repository: documentation, interface text, comments, identifiers, test names, system prompts, commit messages and program output. A reader must be able to understand Skein without first learning a dialect.
 
-**Write natural, contemporary, idiomatic technical English.** Use the terms that a competent engineer in the field expects, and prefer a precise noun to an indirect description: "the current directory" and not "the one he stands in", "permissions" and not "what it may do", `REQUEST_TIMEOUT` and not `PATIENCE`.
+**Write natural, precise, contemporary technical English.** Use the established terms that a competent engineer in the field expects, and prefer a precise noun to an indirect description: "the current directory" and not "the one he stands in", "permissions" and not "what it may do", `REQUEST_TIMEOUT` and not `PATIENCE`.
 
 **Existing prose is not authoritative.** Don't imitate wording that is unclear, archaic, literary or idiosyncratic because it appears elsewhere in the repository. Old commits, generated documents and the output of earlier agents, including summaries of a session, are not examples of the intended voice. See ["A register that spread"](docs/design/lessons.md#a-register-that-spread).
 
+### Standards
+
+Apply the principles of these standards. Don't claim compliance with them.
+
+| Standard | Use |
+|---|---|
+| ISO/IEC Directives, Part 2 | Drafting technical documents: consistent terms and structure, verifiable requirements, and a clear separation of requirements from explanations |
+| ASD-STE100, Issue 9 | Clarity in `DESIGN.md`, `docs/` and the manual: short sentences, one topic per sentence, active voice, one meaning per word. Its controlled vocabulary doesn't apply |
+| IETF BCP 14 (RFC 2119, RFC 8174) | The key words for normative requirements, such as guarantees, security boundaries and protocols. Use ordinary prose elsewhere. These key words replace the verbal forms of the ISO/IEC Directives |
+
+### Rules
+
 - **Name the entity** when you introduce it. Use a pronoun only if its referent is immediately clear, and name the actor: the user, the caller, the provider, the process.
-- **Describe behavior directly.** Avoid personification, allegory, euphemisms, aphorisms and philosophical descriptions of routine operations.
-- **Use one conventional term per concept.** `DESIGN.md` defines Skein's own terms. Don't add synonyms, and don't restrict the vocabulary artificially: "plain" means clear, not free of technical terms.
+- **Describe behavior directly.** Avoid personification, literary constructions, euphemisms, aphorisms and invented terminology.
+- **Use one conventional term per concept.** `DESIGN.md` defines Skein's own terms. Don't add synonyms.
 - **Clarity and accuracy take precedence over brevity.** Keep qualifications, limitations and uncertainty. If a claim is ambiguous, check the code or ask; don't guess.
 - **Identifiers** name a domain concept, a behavior or a state. If a comment only explains a name, rename the identifier and delete the comment.
 - **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it, except in a list of fields whose type provides the context.
 - **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_helper_costs`.
 - **Error messages** say what failed and why, then what to do about it.
+- **System prompts and tool descriptions** give direct instructions in conventional terms. Changing them can change a model's behavior, so make such changes separately and say how they were checked.
+- **Human-readable text must not serve as a machine-readable interface.** Represent behavior, permissions, errors, prices and state as structured data.
+
+**Exceptions:** Gossamer, Frank and Wayne keep their own voices, also in `goose.rs` and `dogs.rs`, as long as the code can be understood. Essays keep the author's voice, and the README may be personable.
 
 Before you submit new prose, read each sentence without its surroundings: is the entity named, is the statement accurate, and would an engineer put it this way? `python3 scripts/check_language.py` lists passages to reread. It is advisory and recognizes only a few known patterns.
-
-Match the register to the layer:
-
-| Layer | Register |
-|---|---|
-| Security, permissions, billing | Explicit, precise and testable |
-| Identifiers, comments, tests, protocols | Conventional terms, plain statements |
-| Errors | Direct and actionable |
-| README, everyday interface copy | Personable, occasionally dry |
-| Essays | The author's voice |
-| Gossamer, Frank and Wayne | Their own voices, also in `goose.rs` and `dogs.rs`, as long as the code can be understood |
-
-In technical documentation (`DESIGN.md`, `docs/` and the manual), follow the clarity principles of ASD-STE100, without its restricted vocabulary and without claiming compliance. Use the key words of BCP 14 (RFC 2119, RFC 8174) for architectural requirements, security boundaries, protocol guarantees and invariants, and ordinary prose elsewhere. Neither applies to interface copy, essays or commit messages.
-
-Human-readable text must not serve as a machine-readable interface. Represent behavior, permissions, errors, prices and state as structured data.
 
 ## Commits
 
