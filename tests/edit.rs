@@ -1951,3 +1951,42 @@ fn concurrent_editor_saves_do_not_disrupt_recording() {
         .iter()
         .all(|b| !b.contains("can't copy")));
 }
+
+/// The model of a copy must not assume that a change is still in place if it was undone in the original.
+#[test]
+fn copy_of_a_part_includes_later_undos_of_its_changes() {
+    let (url, seen) = serve(vec![
+        runs("echo 1 >> a.txt"),
+        says("done"),
+        runs("echo 1 >> b.txt"),
+        says("done"),
+        says("three"),
+        says("copy"),
+    ]);
+    let home = Home::new(&url);
+    home.put("a.txt", "0\n");
+    home.put("b.txt", "0\n");
+    assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "x", "one"]).0, 0);
+    assert_eq!(home.skein(&["reply", "x", "two"]).0, 0);
+    assert_eq!(home.skein(&["reply", "x", "three"]).0, 0);
+    let last = || -> Value { serde_json::from_str(&home.skein(&["diff", "-j", "x"]).1).unwrap() };
+    // The user restored the file manually. Undo then only records this, so that earlier changes can be undone.
+    home.put("b.txt", "0\n");
+    assert_eq!(last()["can_undo"], true, "{}", last());
+    let id = last()["change"].as_str().unwrap().to_string();
+    assert_eq!(home.skein(&["undo", "--change", &id, "x"]).0, 0);
+    assert_ne!(last()["change"], id);
+
+    let copy = home.skein(&["fork", "-b", "3", "x"]).1;
+    assert_eq!(home.skein(&["reply", copy.trim(), "go on"]).0, 0);
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        sent.contains("was undone") && !sent.contains("three"),
+        "{sent}"
+    );
+    // A copy that doesn't contain the change doesn't mention the undo.
+    let copy = home.skein(&["fork", "-b", "2", "x"]).1;
+    assert_eq!(home.skein(&["diff", copy.trim()]).0, 0);
+    let events = home.skein(&["show", "-j", copy.trim()]).1;
+    assert!(!events.contains("\"undone\""), "{events}");
+}

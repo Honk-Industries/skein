@@ -149,7 +149,7 @@ fn searches(n: u64) -> String {
 /// A short form for a single answer. `/cost` shows the details.
 fn brief(s: &Spend) -> String {
     let mut parts = Vec::new();
-    if s.settled_n > 0 {
+    if s.settled_n > 0 || s.in_original > 0 {
         parts.push(money(s.settled));
     }
     if s.unknown > 0 {
@@ -171,7 +171,7 @@ fn brief(s: &Spend) -> String {
 /// Metered, unknown and subscription costs are listed separately and never added together.
 pub fn cost(s: &Spend) -> String {
     let mut parts = Vec::new();
-    if s.settled_n > 0 {
+    if s.settled_n > 0 || s.in_original > 0 {
         parts.push(money(s.settled));
     }
     if s.unknown > 0 {
@@ -1314,11 +1314,12 @@ fn card(m: &Model, a: &Agent, name_w: usize, w: usize, most: usize) -> Vec<Row> 
             [vec![p(S::Plain, "    ")], state].concat(),
         ];
         let spent = m.total(&a.who);
-        let spent = if spent.settled_n + spent.unknown + spent.plan + spent.searches == 0 {
-            String::new()
-        } else {
-            cost(&spent)
-        };
+        let spent =
+            if spent.settled + spent.settled_n + spent.unknown + spent.plan + spent.searches == 0 {
+                String::new()
+            } else {
+                cost(&spent)
+            };
         return wide_row(
             who,
             said(w - at - DETAILS_WIDTH),
@@ -2107,7 +2108,7 @@ pub fn status_line(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> V
         .map_or(String::new(), |e| format!(" · provider reports effort {e}"));
     let s = m.total(&a.who);
     // The type of billing is part of the preceding text.
-    let cost = match (s.plan, s.settled_n + s.unknown + s.searches) {
+    let cost = match (s.plan, s.settled + s.settled_n + s.unknown + s.searches) {
         (1.., 0) => plural(s.plan as usize, "request"),
         _ => cost(&s),
     };
@@ -2858,13 +2859,17 @@ pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
         if s.settled_n > 0 {
             format!(
                 "{} for {}, as reported by the provider",
-                exact(s.settled),
+                exact(s.settled.saturating_sub(s.in_original)),
                 plural(s.settled_n as usize, "request")
             )
         } else {
             "nothing".into()
         },
     );
+    if s.in_original > 0 {
+        let what = "for requests of the original that this copy doesn't contain. This cost counts towards the spending threshold of both";
+        say("Original", format!("{} {what}", exact(s.in_original)));
+    }
     if s.open > 0 {
         let paid = if s.owed > 0 {
             ". Their cost is known once a response has been received"

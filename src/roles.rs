@@ -784,7 +784,19 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         limits.max_tool_calls.into(),
         "commands",
     );
-    let more = |a: &str, b: &str| b.parse::<f64>().unwrap_or(0.0) > a.parse::<f64>().unwrap_or(0.0);
+    longer(
+        was.max_subagent_requests.into(),
+        limits.max_subagent_requests.into(),
+        "requests of subagents",
+    );
+    longer(
+        was.max_searches.into(),
+        limits.max_searches.into(),
+        "searches",
+    );
+    // An amount that can't be read allows nothing.
+    let picos = |s: &str| skein::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
+    let more = |a: &str, b: &str| picos(b) > picos(a);
     if more(&stop.warn_usd, &stops.warn_usd) {
         out.push(format!(
             "a thread warns at ${} instead of ${}",
@@ -1183,6 +1195,7 @@ fn edit_settings(
     }
     opened.map_err(|e| not_applied(&e.error))?;
     let prompt = fs::read_to_string(json.with_extension("md")).ok();
+    role::try_out(config, name, &after, prompt.clone(), here).map_err(|e| not_applied(&e))?;
     let new = role::preview(config, name, &after, prompt).map_err(|e| not_applied(&e))?;
     let is_new = !role::all(config, here).iter().any(|n| n == name);
     let old = match is_new {

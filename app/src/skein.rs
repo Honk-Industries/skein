@@ -2073,6 +2073,7 @@ impl World for Skein {
                 at: m["at"].as_u64(),
                 text: m["text"].as_str()?.to_string(),
                 attachments: m["attachments"].as_u64()?,
+                requests_subagents: m["with"].as_array().is_some_and(|w| !w.is_empty()),
                 files_changed_since: m["files_changed_since"].as_bool()?,
             })
         };

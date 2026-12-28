@@ -110,6 +110,9 @@ impl Count {
 pub struct Spend {
     pub settled: u64,
     pub settled_n: u64,
+    /// The part of `settled` that was spent in the original of a copy, for requests that the copy doesn't
+    /// contain.
+    pub in_original: u64,
     pub largest: u64,
     pub unknown: u64,
     pub plan: u64,
@@ -132,6 +135,7 @@ impl Spend {
     pub fn add(&mut self, o: &Spend) {
         self.settled = self.settled.saturating_add(o.settled);
         self.settled_n += o.settled_n;
+        self.in_original = self.in_original.saturating_add(o.in_original);
         self.largest = self.largest.max(o.largest);
         self.unknown += o.unknown;
         self.plan += o.plan;
@@ -148,7 +152,7 @@ impl Spend {
     /// The settled cost, plus the highest settled cost for each unknown one. This estimate is not an upper
     /// bound. `None` if there is no settled cost.
     pub fn estimate(&self) -> Option<u64> {
-        (self.unknown == 0 || self.settled_n > 0).then(|| {
+        (self.unknown == 0 || self.settled_n > 0 || self.in_original > 0).then(|| {
             self.settled
                 .saturating_add(self.unknown.saturating_mul(self.largest))
                 .saturating_add(self.searched)

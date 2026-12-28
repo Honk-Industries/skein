@@ -828,7 +828,6 @@ impl Role {
         ))
     }
 
-    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and subagents.
     /// A role that allows nothing, for comparison.
     pub fn without_permissions() -> Self {
         whole(
@@ -841,6 +840,7 @@ impl Role {
         )
     }
 
+    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and subagents.
     pub fn parts(
         &self,
     ) -> (

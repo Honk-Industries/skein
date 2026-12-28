@@ -152,7 +152,7 @@ const COMMANDS: &[Command] = &[
     },
     Command { name: "stats", usage: "[-j] [--delete-records]", options: &["-j", "--delete-records"], takes: &[], optional_operands: 0, run: stats::stats },
     Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::stop },
-    Command { name: "undo", usage: "thread", options: &["--change:"], takes: &["a thread"], optional_operands: 0, run: desk::undo },
+    Command { name: "undo", usage: "[--change id] thread", options: &["--change:"], takes: &["a thread"], optional_operands: 0, run: desk::undo },
     Command {
         name: "unsend",
         usage: "thread",

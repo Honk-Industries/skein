@@ -239,7 +239,7 @@ impl Story {
                     let (settled, largest) = (picos("settled"), picos("largest"));
                     let mut spend = Spend::default();
                     (spend.settled, spend.largest) = (settled, largest);
-                    spend.settled_n = u64::from(settled > 0);
+                    spend.in_original = settled;
                     spend.unknown = count("unknown") + count("under_way");
                     (spend.searches, spend.searched) = (count("searches"), picos("searched"));
                     self.not_copied = Some(spend);

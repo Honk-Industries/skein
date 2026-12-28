@@ -261,7 +261,6 @@ pub enum Act {
     Shorten {
         who: String,
     },
-    /// Revert the most recent changes to files.
     /// Revert a change that the user has seen. Any other change is refused.
     Undo {
         who: String,
@@ -444,6 +443,8 @@ pub struct ForkPoint {
     pub text: String,
     /// The number of images and piped inputs sent with it.
     pub attachments: u64,
+    /// Whether it requested subagents with /with.
+    pub requests_subagents: bool,
     /// Whether files were changed in this thread after the message.
     pub files_changed_since: bool,
 }

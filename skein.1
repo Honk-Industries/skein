@@ -119,6 +119,7 @@
 .Ar thread
 .Nm
 .Cm undo
+.Op Fl -change Ar id
 .Ar thread
 .Nm
 .Cm unsend
@@ -255,6 +256,8 @@ a number listed by
 .Fl l .
 It contains nothing that was sent or received later.
 Subagents are copied up to the last turn that had ended by then.
+If changes that the copy contains were undone later, the copy records that too.
+The thread and its subagents must not be working.
 The cost of what was not copied still counts towards the spending threshold.
 Files are not changed: to restore them as well, first run
 .Cm undo
@@ -467,6 +470,12 @@ Restore the files changed by the last turn of a
 .Ar thread
 to their previous state.
 Repeating the command undoes the turn before that.
+With
+.Fl -change ,
+only the change with the given
+.Ar id
+is undone, as printed by
+.Cm diff Fl j .
 If any of the files was modified by something else, either since the turn or
 between two of its commands, nothing is restored and the reason is given.
 The same applies if Skein was killed during a command and can't determine what

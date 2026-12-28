@@ -1415,49 +1415,41 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     }
 }
 
-/// Copy a subagent. In another role, the copy is limited to what both the original and the new role allow.
-/// `moved` is the directory of the lead's copy, if it differs from that of the original.
-fn fork_subagent(
-    from: &Path,
-    to: &Path,
-    role: Option<&str>,
-    moved: Option<&Path>,
-    part: Option<Part>,
-) -> Result<(), String> {
-    let new = match role {
-        None => None,
-        Some(role) => {
-            let (t, _) = journal::read(from)?;
-            let old = t.terms().ok_or("it has no recorded permissions")?;
-            let config = home()?.join(".config/skein");
-            let folder = moved.unwrap_or(Path::new(&old.folder));
-            let routes = role::routes(&config, role, folder)?;
-            let route = if routes.contains(&old.route.name) {
-                Some(&old.route.name)
-            } else {
-                routes.first()
-            };
-            let subagent = Some(Subagent::of(old));
-            let requested = TermChanges {
-                route: route.map(String::as_str),
-                here: true,
-                subagent,
-                ..TermChanges::default()
-            };
-            Some((
-                role,
-                Terms::next(Some(old), &config, role, requested, folder)?.terms,
-            ))
-        }
+/// The terms for the copy of a subagent in another role: limited to what both the original and the new role
+/// allow. `moved` is the directory of the lead's copy, if it differs from that of the original.
+fn subagent_terms(t: &Thread, role: &str, moved: Option<&Path>) -> Result<Terms, String> {
+    let old = t.terms().ok_or("it has no recorded permissions")?;
+    let config = home()?.join(".config/skein");
+    let folder = moved.unwrap_or(Path::new(&old.folder));
+    let routes = role::routes(&config, role, folder)?;
+    let route = if routes.contains(&old.route.name) {
+        Some(&old.route.name)
+    } else {
+        routes.first()
     };
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(to)
-        .map_err(|e| e.to_string())?;
-    Journal::fork(from, to, new, part).inspect_err(|_| {
-        let _ = std::fs::remove_dir_all(to);
-    })
+    let requested = TermChanges {
+        route: route.map(String::as_str),
+        here: true,
+        subagent: Some(Subagent::of(old)),
+        ..TermChanges::default()
+    };
+    Ok(Terms::next(Some(old), &config, role, requested, folder)?.terms)
+}
+
+/// The copy of a subagent, prepared before anything is written.
+struct SubagentCopy {
+    name: String,
+    from: PathBuf,
+    terms: Option<Terms>,
+    part: Option<Part>,
+}
+
+/// Read a thread completely. If part of it can't be read, its cost is unknown, so it must not be copied.
+fn read_undamaged(dir: &Path) -> Result<Thread, String> {
+    match journal::read(dir)? {
+        (_, skein::frame::Tail::Corrupt { detail, .. }) => Err(format!("it is damaged: {detail}")),
+        (t, _) => Ok(t),
+    }
 }
 
 /// `skein fork -l`: the messages before which a copy can end. The first one is not included, because nothing
@@ -1475,14 +1467,25 @@ fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
             piped,
             pictures,
             by,
+            with,
             ..
         } = &t.records[at]
         else {
             continue;
         };
         let time = t.times.get(at).copied().flatten();
+        // Unread messages that were sent together with this one are not in the copy either.
+        let together = t.records[t.before_message(at)..at].iter();
+        let texts = together.filter_map(|r| match r {
+            Record::Say { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        let text = texts
+            .chain([text.as_str()])
+            .collect::<Vec<_>>()
+            .join("\n\n");
         rows.push(json!({"number": n + 1, "at": time, "text": text, "by_lead": *by == Some(Speaker::Lead),
-            "attachments": pictures.len() + usize::from(piped.is_some()), "files_changed_since": changed(at)}));
+            "attachments": pictures.len() + usize::from(piped.is_some()), "with": with, "files_changed_since": changed(at)}));
     }
     if as_json {
         say(&format!("{}\n", json!({"skein_fork": 1, "messages": rows})))?;
@@ -1514,40 +1517,48 @@ fn part_before(dir: &Path, t: &Thread, number: &str) -> Result<(Part, SubagentPa
             last => Fail::from(format!("-b requires a message number from 2 to {last}")),
         });
     }
-    let records = starts[number - 1];
+    let start = starts[number - 1];
+    let records = t.before_message(start);
+    let still = |dir: &Path| {
+        match follow::at_work(dir)? {
+        true => Err("a copy of part of a thread can only be made when the thread and its subagents aren't working"),
+        false => Ok(()),
+    }
+    .map_err(String::from)
+    };
+    still(dir)?;
     let mut not_copied = Spend::before(t).plus(&Spend::of_records(&t.records[records..], t)?)?;
     let mut parts = Vec::new();
     for sub in subagents::subagent_dirs(dir) {
         if !sub.join(journal::FILE).is_file() {
             continue;
         }
-        let until = t.times.get(records).copied().flatten().ok_or(
+        still(&sub)?;
+        let until = t.times.get(start).copied().flatten().ok_or(
             "this thread has subagents but no recorded times, because it was created by an older version of Skein. It \
              can only be copied as a whole",
         )?;
-        let (s, _) = journal::read(&sub)?;
+        let name = sub.file_name().unwrap_or_default().to_string_lossy();
+        let s =
+            read_undamaged(&sub).map_err(|e| format!("subagent {name} can't be copied: {e}"))?;
         // Copy only the turns that had ended by then.
-        let starts = s.turn_starts();
-        let ends = starts.iter().skip(1).copied().chain([s.records.len()]);
-        let complete = |end: &usize| {
-            let from = starts.first().copied().unwrap_or(0);
-            let times = s.times.get(from..*end).unwrap_or_default();
-            times.iter().flatten().all(|at| *at <= until)
-        };
-        let end = ends.take_while(complete).last();
-        let rest = end.unwrap_or(0);
+        let later = |at: &Option<u64>| at.is_some_and(|at| at > until);
+        let known = s.times.iter().position(later).unwrap_or(s.records.len());
+        let end = s.end_of_last_turn(known);
         not_copied = not_copied
             .plus(&Spend::before(&s))?
-            .plus(&Spend::of_records(&s.records[rest..], &s)?)?;
+            .plus(&Spend::of_records(&s.records[end.unwrap_or(0)..], &s)?)?;
         let part = end.map(|records| Part {
             records,
             not_copied: Spend::default(),
+            also: s.undone_after(records),
         });
         parts.push((sub, part));
     }
     let part = Part {
         records,
         not_copied,
+        also: t.undone_after(records),
     };
     Ok((part, parts))
 }
@@ -1651,6 +1662,55 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         None => None,
     };
     let new_role = other.as_ref().map(|o| o.0);
+    // Copy the subagents too: the thread refers to them. Their cost counts towards its spending threshold,
+    // also if they can't be copied.
+    let (mut part, parts) = match part {
+        Some((part, parts)) => (Some(part), Some(parts)),
+        None => (None, None),
+    };
+    let mut copies = Vec::new();
+    for dir in subagents::subagent_dirs(&from.dir) {
+        if !dir.join(journal::FILE).is_file() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let own = match &parts {
+            None => None,
+            Some(all) => match all.iter().find(|p| p.0 == dir) {
+                Some((_, Some(own))) => Some(own.clone()),
+                _ => continue,
+            },
+        };
+        let s =
+            read_undamaged(&dir).map_err(|e| format!("subagent {name} can't be copied: {e}"))?;
+        let terms = new_role
+            .map(|role| subagent_terms(&s, role, moved.as_deref()))
+            .transpose();
+        match terms {
+            Ok(terms) => copies.push(SubagentCopy {
+                name,
+                from: dir,
+                terms,
+                part: own,
+            }),
+            Err(e) => {
+                let whole = part.get_or_insert_with(|| Part {
+                    records: t.records.len(),
+                    not_copied: Spend::before(&t),
+                    also: Vec::new(),
+                });
+                whole.not_copied = whole.not_copied.plus(&Spend::of(&s)?)?;
+                note(&format!(
+                    "  subagent {name} was not copied, but its cost still counts: {}",
+                    one_line(&e)
+                ));
+            }
+        }
+    }
     let to = fresh_thread(
         new_role.unwrap_or(role),
         &if check_name("name", &from.name).is_ok() {
@@ -1659,36 +1719,24 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             slug(&from.name, 24)
         },
     )?;
-    Journal::fork(&from.dir, &to.dir, other, part.as_ref().map(|p| p.0)).inspect_err(|_| {
+    let done = Journal::fork(&from.dir, &to.dir, other, part).and_then(|()| {
+        for sub in copies {
+            let to = subagents::place(&to.dir, &sub.name);
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&to)
+                .map_err(|e| e.to_string())?;
+            let new = new_role.zip(sub.terms);
+            Journal::fork(&sub.from, &to, new, sub.part)
+                .map_err(|e| format!("subagent {} can't be copied: {e}", sub.name))?;
+        }
+        Ok(())
+    });
+    done.inspect_err(|_| {
         // The directory was just created by this process and is not in use.
         let _ = std::fs::remove_dir_all(&to.dir);
     })?;
-    // Copy the subagents too: the thread refers to them, and their cost counts towards its spending threshold.
-    for dir in subagents::subagent_dirs(&from.dir)
-        .iter()
-        .filter(|d| d.join(journal::FILE).is_file())
-    {
-        let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let own = match &part {
-            None => None,
-            Some((_, all)) => match all.iter().find(|p| p.0 == *dir) {
-                Some((_, Some(own))) => Some(*own),
-                _ => continue,
-            },
-        };
-        if let Err(e) = fork_subagent(
-            dir,
-            &subagents::place(&to.dir, &name),
-            new_role,
-            moved.as_deref(),
-            own,
-        ) {
-            note(&format!(
-                "  subagent {name} and its cost were not copied: {}",
-                one_line(&e)
-            ));
-        }
-    }
     say(&format!("{}\n", clean(&to.name)))?;
     Ok(0)
 }

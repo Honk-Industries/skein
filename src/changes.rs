@@ -1216,8 +1216,8 @@ impl Work {
             return (false, format!("undo is not possible: {why}"));
         }
         if all_back {
-            let state = "no longer in place: the files are in their previous state";
-            return (false, state.into());
+            let state = "no longer in place: the files are already in their previous state, so undo only marks the change as undone";
+            return (true, state.into());
         }
         if !other.is_empty() {
             let files = other.join(", ");

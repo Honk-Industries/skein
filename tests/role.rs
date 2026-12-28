@@ -1227,6 +1227,56 @@ fn role_with_a_renamed_key_is_rejected_with_the_new_name() {
     }
 }
 
+/// Every limit is compared, and settings that a role can't be used with are never applied. Otherwise, an
+/// invalid amount could later be replaced with any other without a question.
+#[test]
+fn edited_settings_cannot_raise_a_limit_unnoticed() {
+    let home = Home::new();
+    let file = home.0.join(".config/skein/roles/look.json");
+    let kept = home.0.join(".local/state/skein/editing/look.json");
+    let base = |more: Value| {
+        let mut all = json!({"routes": ["plain"], "view": {"read": ["."]}});
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all.to_string()
+    };
+    let before = base(json!({"limits": {}}));
+    home.user_config("roles/look.json", &before);
+    for (new, why) in [
+        (json!({"limits": {"max_requests": 100}}), "requests"),
+        (json!({"limits": {"max_tool_calls": 100}}), "commands"),
+        (json!({"limits": {"max_wall_seconds": 6000}}), "minutes"),
+        (
+            json!({"limits": {"max_subagent_requests": 500}}),
+            "requests of subagents",
+        ),
+        (json!({"limits": {"max_searches": 500}}), "searches"),
+        (
+            json!({"stop": {"warn_usd": "900", "stop_usd": "1000"}}),
+            "stops at $1000",
+        ),
+        (json!({"limits": {"max_requests": 0}}), "max_requests"),
+        (json!({"stop": {"warn_usd": "NaN", "stop_usd": "NaN"}}), ""),
+        (json!({"routes": []}), ""),
+        (json!({"subagents": ["zz"]}), "not one of its routes"),
+    ] {
+        fs::write(home.0.join("new.json"), base(new.clone())).unwrap();
+        let o = home
+            .command(&["role", "-e", "-j", "look"])
+            .env("EDITOR", "cp \"$HOME/new.json\"")
+            .output()
+            .unwrap();
+        assert!(
+            !o.status.success() && err(&o).contains(why) && err(&o).contains("was not changed"),
+            "{new}: {}",
+            err(&o)
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), before, "{new}");
+        fs::remove_file(&kept).unwrap();
+    }
+}
+
 #[test]
 fn json_settings_can_be_edited_directly() {
     let home = Home::new();

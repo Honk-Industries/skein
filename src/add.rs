@@ -641,12 +641,13 @@ fn refresh_models(config: &Path) -> Result<i32, Fail> {
     let mut existing: Vec<RouteConfig> = Vec::new();
     let mut unusable = Vec::new();
     for name in names(&routes) {
-        let route = read_route(&routes, &name);
-        if route["billing"] != "subscription" {
+        let text = fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
+        let is_other = |r: &Value| r["billing"] != "subscription";
+        if serde_json::from_str(&text).is_ok_and(|r| is_other(&r)) {
             continue;
         }
         // A route receives the sign-in only if it could also be used for a message.
-        match SkeinConfig::parse_strict_json(&json!({"route": route}).to_string()) {
+        match SkeinConfig::parse_strict_json(&format!("{{\"route\": {text}}}")) {
             Ok(c) => existing.push(c.route),
             Err(e) => unusable.push(format!("route {name}: {}", one_line(&e))),
         }

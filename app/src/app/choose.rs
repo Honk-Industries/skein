@@ -233,6 +233,12 @@ impl App {
                             "Its attachments are not included in the input line.".into(),
                         ));
                     }
+                    if p.requests_subagents {
+                        about.push((
+                            S::Need,
+                            "It requested subagents with /with, which is not included in the input line.".into(),
+                        ));
+                    }
                     Item {
                         id: p.number.to_string(),
                         name: cut(&text, 400),

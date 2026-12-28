@@ -1405,3 +1405,125 @@ fn fork_before_a_message_omits_later_records_and_keeps_the_spending_total() {
         assert!(!o.status.success(), "{wrong:?}");
     }
 }
+
+/// The spending total of a copy also includes subagents that can't be copied, and a damaged one prevents the
+/// copy.
+#[test]
+fn fork_never_lowers_the_spending_total() {
+    let h = Home::new();
+    let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
+    let later = || std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut lead = h.thread("look", "t", turn("One", "a"));
+    later();
+    // The settings of a subagent can be changed after its last turn. The turn is still complete.
+    let mut sub = h.thread("look", "t/helpers/early", turn("Early", "e1"));
+    later();
+    turn("Two", "b")
+        .into_iter()
+        .for_each(|r| lead.append(r).unwrap());
+    later();
+    sub.append(Record::Terms(terms())).unwrap();
+    drop((lead, sub));
+    let total = |name: &str| {
+        let dir = h.dir("look", name);
+        Spend::of_all(&journal::read(&dir).unwrap().0, &dir)
+            .unwrap()
+            .settled
+    };
+    let fork = |args: &[&str]| h.skein(&[&["fork"], args].concat());
+    let o = fork(&["-b", "2", "t"]);
+    let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    assert!(h.dir("look", &format!("{copy}/helpers/early")).is_dir());
+    assert_eq!(total(&copy), total("t"));
+
+    let file = h.dir("look", "t/helpers/early").join(journal::FILE);
+    let mut text = fs::read(&file).unwrap();
+    let middle = text.len() / 2;
+    text[middle] ^= 1;
+    fs::write(&file, text).unwrap();
+    let threads = fs::read_dir(h.dir("look", "")).unwrap().count();
+    for args in [&["-b", "2", "t"][..], &["t"]] {
+        let o = fork(args);
+        let error = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(
+            !o.status.success() && error.contains("early can't be copied"),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(
+        fs::read_dir(h.dir("look", "")).unwrap().count(),
+        threads,
+        "a failed fork must leave no files"
+    );
+}
+
+/// A copy contains neither the settings recorded for the omitted message nor unread messages sent with it.
+#[test]
+fn copy_ends_before_everything_sent_with_the_message() {
+    let h = Home::new();
+    let mut wider = terms();
+    wider.reads = vec!["/usr/share".into()];
+    let mut unread = say("Also this");
+    if let Record::Say { note, .. } = &mut unread {
+        *note = Some("x".into());
+    }
+    let records = vec![
+        say("One"),
+        request("a"),
+        paid("a"),
+        unread,
+        Record::Terms(wider),
+        say("Two"),
+        request("b"),
+        paid("b"),
+    ];
+    drop(h.thread("look", "t", records));
+    let list = h.data(&["fork", "-jl", "t"]);
+    assert_eq!(list["messages"][1]["text"], "Also this\n\nTwo", "{list}");
+    let o = h.skein(&["fork", "-b", "3", "t"]);
+    let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    let copied = journal::read(&h.dir("look", &copy)).unwrap().0;
+    assert!(copied.terms().unwrap().reads.is_empty());
+    let says = |r: &&Record| matches!(r, Record::Say { .. });
+    assert_eq!(copied.records.iter().filter(says).count(), 1);
+}
+
+/// A role without web access can't have a web subagent, but its cost still counts for the copy.
+#[test]
+fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
+    let h = Home::new();
+    let config = h.0.join(".config/skein");
+    for dir in ["routes", "roles"] {
+        fs::create_dir_all(config.join(dir)).unwrap();
+    }
+    let put = |file: &str, v: Value| fs::write(config.join(file), v.to_string()).unwrap();
+    put(
+        "routes/mock.json",
+        json!({"base_url": "http://127.0.0.1:1", "model": "mock", "billing": "local"}),
+    );
+    put("roles/look.json", json!({"routes": ["mock"]}));
+    put("roles/plain.json", json!({"like": "look"}));
+    let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
+    drop(h.thread("look", "t", turn("One", "a")));
+    let mut web = turn("Find it", "w1");
+    let mut allowed = terms();
+    allowed.web = true;
+    web.insert(0, Record::Terms(allowed));
+    drop(h.thread("look", "t/helpers/w", web));
+    let total = |role: &str, name: &str| {
+        let dir = h.dir(role, name);
+        Spend::of_all(&journal::read(&dir).unwrap().0, &dir)
+            .unwrap()
+            .settled
+    };
+    let o = h.skein(&["fork", "-r", "plain", "t"]);
+    let error = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        error.contains("w was not copied, but its cost still counts"),
+        "{error}"
+    );
+    let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    assert!(!h.dir("plain", &format!("{copy}/helpers/w")).exists());
+    assert!(total("look", "t") > PicoUsd::ZERO);
+    assert_eq!(total("plain", &copy), total("look", "t"));
+}

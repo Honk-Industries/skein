@@ -247,11 +247,13 @@ pub struct Origin {
 }
 
 /// The part of a thread to copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Part {
     /// The number of records to copy, including the first.
     pub records: usize,
     pub not_copied: Spend,
+    /// The positions of later records that also apply to the copied ones.
+    pub also: Vec<usize>,
 }
 
 /// The stored form of a record, with the time it was written, if known.
@@ -578,6 +580,54 @@ impl Thread {
             }
         }
         out
+    }
+
+    /// Where a copy ends that contains nothing sent with the message at `start`: before the settings recorded
+    /// for it, and before unread messages that were sent together with it.
+    pub fn before_message(&self, start: usize) -> usize {
+        let belongs =
+            |r: &Record| matches!(r, Record::Terms(_) | Record::Say { note: Some(_), .. });
+        let before = self.records[..start].iter().rposition(|r| !belongs(r));
+        before.map_or(start, |i| i + 1)
+    }
+
+    /// The end of the last turn that had ended after the first `known` records.
+    pub fn end_of_last_turn(&self, known: usize) -> Option<usize> {
+        // These don't belong to the work of a turn.
+        let separate = |r: &Record| {
+            matches!(
+                r,
+                Record::Terms(_) | Record::Shortened { .. } | Record::Undone { .. }
+            )
+        };
+        let starts = self.turn_starts();
+        let ends = starts
+            .iter()
+            .skip(1)
+            .map(|&next| self.before_message(next))
+            .chain([self.records.len()]);
+        let work_ends = |end: usize| {
+            let last = self.records[..end].iter().rposition(|r| !separate(r));
+            last.map_or(0, |i| i + 1)
+        };
+        let ended = |end: &usize| work_ends(*end) <= known;
+        let end = ends.take(starts.len()).take_while(ended).last();
+        end.map(|end| end.min(known))
+    }
+
+    /// The positions of records after `end` that revert changes made before it.
+    pub fn undone_after(&self, end: usize) -> Vec<usize> {
+        let copied = |id: &String| {
+            let is = |r: &Record| matches!(r, Record::Intent { id: i, .. } if i == id);
+            self.records[..end].iter().any(is)
+        };
+        let applies = |r: &Record| match r {
+            Record::Undone { commands, .. } => commands.iter().any(copied),
+            _ => false,
+        };
+        (end..self.records.len())
+            .filter(|&i| applies(&self.records[i]))
+            .collect()
     }
 
     /// Actions with an intent but no receipt, whose outcome is unknown.
@@ -1380,9 +1430,13 @@ impl Journal {
         if to.join(FILE).exists() {
             return Err("the new thread already exists".to_string());
         }
+        let mut also = Vec::new();
         let not_copied = match part {
             Some(part) => {
+                let one = |&i: &usize| (t.records[i].clone(), t.times.get(i).copied().flatten());
+                also.extend(part.also.iter().map(one));
                 t.records.truncate(part.records.max(1));
+                t.times.truncate(part.records.max(1));
                 part.not_copied
             }
             None => Spend::before(&t),
@@ -1414,6 +1468,7 @@ impl Journal {
             .into_iter()
             .zip(t.times)
             .skip(1)
+            .chain(also)
             .try_for_each(|(r, at)| new.put(r, at))?;
         terms.map_or(Ok(()), |terms| new.append(Record::Terms(terms)))?;
         new.set_defer_sync(false);
