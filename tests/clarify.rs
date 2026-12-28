@@ -198,6 +198,10 @@ fn persistent_clarification_pauses_answers_by_choice_rejects_stale_and_resumes()
     let list: Value = serde_json::from_slice(&list_out.stdout).unwrap();
     let thread_row = &list["threads"][0];
     assert_eq!(thread_row["state"], "needs_you");
+    assert!(
+        thread_row["resume_command"].is_null() && thread_row["resume_action"].is_null(),
+        "needs_you must not suggest retry/shorten: {thread_row}"
+    );
     let ask_id = thread_row["ask"]["id"].as_str().unwrap().to_string();
     assert_eq!(thread_row["ask"]["kind"], "choice");
     assert_eq!(

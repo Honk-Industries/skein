@@ -292,6 +292,8 @@ impl World for Skein {
                     args.push("--choice".into());
                     args.push((choice_index + 1).to_string());
                 }
+                // `--` prevents free-text answers starting with `-` from being parsed as CLI options.
+                args.push("--".into());
                 args.push(target_thread.clone());
                 if !words.is_empty() {
                     args.push(words.clone());

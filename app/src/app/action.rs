@@ -128,20 +128,27 @@ impl App {
             );
         }
         // Input intended for a shell or a pager must not be sent to a model, because that would cost money.
+        // Skip the leading-dash heuristic when answering an open question so free-text answers like `-1`
+        // or `--flag` are accepted cleanly.
+        let answering = agent.is_some_and(|a| a.ask.is_some());
         match line {
-            "help" => {
+            "help" if !answering => {
                 return (
                     EnterAction::Nothing,
                     "Not sent. /help shows the keys and commands.".into(),
                 )
             }
-            "quit" | "exit" => {
+            "quit" | "exit" if !answering => {
                 return (
                     EnterAction::Nothing,
                     "Not sent. To quit: /quit. Work continues.".into(),
                 )
             }
-            _ if line.len() > 1 && line.starts_with('-') && !line.contains(char::is_whitespace) => {
+            _ if !answering
+                && line.len() > 1
+                && line.starts_with('-')
+                && !line.contains(char::is_whitespace) =>
+            {
                 return (
                     EnterAction::Nothing,
                     "Not sent, because it looks like an option. /help shows the commands.".into(),
@@ -162,7 +169,7 @@ impl App {
             (None, None) => return self.start(line),
         };
         if let Some(question) = &agent.ask {
-            if line.bytes().all(|b| b.is_ascii_digit()) {
+            if !question.choices.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) {
                 let choice_number: usize = line.parse().unwrap_or(0);
                 let Some((name, effect)) = choice_number
                     .checked_sub(1)

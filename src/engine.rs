@@ -860,11 +860,24 @@ pub fn execute(
     // The Claude Code process, which exists only during this turn.
     let mut claude = None;
     let mut run = || -> Result<RunOutcome, Ended> {
-        let mut requests: u32 = 0;
+        let resumed_from_answer = matches!(action, RunAction::Resend)
+            && matches!(
+                journal.thread().records.iter().rev().find(|r| matches!(
+                    r,
+                    Record::Answer { .. } | Record::End { .. } | Record::Say { .. }
+                )),
+                Some(Record::Answer { .. })
+            );
+        let (prior_requests, prior_tools) = if resumed_from_answer {
+            journal.thread().current_turn_counts()
+        } else {
+            (0, 0)
+        };
+        let mut requests: u32 = prior_requests;
         let mut renewals: u32 = 0;
         // The number of consecutive busy responses.
         let mut busy = 0;
-        let mut tool_calls: u32 = 0;
+        let mut tool_calls: u32 = prior_tools;
         let mut of_subagents: u32 = 0;
         // Searches made by this thread and its subagents.
         let mut searches: u32 = 0;

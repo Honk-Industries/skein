@@ -682,9 +682,15 @@ impl App {
         if let Ok(Act::Remove { who }) = done.as_ref().map(|did| &did.act) {
             self.stack
                 .retain(|frame| frame.destination.who().is_none_or(|current| current != who));
-            self.backgrounded.retain(|name| name != who);
+            let bg_before = self.backgrounded.len();
+            let views_before = self.saved_views.len();
+            self.backgrounded
+                .retain(|name| name != who && !name.starts_with(&format!("{who}/")));
             self.saved_views
                 .retain(|key, _| !navigation::view_key_matches(key, who));
+            if self.backgrounded.len() != bg_before || self.saved_views.len() != views_before {
+                self.session_dirty = true;
+            }
             self.drafts.remove(who);
             self.saved_drafts.remove(who);
             self.printed.remove(who);
@@ -735,9 +741,15 @@ impl App {
         if self.last_thread.as_deref() == Some(old) {
             self.last_thread = Some(new.to_string());
         }
+        let mut session_changed = false;
+        let old_slash = format!("{old}/");
         for name in &mut self.backgrounded {
             if name == old {
                 *name = new.to_string();
+                session_changed = true;
+            } else if let Some(rest) = name.strip_prefix(&old_slash) {
+                *name = format!("{new}/{rest}");
+                session_changed = true;
             }
         }
         let old_prefix = format!("{old}:");
@@ -746,9 +758,14 @@ impl App {
             .drain()
             .map(|(k, v)| {
                 let updated = if k == old {
+                    session_changed = true;
                     new.to_string()
                 } else if let Some(rest) = k.strip_prefix(&old_prefix) {
+                    session_changed = true;
                     format!("{new}:{rest}")
+                } else if let Some(rest) = k.strip_prefix(&old_slash) {
+                    session_changed = true;
+                    format!("{new}/{rest}")
                 } else {
                     k
                 };
@@ -756,6 +773,9 @@ impl App {
             })
             .collect();
         self.saved_views.extend(renamed_views);
+        if session_changed {
+            self.session_dirty = true;
+        }
         self.persist_session();
     }
 

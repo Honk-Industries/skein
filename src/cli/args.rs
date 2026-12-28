@@ -36,8 +36,15 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "answer",
-        usage: "[-d] [--id id] [--choice n] [--after n] thread [answer]",
-        options: &["-d", "--id:", "--choice:", "--after:", "--typed"],
+        usage: "[-d] [-C dir] [--id id] [--choice n] [--accept-unknown-cost] thread [answer]",
+        options: &[
+            "-d",
+            "-C:",
+            "--id:",
+            "--choice:",
+            "--accept-unknown-cost",
+            "--typed",
+        ],
         takes: &["a thread", "an answer"],
         optional_operands: 1,
         run: super::ask::answer_question,

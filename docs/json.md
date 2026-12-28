@@ -112,7 +112,7 @@ complete suggested command or null.
 | `waiting` | `array<QueuedNote>` | required |
 | `resume_command` | `string`\|`null` | required |
 | `resume_action` | `string`: `retry` or `shorten`\|`null` | required |
-| `[ask]` | `object{id: string, kind: "choice"\|"permission", title: string, facts: array<[string, string]>, choices: array<[string, string]>, waits: string}`\|`null` | optional |
+| `[ask]` | `object{id: string, kind: "choice"\|"permission", title: string, facts: array<[string, string]>, choices: array<[string, string]>, waits: string}` | optional (omitted when no question is open) |
 
 `QueuedNote` fields:
 
@@ -171,7 +171,7 @@ The event bodies are:
 | `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
 | `finished` | no additional fields |
 | `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
-| `answered` | `id: string`, `[choice: integer]`, `text: string`, `[granted: string]` |
+| `answered` | `id: string`, `[choice: integer]` (1-based option number), `text: string`, `[granted: string]` |
 | `withdrawn` | `id: string`, `why: string` |
 | `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |

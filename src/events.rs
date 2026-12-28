@@ -783,7 +783,8 @@ impl EventBuilder {
                 self.open_ask = None;
                 out.push(Event::Answered {
                     id,
-                    choice: *choice,
+                    // Expose 1-based option number to match CLI `--choice` and model-facing `choice_number`.
+                    choice: choice.map(|index| index + 1),
                     text,
                     granted: granted.as_deref(),
                 });

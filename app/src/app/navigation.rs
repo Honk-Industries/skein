@@ -928,20 +928,22 @@ impl App {
             return;
         };
         self.backgrounded.retain(|name| name != &who);
-        let saved_page = self
+        let saved_page_code = self
             .saved_views
             .get(&who)
-            .and_then(|view| view.page.as_deref())
-            .and_then(|code| decode_thread_page(&who, code));
+            .and_then(|view| view.page.clone());
         self.session_dirty = true;
         self.persist_session();
-        let destination = saved_page.unwrap_or_else(|| Destination::Talk(who.clone()));
-        // If restoring directly into a sub-page of `who`, push `Talk(who)` underneath so `←` returns to
-        // the conversation cleanly.
-        if !matches!(destination, Destination::Talk(_)) {
-            self.go(Destination::Talk(who));
+        // Open `Talk(who)` first so `use_thread_folder()` activates the restored thread's directory
+        // before `decode_thread_page` checks any saved relative source-file path.
+        self.go(Destination::Talk(who.clone()));
+        if let Some(code) = saved_page_code.as_deref() {
+            if let Some(dest) = decode_thread_page(&who, code) {
+                if !matches!(dest, Destination::Talk(_)) {
+                    self.go(dest);
+                }
+            }
         }
-        self.go(destination);
     }
 
     /// Active backgrounded threads (excluding the currently viewed thread).
@@ -961,7 +963,7 @@ impl App {
 }
 
 pub(super) fn view_key_matches(key: &str, who: &str) -> bool {
-    key == who || key.starts_with(&format!("{who}:"))
+    key == who || key.starts_with(&format!("{who}:")) || key.starts_with(&format!("{who}/"))
 }
 
 fn destination_key(destination: &Destination) -> Option<String> {

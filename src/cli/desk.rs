@@ -150,7 +150,7 @@ fn row(
     } else {
         None
     };
-    json!({
+    let mut record = json!({
         // Unaffected by renaming.
         "id": thread.id(),
         "name": name,
@@ -187,15 +187,18 @@ fn row(
         "resume_command": resume.map(|action| action.command(location)),
         // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
-        "ask": thread.open_ask().map(|open| json!({
+    });
+    if let Some(open) = thread.open_ask() {
+        record["ask"] = json!({
             "id": open.id,
             "kind": open.kind,
             "title": open.title,
             "facts": open.facts,
             "choices": open.choices,
             "waits": open.waits,
-        })),
-    })
+        });
+    }
+    record
 }
 
 // ---- skein put-away ----

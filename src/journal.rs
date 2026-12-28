@@ -865,6 +865,28 @@ impl Thread {
         false
     }
 
+    /// Count model requests and tool calls already recorded in the current turn so resuming after a
+    /// clarification pause enforces the per-turn `max_requests` and `max_tool_calls` limits.
+    pub fn current_turn_counts(&self) -> (u32, u32) {
+        let start = self.turn_starts().last().copied().unwrap_or(0);
+        let mut requests = 0u32;
+        let mut tools = 0u32;
+        for record in &self.records[start..] {
+            match record {
+                Record::Intent {
+                    effect: Effect::Model(_),
+                    ..
+                } => requests = requests.saturating_add(1),
+                Record::Intent {
+                    effect: Effect::Tool(_),
+                    ..
+                } => tools = tools.saturating_add(1),
+                _ => {}
+            }
+        }
+        (requests, tools)
+    }
+
     pub fn next(&self) -> Next {
         if self.active_ask.is_some() {
             return Next::WaitAnswer;
@@ -932,6 +954,10 @@ fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
 }
 
 /// The result of a tool call, and its position in `after`.
+///
+/// If the process was killed between `Record::Answer`/`Record::Withdraw` and the corresponding
+/// `ask_user` `Record::Receipt`, the structured answer is recovered deterministically from the
+/// journal so user input is never lost.
 fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
     let Some(intent) = tool_intent(after, call_id) else {
         return (
@@ -947,7 +973,58 @@ fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
         } if id == intent => Some((Some(at), t.content.clone())),
         _ => None,
     });
-    result.unwrap_or_else(|| (None, unknown()))
+    if let Some(found) = result {
+        return found;
+    }
+    // Crash-recovery fallback for `ask_user` when killed between Answer/Withdraw and Receipt.
+    let mut matched_ask: Option<OpenAsk> = None;
+    for (at, record) in answers(after).enumerate() {
+        match record {
+            Record::Ask {
+                id,
+                ask_kind,
+                title,
+                facts,
+                choices,
+                waits,
+                tool_intent_id,
+            } if tool_intent_id.as_deref() == Some(intent) => {
+                matched_ask = Some(OpenAsk {
+                    id: id.clone(),
+                    kind: *ask_kind,
+                    title: title.clone(),
+                    facts: facts.clone(),
+                    choices: choices.clone(),
+                    waits: waits.clone(),
+                    tool_intent_id: tool_intent_id.clone(),
+                });
+            }
+            Record::Answer {
+                id, choice, text, ..
+            } => {
+                if let Some(open) = &matched_ask {
+                    if open.id == *id {
+                        return (
+                            Some(at),
+                            crate::clarify::format_answer_for_model(open, *choice, text),
+                        );
+                    }
+                }
+            }
+            Record::Withdraw { id, why } => {
+                if let Some(open) = &matched_ask {
+                    if open.id == *id {
+                        return (
+                            Some(at),
+                            json!({"error": format!("stopped_by_owner: {why}")}).to_string(),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (None, unknown())
 }
 
 fn unknown() -> String {

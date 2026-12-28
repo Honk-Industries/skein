@@ -112,33 +112,40 @@ fn used(value: &Value) -> Result<Option<Used>, String> {
 }
 
 /// Parse a structured `ask` object from a `show -j` event or `list -j` thread record.
+/// Fails closed on missing or unknown fields so incompatible protocol documents are rejected.
 pub fn parse_ask(value: &Value) -> Result<Ask, String> {
-    let pairs = |key: &str| -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for pair in value[key].as_array().into_iter().flatten() {
-            if let Some(arr) = pair.as_array() {
-                if let (Some(a), Some(b)) = (
-                    arr.first().and_then(Value::as_str),
-                    arr.get(1).and_then(Value::as_str),
-                ) {
-                    out.push((a.to_string(), b.to_string()));
-                }
-            }
+    let parse_pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
+        let arr = value[key].as_array().ok_or_else(|| {
+            format!("`skein` returned an ask event with a missing or invalid {key:?} array")
+        })?;
+        let mut out = Vec::with_capacity(arr.len());
+        for pair in arr {
+            let items = pair
+                .as_array()
+                .ok_or_else(|| format!("`skein` returned a malformed entry in ask {key:?}"))?;
+            let (Some(a), Some(b)) = (
+                items.first().and_then(Value::as_str),
+                items.get(1).and_then(Value::as_str),
+            ) else {
+                return Err(format!("`skein` returned a malformed pair in ask {key:?}"));
+            };
+            out.push((a.to_string(), b.to_string()));
         }
-        out
+        Ok(out)
     };
-    let kind = match value["kind"].as_str() {
-        Some("permission") => Kind::Reach,
-        Some("unknown") => Kind::Unknown,
-        _ => Kind::Choice,
+    let kind = match text(value, "kind")? {
+        "choice" => Kind::Choice,
+        "permission" => Kind::Reach,
+        "unknown" => Kind::Unknown,
+        other => return Err(format!("`skein` returned an unknown ask kind {other:?}")),
     };
     Ok(Ask {
         id: text(value, "id")?.to_string(),
         kind,
         title: text(value, "title")?.to_string(),
-        facts: pairs("facts"),
-        choices: pairs("choices"),
-        waits: value["waits"].as_str().unwrap_or_default().to_string(),
+        facts: parse_pairs("facts")?,
+        choices: parse_pairs("choices")?,
+        waits: text(value, "waits")?.to_string(),
     })
 }
 

@@ -858,6 +858,7 @@ pub fn resume(
         spent.get_or_init(read).as_ref()
     };
     if !matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }))
+        || t.next() == Next::WaitAnswer
         || (t.next() == Next::Wait && notes::waiting(&location.dir, Some(t)).is_empty())
         || (is_limited && spent().is_some_and(|spent| is_at_stop_line(location, t, spent)))
         || location.path.is_some()
@@ -1352,8 +1353,17 @@ pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
             String::new()
         };
 
+        // Never label a denying or cancelling choice as a granted permission.
         let granted = if open.kind == skein::journal::AskKind::Permission {
-            choice.and_then(|index| open.choices.get(index).map(|(label, _)| label.clone()))
+            choice
+                .and_then(|index| open.choices.get(index).map(|(label, _)| label.clone()))
+                .filter(|label| {
+                    let lower = label.to_ascii_lowercase();
+                    !lower.starts_with("deny")
+                        && !lower.starts_with("refuse")
+                        && !lower.starts_with("cancel")
+                        && !lower.starts_with("no")
+                })
         } else {
             None
         };
@@ -1377,16 +1387,24 @@ pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
                 }),
             })?;
         }
-        (open, journal.thread().records.len() as u64)
+        let needs_resume = journal.thread().next() != Next::Wait;
+        (open, needs_resume)
     };
 
-    let _ = after_record;
+    if !after_record {
+        return Ok(0);
+    }
     // Resume the thread from its recorded answer (respecting `-d` detach for UIs and scripts).
-    let folder = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    let folder = match g.value("-C") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_dir().map_err(|e| format!("current directory: {e}"))?,
+    };
     let resume_order = Order {
         thread: Some(g.operands[0].clone()),
         detach: g.has_flag("-d"),
         folder,
+        moves: g.value("-C").is_some(),
+        accept_unknown_cost: g.has_flag("--accept-unknown-cost"),
         clarify: open.kind == skein::journal::AskKind::Choice,
         ..Order::default()
     };
