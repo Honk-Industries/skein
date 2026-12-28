@@ -1,3 +1,4 @@
-# Formatted with cargo fmt, once. To skip it in git blame here too:
+# Formatted with cargo fmt. To skip it in git blame here too:
 # git config blame.ignoreRevsFile .git-blame-ignore-revs
 ff3037da76e81be50e2e9992c1e209f4dbd8cfad
+9ca9c66c262017714dbe153dc0becfafc8856937
