@@ -19,8 +19,18 @@
 .Op : Ar effort
 .Sm on
 .Nm
+.Cm answer
+.Op Fl d
+.Op Fl C Ar dir
+.Op Fl -id Ar id
+.Op Fl -choice Ar n
+.Op Fl -accept-unknown-cost
+.Ar thread
+.Op Ar answer
+.Nm
 .Cm ask
 .Op Fl d
+.Op Fl -clarify
 .Op Fl e Ar effort
 .Op Fl m Ar route
 .Op Fl n Ar name
@@ -53,6 +63,10 @@
 .Nm
 .Cm login
 .Cm claude | chatgpt | openrouter
+.Nm
+.Cm mcp
+.Op Fl j
+.Op Cm list | show Ar name | Cm add Ar name command ... | Cm discover Ar name | Cm approve Ar name | Cm revoke Ar name | Cm rm Ar name
 .Nm
 .Cm model
 .Op Fl aj
@@ -117,6 +131,10 @@
 .Nm
 .Cm stop
 .Ar thread
+.Nm
+.Cm tools
+.Op Fl j
+.Op Cm list | show Ar name | Cm add Ar name command ... | Cm approve Ar name | Cm revoke Ar name | Cm rm Ar name
 .Nm
 .Cm undo
 .Op Fl -change Ar id
@@ -192,6 +210,23 @@ the
 is allowed to use the route, which may already exist.
 Without it, no role is allowed to use the route.
 Existing files are never replaced.
+.It Cm answer
+Answer an open persistent question in
+.Ar thread
+and resume the paused turn.
+Clarification questions (enabled with
+.Fl -clarify
+or
+.Cm role -s clarify=on )
+accept either
+.Fl -choice Ar n
+(1-based) or free text.
+Permission requests require an explicit
+.Fl -choice Ar n ;
+free text is rejected and never grants consent.
+With
+.Fl -id ,
+the command fails if the named question is no longer open.
 .It Cm ask
 Start a thread.
 Standard input is sent along with the
@@ -286,6 +321,22 @@ is not echoed when typed, and can also be read from a pipe.
 .Nm
 then creates a route for OpenRouter if there is none.
 That route names one provider, and no other provider can serve its requests.
+.It Cm mcp
+Configure and inspect external local stdio MCP servers stored in
+.Pa ~/.config/skein/mcp/ .
+Project-local MCP configuration files (such as
+.Pa .mcp.json )
+are never auto-run.
+Subcommands are
+.Cm list , show , add , discover , approve , revoke ,
+and
+.Cm rm .
+Servers require explicit approval before tool discovery or execution and must be
+authorized by a user-owned role via
+.Cm role -s mcp=NAME ROLE .
+Descriptions and tool results are treated as untrusted, run without Skein
+credentials inside Skein's sandbox and process-group limits, and are recorded
+in the thread journal.
 .It Cm model
 Print the routes that a
 .Ar thread ,
@@ -376,6 +427,18 @@ or
 .Li on
 or
 .Li off
+.It Cm clarify
+.Li on
+or
+.Li off
+(allow the model to pause and ask a clarification question via
+.Li ask_user )
+.It Cm mcp
+Authorized external local stdio MCP server names, separated by commas, or
+.Li none
+.It Cm tools
+Authorized custom executable tool names, separated by commas, or
+.Li none
 .It Cm search
 The name of a search service, or
 .Li off
@@ -465,6 +528,16 @@ deletes these records permanently, after confirmation in a terminal.
 Stored threads are not affected.
 .It Cm stop
 Stop the work on a thread and its subagents.
+.It Cm tools
+List optional local CLI tools discovered in trusted directories
+.Pq Nm rg , fd , ast-grep , jq , yq , difftastic , gh , uv , hyperfine , shellcheck , shfmt , bbedit , bbdiff , bbfind
+alongside their portable fallbacks, discovered MCP tools, and user-registered
+custom executable tools in
+.Pa ~/.config/skein/tools/ .
+Subcommands are
+.Cm list , show , add , approve , revoke ,
+and
+.Cm rm .
 .It Cm undo
 Restore the files changed by the last turn of a
 .Ar thread
@@ -680,6 +753,34 @@ On a page,
 goes forward again.
 .Ic Ctrl-C
 offers to stop the work or, if the thread is idle, quits when pressed twice.
+.Ic Ctrl-X
+(or
+.Ic /bg
+and
+.Ic /fg )
+sends the current thread to the background while preserving its draft,
+selection, and reading position, or restores the most recently backgrounded
+thread.
+.Ic /mcp
+and
+.Ic /tools
+inspect external MCP servers, discovered optional CLI tools, and registered
+custom tools.
+On a source file, role, or diff page,
+.Ql e
+or
+.Ic Ctrl-G
+opens the file, prompt, or diff in
+.Ev VISUAL
+or
+.Ev EDITOR
+(automatically passing
+.Fl -wait
+and
+.Fl -resume
+for
+.Cm bbedit
+and preserving modified drafts on editor failure).
 .Pp
 .Ic /model
 lists favorite models, recently used models, the routes of the role, and routes

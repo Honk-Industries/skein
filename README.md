@@ -62,9 +62,15 @@ Commands have no access to the network or to your home directory as a whole, so 
 
 ## Installation
 
-Commands and web access currently require macOS. On Linux and FreeBSD, Skein supports conversation only.
+Commands and web access currently require macOS on Apple silicon. On Linux, Skein supports conversation only; FreeBSD support is parked indefinitely.
 
-There are no prebuilt releases yet, so you need Rust:
+On Apple silicon macOS, install from the private Homebrew tap:
+
+```sh
+brew install honk-industries/tap/skein
+```
+
+To build from source with Rust:
 
 ```sh
 cargo build --release --locked
@@ -74,10 +80,11 @@ install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion
 install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion; or source skein.bash
 ```
 
-To install Skein on a computer without Rust, build an archive and unpack it there:
+To install Skein on a computer without Rust, build a standalone reproducible archive and unpack it there:
 
 ```sh
 scripts/release.py out                              # built from the last commit, with a SHA-256 checksum
+scripts/release.py --check out/skein-*.tar.gz       # tests install, active-work upgrade, reinstall and removal
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 
@@ -149,7 +156,9 @@ skein role -s subagents=deepseek -s web=on look
 skein ask "Have a subagent read https://sqlite.org/limits.html. How many columns can a table have?"
 ```
 
-Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models, and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.
+Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models (with model accent colors from a centralized sRGB/Display P3 palette and truecolor/256-color/light-dark/`NO_COLOR` fallbacks), and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.
+
+Press `Ctrl-X` (or run `/bg` and `/fg`) to send the current thread to the background and restore it later at its exact draft, selection, and reading position without breaking `Ctrl-B` paging or shell editing. Enable persistent interactive clarification with `skein role -s clarify=on ROLE` or `skein ask --clarify`, and answer paused questions in the application or with `skein answer`. Configure external local stdio MCP servers and custom executable tools with `skein mcp` and `skein tools` (or `/mcp` and `/tools` in the application); servers remain external, require explicit approval and user-role authorization, never auto-run project configs or receive credentials, and run inside Skein's sandbox and journaled bounds.
 
 Settings are small files in `~/.config/skein`. A **route** defines how to reach a model and how it is billed. A **role** defines the prompt, which files can be read or changed, and which routes may receive them. The complete reference is in `man skein`, and the JSON documents written by `-j` are described in [docs/json.md](docs/json.md).
 

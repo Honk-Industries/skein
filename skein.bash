@@ -31,8 +31,10 @@ _skein() {
           add:0 | refresh:0 | model:1) all=$(names routes) ;;
           effort:1) all="none minimal low medium high xhigh max default" ;;
           login:0) all="claude chatgpt openrouter" ;;
+          mcp:0) all="list show add discover approve revoke rm" ;;
+          tools:0) all="list show add approve revoke rm" ;;
           role:0) all=$(roles) ;;
-          diff:0 | effort:0 | fork:0 | list:0 | model:0 | name:0 | put-away:0 | reply:0 | retry:0 | rm:0 | shorten:0 | show:0 | stop:0 | undo:0 | unsend:0)
+          answer:0 | diff:0 | effort:0 | fork:0 | list:0 | model:0 | name:0 | put-away:0 | reply:0 | retry:0 | rm:0 | shorten:0 | show:0 | stop:0 | undo:0 | unsend:0)
             all=$(skein list -a 2>/dev/null | sed 's/ .*//') ;;
           ask:* | reply:*) COMPREPLY=($(compgen -f -- "$word")); return ;;
         esac ;;
