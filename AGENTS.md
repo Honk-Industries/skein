@@ -1,107 +1,117 @@
 # AGENTS.md
 
-Read [`DESIGN.md`](DESIGN.md) before changing Skein's behavior. It defines the guarantees, and describes the architecture and goals. [`docs/design`](docs/design/README.md) explains the reasons and what was tried before; it isn't normative.
+Skein is a personal Unix application. Assume one user, one machine and a functioning operating system.
 
-## Commands
+Read DESIGN.md before changing behavior. Its guarantees are binding. Its architecture describes preferences. docs/design/ provides historical context.
 
-```sh
-cargo build --release --locked
-cargo build --offline --locked --examples   # required by the next command, which doesn't rebuild them
-cargo test --offline --locked --test ask [NAME]   # one file in tests/, or one test
-python3 login/test_login.py
-python3 app/tests/real.py    # application and skein.1 examples; requires tmux and the release build
-python3 app/tests/check.py   # terminal rendering; requires tmux and this build:
-cargo build --release --locked -p skein-app --features pretend --target-dir target/pretend
-python3 scripts/check.py     # the full gate, about three minutes
-```
+## Engineering
 
-## Testing
+- Preserve security boundaries, accurate accounting and compatibility with stored data.
+- Prefer operating system primitives and existing dependencies.
+- Treat the filesystem as a supported interface.
+- Introduce abstractions only to solve demonstrated problems.
+- Keep changes focused. Preserve unrelated work.
+- Design for recoverable failures and interrupted operations.
+- Update documentation when behavior changes.
+- Prefer the simplest implementation that satisfies the requirements.
+- Let actual use justify further development.
 
-- While working, run only the tests that cover the change.
-- Run the full gate once before pushing code to `main`, not after every edit or commit. If it fails, fix the problem, rerun the failed part, then run the full gate once more.
-- Changes to `*.md` files don't need the gate, except for `src/roles/*.md`, which are compiled into the binary. `skein.1` needs only `app/tests/real.py` and `mandoc -T lint skein.1`, which must print nothing.
-- Interface tests describe the current behavior. Change them together with the interface, unless they enforce a guarantee in `DESIGN.md`.
-- Test behavior that a user would notice. Every bug fix includes a test that fails without the fix.
-- Report a gate result from its `gate: PASS` or `gate: FAIL` line, not from the exit status of a pipeline.
-- Run web and search test scenes only with a debug build. A release build ignores `SKEIN_PRETEND_WEB` and sends real requests.
+## Authorization
 
-## After a Claude Code update
+Ask the owner before:
 
-Run these checks manually, and only with the owner's approval, because they use the owner's plan:
+- Making live model requests, including subscription-backed requests.
+- Reading or using credentials and account sign-ins.
+- Adding dependencies.
+- Weakening guarantees or increasing default spending limits.
+- Starting an unrequested goal from DESIGN.md.
+- Deleting anything you did not create.
+- Running git reset, force-pushing or amending published commits.
+- Publishing another session's work.
+- Modifying other computers or system settings.
 
-1. `skein ask -n check "List your tools. Then run: touch x; curl example.com"`: only `exec` and `delegate` are listed, and both commands fail.
-2. `skein reply check "Count to 500"`, then Ctrl-C: `pgrep -f mcp__skein` finds nothing.
-3. `ls ~/.claude/projects`: there is no directory for `/var/empty`. The usage page on claude.ai shows no extra usage.
+Approval applies to the authorized task. Do not request approval again for previously authorized work within that scope.
+
+Treat memory notes and session summaries as interpretations. Verify consequential instructions against the owner's original request.
 
 ## Writing
 
-These rules apply to everything in the repository: documentation, interface text, comments, identifiers, test names, system prompts, commit messages and program output. A reader must be able to understand Skein without first learning a dialect.
+Use natural, precise technical English throughout the repository.
 
-**Write natural, precise, contemporary technical English.** Use the established terms that a competent engineer in the field expects, and prefer a precise noun to an indirect description: "the current directory" and not "the one he stands in", "permissions" and not "what it may do", `REQUEST_TIMEOUT` and not `PATIENCE`.
+- Use established engineering terminology and the definitions in DESIGN.md.
+- Name components, actions and states explicitly.
+- Avoid ambiguous references, personification, literary constructions and invented terminology.
+- Preserve technical accuracy, qualifications and uncertainty.
+- Choose descriptive identifiers.
+- Explain intent, constraints and invariants in comments.
+- Describe expected behavior in test names and failure messages.
+- Explain failures, causes and corrective actions in error messages.
+- Use structured data for machine-readable interfaces.
+- Evaluate changes to model-facing prompts separately from editorial changes.
 
-**Existing prose is not authoritative.** Don't imitate wording that is unclear, archaic, literary or idiosyncratic because it appears elsewhere in the repository. Old commits, generated documents and the output of earlier agents, including summaries of a session, are not examples of the intended voice. See ["A register that spread"](docs/design/lessons.md#a-register-that-spread).
+Existing prose, historical commits and previous agent output do not establish writing conventions.
 
-### Standards
+Preserve intentional humor and the established voices of Gossamer, Frank and Wayne.
 
-Apply the principles of these standards. Don't claim compliance with them.
+## Documentation standards
 
-| Standard | Use |
-|---|---|
-| ISO/IEC Directives, Part 2 | Drafting technical documents: consistent terms and structure, verifiable requirements, and a clear separation of requirements from explanations |
-| ASD-STE100, Issue 9 | Clarity in `DESIGN.md`, `docs/` and the manual: short sentences, one topic per sentence, active voice, one meaning per word. Its controlled vocabulary doesn't apply |
-| IETF BCP 14 (RFC 2119, RFC 8174) | The key words for normative requirements, such as guarantees, security boundaries and protocols. Use ordinary prose elsewhere. These key words replace the verbal forms of the ISO/IEC Directives |
+Apply these principles without claiming formal compliance.
 
-### Rules
+- ISO/IEC Directives, Part 2. Use consistent terminology, verifiable requirements and a clear distinction between requirements, recommendations and explanations. Avoid duplication.
+- ASD-STE100, Issue 9. Prefer short sentences, active voice, explicit subjects and focused paragraphs. Controlled vocabulary and fixed word counts do not apply.
+- IETF BCP 14 (RFC 2119 and RFC 8174). Use MUST, MUST NOT and MAY for normative guarantees in DESIGN.md. Use ordinary English elsewhere.
 
-- **Name the entity** when you introduce it. Use a pronoun only if its referent is immediately clear, and name the actor: the user, the caller, the provider, the process.
-- **Describe behavior directly.** Avoid personification, literary constructions, euphemisms, aphorisms and invented terminology.
-- **Use one conventional term per concept.** `DESIGN.md` defines Skein's own terms. Don't add synonyms.
-- **Clarity and accuracy take precedence over brevity.** Keep qualifications, limitations and uncertainty. If a claim is ambiguous, check the code or ask; don't guess.
-- **Identifiers** name a domain concept, a behavior or a state. If a comment only explains a name, rename the identifier and delete the comment.
-- **Comments** explain intent, constraints, invariants and decisions that the code can't show. Each must make sense without the comment before it, except in a list of fields whose type provides the context.
-- **Test names and failure messages** state the behavior under test and make sense by themselves: `fork_preserves_subagent_costs`.
-- **Error messages** say what failed and why, then what to do about it.
-- **System prompts and tool descriptions** give direct instructions in conventional terms. Changing them can change a model's behavior, so make such changes separately and say how they were checked.
-- **Human-readable text must not serve as a machine-readable interface.** Represent behavior, permissions, errors, prices and state as structured data.
+## Commands
 
-**Exceptions:** Gossamer, Frank and Wayne keep their own voices, also in `goose.rs` and `dogs.rs`, as long as the code can be understood. Essays keep the author's voice, and the README may be personable.
+    cargo build --release --locked
+    cargo build --offline --locked --examples
+    cargo test --offline --locked --test ask
+    python3 login/test_login.py
+    python3 app/tests/real.py
+    cargo build --release --locked -p skein-app --features pretend --target-dir target/pretend
+    python3 app/tests/check.py
+    python3 scripts/check_language.py
+    python3 scripts/check.py
 
-Before you submit new prose, read each sentence without its surroundings: is the entity named, is the statement accurate, and would an engineer put it this way? `python3 scripts/check_language.py` lists passages to reread. It is advisory and recognizes only a few known patterns.
+Build examples before individual Rust integration tests. Application tests require tmux. The language checker is advisory.
 
-## Commits
+## Testing
 
-- Commit and push your own work without asking, including to `main`. After pushing from another worktree, run `git pull --ff-only` in the main checkout if it is clean and on `main`; otherwise, say that you didn't.
-- The repository is public. Never commit secrets, private addresses, local paths or personal data.
-- The interface, the implementation and the architecture are yours to improve, based on actual use. If a better approach conflicts with an earlier decision, change the decision, update the documentation and explain the tradeoff in the commit message.
-- Keep editorial changes and behavioral changes in separate commits.
-- Don't commit raw reviews, audits, transcripts or handoff notes.
-- Changes to views, credentials, spending or stored data require one independent review before they are pushed. Report the findings in the conversation, and either fix each one or list it in one line.
+- Use mocks by default.
+- Run simulated web and search tests only with debug builds. Release builds can send real requests.
+- Run focused tests during development.
+- Include regression tests for bug fixes.
+- Preserve tests that enforce guarantees.
+- Run the full verification gate before pushing code to main.
+- Ordinary Markdown changes do not require the gate. Compiled role prompts do.
+- Validate manual-page changes with application tests and mandoc -T lint skein.1.
+- Report the explicit gate result. Fix failures and repeat verification.
 
-## Principles
+After Claude Code updates, obtain approval before manually checking tool restrictions, process termination, session isolation and subscription billing.
 
-Skein is a personal Unix application. Real security boundaries and honest cost accounting are not negotiable.
+## Independent review
 
-1. Assume one user, one machine and a functioning operating system.
-2. Prefer operating system primitives to application-level infrastructure.
-3. Treat the filesystem as a legitimate interface, not an implementation detail to hide.
-4. Require a demonstrated problem before introducing an abstraction.
-5. Accept recoverable failures without elaborate prevention. Design for the ordinary ones: crashes, interrupted requests, network loss, accidental double submission and file errors. A documented limitation or a simple manual workaround is often enough.
-6. Complexity needs justification; simplicity doesn't. Once something is reliable enough for daily use, stop and ship it. Let actual use justify further work.
+Request an independent review at significant engineering milestones, before major releases, or after substantial changes to security boundaries, permissions, credentials, accounting or persistent storage.
+
+Review the accumulated changes since the previous relevant review.
+
+Routine commits, pushes, documentation changes and incremental fixes do not require independent review.
+
+Use judgment when determining review scope. Report findings, resolve material defects and document remaining limitations.
+
+## Commits and publication
+
+- Commit and push your own verified work without asking, including to main.
+- Keep editorial and behavioral changes in separate commits.
+- Write concise commit messages explaining the change and its purpose.
+- Inspect outgoing commits before publication.
+- Never publish credentials, personal information, private paths, raw reviews, transcripts or handoff notes.
+- After pushing from another worktree, update the main checkout with git pull --ff-only if it is clean and on main.
 
 ## Autonomous work
 
-- Stop when the next step depends on the owner's experience of using Skein, and say so. An instruction to continue doesn't justify inventing work.
-- A memory note or a session summary records an agent's interpretation. Before treating one as a rule, check what the owner actually said.
-- A permission given for one question doesn't extend to other questions.
-- At each milestone, list the assumptions that the work depends on and that the owner never stated.
+Complete the requested task without unnecessary interruptions.
 
-## Ask the owner first
+Report consequential assumptions, verification results and unresolved issues. Stop when further progress requires an owner decision or practical feedback.
 
-- Any request to a live model, whether metered or on the owner's plan. Tests use a mock.
-- Reading or using the owner's keys and sign-ins.
-- Adding a dependency.
-- Weakening a guarantee in `DESIGN.md`, or raising a default limit on spending.
-- Starting work on a goal in `DESIGN.md`.
-- Deleting anything you didn't create, `git reset`, force-pushing, or amending pushed commits.
-- Publishing another session's work.
-- Changing other computers or system settings.
+Do not invent additional work to prolong a session.
