@@ -350,6 +350,9 @@ fn kind(r: &Record) -> &'static str {
             outcome: Outcome::Renewal { .. },
             ..
         } => "renewal_receipt",
+        Record::Ask { .. } => "ask",
+        Record::Answer { .. } => "answer",
+        Record::Withdraw { .. } => "withdraw",
     }
 }
 

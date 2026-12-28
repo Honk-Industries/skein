@@ -51,6 +51,9 @@ struct RoleFile {
     /// the user's files.
     #[serde(default)]
     search: Option<String>,
+    /// Whether the model may pause a turn to ask the user a clarification question via `ask_user`.
+    #[serde(default)]
+    clarify: Option<bool>,
     #[serde(default)]
     system_prompt: Option<String>,
     /// The preferred reasoning effort, if the model supports it.
@@ -114,6 +117,7 @@ pub struct Role {
     subagents: Option<Vec<String>>,
     pub web: bool,
     pub search: Option<String>,
+    pub clarify: bool,
     pub system_prompt: Option<String>,
     view: Option<ViewConfig>,
     limits: Option<RunLimitsConfig>,
@@ -568,9 +572,17 @@ fn build(
             said.get(what)
                 .is_some_and(|v| what != "view" || !v.is_null())
         };
-        if let Some(what) = ["routes", "subagents", "web", "search", "view", "stop"]
-            .into_iter()
-            .find(|w| granted(w))
+        if let Some(what) = [
+            "routes",
+            "subagents",
+            "web",
+            "search",
+            "clarify",
+            "view",
+            "stop",
+        ]
+        .into_iter()
+        .find(|w| granted(w))
         {
             return Err(bad(format!(
                 "a project role can't set {what:?}: only your own roles determine who receives the files, what can be \
@@ -670,6 +682,7 @@ fn whole(
         subagents: file.subagents,
         web: file.web.unwrap_or(false),
         search: file.search,
+        clarify: file.clarify.unwrap_or(false),
         system_prompt,
         view: file.view.flatten(),
         limits: file.limits,
@@ -1109,6 +1122,7 @@ fn settings_of(
         subagents,
         subagent: false,
         pages: None,
+        clarify: file.clarify,
         origin,
     };
     // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.

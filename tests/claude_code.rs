@@ -295,6 +295,9 @@ fn kind(r: &Record) -> char {
         Record::Undone { .. } => 'u',
         Record::Shortened { .. } => 'k',
         Record::Page { .. } | Record::Search { .. } => 'p',
+        Record::Ask { .. } => '?',
+        Record::Answer { .. } => 'a',
+        Record::Withdraw { .. } => 'w',
         Record::End { .. } => 'e',
     }
 }

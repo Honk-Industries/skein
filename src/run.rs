@@ -94,6 +94,8 @@ pub struct RunConfig {
     /// Set for web subagents, which have no access to the user's files: the limits for commands that examine
     /// downloaded pages.
     pub pages: Option<ViewSettings>,
+    /// Whether the model may pause the turn with `ask_user` to ask the user a clarification question.
+    pub clarify: bool,
     /// The origin of the role, unless it is one of the user's own.
     pub origin: Option<Origin>,
 }
@@ -112,6 +114,7 @@ impl From<SkeinConfig> for RunConfig {
             web: false,
             search: None,
             pages: None,
+            clarify: false,
             origin: None,
         }
     }

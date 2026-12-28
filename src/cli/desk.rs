@@ -187,6 +187,14 @@ fn row(
         "resume_command": resume.map(|action| action.command(location)),
         // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
+        "ask": thread.open_ask().map(|open| json!({
+            "id": open.id,
+            "kind": open.kind,
+            "title": open.title,
+            "facts": open.facts,
+            "choices": open.choices,
+            "waits": open.waits,
+        })),
     })
 }
 
@@ -886,6 +894,35 @@ pub fn stop(g: &Arguments) -> Result<i32, Fail> {
         }
     }
     if !any {
+        // If the thread is paused waiting for an answer to a persistent question, withdraw it cleanly.
+        if let Ok((thread, _)) = journal::read(&location.dir) {
+            if let Some(open) = thread.open_ask().cloned() {
+                let mut journal =
+                    journal::Journal::open_existing(&location.dir, Some(&location.role))?;
+                journal.append(Record::Withdraw {
+                    id: open.id,
+                    why: "stopped by owner".into(),
+                })?;
+                if let Some(tool_id) = open.tool_intent_id {
+                    journal.append(Record::Receipt {
+                        id: tool_id,
+                        duration_ms: 0,
+                        outcome: Outcome::Tool(skein::journal::ToolResult {
+                            ran: false,
+                            error: Some("stopped_by_owner: question withdrawn".into()),
+                            content: json!({"error": "stopped_by_owner: question withdrawn"})
+                                .to_string(),
+                            used: None,
+                        }),
+                    })?;
+                }
+                journal.append(Record::End {
+                    why: skein::journal::Why::Stopped,
+                    detail: "stopped_by_owner: question withdrawn".into(),
+                })?;
+                return Ok(0);
+            }
+        }
         return Err(Fail::failed("the thread is not working"));
     }
     let left = notes::waiting(

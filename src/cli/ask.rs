@@ -78,6 +78,8 @@ struct Order {
     job: Option<SubagentJob>,
     /// Subagents to run first, each given as a route or as a route and a task.
     with: Vec<String>,
+    /// Opt in to `ask_user` clarification for this invocation.
+    clarify: bool,
 }
 
 /// Where the work takes place, and with which settings.
@@ -149,7 +151,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             .as_deref()
             .unwrap_or_else(|| role::default_role(&config, &order.folder));
         missing_role_error(&config, role, &order.folder)?;
-        let settled = Terms::first(&config, role, requested, &order.folder).map_err(|e| {
+        let mut settled = Terms::first(&config, role, requested, &order.folder).map_err(|e| {
             // Another route may be usable. It could also cost money, so only suggest where to look.
             let all = if order.route.is_none() {
                 choices(None, Some(role), None, false)
@@ -168,6 +170,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
                 e.into()
             }
         })?;
+        settled.cfg.clarify |= order.clarify;
         may_send(&config, role, order, &settled)?;
         let location = match (&order.name, order.after) {
             _ if job.is_some() => subagent_location(job)?,
@@ -221,6 +224,18 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             t.role().unwrap_or("none")
         )));
     }
+    if let Some(open) = t.open_ask() {
+        let cmd = format!(
+            "skein answer {} --id {}",
+            location.command_argument(),
+            open.id
+        );
+        return Err(Fail::from(format!(
+            "question_pending: this thread is waiting for your answer to {:?} ({})",
+            open.title, open.id
+        ))
+        .hint(cmd));
+    }
     let taken = match order.after {
         Some(after) => t.has_taken(after, say).map_err(refused)?,
         None => false,
@@ -233,7 +248,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         subagent,
         ..requested
     };
-    let settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
+    let mut settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
         .map_err(|e| {
             // A project role can disappear when the branch changes. A copy can continue in the user role it
             // inherited from.
@@ -251,6 +266,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
                 _ => refused(e),
             }
         })?;
+    settled.cfg.clarify |= order.clarify;
     may_send(&config, &location.role, order, &settled)?;
     let new_provider = new_provider(&t, &settled.terms.route);
     let price_change = new_price(&t, &settled.cfg.route);
@@ -928,6 +944,13 @@ pub fn with_hint(location: &ThreadLocation, f: Fail, begun: bool) -> Fail {
 pub fn report_result(location: &ThreadLocation, ending: &CommandEnding) -> Result<i32, Fail> {
     let error = match ending {
         CommandEnding::Finished => return Ok(0),
+        CommandEnding::NeedsAnswer(id) => {
+            write_stderr(&format!(
+                "  answer with: skein answer {} --id {id} ...",
+                location.command_argument()
+            ));
+            return Ok(0);
+        }
         CommandEnding::Stopped(Reason::Owner, _) => "stopped",
         CommandEnding::Failed(why) | CommandEnding::Stopped(_, why) => why,
     };
@@ -1003,6 +1026,7 @@ fn order(g: &Arguments) -> Result<Order, Fail> {
         detach: g.has_flag("-d"),
         told: g.values_of("--told").to_vec(),
         with: g.values_of("-w").to_vec(),
+        clarify: g.has_flag("--clarify"),
         pictures: g
             .values_of("-p")
             .iter()
@@ -1242,6 +1266,131 @@ pub fn run_subagent() -> Result<i32, Fail> {
     // Messages queued for later remain queued. Handling them here would delay the lead and replace the answer
     // it is waiting for.
     run_turn(turn_plan, &order, &OnceCell::new(), |_| {}, || {}).map(|_| 0)
+}
+
+/// `skein answer`: record an answer to an open persistent question and resume the thread.
+///
+/// Rejects stale or mismatched question IDs, and requires an explicit `--choice N` for permission
+/// requests so consent is never inferred from free text.
+pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
+    let location = threads::find_thread(&g.operands[0])?;
+    if location.role.is_empty() {
+        return Err(
+            Fail::from("this thread has no role, so it can only be displayed")
+                .hint(format!("skein show {}", location.command_argument())),
+        );
+    }
+    if location.path.is_some() {
+        return Err(
+            Fail::from("this thread is outside Skein's thread directory")
+                .hint(format!("skein fork {}", location.command_argument())),
+        );
+    }
+    let choice = match g.value("--choice") {
+        Some(raw) => {
+            let number: usize = raw
+                .parse()
+                .map_err(|_| format!("--choice requires a 1-based option number, not {raw:?}"))?;
+            if number == 0 {
+                return Err("--choice numbers start at 1".into());
+            }
+            Some(number - 1)
+        }
+        None => None,
+    };
+    let explicit_id = g.value("--id");
+    let operand_text = g.operands.get(1).map(|s| s.trim().to_string());
+    let piped_text =
+        if g.has_flag("--typed") || operand_text.as_deref().is_some_and(|s| !s.is_empty()) {
+            None
+        } else {
+            piped()?
+        };
+    let raw_text = operand_text
+        .filter(|s| !s.is_empty())
+        .or(piped_text)
+        .unwrap_or_default();
+
+    let (open, after_record) = {
+        let mut journal = Journal::open_existing(&location.dir, Some(&location.role))?;
+        let Some(open) = journal.thread().open_ask().cloned() else {
+            return Err(Fail::from(
+                "stale_question: this thread has no open question",
+            ));
+        };
+        if let Some(expected_id) = explicit_id {
+            if open.id != expected_id {
+                return Err(Fail::from(format!(
+                    "stale_question: question {expected_id:?} is no longer open (current question is {:?})",
+                    open.id
+                )));
+            }
+        }
+        if let Some(index) = choice {
+            if index >= open.choices.len() {
+                return Err(Fail::from(format!(
+                    "invalid_choice: option {} does not exist (1..={})",
+                    index + 1,
+                    open.choices.len()
+                )));
+            }
+        } else if open.kind == skein::journal::AskKind::Permission {
+            return Err(Fail::from(
+                "permission_requires_choice: permission requests require an explicit --choice N; free text cannot grant consent",
+            ));
+        } else if raw_text.trim().is_empty() {
+            return Err(Fail::from(
+                "empty_answer: provide --choice N or answer text",
+            ));
+        }
+
+        let answer_text = if !raw_text.trim().is_empty() {
+            raw_text
+        } else if let Some(index) = choice {
+            open.choices[index].0.clone()
+        } else {
+            String::new()
+        };
+
+        let granted = if open.kind == skein::journal::AskKind::Permission {
+            choice.and_then(|index| open.choices.get(index).map(|(label, _)| label.clone()))
+        } else {
+            None
+        };
+
+        journal.append(Record::Answer {
+            id: open.id.clone(),
+            choice,
+            text: answer_text.clone(),
+            granted,
+        })?;
+        if let Some(tool_id) = &open.tool_intent_id {
+            let content = skein::clarify::format_answer_for_model(&open, choice, &answer_text);
+            journal.append(Record::Receipt {
+                id: tool_id.clone(),
+                duration_ms: 0,
+                outcome: skein::journal::Outcome::Tool(skein::journal::ToolResult {
+                    ran: true,
+                    error: None,
+                    content,
+                    used: None,
+                }),
+            })?;
+        }
+        (open, journal.thread().records.len() as u64)
+    };
+
+    let _ = after_record;
+    // Resume the thread from its recorded answer (respecting `-d` detach for UIs and scripts).
+    let folder = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    let resume_order = Order {
+        thread: Some(g.operands[0].clone()),
+        detach: g.has_flag("-d"),
+        folder,
+        clarify: open.kind == skein::journal::AskKind::Choice,
+        ..Order::default()
+    };
+    begin(&resume_order)
 }
 
 pub fn retry(g: &Arguments) -> Result<i32, Fail> {

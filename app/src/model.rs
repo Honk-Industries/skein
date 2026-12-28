@@ -49,6 +49,7 @@ impl State {
     pub fn of(word: &str) -> Self {
         match word {
             "working" => State::Working,
+            "needs_you" => State::NeedsYou,
             "finished" => State::Finished,
             "failed" | "not sent" => State::Failed,
             "damaged" => State::Damaged,

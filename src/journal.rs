@@ -24,7 +24,7 @@ use crate::v1;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
@@ -179,6 +179,58 @@ pub enum Record {
         why: Why,
         detail: String,
     },
+    /// A persistent question waiting for the user's answer. Clarification (`choice`) accepts numbered options
+    /// or free text; permission requests (`permission`) require an explicit numbered choice.
+    Ask {
+        id: String,
+        ask_kind: AskKind,
+        title: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        facts: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<(String, String)>,
+        waits: String,
+        /// The open tool intent paused on this question, if triggered by a model tool call (`ask_user`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_intent_id: Option<String>,
+    },
+    /// The user's recorded answer to the open `Ask` record with the same `id`.
+    Answer {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<usize>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        granted: Option<String>,
+    },
+    /// The open `Ask` record was withdrawn (for example when the user stopped the thread).
+    Withdraw {
+        id: String,
+        why: String,
+    },
+}
+
+/// Distinguishes clarification questions from permission requests so consent is never inferred from text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskKind {
+    /// Clarification question: accepts either a numbered choice or free text.
+    Choice,
+    /// Permission request: requires an explicit numbered choice and never accepts free text.
+    Permission,
+}
+
+/// Snapshot of the currently unanswered `Record::Ask` in a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAsk {
+    pub id: String,
+    pub kind: AskKind,
+    pub title: String,
+    pub facts: Vec<(String, String)>,
+    pub choices: Vec<(String, String)>,
+    pub waits: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_intent_id: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -388,6 +440,8 @@ impl Used {
 pub enum Next {
     /// The next message from the user.
     Wait,
+    /// The user's answer to the currently open `Record::Ask`.
+    WaitAnswer,
     CallModel,
     /// Tool calls that were requested but never started, and whose permissions still apply.
     RunTools(Vec<ToolCall>),
@@ -410,6 +464,10 @@ pub struct Thread {
     pub times: Vec<Option<u64>>,
     /// Maps each action ID to its outcome type and whether it has a receipt.
     effects: HashMap<String, (OutcomeCheck, bool)>,
+    /// Question IDs already recorded in this thread (prevents duplicate IDs and stale answers).
+    seen_asks: HashSet<String>,
+    /// The currently unanswered question, if any.
+    active_ask: Option<OpenAsk>,
 }
 
 impl Thread {
@@ -444,6 +502,69 @@ impl Thread {
                 Some((fits, done)) if !*done && fits(outcome) => {}
                 _ => return Err(format!("receipt without a matching open intent: {id}")),
             },
+            Record::Ask {
+                id,
+                ask_kind,
+                title,
+                choices,
+                ..
+            } => {
+                if id.trim().is_empty() {
+                    return Err("question id must not be empty".into());
+                }
+                if self.seen_asks.contains(id) {
+                    return Err(format!("duplicate question id rejected: {id}"));
+                }
+                if self.active_ask.is_some() {
+                    return Err("cannot open a second question while another is unanswered".into());
+                }
+                if title.trim().is_empty() {
+                    return Err("question title must not be empty".into());
+                }
+                if *ask_kind == AskKind::Permission && choices.is_empty() {
+                    return Err("permission request must provide explicit numbered choices".into());
+                }
+            }
+            Record::Answer {
+                id, choice, text, ..
+            } => {
+                let Some(open) = &self.active_ask else {
+                    return Err(format!("stale_question: question {id:?} is not open"));
+                };
+                if open.id != *id {
+                    return Err(format!(
+                        "stale_question: question {id:?} does not match the open question {:?}",
+                        open.id
+                    ));
+                }
+                if let Some(index) = choice {
+                    if *index >= open.choices.len() {
+                        return Err(format!(
+                            "invalid_choice: option {} does not exist (1..={})",
+                            index + 1,
+                            open.choices.len()
+                        ));
+                    }
+                } else if open.kind == AskKind::Permission {
+                    return Err(
+                        "permission_requires_choice: permission requests require an explicit numbered choice; free text cannot grant consent"
+                            .into(),
+                    );
+                } else if text.trim().is_empty() {
+                    return Err("empty_answer: provide a numbered choice or non-empty text".into());
+                }
+            }
+            Record::Withdraw { id, .. } => {
+                let Some(open) = &self.active_ask else {
+                    return Err(format!("stale_question: question {id:?} is not open"));
+                };
+                if open.id != *id {
+                    return Err(format!(
+                        "stale_question: question {id:?} does not match the open question {:?}",
+                        open.id
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -460,9 +581,42 @@ impl Thread {
                     *done = true;
                 }
             }
+            Record::Ask {
+                id,
+                ask_kind,
+                title,
+                facts,
+                choices,
+                waits,
+                tool_intent_id,
+            } => {
+                self.seen_asks.insert(id.clone());
+                self.active_ask = Some(OpenAsk {
+                    id: id.clone(),
+                    kind: *ask_kind,
+                    title: title.clone(),
+                    facts: facts.clone(),
+                    choices: choices.clone(),
+                    waits: waits.clone(),
+                    tool_intent_id: tool_intent_id.clone(),
+                });
+            }
+            Record::Answer { .. } | Record::Withdraw { .. } => {
+                self.active_ask = None;
+            }
             _ => {}
         }
         self.records.push(r);
+    }
+
+    /// The currently unanswered question in this thread, if any.
+    pub fn open_ask(&self) -> Option<&OpenAsk> {
+        self.active_ask.as_ref()
+    }
+
+    /// Whether a question with `id` has ever been recorded in this thread.
+    pub fn has_ask(&self, id: &str) -> bool {
+        self.seen_asks.contains(id)
     }
 
     /// Add a record, if it is consistent with the preceding ones.
@@ -712,6 +866,9 @@ impl Thread {
     }
 
     pub fn next(&self) -> Next {
+        if self.active_ask.is_some() {
+            return Next::WaitAnswer;
+        }
         let reach =
             |t: Option<&Terms>| t.map(|t| (t.folder.clone(), t.reads.clone(), t.writes.clone()));
         for (i, r) in self.records.iter().enumerate().rev() {

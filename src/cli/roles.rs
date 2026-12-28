@@ -1038,6 +1038,7 @@ fn with_setting(
                 .into())
         }
         "web" => ("web".into(), json!(on()?)),
+        "clarify" => ("clarify".into(), json!(on()?)),
         "search" if value == "off" => ("search".into(), Value::Null),
         "search" => ("search".into(), json!(value)),
         "minutes" => part("limits", "max_wall_seconds", json!(count()?.saturating_mul(60))),
@@ -1048,7 +1049,7 @@ fn with_setting(
         "about" => ("about".into(), json!(value)),
         _ => {
             return Err(format!(
-                "unknown setting {key:?}; valid settings are files, web, search, routes, default, effort, subagents, minutes, \
+                "unknown setting {key:?}; valid settings are files, web, clarify, search, routes, default, effort, subagents, minutes, \
                  requests, commands, warn, stop and about"
             ))
         }
@@ -1068,7 +1069,7 @@ fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<Str
         "commands" => ("limits", Some("max_tool_calls")),
         "warn" => ("stop", Some("warn_usd")),
         "stop" => ("stop", Some("stop_usd")),
-        "web" | "search" | "routes" | "effort" | "subagents" | "about" => (key, None),
+        "web" | "clarify" | "search" | "routes" | "effort" | "subagents" | "about" => (key, None),
         "default" => ("routes", None),
         _ => return Err(format!("unknown setting {key:?}")),
     };

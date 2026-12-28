@@ -257,6 +257,59 @@ impl World for Skein {
                 who,
             ),
             Act::Stop { who } => (ask(&self.program, &["stop", who]).map(|_| who.clone()), who),
+            Act::Answer { id, pick, words } => {
+                let target_thread = self
+                    .all
+                    .iter()
+                    .find(|assignment| {
+                        assignment.ask.as_ref().is_some_and(|q| q.id == *id)
+                            || assignment.all.as_ref().is_some_and(|history| {
+                                history.events.iter().rev().find_map(|e| match &e.ev {
+                                    Ev::Ask(q) => Some(q.id == *id),
+                                    Ev::Answered { id: closed, .. }
+                                    | Ev::Withdrawn { id: closed, .. }
+                                        if closed == id =>
+                                    {
+                                        Some(false)
+                                    }
+                                    _ => None,
+                                }) == Some(true)
+                            })
+                    })
+                    .map(|assignment| assignment.name.clone())
+                    .ok_or_else(|| {
+                        "The question was closed before your answer arrived, so it had no effect."
+                            .to_string()
+                    })?;
+                let mut args: Vec<String> = vec![
+                    "answer".into(),
+                    "-d".into(),
+                    "--typed".into(),
+                    "--id".into(),
+                    id.clone(),
+                ];
+                if let Some(choice_index) = pick {
+                    args.push("--choice".into());
+                    args.push((choice_index + 1).to_string());
+                }
+                args.push(target_thread.clone());
+                if !words.is_empty() {
+                    args.push(words.clone());
+                }
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                let res = ask(&self.program, &arg_refs).map(|_| target_thread.clone());
+                let name = res.map_err(|e| {
+                    let _ = self.refresh_threads();
+                    let _ = self.need(&target_thread, true);
+                    e.error
+                })?;
+                let _ = self.follow(&name);
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
             _ => {
                 return Ok(PerformedAct {
                     at: now(),

@@ -6,6 +6,7 @@ pub use skein_shared::{context, name};
 
 pub mod accounting;
 pub mod changes;
+pub mod clarify;
 pub mod config;
 pub mod context_usage;
 pub mod credential;

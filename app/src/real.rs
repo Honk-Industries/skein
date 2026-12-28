@@ -5,7 +5,7 @@
 //! durations of each step, without any pauses.
 
 use crate::context::Context;
-use crate::event::{now, Cost, Ev, Event, How, Ms, Sent, Used};
+use crate::event::{now, Ask, Cost, Ev, Event, How, Kind, Ms, Sent, Used};
 use crate::model::Spend;
 use crate::picture;
 use serde_json::Value;
@@ -109,6 +109,37 @@ fn used(value: &Value) -> Result<Option<Used>, String> {
         cpu,
         peak: value["peak_rss_bytes"].as_u64(),
     }))
+}
+
+/// Parse a structured `ask` object from a `show -j` event or `list -j` thread record.
+pub fn parse_ask(value: &Value) -> Result<Ask, String> {
+    let pairs = |key: &str| -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for pair in value[key].as_array().into_iter().flatten() {
+            if let Some(arr) = pair.as_array() {
+                if let (Some(a), Some(b)) = (
+                    arr.first().and_then(Value::as_str),
+                    arr.get(1).and_then(Value::as_str),
+                ) {
+                    out.push((a.to_string(), b.to_string()));
+                }
+            }
+        }
+        out
+    };
+    let kind = match value["kind"].as_str() {
+        Some("permission") => Kind::Reach,
+        Some("unknown") => Kind::Unknown,
+        _ => Kind::Choice,
+    };
+    Ok(Ask {
+        id: text(value, "id")?.to_string(),
+        kind,
+        title: text(value, "title")?.to_string(),
+        facts: pairs("facts"),
+        choices: pairs("choices"),
+        waits: value["waits"].as_str().unwrap_or_default().to_string(),
+    })
 }
 
 /// The context usage reported by an event or a thread.
@@ -569,6 +600,25 @@ impl ThreadHistory {
             }
             "finished" => self.put(Ev::Done),
             "renewed" => {}
+            "ask" => {
+                let ask = parse_ask(value)?;
+                self.put(Ev::Ask(ask));
+            }
+            "answered" => {
+                let id = text(value, "id")?.to_string();
+                let answer_text = text(value, "text")?.to_string();
+                let granted = value["granted"].as_str().map(str::to_string);
+                self.put(Ev::Answered {
+                    id,
+                    text: answer_text,
+                    granted,
+                });
+            }
+            "withdrawn" => {
+                let id = text(value, "id")?.to_string();
+                let why = text(value, "why")?.to_string();
+                self.put(Ev::Withdrawn { id, why });
+            }
             other => return Err(format!("this `skein` returned an unknown event {other:?}")),
         }
         Ok(())

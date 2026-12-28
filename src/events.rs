@@ -11,7 +11,9 @@
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing};
 use crate::context::Context;
-use crate::journal::{Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why};
+use crate::journal::{
+    AskKind, Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why,
+};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::Picture;
 use crate::provider::{ModelReply, ReplyStatus};
@@ -215,6 +217,29 @@ pub enum Event<'a> {
         why: Cow<'a, str>,
     },
     Finished,
+    /// A persistent question waiting for the user's answer.
+    Ask {
+        id: &'a str,
+        kind: AskKind,
+        title: &'a str,
+        facts: &'a [(String, String)],
+        choices: &'a [(String, String)],
+        waits: &'a str,
+    },
+    /// The user answered an open question.
+    Answered {
+        id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choice: Option<usize>,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        granted: Option<&'a str>,
+    },
+    /// An open question was withdrawn.
+    Withdrawn {
+        id: &'a str,
+        why: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -409,6 +434,8 @@ pub struct EventBuilder {
     addresses: Vec<String>,
     /// The search service that has received a query but not responded yet.
     open_search: Option<(String, PicoUsd)>,
+    /// Open question ID and its optional paused tool intent ID.
+    open_ask: Option<(String, Option<String>)>,
 }
 
 /// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
@@ -472,6 +499,14 @@ impl EventBuilder {
     /// The remaining events, if the thread is no longer working.
     pub fn rest<'a>(&mut self) -> Vec<Event<'a>> {
         let mut out = Vec::new();
+        // A thread paused on an open question is waiting for user input, not interrupted.
+        if let Some((_, paused_tool_id)) = &self.open_ask {
+            if let Some(tool_id) = paused_tool_id {
+                self.open.retain(|entry| entry.0 != *tool_id);
+            }
+            let _ = self.lost(&mut out);
+            return out;
+        }
         let lost = self.lost(&mut out);
         if self.asked && (!self.over || lost.is_some()) {
             let why = lost
@@ -605,6 +640,7 @@ impl EventBuilder {
                 let key = match call.function.name.as_str() {
                     "exec" => "command",
                     "read" => "path",
+                    crate::clarify::NAME => "title",
                     _ => "",
                 };
                 let args: Value =
@@ -711,6 +747,43 @@ impl EventBuilder {
                         stopped: stopped_by_user(detail),
                     },
                 });
+            }
+            Record::Ask {
+                id,
+                ask_kind,
+                title,
+                facts,
+                choices,
+                waits,
+                tool_intent_id,
+            } => {
+                self.open_ask = Some((id.clone(), tool_intent_id.clone()));
+                out.push(Event::Ask {
+                    id,
+                    kind: *ask_kind,
+                    title,
+                    facts,
+                    choices,
+                    waits,
+                });
+            }
+            Record::Answer {
+                id,
+                choice,
+                text,
+                granted,
+            } => {
+                self.open_ask = None;
+                out.push(Event::Answered {
+                    id,
+                    choice: *choice,
+                    text,
+                    granted: granted.as_deref(),
+                });
+            }
+            Record::Withdraw { id, why } => {
+                self.open_ask = None;
+                out.push(Event::Withdrawn { id, why });
             }
         }
         out
@@ -874,6 +947,13 @@ pub struct Ending {
 }
 
 pub fn ending(t: &Thread) -> Ending {
+    if let Some(open) = t.open_ask() {
+        return Ending {
+            state: "needs_you",
+            why: Some(open.title.clone()),
+            by_user: false,
+        };
+    }
     let mut teller = EventBuilder {
         brief: true,
         ..EventBuilder::default()

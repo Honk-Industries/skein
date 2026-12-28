@@ -7,7 +7,7 @@
 
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
+    now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
     RoleFile, RolePage, Setting, SettingChoice, SettingReset, StartProblem, Stats, Sum, Usage,
     World,
 };
@@ -68,6 +68,8 @@ struct Assignment {
     answer: String,
     began: Ms,
     fact: Fact,
+    /// Open persistent question from `list -j`, before the full conversation is loaded.
+    ask: Option<Ask>,
     /// The complete conversation, once it has been requested.
     all: Option<ThreadHistory>,
 }
@@ -1088,6 +1090,10 @@ fn assignment(value: &Value) -> Result<Assignment, String> {
             ),
         },
     };
+    let ask = match value.get("ask") {
+        Some(v) if !v.is_null() => Some(real::parse_ask(v).map_err(|_| bad("ask"))?),
+        _ => None,
+    };
     Ok(Assignment {
         id: text("id")?,
         name: text("name")
@@ -1101,6 +1107,7 @@ fn assignment(value: &Value) -> Result<Assignment, String> {
         answer: or_null("answer")?,
         began: began.min(now()),
         fact,
+        ask,
         all: None,
     })
 }
@@ -1142,6 +1149,9 @@ impl Assignment {
         ];
         if !self.answer.is_empty() {
             out.push(Ev::Text(self.answer.clone()));
+        }
+        if let Some(ask) = &self.ask {
+            out.push(Ev::Ask(ask.clone()));
         }
         out.into_iter()
             .map(|ev| Event {

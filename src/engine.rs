@@ -81,6 +81,9 @@ pub struct RunOutcome {
     pub requests_executed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_billing_settled_picos: Option<PicoUsd>,
+    /// True when the turn paused on a persistent `Record::Ask` waiting for the user's answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_answer: bool,
 }
 
 /// Points at which tests can trigger a cancellation deterministically.
@@ -682,6 +685,9 @@ pub fn execute(
         tools.extend(cfg.web.then(|| web::tool_schema(cfg.search.is_some())));
     }
     tools.extend(subagents::tool_schema(cfg).filter(|_| stored_thread.is_some()));
+    if cfg.clarify && stored_thread.is_some() && !cfg.subagent && folder.is_none() {
+        tools.push(crate::clarify::tool_schema());
+    }
     let with_tools = !tools.is_empty();
     let (max_requests, max_wall) = if with_tools {
         (
@@ -865,12 +871,40 @@ pub fn execute(
                 arguments: json!({"subagents": send}).to_string(),
             },
         });
-        loop {
+        'run: loop {
             let is_by_user = by_user.is_some();
             match by_user.take().map_or_else(
                 || journal.thread().next(),
                 |call| Next::RunTools(vec![call]),
             ) {
+                Next::WaitAnswer => {
+                    return Ok(RunOutcome {
+                        op_id: op_id.to_string(),
+                        assistant_text: String::new(),
+                        http_status: last.as_ref().and_then(|s| s.reply.http_status).unwrap_or(0),
+                        response_provider: last
+                            .as_ref()
+                            .and_then(|s| s.reply.response_provider.clone()),
+                        response_model: last.as_ref().and_then(|s| s.reply.response_model.clone()),
+                        prompt_tokens: last.as_ref().and_then(|s| s.reply.prompt_tokens),
+                        cached_tokens: last.as_ref().and_then(|s| s.reply.cached_tokens),
+                        completion_tokens: last.as_ref().and_then(|s| s.reply.completion_tokens),
+                        reasoning_tokens: last.as_ref().and_then(|s| s.reply.reasoning_tokens),
+                        billing: last.as_ref().map_or(
+                            BillingOutcome::VerifiedZero {
+                                reason: "paused_waiting_for_answer".into(),
+                            },
+                            |s| s.reply.billing.clone(),
+                        ),
+                        wire_request_bytes: last.as_ref().map_or(0, |s| s.request_bytes),
+                        wire_request_sha256: last
+                            .as_ref()
+                            .map_or_else(String::new, |s| s.request_sha256.clone()),
+                        requests_executed: with_tools.then_some(requests),
+                        total_billing_settled_picos: settled.filter(|_| with_tools),
+                        needs_answer: true,
+                    });
+                }
                 Next::Wait => {
                     let step = last.ok_or(NOTHING)?;
                     let reply = step.reply;
@@ -889,6 +923,7 @@ pub fn execute(
                         wire_request_sha256: step.request_sha256,
                         requests_executed: with_tools.then_some(requests),
                         total_billing_settled_picos: settled.filter(|_| with_tools),
+                        needs_answer: false,
                     });
                 }
                 Next::CallModel => {
@@ -1158,6 +1193,25 @@ pub fn execute(
                                         },
                                     }
                                 }
+                            }
+                        } else if call.function.name == crate::clarify::NAME
+                            && cfg.clarify
+                            && stored_thread.is_some()
+                            && !cfg.subagent
+                            && folder.is_none()
+                        {
+                            let ask_id = format!("q-{}", crate::durability::random_hex()?);
+                            match crate::clarify::parse_ask_request(
+                                &call.function.arguments,
+                                &ask_id,
+                                &id,
+                            ) {
+                                Ok(ask_record) => {
+                                    journal.append(ask_record)?;
+                                    // Pause immediately without running later tool calls until `skein answer` resumes.
+                                    continue 'run;
+                                }
+                                Err(error) => refuse(error),
                             }
                         } else {
                             refuse(format!(

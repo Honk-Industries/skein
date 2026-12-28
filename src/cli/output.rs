@@ -83,6 +83,7 @@ impl Count {
 #[derive(Clone, PartialEq)]
 pub enum CommandEnding {
     Finished,
+    NeedsAnswer(String),
     Failed(String),
     Stopped(Reason, String),
 }
@@ -91,8 +92,9 @@ impl CommandEnding {
     /// Keep the most recent result until another question is asked.
     pub fn update(last: &mut Option<Self>, e: &Event) {
         *last = match e {
-            Event::Said { .. } => None,
+            Event::Said { .. } | Event::Answered { .. } => None,
             Event::Finished => Some(Self::Finished),
+            Event::Ask { id, .. } => Some(Self::NeedsAnswer(id.to_string())),
             Event::Failed { why, .. } => Some(Self::Failed(why.to_string())),
             Event::Stopped { reason, why, .. } => Some(Self::Stopped(*reason, why.to_string())),
             _ => return,
@@ -101,7 +103,7 @@ impl CommandEnding {
 
     pub fn code(&self) -> i32 {
         match self {
-            Self::Finished => 0,
+            Self::Finished | Self::NeedsAnswer(_) => 0,
             Self::Stopped(Reason::Owner, _) => 130,
             _ => 1,
         }
@@ -360,6 +362,48 @@ impl TerminalOutput {
                 single_line(why)
             )),
             Event::Finished => self.finish_text(),
+            Event::Ask {
+                id,
+                kind,
+                title,
+                facts,
+                choices,
+                waits,
+            } => {
+                self.finish_text();
+                let label = match kind {
+                    skein::journal::AskKind::Choice => "question",
+                    skein::journal::AskKind::Permission => "permission request",
+                };
+                write_stderr(&format!("? {label} ({id}): {}", single_line(title)));
+                for (key, value) in *facts {
+                    write_stderr(&format!("  {}: {}", single_line(key), single_line(value)));
+                }
+                for (index, (choice_name, description)) in choices.iter().enumerate() {
+                    if description.is_empty() {
+                        write_stderr(&format!("  {}. {}", index + 1, single_line(choice_name)));
+                    } else {
+                        write_stderr(&format!(
+                            "  {}. {} — {}",
+                            index + 1,
+                            single_line(choice_name),
+                            single_line(description)
+                        ));
+                    }
+                }
+                if !waits.is_empty() {
+                    write_stderr(&format!("  {}", single_line(waits)));
+                }
+            }
+            Event::Answered { text, granted, .. } => {
+                write_stderr(&format!("  answered: {}", single_line(text)));
+                if let Some(grant) = granted {
+                    write_stderr(&format!("  allowed: {}", single_line(grant)));
+                }
+            }
+            Event::Withdrawn { why, .. } => {
+                write_stderr(&format!("  question withdrawn: {}", single_line(why)));
+            }
             Event::Failed { .. } | Event::Stopped { .. } => self.broke(),
             Event::Said { .. }
             | Event::Began { .. }

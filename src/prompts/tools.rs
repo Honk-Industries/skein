@@ -221,6 +221,20 @@ pub(crate) fn search_queries_description(max_query_variants: usize) -> String {
 pub(crate) const SEARCH_GOAL_DESCRIPTION: &str =
     "One-sentence search objective used to select relevant excerpts; sent to the search service.";
 
+pub(crate) const ASK_USER_TOOL_DESCRIPTION: &str =
+    "Ask the user a brief clarification question and pause this thread until they reply. Use this \
+     only when a genuine ambiguity or preference blocks safe progress. Offer concise numbered \
+     choices when applicable; the user may pick a choice or reply in free text. Never use this \
+     tool to request additional file, network, or tool permissions.";
+
+pub(crate) const ASK_USER_TITLE_DESCRIPTION: &str = "One-sentence question for the user.";
+
+pub(crate) const ASK_USER_FACTS_DESCRIPTION: &str =
+    "Optional short key-value context items displayed verbatim with the question.";
+
+pub(crate) const ASK_USER_CHOICES_DESCRIPTION: &str =
+    "Optional numbered options (up to 6) with concise labels and descriptions.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

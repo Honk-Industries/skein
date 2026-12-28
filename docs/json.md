@@ -90,7 +90,7 @@ complete suggested command or null.
 | `route` | `string`\|`null` | required |
 | `away` | `boolean` | required |
 | `folder` | `string`\|`null` | required |
-| `state` | `string`: `working`, `finished`, `failed`, `stopped`, `damaged` or `unknown` | required |
+| `state` | `string`: `working`, `needs_you`, `finished`, `failed`, `stopped`, `damaged` or `unknown` | required |
 | `detail` | `string`\|`null` | required |
 | `asked` | `string`\|`null` | required |
 | `asked_with` | `array<PictureBrief>` | required |
@@ -110,6 +110,7 @@ complete suggested command or null.
 | `waiting` | `array<QueuedNote>` | required |
 | `resume_command` | `string`\|`null` | required |
 | `resume_action` | `string`: `retry` or `shorten`\|`null` | required |
+| `[ask]` | `object{id: string, kind: "choice"\|"permission", title: string, facts: array<[string, string]>, choices: array<[string, string]>, waits: string}`\|`null` | optional |
 
 `QueuedNote` fields:
 
@@ -167,6 +168,9 @@ The event bodies are:
 | `failed` | `why: string`, `[stopped: true]` |
 | `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
 | `finished` | no additional fields |
+| `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
+| `answered` | `id: string`, `[choice: integer]`, `text: string`, `[granted: string]` |
+| `withdrawn` | `id: string`, `why: string` |
 | `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
 
