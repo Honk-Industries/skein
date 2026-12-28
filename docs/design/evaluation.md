@@ -83,6 +83,14 @@ Sonnet 5.6 led four tasks with known answers: finding places in source code, que
 
 The lead corrected every wrong answer, so the final results don't differ. The tasks were too easy to show that helpers are needed: without one, the lead was fastest. One run per combination can exclude an unsuitable helper but can't rank similar ones. The program that scored the answers was wrong three times before a model was, which was noticed only by reading the answers.
 
+### Rewritten role prompts
+
+On 27 December 2026 the role prompts and the description of the `delegate` tool were rewritten (`a43b834`). Old and new versions were compared in 100 runs of 12 small tasks with Sonnet 5.6, Luna and Mistral 5 Flash. No difference in quality was established. In 14 of 15 reviews all three planted defects were found; one review by Luna with the old prompt missed one, which the commit message overlooks. All completed audits found both planted vulnerabilities, and delegation behaved the same.
+
+- Audits by Sonnet became longer: a median of 5,676 output tokens instead of 4,149.
+- The provider's safety filter ended 2 of Sonnet's 18 audits, one of them with the old prompt. The adopted version had none in 8 runs, which is too few to show a difference.
+- Models often use the words of the prompt as labels. Asked for what was "shown", Sonnet used that word in 7 of 7 completed audits; asked for what was "demonstrated", it used that one in 8 of 8. A prompt therefore also determines the vocabulary of the answers.
+
 ## Energy
 
 macOS 27 reserves the chip's energy counters for Apple's own programs. Without administrator rights, two sources remain: the kernel's count for each process, and the battery meter for the whole computer. In one test with four busy processes, the kernel's count amounted to 58 to 74 percent of the additional energy measured for the whole computer. A figure from the kernel is therefore a lower bound and must be reported as one.
