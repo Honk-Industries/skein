@@ -266,10 +266,11 @@ impl View {
                 "name": "exec",
                 "description": format!(
                     "Run a shell command (sh, with [[ ]] and <( )) {place}. $TMPDIR is writable and deleted afterwards. \
-                     Output beyond {} bytes loses its middle, and omitted_bytes says how much. You have not \
-                     seen that part: read it in smaller pieces before you say what it holds or lacks. One turn has \
-                     {requests} requests, the last of them for your answer: put commands that do not depend on \
-                     each other into one reply. When it is time to answer, a message from Skein says so.",
+                     If the output is longer than {} bytes, its middle is omitted, and omitted_bytes gives the \
+                     number of omitted bytes. You have not seen that part: read it in smaller pieces before you make \
+                     any statement about its content. One turn has {requests} requests, and the last one is reserved \
+                     for your answer: put commands that do not depend on each other into one reply. A message from \
+                     Skein tells you when to answer.",
                     self.max_output
                 ),
                 "parameters": {

@@ -928,20 +928,20 @@ pub fn tool_schema() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Open a public page by its number: that of an address the user wrote, or of a link ⟦n⟧ on \
-                a page you opened. There is no way to open any other address. It is kept as N.txt in your folder, \
-                with all its text and at its end where each link leads, and you are shown its headings and the parts \
-                that fit your task, each line with its number. Pages that are made by scripts come back nearly \
-                empty, and nothing can be sent, filled in or signed in to.",
+            "description": "Open a public web page by its number: the number of an address that the user wrote, or of a \
+                link ⟦n⟧ on a page you opened. You cannot open any other address. The complete text of the page is \
+                stored as N.txt in your directory, followed by the addresses of its links. The result shows the \
+                headings and the parts that are relevant to your task, with line numbers. Pages that are generated \
+                by scripts are returned nearly empty. You cannot submit forms or sign in.",
             "parameters": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["number"],
                 "properties": {
                     "number": {"type": "integer", "minimum": 1},
-                    "look_for": {"type": "string", "description": "Other words that the page may use for what you \
-                        look for, a few of them: parts of it are found by their words, not by what they mean. They \
-                        only choose what you are shown, and are sent to nobody."}
+                    "look_for": {"type": "string", "description": "A few other words that the page may use for what \
+                        you are looking for. Parts of the page are found by their words, not by their meaning. These \
+                        words only determine which parts are shown to you, and are not sent to anyone."}
                 }
             }
         }
