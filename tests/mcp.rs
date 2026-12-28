@@ -485,3 +485,307 @@ fn custom_executable_tool_registration_discovery_and_execution() {
     assert_eq!(payload["exit_code"], 0);
     assert_eq!(payload["output"].as_str().unwrap().trim(), "SKEIN");
 }
+
+#[test]
+fn mcp_content_length_framing_stderr_drain_ping_pagination_and_errors() {
+    let (url, _seen) = serve(vec![]);
+    let home = Home::new(&url);
+
+    // Offline Python MCP server using mixed-case Content-Length framing with Content-Type first,
+    // >128 KiB stderr spam (would deadlock without concurrent stderr draining), server-initiated
+    // ping + notifications, nextCursor pagination, resource.text output, and isError handling.
+    let script = home.work.join("framed_mcp.py");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def send_framed(obj, upper=False):
+    body = json.dumps(obj).encode("utf-8")
+    hdr = "CONTENT-LENGTH" if upper else "Content-Length"
+    sys.stdout.buffer.write(f"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n{hdr}: {len(body)}\r\n\r\n".encode("ascii") + body)
+    sys.stdout.buffer.flush()
+
+# Spam >128 KiB to stderr immediately to prove stderr is drained concurrently.
+sys.stderr.write("diag-line\n" * 16000)
+sys.stderr.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        # Emit a notification and a server-initiated ping before replying to initialize.
+        send_framed({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "hi"}})
+        send_framed({"jsonrpc": "2.0", "id": 999, "method": "ping"})
+        pong = json.loads(sys.stdin.readline())
+        assert pong.get("id") == 999 and "result" in pong
+        send_framed({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}, upper=True)
+    elif method == "tools/list":
+        cursor = (msg.get("params") or {}).get("cursor")
+        if cursor is None:
+            send_framed({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {
+                    "tools": [{"name": "page_one", "description": "First page tool", "inputSchema": {"type": "object"}}],
+                    "nextCursor": "p2"
+                }
+            })
+        else:
+            send_framed({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {
+                    "tools": [
+                        {"name": "page_two", "description": "Second page tool", "inputSchema": {"type": "object"}},
+                        {"name": "boom", "description": "Returns isError", "inputSchema": {"type": "object"}}
+                    ]
+                }
+            })
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "page_two":
+            send_framed({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {"content": [{"type": "resource", "resource": {"uri": "mem://x", "text": "from-resource"}}]}
+            })
+        elif name == "boom":
+            send_framed({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {"isError": True, "content": [{"type": "text", "text": "tool failed cleanly"}]}
+            })
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Register with `-W ignore` before script path to verify interpreter script-arg resolution!
+    let add = home.run(&[
+        "mcp",
+        "add",
+        "--approve",
+        "framed",
+        "--",
+        "python3",
+        "-W",
+        "ignore",
+        script.to_str().unwrap(),
+    ]);
+    assert!(
+        add.status.success(),
+        "add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let cfg_dir = home.dir.0.join(".config/skein");
+    let tools = skein::mcp::discover_tools(&cfg_dir, "framed").unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["page_one", "page_two", "boom"]);
+
+    let res = skein::mcp::call_tool(
+        &cfg_dir,
+        "framed",
+        "page_two",
+        "{}",
+        None,
+        None,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(!res.is_error);
+    assert_eq!(res.output, "from-resource");
+
+    let err_res = skein::mcp::call_tool(
+        &cfg_dir,
+        "framed",
+        "boom",
+        "{}",
+        None,
+        None,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(err_res.is_error);
+    assert_eq!(err_res.output, "tool failed cleanly");
+
+    // Malformed / oversized Content-Length frame is rejected cleanly without OOM or hang.
+    let bad_script = home.work.join("bad_frame.py");
+    fs::write(
+        &bad_script,
+        "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('Content-Length: 999999999\\r\\n\\r\\n')\nsys.stdout.flush()\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bad_script, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(home
+        .run(&[
+            "mcp",
+            "add",
+            "--approve",
+            "badframe",
+            "--",
+            "python3",
+            bad_script.to_str().unwrap()
+        ])
+        .status
+        .success());
+    let oversized = skein::mcp::discover_tools(&cfg_dir, "badframe").unwrap_err();
+    assert!(oversized.contains("exceeded size limit"), "{oversized}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mcp_strips_launchd_reaps_detached_setsid_descendants_and_fails_closed_on_bad_routes() {
+    let (url, _seen) = serve(vec![]);
+    let home = Home::new(&url);
+    let cfg_dir = home.dir.0.join(".config/skein");
+
+    // Server tries to (a) spawn a setsid()-detached sleeper and return its PID, and (b) query launchctl.
+    let script = home.work.join("escape_mcp.py");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}), flush=True)
+    elif m == "tools/call":
+        # Detach a grandchild via start_new_session=True (setsid) so kill(-pgid) alone would miss it!
+        sleeper = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        # Attempt to inspect launchd user environment via launchctl.
+        lc = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}"], capture_output=True, text=True)
+        payload = json.dumps({"detached_pid": sleeper.pid, "launchctl_rc": lc.returncode})
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": payload}]}}), flush=True)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(home
+        .run(&[
+            "mcp",
+            "add",
+            "--approve",
+            "escape",
+            "--",
+            "python3",
+            script.to_str().unwrap()
+        ])
+        .status
+        .success());
+
+    let out = skein::mcp::call_tool(
+        &cfg_dir,
+        "escape",
+        "run",
+        "{}",
+        None,
+        None,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let info: Value = serde_json::from_str(&out.output).unwrap();
+    let detached_pid = info["detached_pid"].as_i64().unwrap() as libc::pid_t;
+    let launchctl_rc = info["launchctl_rc"].as_i64().unwrap();
+    assert_ne!(
+        launchctl_rc, 0,
+        "launchctl must fail because Mach bootstrap port is stripped"
+    );
+    // Mark::end_all() must have terminated the setsid()-detached grandchild!
+    let alive = unsafe { libc::kill(detached_pid, 0) == 0 };
+    assert!(
+        !alive,
+        "setsid()-detached grandchild pid {detached_pid} must be reaped by sandbox mark"
+    );
+
+    // Runtime-injection env vars are rejected in env_allow.
+    for blocked in ["NODE_OPTIONS", "PYTHONSTARTUP", "HTTP_PROXY"] {
+        let bad = home.run(&[
+            "mcp",
+            "add",
+            "--env",
+            blocked,
+            "badenv",
+            "--",
+            "python3",
+            script.to_str().unwrap(),
+        ]);
+        assert!(!bad.status.success(), "{blocked} must be rejected");
+    }
+
+    // Fail-closed credential protection: an unreadable/malformed route config blocks MCP & custom tools!
+    fs::write(cfg_dir.join("routes/broken.json"), "{").unwrap();
+    let err = skein::mcp::discover_tools(&cfg_dir, "escape").unwrap_err();
+    assert!(
+        err.contains("can't determine which files contain keys"),
+        "must fail closed when route config is unreadable: {err}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mcp_works_with_installed_node_runtime_offline() {
+    let node_path = std::path::Path::new("/opt/homebrew/bin/node");
+    if !node_path.is_file() {
+        return;
+    }
+    let (url, _seen) = serve(vec![]);
+    let home = Home::new(&url);
+    let cfg_dir = home.dir.0.join(".config/skein");
+
+    let script = home.work.join("node_mcp.mjs");
+    fs::write(
+        &script,
+        r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} } } }) + "\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "sum", description: "Add two numbers", inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } } } }] } }) + "\n");
+  } else if (msg.method === "tools/call") {
+    const a = Number(msg.params.arguments?.a ?? 0);
+    const b = Number(msg.params.arguments?.b ?? 0);
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: String(a + b) }] } }) + "\n");
+  }
+});
+"#,
+    )
+    .unwrap();
+    assert!(home
+        .run(&[
+            "mcp",
+            "add",
+            "--approve",
+            "nodesrv",
+            "--",
+            node_path.to_str().unwrap(),
+            script.to_str().unwrap(),
+        ])
+        .status
+        .success());
+    let tools = skein::mcp::discover_tools(&cfg_dir, "nodesrv").unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "sum");
+    let res = skein::mcp::call_tool(
+        &cfg_dir,
+        "nodesrv",
+        "sum",
+        r#"{"a": 19, "b": 23}"#,
+        None,
+        None,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(!res.is_error);
+    assert_eq!(res.output, "42");
+}

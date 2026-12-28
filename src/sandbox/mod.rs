@@ -8,7 +8,7 @@
 mod macos;
 mod rules;
 #[cfg(target_os = "macos")]
-mod spawn;
+pub(crate) mod spawn;
 
 pub use rules::is_hidden;
 
@@ -384,7 +384,12 @@ impl View {
         Err(UNSUPPORTED.to_string())
     }
 
-    pub(crate) fn mcp_sandbox_args(&self, _: &Path, _: &[String]) -> (String, Vec<String>) {
+    pub(crate) fn mcp_sandbox_args(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &str,
+    ) -> (String, Vec<String>) {
         (String::new(), Vec::new())
     }
 
@@ -392,6 +397,7 @@ impl View {
         _: &Path,
         _: &[String],
         _: &[String],
+        _: &str,
     ) -> Result<(String, Vec<String>), String> {
         Ok((String::new(), Vec::new()))
     }

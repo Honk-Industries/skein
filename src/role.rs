@@ -295,6 +295,21 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
     Ok(all)
 }
 
+/// Like [`keys`], but returns an empty list only if the `routes` directory does not exist yet.
+/// Any unreadable or malformed route/search configuration file still fails closed.
+pub(crate) fn keys_if_present(config: &Path) -> Result<Vec<String>, String> {
+    let mut all = Vec::new();
+    let routes = config.join("routes");
+    if routes.exists() {
+        all.extend(keys_in(&routes)?);
+    }
+    let search = config.join("search");
+    if search.exists() {
+        all.extend(keys_in(&search)?);
+    }
+    Ok(all)
+}
+
 fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
     let bad = |at: &Path, e: String| {
         reworded(&e, |e| {

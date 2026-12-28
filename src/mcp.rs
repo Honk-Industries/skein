@@ -20,12 +20,10 @@ use crate::sandbox::{PrivateFolder, View, COMMAND_PATH, SANDBOX_AVAILABLE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skein_shared::text::{sanitize_text, single_line};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -127,7 +125,27 @@ pub fn is_forbidden_env_name(name: &str) -> bool {
         return true;
     }
     const RESERVED_EXACT: &[&str] = &[
-        "PATH", "HOME", "TMPDIR", "LANG", "BASH_ENV", "ENV", "ZDOTDIR", "IFS",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "IFS",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "NODE_OPTIONS",
+        "PERL5OPT",
+        "RUBYOPT",
+        "GIT_SSH_COMMAND",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "CURL_CA_BUNDLE",
+        "XDG_CONFIG_HOME",
     ];
     const FORBIDDEN_PREFIXES: &[&str] = &[
         "SKEIN_",
@@ -363,34 +381,70 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-/// Guard that terminates and reaps the child process group on drop so no external MCP process leaks.
+/// Guard that terminates and reaps the child process group AND any `setsid()`-detached descendants
+/// carrying the session sandbox mark so no external MCP or custom tool process can leak.
 pub(crate) struct ProcessGroupGuard {
-    child: Option<Child>,
+    pid: Option<libc::pid_t>,
     pgid: libc::pid_t,
+    stdin: Option<File>,
+    stdout: Option<File>,
+    stderr: Option<File>,
+    #[cfg(target_os = "macos")]
+    mark: crate::sandbox::spawn::Mark,
 }
 
 impl ProcessGroupGuard {
-    pub(crate) fn new(child: Child) -> Self {
-        let pgid = child.id() as libc::pid_t;
-        Self {
-            child: Some(child),
-            pgid,
-        }
+    pub(crate) fn take_stdin(&mut self) -> Option<File> {
+        self.stdin.take()
     }
 
-    pub(crate) fn child_mut(&mut self) -> &mut Child {
-        self.child.as_mut().expect("child already taken")
+    pub(crate) fn take_stdout(&mut self) -> Option<File> {
+        self.stdout.take()
+    }
+
+    pub(crate) fn take_stderr(&mut self) -> Option<File> {
+        self.stderr.take()
+    }
+
+    /// Non-blocking check for leader exit status (`Ok(Some(exit_code))` once exited).
+    pub(crate) fn try_wait_code(&mut self) -> Result<Option<i32>, String> {
+        let Some(pid) = self.pid else {
+            return Ok(Some(0));
+        };
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if rc == 0 {
+            return Ok(None);
+        }
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(None);
+            }
+            self.pid = None;
+            return Err(err.to_string());
+        }
+        self.pid = None;
+        let code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else if libc::WIFSIGNALED(status) {
+            128 + libc::WTERMSIG(status)
+        } else {
+            1
+        };
+        Ok(Some(code))
     }
 
     /// Close stdin gracefully, wait briefly for leader exit, then unconditionally signal the entire
-    /// process group (`SIGTERM`, then `SIGKILL`) so no background descendants survive or hold pipes open.
+    /// process group (`SIGTERM`, then `SIGKILL`), reap the leader, and sweep any `setsid()`-detached
+    /// descendants carrying the session sandbox mark.
     pub(crate) fn shutdown_and_reap(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            drop(child.stdin.take());
-            let mut leader_exited = false;
+        drop(self.stdin.take());
+        let mut leader_exited = self.pid.is_none();
+        if !leader_exited {
             let deadline = Instant::now() + Duration::from_millis(150);
             loop {
-                match child.try_wait() {
+                match self.try_wait_code() {
                     Ok(Some(_)) => {
                         leader_exited = true;
                         break;
@@ -401,33 +455,42 @@ impl ProcessGroupGuard {
                     _ => break,
                 }
             }
-            // Always signal the entire process group (even if the leader already exited) to terminate descendants.
-            unsafe {
-                libc::kill(-self.pgid, libc::SIGTERM);
-            }
-            if !leader_exited {
-                let kill_deadline = Instant::now() + Duration::from_millis(150);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => {
-                            leader_exited = true;
-                            break;
-                        }
-                        Ok(None) if Instant::now() < kill_deadline => {
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        _ => break,
+        }
+        // Always signal the entire process group (even if the leader already exited) to terminate descendants.
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGTERM);
+        }
+        if !leader_exited {
+            let kill_deadline = Instant::now() + Duration::from_millis(150);
+            loop {
+                match self.try_wait_code() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < kill_deadline => {
+                        thread::sleep(Duration::from_millis(10));
                     }
+                    _ => break,
                 }
-            } else {
-                thread::sleep(Duration::from_millis(20));
             }
-            unsafe {
-                libc::kill(-self.pgid, libc::SIGKILL);
+        } else {
+            thread::sleep(Duration::from_millis(20));
+        }
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGKILL);
+        }
+        if let Some(pid) = self.pid.take() {
+            let mut status: libc::c_int = 0;
+            loop {
+                let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+                if rc >= 0
+                    || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                {
+                    break;
+                }
             }
-            if !leader_exited {
-                let _ = child.wait();
-            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = self.mark.end_all();
         }
     }
 }
@@ -456,8 +519,38 @@ fn is_script_interpreter(command: &str) -> bool {
     )
 }
 
-/// Spawn an external command in its own process group with filtered environment and macOS Seatbelt sandbox.
-/// Fails closed on platforms without sandboxing so external tools never run unconfined.
+/// Find the script-file argument passed to a script interpreter, skipping leading flags and known
+/// option values (such as `python3 -W ignore /path/to/server.py` or `node --require mod /path/to/srv.js`).
+fn first_interpreter_script_arg(args: &[String]) -> Option<&str> {
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            continue;
+        }
+        if matches!(
+            arg.as_str(),
+            "-W" | "-X" | "-r" | "--require" | "--import" | "-I" | "-C"
+        ) {
+            skip_next = matches!(
+                arg.as_str(),
+                "-W" | "-X" | "-r" | "--require" | "--import" | "-C"
+            );
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return Some(arg.as_str());
+    }
+    None
+}
+
+/// Spawn an external command in its own process group with filtered environment, stripped Mach ports,
+/// sandbox mark, and macOS Seatbelt sandbox. Fails closed on platforms without sandboxing.
 pub(crate) fn spawn_confined_stdio(
     command: &str,
     args: &[String],
@@ -474,76 +567,93 @@ pub(crate) fn spawn_confined_stdio(
         );
     }
 
-    // Grant read-only literal access only to the executable itself and (for script interpreters)
-    // the first script-file argument, never arbitrary data-file arguments.
-    let mut extra_files = Vec::new();
-    let mut allow_file = |candidate: &str| {
-        if candidate.contains('/') {
-            if let Ok(real) = fs::canonicalize(candidate) {
-                if real.is_file() {
-                    if let Ok(plain) = crate::sandbox::plain_path(&real) {
-                        if !extra_files.contains(&plain) {
-                            extra_files.push(plain);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (
+            command,
+            args,
+            env_allow,
+            temp_dir,
+            view,
+            cwd,
+            credential_files,
+        );
+        unreachable!("SANDBOX_AVAILABLE is false off macOS");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // Grant read-only literal access only to the executable itself and (for script interpreters)
+        // the first positional script-file argument, never arbitrary data-file arguments.
+        let mut extra_files = Vec::new();
+        let mut allow_file = |candidate: &str| {
+            if candidate.contains('/') {
+                if let Ok(real) = fs::canonicalize(candidate) {
+                    if real.is_file() {
+                        if let Ok(plain) = crate::sandbox::plain_path(&real) {
+                            if !extra_files.contains(&plain) {
+                                extra_files.push(plain);
+                            }
                         }
                     }
                 }
             }
-        }
-    };
-    allow_file(command);
-    if is_script_interpreter(command) {
-        if let Some(script_arg) = args.iter().find(|arg| !arg.starts_with('-')) {
-            allow_file(script_arg);
-        }
-    }
-
-    let (profile, params) = match view {
-        Some(v) => v.mcp_sandbox_args(temp_dir, &extra_files),
-        None => View::minimal_mcp_sandbox_args(temp_dir, &extra_files, credential_files)?,
-    };
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-p").arg(&profile);
-    for param in &params {
-        cmd.arg("-D").arg(param);
-    }
-    cmd.arg("--").arg(command).args(args);
-
-    cmd.env_clear()
-        .env("PATH", COMMAND_PATH)
-        .env("HOME", temp_dir)
-        .env("TMPDIR", temp_dir)
-        .env("LANG", "C.UTF-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    } else {
-        cmd.current_dir(temp_dir);
-    }
-
-    for var in env_allow {
-        if !is_forbidden_env_name(var) {
-            if let Ok(value) = std::env::var(var) {
-                cmd.env(var, value);
+        };
+        allow_file(command);
+        if is_script_interpreter(command) {
+            if let Some(script_arg) = first_interpreter_script_arg(args) {
+                allow_file(script_arg);
             }
         }
-    }
 
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setpgid(0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
+        let mark = crate::sandbox::spawn::Mark::new()?;
+        let mark_str = mark.name.to_str().map_err(|e| e.to_string())?;
+        let (profile, params) = match view {
+            Some(v) => v.mcp_sandbox_args(temp_dir, &extra_files, mark_str),
+            None => {
+                View::minimal_mcp_sandbox_args(temp_dir, &extra_files, credential_files, mark_str)?
             }
-            Ok(())
-        });
-    }
+        };
+        let mut argv = vec![
+            "/usr/bin/sandbox-exec".to_string(),
+            "-p".to_string(),
+            profile,
+        ];
+        for param in params {
+            argv.push("-D".to_string());
+            argv.push(param);
+        }
+        argv.push("--".to_string());
+        argv.push(command.to_string());
+        argv.extend(args.iter().cloned());
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to start external server {command:?}: {e}"))?;
-    Ok(ProcessGroupGuard::new(child))
+        let mut env = vec![
+            format!("PATH={COMMAND_PATH}"),
+            format!("HOME={}", temp_dir.display()),
+            format!("TMPDIR={}", temp_dir.display()),
+            "LANG=C.UTF-8".to_string(),
+        ];
+        for var in env_allow {
+            if !is_forbidden_env_name(var) {
+                if let Ok(value) = std::env::var(var) {
+                    env.push(format!("{var}={value}"));
+                }
+            }
+        }
+        let work_dir = cwd.unwrap_or(temp_dir);
+        let work_str = work_dir
+            .to_str()
+            .ok_or("working directory path is not valid UTF-8")?;
+        let child = crate::sandbox::spawn::spawn_confined_pipes(&argv, &env, work_str)?;
+        Ok(ProcessGroupGuard {
+            pid: Some(child.pid),
+            pgid: child.pid,
+            stdin: child.stdin,
+            stdout: child.stdout,
+            stderr: child.stderr,
+            mark,
+        })
+    }
 }
 
 /// Read a single `\n`-terminated line without allocating more than `max_bytes` bytes.
@@ -587,10 +697,21 @@ fn read_bounded_line<R: BufRead>(
 struct StdioSession {
     // Field drop order is load-bearing: `stdin` is declared before `guard` so stdin closes first,
     // giving the child an EOF signal before `ProcessGroupGuard::drop` terminates the process group.
-    stdin: Option<std::process::ChildStdin>,
+    stdin: Option<File>,
     guard: ProcessGroupGuard,
     responses: mpsc::Receiver<Result<Value, String>>,
+    stderr_tail: mpsc::Receiver<String>,
     next_id: u64,
+}
+
+/// Parse an HTTP/LSP-style header line (`Name: value`) case-insensitively.
+fn parse_header(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = line.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    Some((name, value.trim()))
 }
 
 impl StdioSession {
@@ -618,15 +739,37 @@ impl StdioSession {
             credential_files,
         )?;
         let stdin = guard
-            .child_mut()
-            .stdin
-            .take()
+            .take_stdin()
             .ok_or("external MCP server has no stdin")?;
         let stdout = guard
-            .child_mut()
-            .stdout
-            .take()
+            .take_stdout()
             .ok_or("external MCP server has no stdout")?;
+        let stderr = guard
+            .take_stderr()
+            .ok_or("external MCP server has no stderr")?;
+
+        // Drain stderr continuously so a verbose server cannot deadlock on a full 64 KiB OS pipe buffer.
+        // Keep only a bounded 4 KiB tail for diagnostics on unexpected disconnect.
+        let (err_tx, err_rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut reader = stderr;
+            let mut tail = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&chunk[..n]);
+                        if tail.len() > 4096 {
+                            let drop_n = tail.len() - 4096;
+                            tail.drain(..drop_n);
+                        }
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&tail).into_owned();
+            let _ = err_tx.send(text);
+        });
 
         // Bounded sync channel prevents a hostile server from queuing unbounded frames in RAM.
         let (tx, rx) = mpsc::sync_channel(64);
@@ -646,48 +789,89 @@ impl StdioSession {
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(len_str) = trimmed
-                    .strip_prefix("Content-Length:")
-                    .or_else(|| trimmed.strip_prefix("content-length:"))
-                {
-                    let Ok(len) = len_str.trim().parse::<usize>() else {
-                        let _ =
-                            tx.send(Err("malformed Content-Length header from MCP server".into()));
-                        break;
-                    };
-                    if len > max_line {
-                        let _ = tx.send(Err(format!(
-                            "MCP response exceeded size limit ({len} > {max_line} bytes)"
-                        )));
-                        break;
-                    }
-                    loop {
-                        match read_bounded_line(&mut reader, 4096) {
-                            Ok(Some(hdr)) if !hdr.trim().is_empty() => continue,
-                            Ok(_) => break,
-                            Err(e) => {
-                                let _ = tx.send(Err(e));
-                                return;
+                // Support both NDJSON (lines starting with '{') and Content-Length framing with arbitrary
+                // case-insensitive header ordering (e.g., Content-Type before Content-Length).
+                if !trimmed.starts_with('{') {
+                    if let Some((hdr_name, hdr_val)) = parse_header(trimmed) {
+                        let mut content_len: Option<usize> = None;
+                        let mut bad_header: Option<String> = None;
+                        if hdr_name.eq_ignore_ascii_case("content-length") {
+                            match hdr_val.parse::<usize>() {
+                                Ok(len) if len > 0 => content_len = Some(len),
+                                _ => {
+                                    bad_header = Some(
+                                        "malformed Content-Length header from MCP server".into(),
+                                    );
+                                }
                             }
                         }
-                    }
-                    let mut body = vec![0u8; len];
-                    if reader.read_exact(&mut body).is_err() {
-                        let _ = tx.send(Err("truncated MCP response body".into()));
-                        break;
-                    }
-                    match serde_json::from_slice::<Value>(&body) {
-                        Ok(value) => {
-                            if tx.send(Ok(value)).is_err() {
+                        let is_framed_header = hdr_name.eq_ignore_ascii_case("content-length")
+                            || hdr_name.eq_ignore_ascii_case("content-type");
+                        if is_framed_header {
+                            for _ in 0..16 {
+                                match read_bounded_line(&mut reader, 4096) {
+                                    Ok(Some(hdr)) if hdr.trim().is_empty() => break,
+                                    Ok(Some(hdr)) => {
+                                        if let Some((k, v)) = parse_header(hdr.trim()) {
+                                            if k.eq_ignore_ascii_case("content-length") {
+                                                match v.parse::<usize>() {
+                                                    Ok(len) if len > 0 => content_len = Some(len),
+                                                    _ => {
+                                                        bad_header = Some(
+                                                            "malformed Content-Length header from MCP server"
+                                                                .into(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        bad_header = Some("truncated MCP header block".into());
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Err(e));
+                                        return;
+                                    }
+                                }
+                            }
+                            if let Some(err) = bad_header {
+                                let _ = tx.send(Err(err));
                                 break;
                             }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(format!("invalid JSON from MCP server: {e}")));
-                            break;
+                            let Some(len) = content_len else {
+                                let _ = tx.send(Err(
+                                    "MCP framed message missing Content-Length header".into(),
+                                ));
+                                break;
+                            };
+                            if len > max_line {
+                                let _ = tx.send(Err(format!(
+                                    "MCP response exceeded size limit ({len} > {max_line} bytes)"
+                                )));
+                                break;
+                            }
+                            let mut body = vec![0u8; len];
+                            if reader.read_exact(&mut body).is_err() {
+                                let _ = tx.send(Err("truncated MCP response body".into()));
+                                break;
+                            }
+                            match serde_json::from_slice::<Value>(&body) {
+                                Ok(value) => {
+                                    if tx.send(Ok(value)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ =
+                                        tx.send(Err(format!("invalid JSON from MCP server: {e}")));
+                                    break;
+                                }
+                            }
+                            continue;
                         }
                     }
-                    continue;
                 }
                 match serde_json::from_str::<Value>(trimmed) {
                     Ok(value) => {
@@ -708,6 +892,7 @@ impl StdioSession {
             stdin: Some(stdin),
             guard,
             responses: rx,
+            stderr_tail: err_rx,
             next_id: 1,
         };
         let init_params = json!({
@@ -718,7 +903,13 @@ impl StdioSession {
                 "version": env!("CARGO_PKG_VERSION"),
             }
         });
-        let _ = session.request("initialize", init_params, deadline)?;
+        let init_res = session.request("initialize", init_params, deadline)?;
+        if !init_res.is_object() {
+            session.close();
+            return Err(
+                "mcp_protocol_error: initialize response result must be a JSON object".into(),
+            );
+        }
         session.notify("notifications/initialized", json!({}))?;
         Ok((session, temp))
     }
@@ -774,6 +965,23 @@ impl StdioSession {
             let wait = remaining.min(Duration::from_millis(50));
             match self.responses.recv_timeout(wait) {
                 Ok(Ok(msg)) => {
+                    // Handle server-initiated JSON-RPC requests (`ping` or unsupported methods)
+                    // without hanging the handshake or tool call.
+                    if let (Some(req_id), Some(srv_method)) =
+                        (msg.get("id"), msg.get("method").and_then(Value::as_str))
+                    {
+                        let reply = if srv_method == "ping" {
+                            json!({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                        } else {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {"code": -32601, "message": "method not supported by client"}
+                            })
+                        };
+                        let _ = self.write_message(&reply);
+                        continue;
+                    }
                     if msg.get("id").and_then(Value::as_u64) != Some(id) {
                         continue;
                     }
@@ -788,8 +996,19 @@ impl StdioSession {
                 Ok(Err(error)) => return Err(error),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let tail = self
+                        .stderr_tail
+                        .recv_timeout(Duration::from_millis(100))
+                        .ok()
+                        .and_then(|s| {
+                            s.lines()
+                                .rev()
+                                .find(|l| !l.trim().is_empty())
+                                .map(single_line)
+                        });
+                    let suffix = tail.map_or(String::new(), |t| format!(" (stderr: {t})"));
                     return Err(format!(
-                        "mcp_disconnected: MCP server closed stdout before replying to {method}"
+                        "mcp_disconnected: MCP server closed stdout before replying to {method}{suffix}"
                     ));
                 }
             }
@@ -802,7 +1021,8 @@ impl StdioSession {
     }
 }
 
-/// Connect on demand to an approved MCP server, list its tools, sanitize untrusted metadata, and reap it.
+/// Connect on demand to an approved MCP server, list its tools (handling bounded pagination),
+/// sanitize untrusted metadata, and reap it.
 pub fn discover_tools(config_dir: &Path, server_name: &str) -> Result<Vec<McpToolInfo>, String> {
     let mut cfg = load_server(config_dir, server_name)?;
     if !cfg.approved {
@@ -810,34 +1030,60 @@ pub fn discover_tools(config_dir: &Path, server_name: &str) -> Result<Vec<McpToo
             "mcp_not_approved: server {server_name:?} is not approved; run `skein mcp approve {server_name}` first"
         ));
     }
-    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
+    let credential_files = crate::role::keys_if_present(config_dir)?;
     let deadline = Instant::now() + Duration::from_secs(cfg.timeout_seconds);
     let (mut session, _temp) = StdioSession::open(&cfg, None, None, &credential_files, deadline)?;
-    let result = session.request("tools/list", json!({}), deadline);
-    session.close();
-    let result = result?;
-    let raw_tools = result["tools"]
-        .as_array()
-        .ok_or("mcp_protocol_error: tools/list response missing `tools` array")?;
     let mut tools = Vec::new();
-    for item in raw_tools.iter().take(MAX_TOOLS_PER_SERVER) {
-        let Some(name) = item["name"].as_str().map(single_line) else {
-            continue;
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = std::collections::HashSet::new();
+    for _page in 0..10 {
+        let params = match &cursor {
+            Some(c) => json!({"cursor": c}),
+            None => json!({}),
         };
-        if name.is_empty() {
-            continue;
+        let result = match session.request("tools/list", params, deadline) {
+            Ok(r) => r,
+            Err(e) => {
+                session.close();
+                return Err(e);
+            }
+        };
+        let Some(raw_tools) = result["tools"].as_array() else {
+            session.close();
+            return Err("mcp_protocol_error: tools/list response missing `tools` array".into());
+        };
+        for item in raw_tools {
+            if tools.len() >= MAX_TOOLS_PER_SERVER {
+                break;
+            }
+            let Some(name) = item["name"].as_str().map(single_line) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let description = truncate_chars(
+                &single_line(item["description"].as_str().unwrap_or("")),
+                MAX_DESCRIPTION_CHARS,
+            );
+            let input_schema = sanitize_schema(&item["inputSchema"]);
+            tools.push(McpToolInfo {
+                name,
+                description,
+                input_schema,
+            });
         }
-        let description = truncate_chars(
-            &single_line(item["description"].as_str().unwrap_or("")),
-            MAX_DESCRIPTION_CHARS,
-        );
-        let input_schema = sanitize_schema(&item["inputSchema"]);
-        tools.push(McpToolInfo {
-            name,
-            description,
-            input_schema,
-        });
+        if tools.len() >= MAX_TOOLS_PER_SERVER {
+            break;
+        }
+        match result["nextCursor"].as_str().filter(|c| !c.is_empty()) {
+            Some(next) if seen_cursors.insert(next.to_string()) => {
+                cursor = Some(next.to_string());
+            }
+            _ => break,
+        }
     }
+    session.close();
     cfg.tools = tools.clone();
     save_server(config_dir, server_name, &cfg)?;
     Ok(tools)
@@ -878,7 +1124,7 @@ pub fn call_tool(
     if !arguments.is_object() {
         return Err("invalid_arguments: MCP tool arguments must be a JSON object".into());
     }
-    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
+    let credential_files = crate::role::keys_if_present(config_dir)?;
     let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
     let deadline = Instant::now() + timeout;
     let (mut session, _temp) = StdioSession::open(&cfg, view, cwd, &credential_files, deadline)?;
@@ -908,6 +1154,8 @@ fn extract_mcp_text(result: &Value) -> String {
         let mut parts = Vec::new();
         for item in content {
             if let Some(text) = item["text"].as_str() {
+                parts.push(text.to_string());
+            } else if let Some(text) = item["resource"]["text"].as_str() {
                 parts.push(text.to_string());
             } else if let Some(data) = item["data"].as_str() {
                 parts.push(format!("[binary data: {} bytes]", data.len()));

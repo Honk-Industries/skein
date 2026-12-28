@@ -278,6 +278,126 @@ pub(crate) fn run_group(
     })
 }
 
+/// A child spawned via `posix_spawn` with its own process group, stripped Mach bootstrap/registered/exception
+/// ports, `POSIX_SPAWN_CLOEXEC_DEFAULT`, and separate stdin/stdout/stderr pipes.
+pub(crate) struct ConfinedPipesChild {
+    pub(crate) pid: libc::pid_t,
+    pub(crate) stdin: Option<File>,
+    pub(crate) stdout: Option<File>,
+    pub(crate) stderr: Option<File>,
+}
+
+/// Spawn a confined program with separate stdin, stdout, and stderr pipes, stripped Mach ports (no launchd
+/// access), close-on-exec default, and its own process group.
+pub(crate) fn spawn_confined_pipes(
+    argv: &[String],
+    env: &[String],
+    folder: &str,
+) -> Result<ConfinedPipesChild, String> {
+    let (argv, env) = (c_strings(argv)?, c_strings(env)?);
+    let folder = c_strings(&[folder.to_string()])?;
+    let pointers = |all: &[CString]| -> Vec<*mut libc::c_char> {
+        all.iter()
+            .map(|s| s.as_ptr().cast_mut())
+            .chain([std::ptr::null_mut()])
+            .collect()
+    };
+    let (child_stdin, parent_stdin_fd) = create_cloexec_pipe_above_stdio()?;
+    let (parent_stdout, child_stdout_fd) = create_cloexec_pipe_above_stdio()?;
+    let (parent_stderr, child_stderr_fd) = create_cloexec_pipe_above_stdio()?;
+
+    let mut actions = SpawnFileActions::new()?;
+    let mut attr = SpawnAttr::new()?;
+    let mut pid: libc::pid_t = 0;
+    unsafe {
+        let raw = &mut actions.raw;
+        check(
+            "connect stdin",
+            libc::posix_spawn_file_actions_adddup2(raw, child_stdin.as_raw_fd(), 0),
+        )?;
+        check(
+            "connect stdout",
+            libc::posix_spawn_file_actions_adddup2(raw, child_stdout_fd.0, 1),
+        )?;
+        check(
+            "connect stderr",
+            libc::posix_spawn_file_actions_adddup2(raw, child_stderr_fd.0, 2),
+        )?;
+        check(
+            "change the directory",
+            libc::posix_spawn_file_actions_addchdir_np(raw, folder[0].as_ptr()),
+        )?;
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        check(
+            "clear the signal mask",
+            libc::posix_spawnattr_setsigmask(&mut attr.raw, &signals),
+        )?;
+        libc::sigaddset(&mut signals, libc::SIGPIPE);
+        check(
+            "reset SIGPIPE",
+            libc::posix_spawnattr_setsigdefault(&mut attr.raw, &signals),
+        )?;
+        check(
+            "set the process group",
+            libc::posix_spawnattr_setpgroup(&mut attr.raw, 0),
+        )?;
+        const NONE: u32 = 0;
+        const TASK_BOOTSTRAP_PORT: libc::c_int = 4;
+        let rc = posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT);
+        check("remove the bootstrap port", rc)?;
+        let mut none = [NONE; 3];
+        let rc = posix_spawnattr_set_registered_ports_np(
+            &mut attr.raw,
+            none.as_mut_ptr(),
+            none.len() as u32,
+        );
+        check("remove the registered ports", rc)?;
+        const ALL_EXCEPTIONS: u32 = 0x3ffe;
+        const EXCEPTION_DEFAULT: libc::c_int = 1;
+        let rc = posix_spawnattr_setexceptionports_np(
+            &mut attr.raw,
+            ALL_EXCEPTIONS,
+            NONE,
+            EXCEPTION_DEFAULT,
+            0,
+        );
+        check("remove the exception ports", rc)?;
+        let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+            | libc::POSIX_SPAWN_SETPGROUP
+            | libc::POSIX_SPAWN_SETSIGDEF
+            | libc::POSIX_SPAWN_SETSIGMASK;
+        check(
+            "set spawn flags",
+            libc::posix_spawnattr_setflags(&mut attr.raw, flags as libc::c_short),
+        )?;
+        let (argv, env) = (pointers(&argv), pointers(&env));
+        check(
+            "start external process",
+            libc::posix_spawn(
+                &mut pid,
+                argv[0],
+                &actions.raw,
+                &attr.raw,
+                argv.as_ptr(),
+                env.as_ptr(),
+            ),
+        )?;
+    }
+    drop(child_stdin);
+    drop(child_stdout_fd);
+    drop(child_stderr_fd);
+    let parent_stdin_raw = parent_stdin_fd.0;
+    std::mem::forget(parent_stdin_fd);
+    let parent_stdin = unsafe { File::from_raw_fd(parent_stdin_raw) };
+    Ok(ConfinedPipesChild {
+        pid,
+        stdin: Some(parent_stdin),
+        stdout: Some(parent_stdout),
+        stderr: Some(parent_stderr),
+    })
+}
+
 extern "C" {
     fn posix_spawnattr_setspecialport_np(
         attr: *mut libc::posix_spawnattr_t,
@@ -366,7 +486,7 @@ impl Mark {
     }
 
     /// Terminate all processes in this sandbox, repeating until none are left.
-    fn end_all(&self) -> Result<(), String> {
+    pub(crate) fn end_all(&self) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(5);
         // A process that forks and exits during the iteration can be missed, so check again.
         let mut none = 0;

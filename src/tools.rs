@@ -580,7 +580,7 @@ pub fn run_custom_tool(
     if !parsed.is_object() {
         return Err("invalid_arguments: custom tool arguments must be a JSON object".into());
     }
-    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
+    let credential_files = crate::role::keys_if_present(config_dir)?;
     let temp = PrivateFolder::new()?;
     let mut guard = spawn_confined_stdio(
         &cfg.command,
@@ -591,16 +591,8 @@ pub fn run_custom_tool(
         cwd,
         &credential_files,
     )?;
-    let mut stdout = guard
-        .child_mut()
-        .stdout
-        .take()
-        .ok_or("custom tool has no stdout")?;
-    let mut stderr = guard
-        .child_mut()
-        .stderr
-        .take()
-        .ok_or("custom tool has no stderr")?;
+    let mut stdout = guard.take_stdout().ok_or("custom tool has no stdout")?;
+    let mut stderr = guard.take_stderr().ok_or("custom tool has no stderr")?;
 
     // Start readers before writing stdin so a tool that writes output before draining stdin cannot deadlock.
     let cap = cfg.max_output_bytes.saturating_mul(2).max(65_536) as u64;
@@ -616,7 +608,7 @@ pub fn run_custom_tool(
         let _ = (&mut stderr).take(cap).read_to_end(&mut buf);
         let _ = tx_err.send(buf);
     });
-    if let Some(mut stdin) = guard.child_mut().stdin.take() {
+    if let Some(mut stdin) = guard.take_stdin() {
         let payload = parsed.to_string();
         thread::spawn(move || {
             let _ = stdin.write_all(payload.as_bytes());
@@ -625,18 +617,18 @@ pub fn run_custom_tool(
 
     let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
     let deadline = Instant::now() + timeout;
-    let status = loop {
+    let exit_code = loop {
         if is_cancelled() {
             guard.shutdown_and_reap();
             return Err("stopped_by_owner: custom tool cancelled".into());
         }
-        match guard.child_mut().try_wait() {
-            Ok(Some(status)) => break status,
+        match guard.try_wait_code() {
+            Ok(Some(code)) => break code,
             Ok(None) if Instant::now() >= deadline => {
                 guard.shutdown_and_reap();
                 return Err(format!(
-                    "timed_out: custom tool {name:?} exceeded {} s",
-                    timeout.as_secs()
+                    "timed_out: custom tool {name:?} exceeded {} ms",
+                    timeout.as_millis()
                 ));
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
@@ -664,7 +656,7 @@ pub fn run_custom_tool(
     let clean = sanitize_text(&combined);
     let (bounded, omitted_bytes) = bound_output(&clean, cfg.max_output_bytes);
     Ok(CustomToolOutput {
-        exit_code: status.code().unwrap_or(1),
+        exit_code,
         output: bounded,
         omitted_bytes,
     })

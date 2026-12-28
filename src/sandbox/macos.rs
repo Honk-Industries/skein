@@ -136,6 +136,7 @@ impl View {
         &self,
         temp_dir: &Path,
         extra_read_files: &[String],
+        mark_name: &str,
     ) -> (String, Vec<String>) {
         let mut params = Vec::new();
         let mut folders = String::new();
@@ -162,6 +163,7 @@ impl View {
             params.push(format!("KEY{index}={file}"));
         }
         params.push(format!("TMP={}", temp_dir.display()));
+        params.push(format!("MARK={mark_name}"));
         let git_config = git_config_rule();
         let secrets = secret_rules();
         let extra_rule = if extras.is_empty() {
@@ -181,6 +183,7 @@ impl View {
 {extra_rule}
 {git_config}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
+(allow mach-lookup (global-name (param "MARK")))
 (deny file-write-flags file-write-setugid)
 (deny file-clone (vnode-type DIRECTORY))
 {secrets}
@@ -197,6 +200,7 @@ impl View {
         temp_dir: &Path,
         extra_read_files: &[String],
         credential_files: &[String],
+        mark_name: &str,
     ) -> Result<(String, Vec<String>), String> {
         let homes = super::homes(std::env::var_os("HOME").as_deref())?;
         let own = super::own_places(&homes)?;
@@ -220,7 +224,7 @@ impl View {
             held: false,
             pages: false,
         };
-        Ok(empty.mcp_sandbox_args(temp_dir, extra_read_files))
+        Ok(empty.mcp_sandbox_args(temp_dir, extra_read_files, mark_name))
     }
 }
 
