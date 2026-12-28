@@ -146,7 +146,7 @@ Example specialist delegation setup: define reusable specialists with preferred 
 ```sh
 skein role -r look -s preferred_model=deepseek -s effort=low -s about="Fast repository explorer" explore
 skein role -s subagents=deepseek,helium,astra -s delegate_roles=explore,review,test -s concurrency=4 edit
-skein role -s delegate_roles=explore,review,test,proj-arch -s allow_project_roles=proj-arch edit
+skein role -s delegate_roles=explore,review,test,proj-arch -s allow_project_roles=proj-arch edit  # scoped to this project's canonical root
 skein role -s auto_delegate=off edit   # disable automatic role selection; allow -w @ROLE only
 ```
 

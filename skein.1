@@ -1252,10 +1252,18 @@ or
 requests.
 Only your own roles can set this.
 .It Cm allow_project_roles
-Explicit opt-in list of project-defined role names in
+Explicit project-scoped opt-in list of project-defined roles in
 .Pa .skein/roles
-permitted for delegation (every name must also appear in
+permitted for delegation, stored as
+.Ql /canonical/project/path:role
+(every role name must also appear in
 .Cm delegate_roles ).
+Running
+.Ic skein role -s allow_project_roles=NAME ROLE
+inside a project automatically scopes
+.Ar NAME
+to that project's canonical root directory so opting into a role in one
+repository never authorizes a role of the same name in another repository.
 Without opt-in, project roles are never eligible for delegation, even if they
 shadow a built-in role name.
 Only your own roles can set this.
