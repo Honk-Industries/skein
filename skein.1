@@ -109,6 +109,10 @@
 .Ar thread
 .Op Ar page
 .Nm
+.Cm stats
+.Op Fl j
+.Op Fl -delete-records
+.Nm
 .Cm stop
 .Ar thread
 .Nm
@@ -361,9 +365,12 @@ see
 .It Cm rm
 Permanently delete a thread, its subagents and its unsent draft.
 The name must be given in full.
-The date, model and cost of each request are kept, so that
+The date, model, cost, token counts and duration of each request are kept, so
+that
 .Cm cost
-still includes them.
+and
+.Cm stats
+still include them.
 A request without a recorded result is counted as unknown.
 Forks of the thread have their own copy of its text and are not deleted.
 Subagents can't be deleted individually.
@@ -400,6 +407,24 @@ for a web page or
 for search results, print that text as it was retrieved, starting at the given
 line.
 Nothing is fetched again.
+.It Cm stats
+Print requests, tokens, cache use, response time and cost for today, for the
+last 7 and 30 days including today, and in total, followed by the figures for
+each model.
+Token counts are those reported by the providers.
+A figure that no provider reported is shown as
+.Sq unavailable .
+The cache hit rate is the share of input tokens that the provider read from its
+cache.
+Searches are counted separately from requests, because search services report no
+price.
+.Pp
+When a thread is deleted, the date, model, provider, cost, token counts and
+duration of each of its requests are kept, and whether a subagent sent it, but
+no text and no names.
+.Fl -delete-records
+deletes these records permanently, after confirmation in a terminal.
+Stored threads are not affected.
 .It Cm stop
 Stop the work on a thread and its subagents.
 .It Cm undo

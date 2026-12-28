@@ -1944,6 +1944,14 @@ def choosing(url):
     s = [" ".join(l.split()) for l in t.screen().splitlines()]
     ok("/cost prints the same table as skein cost", len(table) in (3, 4) and all(l in s for l in table) and table[-1] == "total $0.00 1 -", (table, t.screen()))
     t.key("Escape", wait=0.3)
+    for w, h_ in ((40, 40), (100, 40)):
+        t.size(w, h_)
+        t.type("/stats")
+        t.key("Enter", wait=0.4)
+        used = json.loads(h.run("stats", "-j")[1])["periods"][-1]["usage"]
+        s = t.screen()
+        ok(f"{w} columns: /stats shows requests and tokens, and unknown costs separately", re.search(rf"requests .* {used['requests']}\n", s) and re.search(rf"input tokens .* {used['tokens_in']:,}\n", s) and re.search(r"unknown costs .* 1\n", s) and ("30 DAYS" in s) == (w == 100), (used, s))
+        t.key("Escape", wait=0.3)
 
     for w, h_ in ((100, 11), (30, 34)):
         t.size(w, h_)
@@ -2484,6 +2492,25 @@ def acting(h):
         t.close()
 
 
+def records(url):
+    """Usage records of deleted threads are deleted only after confirmation."""
+    h = Home(url)
+    name, *_ = h.ask("Where is five?", replies=["Here."])
+    h.run("rm", name)
+    kept = lambda: json.loads(h.run("stats", "-j")[1])["periods"][-1]["usage"]["requests"]
+    ok("the usage of a deleted thread is kept", kept() == 1)
+    t = Window(h, shell=True)
+    for answer, left in (("n", 1), ("y", 0)):
+        t.type(f"clear; {SKEIN} stats --delete-records")
+        t.key("Enter", wait=0.5)
+        ok("skein states which records will be deleted", "usage records of 1 deleted thread?" in t.flat(), t.screen())
+        t.type(answer)
+        t.key("Enter", wait=0.5)
+        ok(f"answering {answer} leaves {left} records", kept() == left, t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def main(parts):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2494,7 +2521,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["records", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

@@ -465,6 +465,39 @@ pub struct Sum {
     pub plan: u64,
 }
 
+/// Usage by period and by model, as reported by Skein. `None`: no provider reported this figure.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub requests: u64,
+    pub by_subagents: u64,
+    /// Requests for which it is unknown whether a subagent sent them.
+    pub of_unknown_origin: u64,
+    pub tokens_in: Option<u64>,
+    pub tokens_cached: Option<u64>,
+    pub tokens_out: Option<u64>,
+    pub cache_percent: Option<f64>,
+    pub without_tokens: u64,
+    pub ms: Option<Ms>,
+    pub searches: u64,
+    pub cost: Sum,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    /// From the shortest period to all requests.
+    pub periods: Vec<(String, Usage)>,
+    /// Model, provider and usage.
+    pub models: Vec<(String, String, Usage)>,
+    /// The day with the most requests, and their number.
+    pub busiest_day: Option<(String, u64)>,
+    /// The tokens and the model.
+    pub longest_response: Option<(u64, String)>,
+    /// These two name a thread.
+    pub longest_working_thread: Option<(String, Ms)>,
+    pub most_expensive_thread: Option<(String, String)>,
+    pub missing: Vec<String>,
+}
+
 /// A setting of a role, as reported by Skein.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setting {
@@ -606,6 +639,9 @@ pub trait World {
     }
     /// The usage of all threads.
     fn costs(&self) -> Result<Costs, String> {
+        Err("This information is not available here.".into())
+    }
+    fn stats(&self) -> Result<Stats, String> {
         Err("This information is not available here.".into())
     }
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {

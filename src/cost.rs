@@ -2,8 +2,8 @@
 //! and subscription usage are listed separately and never added together.
 
 use crate::ask::{state_folder, Fail};
-use crate::desk::{part, places, when};
-use crate::voice::{one_line, say};
+use crate::desk::{is_for_a_person, part, places, when, Place};
+use crate::voice::{note, one_line, say};
 use crate::Given;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use skein::config::is_loopback_base_url;
 use skein::durability::durable_sync_dir;
 use skein::events::plain;
 use skein::http_client::{Api, ReplyStatus};
-use skein::journal::{self, Effect, ModelRequest, Outcome, Record, Thread};
+use skein::journal::{self, Effect, ModelRequest, Outcome, Record, Speaker, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -20,30 +20,49 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// The day of requests recorded by older versions, which did not store the time.
-const UNDATED: &str = "undated";
+pub(crate) const UNDATED: &str = "undated";
 
 /// A request that was sent or may have been sent.
 #[derive(Serialize, Deserialize)]
-struct Call {
-    day: String,
-    model: String,
+pub(crate) struct Call {
+    pub day: String,
+    pub model: String,
     /// The provider. Not recorded by older versions.
     #[serde(default)]
-    through: String,
+    pub through: String,
     /// `None` if no result was recorded.
-    billing: Option<BillingOutcome>,
-    on_a_plan: bool,
+    pub billing: Option<BillingOutcome>,
+    pub on_a_plan: bool,
+    /// `None` if there was no result, or if the thread was deleted by a version that kept only the cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    /// Whether a subagent sent it. `None` if the thread was deleted by a version that didn't keep this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_subagent: Option<bool>,
+    /// Whether it is a web search and not a request to a model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub search: bool,
+}
+
+/// The token counts as reported by the provider, and the duration as measured by Skein.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Usage {
+    pub tokens_in: Option<u64>,
+    /// The part of `tokens_in` that the provider read from its cache.
+    pub tokens_cached: Option<u64>,
+    pub tokens_out: Option<u64>,
+    pub ms: u64,
 }
 
 #[derive(Default)]
-struct Sum {
-    settled: Option<PicoUsd>,
-    unknown: u64,
-    plan: u64,
+pub(crate) struct Sum {
+    pub settled: Option<PicoUsd>,
+    pub unknown: u64,
+    pub plan: u64,
 }
 
 impl Sum {
-    fn add(&mut self, c: &Call) -> Result<(), String> {
+    pub fn add(&mut self, c: &Call) -> Result<(), String> {
         let known = match &c.billing {
             Some(BillingOutcome::Settled { cost_picos }) => *cost_picos,
             Some(BillingOutcome::VerifiedZero { .. }) => PicoUsd::ZERO,
@@ -86,7 +105,17 @@ impl Sum {
 
 /// Collect the requests of a thread. A fork contains copies of the original's requests, which are identified
 /// by their ID. If only one copy has a recorded result, that one is used.
-fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
+pub(crate) fn calls(t: &Thread, all: &mut Calls) {
+    let (records, times) = (&t.records, &t.times);
+    let by_subagent = Some(records.iter().any(|r| {
+        matches!(
+            r,
+            Record::Say {
+                by: Some(Speaker::Lead),
+                ..
+            }
+        )
+    }));
     let mut open: HashMap<&str, (&ModelRequest, String)> = HashMap::new();
     let mut searches: HashMap<&str, Call> = HashMap::new();
     let day = |at: &Option<u64>| at.map_or(UNDATED.to_string(), |at| when(at)[..10].to_string());
@@ -101,16 +130,23 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
             }
             Record::Receipt {
                 id,
+                duration_ms,
                 outcome: Outcome::Model(reply),
-                ..
             } => {
                 if let Some((m, day)) = open.remove(id.as_str()) {
                     let sent = reply.status != ReplyStatus::NotSent;
-                    count(
-                        all,
-                        id.clone(),
-                        sent.then(|| call(m, day, Some(reply.billing.clone()))),
-                    );
+                    let usage = Usage {
+                        tokens_in: reply.prompt_tokens,
+                        tokens_cached: reply.cached_tokens,
+                        tokens_out: reply.completion_tokens,
+                        ms: *duration_ms,
+                    };
+                    let call = || Call {
+                        usage: Some(usage),
+                        by_subagent,
+                        ..call(m, day, Some(reply.billing.clone()))
+                    };
+                    count(all, id.clone(), sent.then(call));
                 }
             }
             Record::Intent {
@@ -131,6 +167,9 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
                         through,
                         billing: None,
                         on_a_plan: false,
+                        usage: None,
+                        by_subagent,
+                        search: true,
                     },
                 );
             }
@@ -152,7 +191,11 @@ fn calls(records: &[Record], times: &[Option<u64>], all: &mut Calls) {
         }
     }
     for (id, (m, day)) in open {
-        count(all, id.to_string(), Some(call(m, day, None)));
+        let call = Call {
+            by_subagent,
+            ..call(m, day, None)
+        };
+        count(all, id.to_string(), Some(call));
     }
     searches
         .into_iter()
@@ -183,15 +226,19 @@ fn call(m: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call 
         through,
         billing,
         on_a_plan: !m.may_cost(),
+        usage: None,
+        by_subagent: None,
+        search: false,
     }
 }
 
-/// The file for requests of deleted threads. It contains the date, model and cost of each, but no text.
+/// The directory with the requests of deleted threads: the date, model, cost, token counts and duration of
+/// each, but no text and no name of a thread or file.
 fn spent() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("spent"))
 }
 
-type Calls = HashMap<String, Option<Call>>;
+pub(crate) type Calls = HashMap<String, Option<Call>>;
 
 /// Count a request once, even if it exists in several threads, and prefer the copy with a recorded result.
 /// `None`: the request was never sent.
@@ -207,17 +254,17 @@ fn read_spent(file: &Path) -> Result<Calls, String> {
     serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Save the costs of a thread before it is deleted. A copy with the same ID may contain other requests.
+/// Save the usage of a thread before it is deleted. A copy with the same ID may contain other requests.
 pub fn keep(t: &Thread) -> Result<(), String> {
     let dir = spent()?;
     let file = dir.join(format!("{}.json", t.id()));
-    let bad = |e: std::io::Error| format!("failed to save its cost: {}: {e}", file.display());
+    let bad = |e: std::io::Error| format!("failed to save its usage: {}: {e}", file.display());
     let mut all = if file.exists() {
         read_spent(&file)?
     } else {
         Calls::new()
     };
-    calls(&t.records, &t.times, &mut all);
+    calls(t, &mut all);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -243,17 +290,60 @@ pub fn keep(t: &Thread) -> Result<(), String> {
     durable_sync_dir(&dir).map(|_| ()).map_err(bad)
 }
 
+/// The files with the requests of deleted threads. `ends` are the file name extensions: `part` is a file whose
+/// writing was interrupted.
+fn retained(ends: &[&str]) -> Result<Vec<PathBuf>, String> {
+    let dir = spent()?;
+    let list = match fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other.and_then(|l| l.collect::<Result<Vec<_>, _>>()),
+    };
+    let list = list.map_err(|e| format!("{}: {e}", dir.display()))?;
+    let files = list.into_iter().map(|e| e.path());
+    Ok(files
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| ends.iter().any(|end| e == *end))
+        })
+        .collect())
+}
+
+/// Delete the usage records of deleted threads, after confirmation.
+pub(crate) fn delete_retained() -> Result<i32, Fail> {
+    let threads = retained(&["json"])?.len();
+    let files = retained(&["json", "part"])?;
+    if files.is_empty() {
+        note("there are no usage records of deleted threads");
+        return Ok(1);
+    }
+    let what = match threads {
+        1 => "1 deleted thread".to_string(),
+        n => format!("{n} deleted threads"),
+    };
+    let question = format!(
+        "Permanently delete the usage records of {what}? Their requests will no longer be included in \
+         skein cost and skein stats."
+    );
+    if !crate::setup::ask_to_confirm(&question)? {
+        note(if is_for_a_person() {
+            "nothing was deleted"
+        } else {
+            "nothing was deleted, because this requires confirmation in a terminal"
+        });
+        return Ok(1);
+    }
+    for file in &files {
+        fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    durable_sync_dir(&spent()?).map_err(|e| format!("usage records: {e}"))?;
+    note(&format!("deleted the usage records of {what}"));
+    Ok(0)
+}
+
 /// Add the requests of deleted threads. Returns a description of anything that couldn't be read.
 fn deleted(all: &mut Calls) -> Vec<String> {
-    let files = spent().map(|dir| {
-        fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-    });
-    let files = match files {
-        Ok(files) => files.filter(|p| p.extension().is_some_and(|e| e == "json")),
+    let files = match retained(&["json"]) {
+        Ok(files) => files,
         Err(e) => return vec![e],
     };
     let mut missing = Vec::new();
@@ -266,14 +356,17 @@ fn deleted(all: &mut Calls) -> Vec<String> {
     missing
 }
 
-pub fn cost(g: &Given) -> Result<i32, Fail> {
-    // `missing`: the threads and records that could not be included.
+/// The requests of all stored and deleted threads, and a description of what could not be included. `visit` is
+/// called for each stored thread.
+pub(crate) fn all_calls(
+    mut visit: impl FnMut(&Place, &Thread),
+) -> Result<(Calls, Vec<String>), String> {
     let (mut all, mut missing) = (Calls::new(), Vec::new());
-    let places = places()?;
-    for p in &places {
+    for p in &places()? {
         let trouble = match journal::read(&p.dir) {
             Ok((t, tail)) => {
-                calls(&t.records, &t.times, &mut all);
+                calls(&t, &mut all);
+                visit(p, &t);
                 part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true))
             }
             // The thread was deleted in the meantime, and is counted below.
@@ -294,6 +387,11 @@ pub fn cost(g: &Given) -> Result<i32, Fail> {
             plain(&why)
         ));
     }
+    Ok((all, missing))
+}
+
+pub fn cost(g: &Given) -> Result<i32, Fail> {
+    let (all, missing) = all_calls(|_, _| {})?;
     let (mut rows, mut total) = (BTreeMap::<(&str, &str, &str), Sum>::new(), Sum::default());
     for c in all.values().flatten() {
         rows.entry((&c.day, &c.model, &c.through))

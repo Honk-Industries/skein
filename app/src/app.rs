@@ -6,7 +6,7 @@ use crate::code;
 use crate::dogs;
 use crate::edit;
 use crate::event::{
-    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, World,
+    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, Stats, World,
 };
 use crate::goose;
 use crate::menu::{Menu, MenuKind};
@@ -49,6 +49,8 @@ pub enum Place {
     Cost(String),
     /// The usage of all threads by day and model.
     Costs,
+    /// The usage of all threads by period.
+    Stats,
     /// The most recent changes made by a thread.
     Diff(String),
     Refs(String),
@@ -310,6 +312,8 @@ pub struct App {
     saved_drafts: HashMap<String, (String, bool)>,
     /// The last output of `/cost`.
     costs: Costs,
+    /// The last output of `/stats`.
+    stats: Stats,
     /// The role being displayed, with its permissions and prompt.
     role: RolePage,
     /// The open menus, with the topmost one last.
@@ -401,6 +405,7 @@ impl App {
             drafts: HashMap::new(),
             saved_drafts: HashMap::new(),
             costs: Costs::default(),
+            stats: Stats::default(),
             role: Default::default(),
             menus: Vec::new(),
             disallowed_models: Vec::new(),
@@ -790,6 +795,13 @@ impl App {
         match place {
             Place::Costs => match self.world.costs() {
                 Ok(costs) => self.costs = costs,
+                Err(e) => {
+                    self.note = Some(e);
+                    return false;
+                }
+            },
+            Place::Stats => match self.world.stats() {
+                Ok(stats) => self.stats = stats,
                 Err(e) => {
                     self.note = Some(e);
                     return false;
@@ -1241,6 +1253,7 @@ impl App {
             Place::Detail(a, i) => view::detail_page(agent(a)?, *i, w),
             Place::Cost(a) => view::cost_page(&self.m, agent(a)?, w),
             Place::Costs => view::costs(&self.costs, w),
+            Place::Stats => view::stats(&self.stats, &self.m, w),
             Place::Role(_, name) => view::role(
                 name,
                 &self.role,
@@ -1929,7 +1942,7 @@ impl App {
             ("think", "effort"),
             ("threads", "list"),
             ("tokens", "cost"),
-            ("usage", "cost"),
+            ("usage", "stats"),
         ];
         if let Some((_, name)) = ELSEWHERE.iter().find(|x| x.0 == word) {
             return self
@@ -2223,6 +2236,10 @@ impl App {
             "cost" if args.is_empty() && self.world.refreshed_at().is_some() => (
                 EnterAction::Show(Place::Costs),
                 "Enter shows the usage of all threads by day and model".into(),
+            ),
+            "stats" => (
+                EnterAction::Show(Place::Stats),
+                "Enter shows requests, tokens, cache use and cost by period".into(),
             ),
             "cost" => {
                 let a = which!();

@@ -6,6 +6,7 @@ mod cost;
 mod desk;
 mod roles;
 mod setup;
+mod stats;
 mod voice;
 
 use ask::Fail;
@@ -149,6 +150,7 @@ const COMMANDS: &[Command] = &[
         optional_operands: 1,
         run: desk::show,
     },
+    Command { name: "stats", usage: "[-j] [--delete-records]", options: &["-j", "--delete-records"], takes: &[], optional_operands: 0, run: stats::stats },
     Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::stop },
     Command { name: "undo", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::undo },
     Command {
@@ -290,7 +292,8 @@ fn suggested_command(word: &str) -> Option<&'static str> {
         "rewind" => "undo",
         "think" => "effort",
         "refs" | "sources" => "show",
-        "context" | "tokens" | "usage" => "cost",
+        "context" | "tokens" => "cost",
+        "usage" => "stats",
         _ => {
             // One letter added, missing or replaced, or two adjacent letters swapped.
             let near = |name: &str| {

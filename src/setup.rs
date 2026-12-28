@@ -169,7 +169,7 @@ pub fn route_problem(routes: &Path, route: &str, why: String) -> String {
 
 /// Ask for confirmation. Only an explicit yes counts, and input typed before the question was shown is
 /// discarded. Without a terminal, the answer is no.
-fn ask_to_confirm(question: &str) -> Result<bool, Fail> {
+pub(crate) fn ask_to_confirm(question: &str) -> Result<bool, Fail> {
     if !is_for_a_person() {
         return Ok(false);
     }

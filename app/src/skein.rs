@@ -7,7 +7,7 @@
 
 use crate::event::{
     now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RoleFile, RolePage, Setting, SettingChoice, StartProblem, Sum, World,
+    RoleFile, RolePage, Setting, SettingChoice, StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;
 use crate::real::{self, Story};
@@ -33,6 +33,7 @@ const KNOWN: &[&str] = &[
     "role",
     "effort",
     "cost",
+    "stats",
     "diff",
     "undo",
     "sources",
@@ -826,6 +827,59 @@ fn remedy(kind: Option<&str>) -> Option<Remedy> {
 
 /// Why `skein` could not be started. A package manager removes the old version during an upgrade, while windows
 /// of that version can still be open.
+/// `None` if the document has a different structure.
+fn read_stats(v: &Value) -> Option<Stats> {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let usage = |v: &Value| {
+        let n = |key: &str| v[key].as_u64();
+        Some(Usage {
+            requests: n("requests")?,
+            by_subagents: n("by_subagents")?,
+            of_unknown_origin: n("of_unknown_origin")?,
+            tokens_in: n("tokens_in"),
+            tokens_cached: n("tokens_cached"),
+            tokens_out: n("tokens_out"),
+            cache_percent: v["cache_percent"].as_f64(),
+            without_tokens: n("without_tokens")?,
+            ms: n("ms"),
+            searches: n("searches")?,
+            cost: Sum {
+                settled: text(&v["settled"]),
+                unknown: n("unknown")?,
+                plan: n("plan")?,
+            },
+        })
+    };
+    let list = |key: &str| {
+        v[key]
+            .as_array()
+            .filter(|_| v["skein_stats"] == 1)
+            .map(|a| a.iter())
+    };
+    let is = &v["records"];
+    let (day, response) = (&is["busiest_day"], &is["longest_response"]);
+    let (time, cost) = (&is["longest_working_thread"], &is["most_expensive_thread"]);
+    Some(Stats {
+        periods: list("periods")?
+            .map(|p| Some((text(&p["period"])?, usage(&p["usage"])?)))
+            .collect::<Option<_>>()?,
+        models: list("models")?
+            .map(|m| {
+                Some((
+                    text(&m["model"])?,
+                    text(&m["through"])?,
+                    usage(&m["usage"])?,
+                ))
+            })
+            .collect::<Option<_>>()?,
+        busiest_day: text(&day["day"]).zip(day["requests"].as_u64()),
+        longest_response: response["tokens"].as_u64().zip(text(&response["model"])),
+        longest_working_thread: text(&time["thread"]).zip(time["ms"].as_u64()),
+        most_expensive_thread: text(&cost["thread"]).zip(text(&cost["settled"])),
+        missing: list("missing")?.map(text).collect::<Option<_>>()?,
+    })
+}
+
 fn not_started(program: &Path, error: &std::io::Error) -> Failure {
     if program.exists() {
         return format!("{}: {error}", program.display()).into();
@@ -1909,6 +1963,20 @@ impl World for Skein {
             })
         };
         read().ok_or(OTHER_VERSION.to_string())
+    }
+
+    fn stats(&self) -> Result<Stats, String> {
+        let out = command(&self.program)
+            .args(["stats", "-j"])
+            .stdin(Stdio::null())
+            .output();
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
+        // The exit status is also nonzero if something could not be included.
+        if out.stdout.is_empty() {
+            return Err(Failure::of(&out.stderr).error);
+        }
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| OTHER_VERSION)?;
+        read_stats(&v).ok_or(OTHER_VERSION.to_string())
     }
 
     fn changes(&self) -> bool {

@@ -832,7 +832,7 @@ fn paid(id: &str) -> Record {
 }
 
 #[test]
-fn deleting_a_thread_keeps_only_its_cost() {
+fn deleting_a_thread_keeps_only_its_usage() {
     let h = Home::new();
     let talk = || {
         vec![
@@ -864,6 +864,9 @@ fn deleting_a_thread_keeps_only_its_cost() {
         before.contains("$0.12") && before.lines().count() == 3,
         "{before}"
     );
+    let stats = || h.data(&["stats", "-j"])["periods"].clone();
+    let used = stats();
+    assert_eq!(used[3]["usage"]["requests"], 2, "{used}");
 
     let refused = |args: &[&str], why: &str| {
         let (o, all) = (h.skein(args), h.everything());
@@ -892,6 +895,7 @@ fn deleting_a_thread_keeps_only_its_cost() {
         let o = h.skein(&["rm", name]);
         assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
         assert_eq!((h.list().len(), cost()), (left, before.clone()), "{name}");
+        assert_eq!(stats(), used, "{name}");
     }
     for (path, _) in h.everything().iter().filter(|(p, _)| p.is_file()) {
         assert!(
@@ -962,6 +966,99 @@ fn deleting_copies_and_forks_does_not_change_the_total_cost() {
     fs::write(state.join("spent").join(format!("{id}.json")), "{").unwrap();
     let (table, all) = cost();
     assert!(table.contains("$0.12") && !all, "{table}");
+}
+
+/// The result of a request with these token counts: input, cached and output.
+fn counted(id: &str, counts: [Option<u64>; 3]) -> Record {
+    match answer(id, "Yes.") {
+        Record::Receipt {
+            id,
+            outcome: Outcome::Model(mut m),
+            ..
+        } => {
+            [m.prompt_tokens, m.cached_tokens, m.completion_tokens] = counts;
+            Record::Receipt {
+                id,
+                duration_ms: 1500,
+                outcome: Outcome::Model(m),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn stats_distinguish_reported_from_unavailable_figures() {
+    let h = Home::new();
+    let total = || h.data(&["stats", "-j"])["periods"][3]["usage"].clone();
+    let nothing = total();
+    assert_eq!(nothing["requests"], 0);
+    assert!(
+        nothing["tokens_in"].is_null() && nothing["cache_percent"].is_null(),
+        "{nothing}"
+    );
+
+    // The provider reported nothing for this request.
+    drop(h.thread(
+        "look",
+        "silent",
+        vec![say("Where?"), request("a"), counted("a", [None; 3])],
+    ));
+    let t = total();
+    assert!(
+        t["tokens_in"].is_null() && t["cache_percent"].is_null(),
+        "{t}"
+    );
+    assert_eq!(
+        (&t["requests"], &t["without_tokens"]),
+        (&json!(1), &json!(1))
+    );
+    let text = String::from_utf8(h.skein(&["stats"]).stdout).unwrap();
+    assert!(text.contains("unavailable"), "{text}");
+
+    // The cache hit rate includes only requests that reported cached tokens.
+    let records = vec![
+        say("Where?"),
+        request("b"),
+        counted("b", [Some(1000), Some(750), Some(20)]),
+        request("c"),
+        counted("c", [Some(9000), None, Some(5)]),
+    ];
+    drop(h.thread("look", "counted", records));
+    let t = total();
+    assert_eq!(t["tokens_in"], 10_000);
+    assert_eq!(t["cache_percent"], 75.0);
+    assert_eq!((&t["tokens_out"], &t["ms"]), (&json!(25), &json!(4500)));
+    assert_eq!((&t["settled"], &t["unknown"]), (&Value::Null, &json!(3)));
+
+    // Records kept by an earlier version contain only the cost.
+    let spent = h.0.join(".local/state/skein/spent");
+    fs::create_dir_all(&spent).unwrap();
+    let old = json!({"d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true}});
+    fs::write(spent.join("0.json"), old.to_string()).unwrap();
+    let t = total();
+    assert_eq!(
+        (&t["requests"], &t["without_tokens"]),
+        (&json!(4), &json!(2))
+    );
+    assert_eq!(
+        (&t["of_unknown_origin"], &t["plan"]),
+        (&json!(1), &json!(1))
+    );
+}
+
+#[test]
+fn deleting_usage_records_requires_confirmation() {
+    let h = Home::new();
+    drop(h.thread("look", "t", vec![say("Where?"), request("a"), paid("a")]));
+    assert!(h.skein(&["rm", "t"]).status.success());
+    let o = h.skein(&["stats", "--delete-records"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("requires confirmation in a terminal"),
+        "{o:?}"
+    );
+    assert!(String::from_utf8_lossy(&h.skein(&["cost"]).stdout).contains("$0.12"));
 }
 
 /// A deletion isn't reported while the content still exists.

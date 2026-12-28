@@ -1,0 +1,369 @@
+//! `skein stats`: requests, tokens, cache use and cost by period and by model. Figures that a provider didn't
+//! report are shown as unavailable, never as zero, and nothing is estimated.
+
+use crate::ask::Fail;
+use crate::cost::{all_calls, delete_retained, Call, Sum, UNDATED};
+use crate::desk::{places, when, Place};
+use crate::voice::{one_line, say};
+use crate::Given;
+use serde_json::{json, Value};
+use skein::journal::{Outcome, Record, Thread};
+use skein::money::PicoUsd;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DAY_MS: u64 = 86_400_000;
+
+/// The usage of a set of requests. Each sum of tokens is `None` if no request reported that figure.
+#[derive(Default)]
+struct Total {
+    requests: u64,
+    by_subagents: u64,
+    /// Requests for which Skein doesn't know whether a subagent sent them.
+    of_unknown_origin: u64,
+    tokens_in: Option<u64>,
+    tokens_cached: Option<u64>,
+    tokens_out: Option<u64>,
+    /// The input tokens of the requests that also reported cached tokens.
+    cacheable: u64,
+    /// Requests without a complete token count.
+    without_tokens: u64,
+    ms: Option<u64>,
+    searches: u64,
+    cost: Sum,
+}
+
+impl Total {
+    fn add(&mut self, c: &Call) -> Result<(), String> {
+        // Search services report no price, so searches are counted, but not among the unknown costs.
+        if c.search {
+            self.searches += 1;
+            return Ok(());
+        }
+        self.requests += 1;
+        match c.by_subagent {
+            Some(is) => self.by_subagents += u64::from(is),
+            None => self.of_unknown_origin += 1,
+        }
+        let add = |sum: &mut Option<u64>, n: Option<u64>| {
+            if let Some(n) = n {
+                *sum = Some(sum.unwrap_or(0).saturating_add(n));
+            }
+        };
+        let used = c.usage;
+        add(&mut self.tokens_in, used.and_then(|u| u.tokens_in));
+        add(&mut self.tokens_cached, used.and_then(|u| u.tokens_cached));
+        add(&mut self.tokens_out, used.and_then(|u| u.tokens_out));
+        add(&mut self.ms, used.map(|u| u.ms));
+        if let Some((Some(all), Some(_))) = used.map(|u| (u.tokens_in, u.tokens_cached)) {
+            self.cacheable = self.cacheable.saturating_add(all);
+        }
+        let complete = used.is_some_and(|u| u.tokens_in.is_some() && u.tokens_out.is_some());
+        self.without_tokens += u64::from(!complete);
+        self.cost.add(c)
+    }
+
+    /// The share of input tokens that was read from the cache, in percent.
+    fn cache_percent(&self) -> Option<f64> {
+        let cached = self.tokens_cached.filter(|_| self.cacheable > 0)?;
+        Some((cached as f64 / self.cacheable as f64 * 1000.0).round() / 10.0)
+    }
+
+    fn fields(&self) -> Value {
+        json!({
+            "requests": self.requests, "by_subagents": self.by_subagents, "of_unknown_origin": self.of_unknown_origin,
+            "tokens_in": self.tokens_in, "tokens_cached": self.tokens_cached, "tokens_out": self.tokens_out,
+            "cache_percent": self.cache_percent(), "without_tokens": self.without_tokens, "ms": self.ms,
+            "searches": self.searches, "settled": self.cost.settled.map(|s| s.to_string()),
+            "unknown": self.cost.unknown, "plan": self.cost.plan,
+        })
+    }
+}
+
+/// The working time and settled cost of a stored thread. The cost includes its subagents.
+#[derive(Default)]
+struct Worked {
+    ms: u64,
+    settled: Option<PicoUsd>,
+}
+
+/// The time spent on requests and tool calls. Searches run within a tool call, so they are already included.
+fn working_time(t: &Thread) -> u64 {
+    let ms = |r: &Record| match r {
+        Record::Receipt {
+            duration_ms,
+            outcome: Outcome::Model(_) | Outcome::Tool(_),
+            ..
+        } => *duration_ms,
+        _ => 0,
+    };
+    t.records.iter().map(ms).sum()
+}
+
+pub fn stats(g: &Given) -> Result<i32, Fail> {
+    if g.has("--delete-records") {
+        if g.has("-j") {
+            return Err(
+                Fail::from("--delete-records and -j can't be combined").hint("skein stats -h")
+            );
+        }
+        return delete_retained();
+    }
+    // By directory, because threads in different roles can have the same name.
+    let mut threads: HashMap<PathBuf, Worked> = HashMap::new();
+    let mut failed = None;
+    let (all, missing) = all_calls(|place, t| {
+        let mut own = HashMap::new();
+        crate::cost::calls(t, &mut own);
+        let mut sum = Sum::default();
+        if let Err(e) = own.values().flatten().try_for_each(|c| sum.add(c)) {
+            failed = Some(e);
+        }
+        threads.entry(place.dir.clone()).or_default().ms = working_time(t);
+        // A subagent is stored in a directory within that of its lead.
+        let lead = match place.name.contains('/') {
+            true => place.dir.ancestors().nth(2).unwrap_or(&place.dir),
+            false => &place.dir,
+        };
+        let w = threads.entry(lead.to_path_buf()).or_default();
+        w.settled = match (w.settled, sum.settled) {
+            (Some(a), Some(b)) => a.checked_add(b).ok(),
+            (a, b) => a.or(b),
+        };
+    })?;
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let since = |days: u64| when(now.saturating_sub(days * DAY_MS))[..10].to_string();
+    // Each period includes today.
+    let periods = [
+        ("today", Some(since(0))),
+        ("7 days", Some(since(6))),
+        ("30 days", Some(since(29))),
+        ("total", None),
+    ];
+    let mut sums: Vec<Total> = periods.iter().map(|_| Total::default()).collect();
+    let mut models: BTreeMap<(&str, &str), Total> = BTreeMap::new();
+    let mut days: BTreeMap<&str, u64> = BTreeMap::new();
+    for c in all.values().flatten() {
+        for ((_, from), sum) in periods.iter().zip(&mut sums) {
+            // Requests without a date are older than all periods.
+            if from
+                .as_ref()
+                .is_none_or(|from| c.day != UNDATED && c.day >= *from)
+            {
+                sum.add(c)?;
+            }
+        }
+        models.entry((&c.model, &c.through)).or_default().add(c)?;
+        if !c.search && c.day != UNDATED {
+            *days.entry(&c.day).or_default() += 1;
+        }
+    }
+    let mut models: Vec<_> = models.into_iter().collect();
+    models.sort_by_key(|(_, t)| std::cmp::Reverse(t.requests));
+
+    let busiest = days.iter().max_by_key(|(_, n)| **n);
+    let longest = all
+        .values()
+        .flatten()
+        .filter_map(|c| Some((c.usage?.tokens_out?, c)))
+        .max_by_key(|(n, _)| *n);
+    let stored = places()?;
+    let name = |dir: &PathBuf| stored.iter().find(|p| p.dir == *dir).map(Place::typed);
+    let most_time = threads
+        .iter()
+        .filter(|(_, w)| w.ms > 0)
+        .max_by_key(|(_, w)| w.ms)
+        .and_then(|(dir, w)| Some((name(dir)?, w)));
+    let costliest = threads
+        .iter()
+        .filter_map(|(dir, w)| Some((w.settled.filter(|s| *s > PicoUsd::ZERO)?, dir)))
+        .max()
+        .and_then(|(s, dir)| Some((s, name(dir)?)));
+    let records = json!({
+        "busiest_day": busiest.map(|(day, n)| json!({"day": day, "requests": n})),
+        "longest_response": longest.map(|(n, c)| json!({"tokens": n, "model": c.model, "day": Some(&c.day).filter(|d| **d != UNDATED)})),
+        "longest_working_thread": most_time.as_ref().map(|(name, w)| json!({"thread": name, "ms": w.ms})),
+        "most_expensive_thread": costliest.as_ref().map(|(s, name)| json!({"thread": name, "settled": s.to_string()})),
+    });
+
+    if g.has("-j") {
+        let periods: Vec<Value> = periods
+            .iter()
+            .zip(&sums)
+            .map(|((name, from), t)| json!({"period": name, "from": from, "usage": t.fields()}))
+            .collect();
+        let models: Vec<Value> = models
+            .iter()
+            .map(|((model, through), t)| json!({"model": model, "through": through, "usage": t.fields()}))
+            .collect();
+        let page = json!({"skein_stats": 1, "periods": periods, "models": models, "records": records, "missing": missing});
+        say(&format!("{page}\n"))?;
+        return Ok(i32::from(!missing.is_empty()));
+    }
+    missing
+        .iter()
+        .for_each(|what| eprintln!("{}", Fail::from(what.as_str())));
+
+    let mut table = vec![[
+        "".to_string(),
+        "TODAY".into(),
+        "7 DAYS".into(),
+        "30 DAYS".into(),
+        "TOTAL".into(),
+    ]];
+    let mut row = |label: &str, cell: &dyn Fn(&Total) -> String| {
+        let cells: Vec<String> = sums.iter().map(cell).collect();
+        let [a, b, c, d] = cells.try_into().unwrap_or_default();
+        table.push([label.to_string(), a, b, c, d]);
+    };
+    // The figures come from requests. Without requests, they are absent and not unavailable.
+    let tokens = |t: &Total, n: Option<u64>| match n {
+        Some(n) => grouped(n),
+        None if t.requests == 0 => "-".into(),
+        None => "unavailable".into(),
+    };
+    row("requests", &|t| grouped(t.requests));
+    row("  by subagents", &|t| grouped(t.by_subagents));
+    row("input tokens", &|t| tokens(t, t.tokens_in));
+    row("  read from cache", &|t| tokens(t, t.tokens_cached));
+    row("  cache hit rate", &|t| match t.cache_percent() {
+        Some(p) => format!("{p:.1}%"),
+        None => tokens(t, None),
+    });
+    row("output tokens", &|t| tokens(t, t.tokens_out));
+    row("response time", &|t| t.ms.map_or(tokens(t, None), duration));
+    row("settled cost", &|t| {
+        t.cost.settled.map_or("-".into(), |s| s.to_string())
+    });
+    row("unknown costs", &|t| some(t.cost.unknown));
+    row("on subscriptions", &|t| some(t.cost.plan));
+    row("web searches", &|t| some(t.searches));
+    let mut text = aligned(&table, 1);
+
+    if !models.is_empty() {
+        let mut table = vec![[
+            "MODEL",
+            "PROVIDER",
+            "REQUESTS",
+            "INPUT",
+            "CACHE HITS",
+            "OUTPUT",
+            "SETTLED",
+            "UNKNOWN",
+        ]
+        .map(str::to_string)];
+        for ((model, through), t) in models.iter().filter(|(_, t)| t.requests > 0) {
+            table.push([
+                one_line(model).to_string(),
+                one_line(through).to_string(),
+                grouped(t.requests),
+                tokens(t, t.tokens_in),
+                t.cache_percent()
+                    .map_or(tokens(t, None), |p| format!("{p:.1}%")),
+                tokens(t, t.tokens_out),
+                t.cost.settled.map_or("-".into(), |s| s.to_string()),
+                some(t.cost.unknown),
+            ]);
+        }
+        text += "\n";
+        text += &aligned(&table, 2);
+    }
+
+    let mut facts: Vec<[String; 2]> = Vec::new();
+    if let Some((day, n)) = busiest {
+        facts.push([
+            "busiest day".into(),
+            format!("{day}, {} requests", grouped(*n)),
+        ]);
+    }
+    if let Some((n, c)) = longest {
+        facts.push([
+            "longest response".into(),
+            format!("{} tokens, {}", grouped(n), one_line(&c.model)),
+        ]);
+    }
+    if let Some((name, w)) = most_time {
+        facts.push([
+            "longest-working thread".into(),
+            format!("{name}, {}", duration(w.ms)),
+        ]);
+    }
+    if let Some((cost, name)) = costliest {
+        facts.push(["most expensive thread".into(), format!("{name}, {cost}")]);
+    }
+    if !facts.is_empty() {
+        text += "\n";
+        text += &aligned(&facts, 2);
+    }
+    let total = &sums[sums.len() - 1];
+    if total.without_tokens > 0 {
+        text += &format!(
+            "\n{} of {} requests are not included in the token counts: the provider reported none, or the thread was \
+             deleted before Skein kept them.\n",
+            grouped(total.without_tokens),
+            grouped(total.requests)
+        );
+    }
+    if total.of_unknown_origin > 0 {
+        text += &format!(
+            "For {} requests of deleted threads, it was not kept whether a subagent sent them.\n",
+            grouped(total.of_unknown_origin)
+        );
+    }
+    say(&text)?;
+    Ok(i32::from(!missing.is_empty()))
+}
+
+/// Format a table whose first `left` columns are aligned left, and the others right.
+fn aligned<const N: usize>(table: &[[String; N]], left: usize) -> String {
+    let wide = |i: usize| {
+        let cells = table.iter().map(|r| r[i].chars().count());
+        cells.max().unwrap_or(0)
+    };
+    let widths: Vec<usize> = (0..N).map(wide).collect();
+    let line = |row: &[String; N]| {
+        let cells = row.iter().zip(&widths).enumerate();
+        let cells = cells.map(|(i, (cell, w))| match i < left {
+            true => format!("{cell:w$}"),
+            false => format!("{cell:>w$}"),
+        });
+        let line = cells.collect::<Vec<_>>().join("  ");
+        format!("{}\n", line.trim_end())
+    };
+    table.iter().map(line).collect()
+}
+
+fn some(n: u64) -> String {
+    match n {
+        0 => "-".into(),
+        n => grouped(n),
+    }
+}
+
+/// A number with separators, such as 1,234,567.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
+fn duration(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..=59 => format!("{s} s"),
+        s @ 60..=3599 => format!("{} min", s / 60),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}

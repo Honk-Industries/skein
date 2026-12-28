@@ -50,7 +50,7 @@ With Skein, you can:
 
 - Ask, follow up, interrupt, change your mind. If you close the window, the work continues.
 - Use a ChatGPT or Claude subscription, a model on your own computer, or metered models through OpenRouter, and switch between them within a thread.
-- See what a thread cost and how much of the context it uses, and free up context.
+- See what a thread cost and how much of the context it uses, and free up context. `/stats` shows requests, tokens, cache use and cost by period and model, as reported by the providers.
 - Drag a screenshot into the window and ask about it.
 - Let the model change files, review each change in place, and undo a whole turn.
 - Let the model start subagents that work in parallel: small models to read a lot of material, or a more capable one for a second opinion. You can also start them yourself. You can see what each subagent does and costs, and open, stop or question any of them.

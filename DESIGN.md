@@ -64,6 +64,7 @@ The tests listed in each section enforce its rules. Anything that isn't enforced
 - Every turn MUST have a time limit and a request limit. A subscription has no spending threshold, so these limits bound its usage.
 - Settled costs, unknown costs and subscription usage MUST NOT be added together. A request copied by a fork MUST be counted once.
 - Context usage, cached tokens and the amount charged MUST be reported as separate figures.
+- A figure that the provider didn't report MUST be shown as unavailable, not as zero. Reports MUST state how many requests are missing from a sum.
 
 ### The journal
 
@@ -74,7 +75,7 @@ The tests listed in each section enforce its rules. Anything that isn't enforced
 - Within one home directory, Skein MUST refuse to continue an outdated or duplicate copy of a thread; `skein fork` creates one that can continue. Viewing threads MUST NOT send anything to a model or change anything, with one exception: `diff` completes the record of a command that was killed.
 - Skein MUST NOT omit anything from a request unless the user asks for it. Subagents are the exception, because no user is present to free up context for them. In both cases, Skein MUST NOT omit anything other than images and command output. They MUST remain in the thread, and the model MUST be told that they were omitted. Skein MUST NOT replace the history with a model-written summary.
 - Resource usage of commands MUST be recorded as reported by the operating system. Unavailable figures MUST be shown as unavailable, not as zero, and Skein MUST NOT derive an energy figure from them.
-- Deleting a thread MUST delete its content, including unsent text. For the cost report, Skein keeps only the date, model, provider and billing of each request, and the IDs that prevent it from being counted twice.
+- Deleting a thread MUST delete its content, including unsent text. For the usage reports, Skein keeps only the date, model, provider, billing, token counts and duration of each request, whether a subagent sent it, and the IDs that prevent it from being counted twice. The user MUST be able to delete these records.
 - The user's messages, piped input and images MUST be recorded as distinct kinds of content. An image MUST be sent only if the user names it.
 
 ### Commands and changes

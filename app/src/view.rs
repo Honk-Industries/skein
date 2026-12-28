@@ -3,7 +3,7 @@
 
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
-use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, RoleFile, Sent, Sum};
+use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, RoleFile, Sent, Stats, Sum, Usage};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{clean, cut, one_line, pad, prose, row_width, spread, width, wrap_row, Row, S};
 
@@ -2481,6 +2481,163 @@ pub fn costs(all: &Costs, w: usize) -> Page {
     let what = if narrow { brief } else { what };
     put(&mut page, prose(what, S::Dim, 0, w));
     page
+}
+
+/// The usage of all threads by period and by model. A figure that no provider reported is shown as unavailable.
+pub fn stats(all: &Stats, m: &Model, w: usize) -> Page {
+    let mut page = Page::new();
+    let number = |u: &Usage, n: Option<u64>| match n {
+        Some(n) => count(n),
+        None if u.requests == 0 => "-".into(),
+        None => "unavailable".into(),
+    };
+    let some = |n: u64| match n {
+        0 => "-".to_string(),
+        n => count(n),
+    };
+    let percent = |u: &Usage| match u.cache_percent {
+        Some(p) => format!("{p:.1}%"),
+        None => number(u, None),
+    };
+    let time = |u: &Usage| u.ms.map_or(number(u, None), work_time);
+    type Cell<'a> = &'a dyn Fn(&Usage) -> String;
+    let rows: [(&str, Cell); 11] = [
+        ("requests", &|u| count(u.requests)),
+        ("  by subagents", &|u| count(u.by_subagents)),
+        ("input tokens", &|u| number(u, u.tokens_in)),
+        ("  read from cache", &|u| number(u, u.tokens_cached)),
+        ("  cache hit rate", &percent),
+        ("output tokens", &|u| number(u, u.tokens_out)),
+        ("response time", &time),
+        ("settled cost", &|u| {
+            u.cost.settled.clone().unwrap_or("-".into())
+        }),
+        ("unknown costs", &|u| some(u.cost.unknown)),
+        ("on subscriptions", &|u| some(u.cost.plan)),
+        ("web searches", &|u| some(u.searches)),
+    ];
+    // In a narrow window, only the first and the last period fit.
+    let fits = |shown: &[&(String, Usage)]| {
+        let of = |(name, u): &(String, Usage)| {
+            let cells = rows.iter().map(|(_, cell)| width(&cell(u)));
+            cells.max().unwrap_or(0).max(width(name))
+        };
+        shown.iter().map(|p| of(p)).collect::<Vec<_>>()
+    };
+    const LABEL: usize = 17;
+    let mut shown: Vec<&(String, Usage)> = all.periods.iter().collect();
+    let mut columns = fits(&shown);
+    let hidden = LABEL + columns.iter().map(|c| c + 2).sum::<usize>() > w && shown.len() > 2;
+    if hidden {
+        shown = vec![shown[0], shown[shown.len() - 1]];
+        columns = fits(&shown);
+    }
+    let mut put_row = |label: &str, style: S, cells: Vec<String>| {
+        let mut row = vec![p(S::Dim, pad(label, LABEL))];
+        for (cell, wide) in cells.iter().zip(&columns) {
+            let cell = crate::text::clean(cell);
+            let space = " ".repeat(2 + wide.saturating_sub(width(&cell)));
+            row.push(p(style, space + &cell));
+        }
+        put(&mut page, wrap_row(&row, w));
+    };
+    let names = shown.iter().map(|(name, _)| name.to_uppercase()).collect();
+    put_row("", S::Bold, names);
+    for (label, cell) in &rows {
+        put_row(
+            label,
+            S::Plain,
+            shown.iter().map(|(_, u)| cell(u)).collect(),
+        );
+    }
+
+    if all.models.iter().any(|(_, _, u)| u.requests > 0) {
+        gap(&mut page);
+        put(&mut page, vec![vec![p(S::Bold, "Models")]]);
+    }
+    for (model, through, u) in all.models.iter().filter(|(_, _, u)| u.requests > 0) {
+        let left = vec![p(S::Plain, format!("  {}", crate::text::clean(model)))];
+        let right = vec![p(S::Plain, plural(u.requests as usize, "request"))];
+        put(&mut page, spread(left, right, w));
+        let mut more = vec![crate::text::clean(through)];
+        match (u.tokens_in, u.tokens_out) {
+            (None, None) => more.push("token counts unavailable".into()),
+            (given, received) => more.push(format!(
+                "{} tokens in, {} out",
+                number(u, given),
+                number(u, received)
+            )),
+        }
+        more.extend(u.cache_percent.map(|c| format!("{c:.1}% from cache")));
+        more.extend(u.cost.settled.clone());
+        if u.cost.unknown > 0 {
+            more.push(format!("{} at unknown cost", count(u.cost.unknown)));
+        }
+        put(&mut page, prose(&more.join(" · "), S::Dim, 4, w));
+    }
+
+    let mut facts: Vec<(&str, String, Option<&str>)> = Vec::new();
+    if let Some((day, n)) = &all.busiest_day {
+        let n = plural(*n as usize, "request");
+        facts.push(("busiest day", format!("{day}, {n}"), None));
+    }
+    if let Some((n, model)) = &all.longest_response {
+        let what = format!("{} tokens, {model}", count(*n));
+        facts.push(("longest response", what, None));
+    }
+    if let Some((name, ms)) = &all.longest_working_thread {
+        let what = format!("{name}, {}", work_time(*ms));
+        facts.push(("most time", what, Some(name)));
+    }
+    if let Some((name, cost)) = &all.most_expensive_thread {
+        facts.push(("highest cost", format!("{name}, {cost}"), Some(name)));
+    }
+    if !facts.is_empty() {
+        gap(&mut page);
+        put(&mut page, vec![vec![p(S::Bold, "Records")]]);
+    }
+    for (label, what, thread) in facts {
+        let rows = labelled(label, &crate::text::clean(&what), S::Plain, w);
+        match thread.and_then(|name| m.agents.iter().find(|a| a.name == name)) {
+            Some(a) => link(&mut page, rows, Target::Talk(a.who.clone())),
+            None => put(&mut page, rows),
+        }
+    }
+
+    gap(&mut page);
+    for what in &all.missing {
+        put(&mut page, prose(&crate::text::clean(what), S::Plain, 0, w));
+    }
+    let mut notes = Vec::new();
+    if hidden {
+        notes.push("A wider window also shows 7 and 30 days.".to_string());
+    }
+    if let Some((_, u)) = all.periods.last() {
+        if u.without_tokens > 0 {
+            notes.push(format!(
+                "{} of {} requests are not included in the token counts: the provider reported none, or the thread was deleted before Skein kept them.",
+                count(u.without_tokens),
+                count(u.requests)
+            ));
+        }
+        if u.of_unknown_origin > 0 {
+            notes.push(format!(
+                "For {} requests of deleted threads, it was not kept whether a subagent sent them.",
+                count(u.of_unknown_origin)
+            ));
+        }
+    }
+    notes.push("/cost shows the cost by day. skein stats --delete-records, in a shell, deletes the usage records of deleted threads.".into());
+    put(&mut page, prose(&notes.join(" "), S::Dim, 0, w));
+    page
+}
+
+fn work_time(ms: Ms) -> String {
+    match ms / 1000 {
+        s @ 0..=59 => format!("{s} s"),
+        s @ 60..=3599 => format!("{} min", s / 60),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// The permissions and settings of a role, which can be changed here, and its prompt. `used`: the effect of
