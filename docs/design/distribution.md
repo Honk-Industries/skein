@@ -14,6 +14,14 @@ Defects found while preparing this:
 - The first archive contained entries for directories. If `~/.local/bin` was a symbolic link, the `tar` program of macOS replaced it with a new directory. The archive now contains only files.
 - The completion for bash could run a command. Bash expands completion words, and a project can contain a role named `$(command).md`. Names that are not valid role names are no longer listed.
 
+The script refuses to build if the versions in the two `Cargo.toml` files or a version tag of the commit differ. It writes the version into the manual in the archive, so that no other file has to be changed for a release.
+
+## Homebrew
+
+`scripts/release.py --formula ARCHIVE` prints a formula that installs the archive for macOS on Apple silicon. It installs the finished programs, so Rust isn't needed. Without `--url`, it refers to the local file. Nothing is published, and there is no tap yet.
+
+A tap by another user than Homebrew itself has to be trusted explicitly. `brew upgrade` deletes the old programs, so windows that are open during an upgrade have to be closed and Skein started again; Skein says so.
+
 ## Platforms
 
 | System | Supported | Verified by |
@@ -21,7 +29,7 @@ Defects found while preparing this:
 | macOS on Apple silicon | Everything | The full gate |
 | Linux, arm64 | Conversation, following and stopping threads, the application | Installing and using the archive on Debian 13 in a virtual machine |
 | Linux, x86-64 | Presumably the same | Built, never run |
-| FreeBSD 15.2, arm64 | The same as on Linux | Built and tested in a virtual machine |
+| FreeBSD 15.2, arm64 | The same as on Linux. Further work is parked indefinitely | Built and tested in a virtual machine |
 | macOS on Intel | Unknown | Not built |
 
 [Security](security.md) explains why commands require macOS.
@@ -31,7 +39,7 @@ Defects found while preparing this:
 | Channel | Assessment |
 |---|---|
 | GitHub releases | First. Other channels refer to these archives |
-| Homebrew tap | Suitable for macOS |
+| Homebrew tap | Suitable for macOS. The formula is prepared, but not published |
 | `cargo install --git` | Works, but installs neither the manual nor `skein-login` |
 | crates.io | Rejected. The name belongs to another package, and Skein is not a library |
 | `curl … \| sh` | Rejected. It requires trust in a script that does the work of one `tar` command |

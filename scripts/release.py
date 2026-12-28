@@ -5,6 +5,8 @@
     scripts/release.py --twice OUT      build it twice, in two directories, and compare every byte
     scripts/release.py --target T OUT   for a different platform; requires a linker configured in Cargo
     scripts/release.py --check ARCHIVE  test installing, using and uninstalling it in a temporary home directory
+    scripts/release.py --formula ARCHIVE [--url URL]
+                                        print a Homebrew formula that installs this archive (macOS on Apple silicon)
 
 This builds only committed files, in a temporary directory, and publishes nothing. The archive contains `bin`
 and `share`, so it is installed by unpacking it in ~/.local. It contains nothing that is stored in the
@@ -39,6 +41,15 @@ def licences(tree, env, target):
     return "".join(out)
 
 
+def version_of(tree, tags):
+    """The version, if everything that states it agrees. `tags`: the version tags of the commit."""
+    found = {f: re.search(r'(?m)^version = "(.*)"', (tree / f).read_text())[1] for f in ("Cargo.toml", "app/Cargo.toml")}
+    found |= {f"tag {t}": t.removeprefix("v") for t in tags}
+    if len(set(found.values())) != 1:
+        sys.exit("release: the versions differ: " + ", ".join(f"{k}: {v}" for k, v in found.items()))
+    return found["Cargo.toml"]
+
+
 def build(target):
     """The files of the archive, by their path in it, and the version."""
     commit, when = run("git", "log", "-1", "--format=%H %ct").split()
@@ -47,6 +58,7 @@ def build(target):
         tree = room / "skein"
         tree.mkdir()
         subprocess.run(["tar", "-x", "-C", tree], input=subprocess.run(["git", "archive", commit], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout, check=True)
+        version = version_of(tree, re.findall(r"(?m)^v\d\S*$", run("git", "tag", "--points-at", commit)))
         cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
         # Remove build paths, which are private and would make builds differ.
         places = [(tree, "/skein"), (room, "/build"), (cargo, "/cargo"), (Path.home(), "/home")]
@@ -61,7 +73,6 @@ def build(target):
             "ZERO_AR_DATE": "1",
         }
         subprocess.run(["cargo", "build", "--release", "--locked", "--target", target], cwd=tree, env=env, check=True)
-        version = re.search(r'(?m)^version = "(.*)"', (tree / "Cargo.toml").read_text())[1]
         files = {f"bin/{p}": ((room / "target" / target / "release" / p).read_bytes(), 0o755) for p in PROGRAMS}
         for name, (data, _) in files.items():
             if str(Path.home()).encode() in data or str(room).encode() in data:
@@ -69,6 +80,11 @@ def build(target):
         put = lambda place, file, mode=0o644: files.__setitem__(place, ((tree / file).read_bytes(), mode))
         put("bin/skein-login", "login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
+        manual, mode = files["share/man/man1/skein.1"]
+        stated = manual.replace(b"\n.Os\n", f"\n.Os Skein {version}\n".encode(), 1)
+        if stated == manual:
+            sys.exit("release: skein.1 has no .Os line for the version")
+        files["share/man/man1/skein.1"] = (stated, mode)
         put("share/zsh/site-functions/_skein", "_skein")
         put("share/bash-completion/completions/skein", "skein.bash")
         put("share/doc/skein/README.md", "README.md")
@@ -114,6 +130,46 @@ def make(out, target, twice):
     return archive
 
 
+def formula(archive, url):
+    """A formula refers to one archive by its checksum, so it can't install anything else."""
+    named = re.fullmatch(r"skein-([\d.]+)-macos-arm64\.tar\.gz", archive.name)
+    if not named:
+        sys.exit("release: a formula requires an archive for macOS on Apple silicon")
+    with tarfile.open(archive) as tar:
+        top = archive.name.removesuffix(".tar.gz")
+        manual = tar.extractfile(f"{top}/share/man/man1/skein.1").read().decode()
+    if f".Os Skein {named[1]}\n" not in manual:
+        sys.exit("release: the manual in the archive states a different version")
+    return f"""class Skein < Formula
+  desc "Ask a language model about a directory"
+  homepage "https://github.com/Honk-Industries/skein"
+  url "{url or archive.as_uri()}"
+  version "{named[1]}"
+  sha256 "{hashlib.sha256(archive.read_bytes()).hexdigest()}"
+  license "Apache-2.0"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    bin.install Dir["bin/*"]
+    man1.install "share/man/man1/skein.1"
+    zsh_completion.install "share/zsh/site-functions/_skein"
+    bash_completion.install "share/bash-completion/completions/skein"
+    doc.install Dir["share/doc/skein/*"]
+  end
+
+  def caveats
+    "After an upgrade, close any open Skein windows and run skein again."
+  end
+
+  test do
+    assert_equal "skein #{{version}}\\n", shell_output("#{{bin}}/skein -V")
+  end
+end
+"""
+
+
 def check(archive):
     """Test the installation without using the repository."""
     failed = []
@@ -145,6 +201,7 @@ def check(archive):
         ok("unpacking the archive installs the programs and the manual", (local / "bin/skein").exists() and "share/man/man1/skein.1" in brought, brought)
         version = re.match(r"skein-([\d.]+)-", archive.name)[1]
         ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
+        ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
         ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
         code, out, err = skein("ask", "Hello?")
         ok("without settings an error names skein config", code != 0 and "skein config" in err, err)
@@ -185,9 +242,14 @@ if __name__ == "__main__":
     ap.add_argument("--target", default=None)
     ap.add_argument("--twice", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--formula", action="store_true")
+    ap.add_argument("--url", help="the address of the archive, if not the local file")
     ap.add_argument("place", type=Path)
     a = ap.parse_args()
     if a.check:
         sys.exit(check(a.place.resolve()))
+    if a.formula:
+        print(formula(a.place.resolve(), a.url), end="")
+        sys.exit()
     host = re.search(r"(?m)^host: (.*)$", run("rustc", "-vV"))[1]
     make(a.place.resolve(), a.target or host, a.twice)
