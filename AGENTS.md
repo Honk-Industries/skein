@@ -83,6 +83,7 @@ Apply these principles without claiming formal compliance.
     cargo build --release --locked -p skein-app --features pretend --target-dir target/pretend
     python3 app/tests/check.py
     python3 scripts/check_language.py
+    python3 scripts/test_release.py
     python3 scripts/check.py
     python3 scripts/release.py --bump X.Y.Z
     python3 scripts/release.py --publish --dry-run
@@ -125,9 +126,9 @@ Use judgment when determining review scope. Report findings, resolve material de
 
 ## Releases and Homebrew
 
-- Keep versions identical across `Cargo.toml`, `app/Cargo.toml`, `shared/Cargo.toml`, and the release tag `vX.Y.Z`. Use `python3 scripts/release.py --bump X.Y.Z` to update all three manifests and `Cargo.lock` together, then commit the version bump.
-- Run `python3 scripts/release.py --publish --dry-run` to verify the full gate, byte-identical reproducible build (`--twice`), isolated install/active-work-upgrade/removal check (`--check`), and generated Homebrew formula without modifying GitHub.
-- With owner approval, run `python3 scripts/release.py --publish` (add `--upgrade` to also upgrade and test the host Homebrew installation). The script verifies the gate, tags `vX.Y.Z`, publishes the standalone Apple silicon archive and `SHA256SUMS` to GitHub Releases, confirms `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, and pushes the tap.
+- Keep versions defined once in `[workspace.package]` in `Cargo.toml`, with `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`, matching the release tag `vX.Y.Z`. Use `python3 scripts/release.py --bump X.Y.Z` to update `[workspace.package]` and `Cargo.lock`, then commit the version bump.
+- Run `python3 scripts/release.py --publish --dry-run` to verify the full gate, byte-identical reproducible build (`--twice`), isolated install/active-work-upgrade/removal check (`--check`), and generated Homebrew formula without modifying GitHub (`--skip-gate` is allowed only with `--dry-run` and is prohibited during actual publication).
+- With owner approval, run `python3 scripts/release.py --publish` (add `--upgrade` for a targeted tap-only refresh, `brew upgrade`, and `brew test` with `HOMEBREW_NO_AUTO_UPDATE=1`). Interrupted publications can be resumed safely: `--publish` verifies that existing local/remote tags match `HEAD` and that any existing GitHub release is published, complete, and matches the rebuilt archive's SHA-256 before reusing it and finishing the tap update.
 - Keep `honk-industries/homebrew-tap` private and keep standalone archives alongside Homebrew distribution. Do not modify repository visibility or user data in `~/.config/skein` and `~/.local/state/skein`.
 
 ## Autonomous work

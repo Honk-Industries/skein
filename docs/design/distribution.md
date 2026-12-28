@@ -1,6 +1,6 @@
 # Distribution
 
-No release has been published.
+Apple silicon macOS releases are published as standalone archives on GitHub Releases and through the private Homebrew tap `honk-industries/homebrew-tap`.
 
 ## Archives
 
@@ -14,7 +14,7 @@ Defects found while preparing this:
 - The first archive contained entries for directories. If `~/.local/bin` was a symbolic link, the `tar` program of macOS replaced it with a new directory. The archive now contains only files.
 - The completion for bash could run a command. Bash expands completion words, and a project can contain a role named `$(command).md`. Names that are not valid role names are no longer listed.
 
-The script refuses to build if the versions in the two `Cargo.toml` files or a version tag of the commit differ. It writes the version into the manual in the archive, so that no other file has to be changed for a release.
+The script reads the workspace version from `[workspace.package]` in `Cargo.toml`, requires every workspace manifest (`Cargo.toml`, `app/Cargo.toml`, `shared/Cargo.toml`) to inherit it via `version.workspace = true`, and refuses to build if any version tag on the commit differs. It writes the version into the manual in the archive, so that no other file has to be changed for a release.
 
 ## Homebrew
 
@@ -24,7 +24,7 @@ Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repos
 brew install honk-industries/tap/skein
 ```
 
-`scripts/release.py --bump X.Y.Z` updates `Cargo.toml`, `app/Cargo.toml`, `shared/Cargo.toml`, and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish --dry-run` verifies the gate, reproducible `--twice` build, isolated `--check` suite, and generated formula without touching GitHub; `scripts/release.py --publish [--upgrade]` tags `vX.Y.Z`, publishes the GitHub release archive and `SHA256SUMS`, verifies `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, pushes the tap, and optionally upgrades and tests the local Homebrew install.
+`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited via `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish --dry-run` verifies the gate, reproducible `--twice` build, isolated `--check` suite, and generated formula without touching GitHub (`--skip-gate` is allowed only with `--dry-run` and is prohibited during actual publication). `scripts/release.py --publish [--upgrade]` runs the gate, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS` (or verifies existing assets and SHA-256 checksums before reusing them when resuming an interrupted release), confirms `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, pushes the tap, and with `--upgrade` refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1` before upgrading and testing `honk-industries/tap/skein`.
 
 `scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, `skein-login`), manual page (`skein.1`), zsh and bash completions, and third-party license texts without requiring Rust.
 
@@ -47,7 +47,7 @@ brew install honk-industries/tap/skein
 | Channel | Assessment |
 |---|---|
 | GitHub releases | First. Other channels refer to these archives |
-| Homebrew tap | Suitable for macOS. The formula is prepared, but not published |
+| Homebrew tap | Published privately in `honk-industries/homebrew-tap` for Apple silicon macOS |
 | `cargo install --git` | Works, but installs neither the manual nor `skein-login` |
 | crates.io | Rejected. The name belongs to another package, and Skein is not a library |
 | `curl … \| sh` | Rejected. It requires trust in a script that does the work of one `tar` command |

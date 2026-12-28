@@ -539,6 +539,23 @@ def run_login_tests(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def run_release_tests(repo_root: Path) -> dict[str, Any]:
+    """Run offline regression tests for release safety, failure recovery, and workspace version inheritance."""
+    proc = subprocess.run(
+        [sys.executable, "-B", "-W", "ignore", str(repo_root / "scripts" / "test_release.py")],
+        capture_output=True, text=True, check=False, timeout=120,
+    )
+    ran = re.search(r"(?m)^Ran (\d+) tests? in ", proc.stderr)
+    passed = int(ran.group(1)) if ran else 0
+    whole = proc.returncode == 0 and passed > 0 and proc.stderr.rstrip().endswith("\nOK")
+    return {
+        "passed": whole,
+        "tests_passed": passed if whole else 0,
+        "violations": [] if whole else [f"release tests did not all pass (exit {proc.returncode}, {passed} ran)"],
+        "output_tail": "" if whole else proc.stderr[-4000:],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="skein gate: every test, plus size, dependencies and licences")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
@@ -558,17 +575,19 @@ def gate(args: argparse.Namespace) -> int:
     deps = check_dependencies_and_spdx(REPO_ROOT)
     invs = run_all_tests(REPO_ROOT)
     login = run_login_tests(REPO_ROOT)
+    rel = run_release_tests(REPO_ROOT)
     app = check_app(REPO_ROOT)
 
     bin_path = REPO_ROOT / "target" / "release" / "skein"
     bin_bytes = bin_path.stat().st_size if bin_path.exists() else None
 
     report = {
-        "all_passed": bool(loc["passed"] and deps["passed"] and invs["passed"] and login["passed"] and app["passed"]),
+        "all_passed": bool(loc["passed"] and deps["passed"] and invs["passed"] and login["passed"] and rel["passed"] and app["passed"]),
         "loc_check": loc,
         "dependency_and_spdx_check": deps,
         "zero_tolerance_invariant_suites": invs,
         "login_tests": login,
+        "release_tests": rel,
         "application": app,
         "whole_system_maintenance_metrics": {
             "core_physical_loc": loc["total_physical_lines"],
@@ -592,18 +611,20 @@ def gate(args: argparse.Namespace) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text, encoding="utf-8")
     print(text)
-    for violation in loc["violations"] + deps["violations"] + invs["violations"] + login["violations"] + app["violations"]:
+    for violation in loc["violations"] + deps["violations"] + invs["violations"] + login["violations"] + rel["violations"] + app["violations"]:
         print(f"gate: {violation}", file=sys.stderr)
     for notice in loc["review"] + app["review"]:
         print(f"gate: warning: {notice}", file=sys.stderr)
     if invs["tests_not_ok"]:
         print(f"gate: not ok: {', '.join(invs['tests_not_ok'])}", file=sys.stderr)
+    if rel["output_tail"]:
+        print(rel["output_tail"], file=sys.stderr)
     if app["output_tail"]:
         print(app["output_tail"], file=sys.stderr)
     print(language_notes(REPO_ROOT).rstrip(), file=sys.stderr)
     print(
         f"gate: {'PASS' if report['all_passed'] else 'FAIL'}: "
-        f"{invs['tests_passed']} tests passed, {login['tests_passed']} login tests passed, {app['checks_passed']} checks of the application passed, "
+        f"{invs['tests_passed']} tests passed, {login['tests_passed']} login tests passed, {rel['tests_passed']} release tests passed, {app['checks_passed']} checks of the application passed, "
         f"{loc['total_physical_lines']} core lines, {app['lines']} in the application, "
         f"{len(deps['direct_dependencies'])} direct dependencies",
         file=sys.stderr,

@@ -1,8 +1,8 @@
 [package]
 name = "skein"
-version = "0.2.0"
-edition = "2021"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 repository = "https://github.com/honk-industries/skein"
 publish = false # the name belongs to another crate on crates.io
 description = "A small agent runtime that tells you the truth about what it did"
@@ -10,6 +10,11 @@ description = "A small agent runtime that tells you the truth about what it did"
 [workspace]
 members = ["app", "shared"]
 default-members = [".", "app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
 
 [lib]
 name = "skein"

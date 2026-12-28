@@ -3,9 +3,9 @@
 # handwritten table was wrong for 15,664 code points.
 [package]
 name = "skein-app"
-version = "0.2.0"
-edition = "2021"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 publish = false
 
 [features]
