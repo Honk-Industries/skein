@@ -6,7 +6,8 @@ use crate::code::Ref;
 use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, RoleFile, Sent, Stats, Sum, Usage};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{
-    clean, cut, display_width, one_line, pad, prose, row_width, spread, wrap_row, Row, S,
+    clean, cut, display_width, model_style, one_line, pad, prose, row_width, spread, wrap_row, Row,
+    S,
 };
 
 // Text uses the full width of the window. The layout of a page can depend on the width.
@@ -56,6 +57,29 @@ pub type Page = Vec<Line>;
 
 fn p(style: S, text: impl Into<String>) -> (S, String) {
     (style, text.into())
+}
+
+/// Split a route summary such as `deepseek-v4.1-flash, metered · effort high` into a model-accented
+/// leading name and a dimmed remainder. Unknown models fall back to `fallback`.
+pub(crate) fn styled_route(route: &str, fallback: S) -> Row {
+    let cleaned = one_line(route);
+    let split_at = cleaned
+        .find(" · ")
+        .into_iter()
+        .chain(cleaned.find(','))
+        .min();
+    let (head, tail) = match split_at {
+        Some(index) => (&cleaned[..index], &cleaned[index..]),
+        None => (cleaned.as_str(), ""),
+    };
+    let mut row = Vec::new();
+    if !head.is_empty() {
+        row.push(p(model_style(head, fallback), head));
+    }
+    if !tail.is_empty() {
+        row.push(p(S::Dim, tail));
+    }
+    row
 }
 
 /// The symbol of a thread. While it is working or finished, it has the color of the thread.

@@ -127,7 +127,10 @@ pub(super) fn selected(mut row: Row, source: bool) -> Row {
         let word = text.trim();
         let name = !named
             && display_width(word) > 1
-            && matches!(style, S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_));
+            && matches!(
+                style,
+                S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_) | S::Model(_) | S::ModelBold(_)
+            );
         if name {
             named = true;
             let at = text.find(word).unwrap_or(0);

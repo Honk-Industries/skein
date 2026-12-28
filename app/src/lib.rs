@@ -4,7 +4,7 @@
 pub mod app;
 pub mod cited;
 pub mod code;
-pub use skein_shared::{context, name};
+pub use skein_shared::{colors, context, name};
 pub mod dogs;
 pub mod edit;
 pub mod event;

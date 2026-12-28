@@ -7,7 +7,7 @@ This describes the current design, which can change with use. Only the guarantee
 1. **The terminal belongs to the user.** Conversations are printed into the terminal's scrollback. They can be selected, searched and scrolled, and remain there after the application has quit.
 2. **Each fact appears once.** A value that is not set is not mentioned.
 3. **What costs money or can fail stays visible:** the model, the billing, the cost and the context usage.
-4. **Color has few meanings.** Each thread has its own color. Orange means that the user is needed, and red means that something failed. The interface remains usable without color and in ASCII.
+4. **Color has few meanings.** Each thread has its own color (`Yarn`) for its name, vertical bar, and prompt. Known models carry restrained accent colors from a centralized sRGB/Display P3 palette in pickers, conversation headers, status lines, subagents, background work, and usage reports, with truecolor, 256-color, light/dark legibility, and unknown-model fallbacks. Orange means that the user is needed, and red means that something failed. The interface remains usable without color (`NO_COLOR`) and in ASCII (`SKEIN_ASCII`).
 
 ## Printed conversations and pages
 

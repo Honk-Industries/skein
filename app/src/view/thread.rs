@@ -253,7 +253,19 @@ pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
             out.extend(rows);
         }
         Entry::Lost(what) => steps.extend(headed("unknown", S::Bad, what, sw)),
-        Entry::Route(r) => steps.extend(headed("model", S::Dim, &format!("now {r}"), sw)),
+        Entry::Route(r) => {
+            let mut row = vec![p(S::Plain, "now ")];
+            row.extend(styled_route(r, S::Plain));
+            let wrapped = wrap_row(&row, sw.saturating_sub(9).max(8));
+            for (i, line) in wrapped.into_iter().enumerate() {
+                let prefix = if i == 0 {
+                    p(S::Dim, pad("model", 9))
+                } else {
+                    p(S::Plain, " ".repeat(9))
+                };
+                steps.push([vec![prefix], line].concat());
+            }
+        }
         Entry::Differs(what) => steps.extend(headed("reported", S::Bad, what, sw)),
         Entry::Undone { what, .. } => steps.extend(headed("undone", S::Bold, what, sw)),
         Entry::Moved(what, now) => steps.extend(headed(what, S::Dim, now, sw)),

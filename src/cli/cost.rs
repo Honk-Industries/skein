@@ -7,7 +7,9 @@ use super::output::write_stdout;
 use super::threads::thread_sites;
 use serde_json::{json, Value};
 use skein::accounting::{self, Sum, UNDATED};
+use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 
 pub fn cost(g: &Arguments) -> Result<i32, Fail> {
     let sites = thread_sites()?;
@@ -56,12 +58,26 @@ pub fn cost(g: &Arguments) -> Result<i32, Fail> {
             .unwrap_or(0)
     };
     let (m, t, s) = (wide(1), wide(2), wide(3));
-    let text: String = table
-        .iter()
-        .map(|[day, model, through, settled, unknown, plan]| {
-            format!("{day:10}  {model:m$}  {through:t$}  {settled:>s$}  {unknown:>7}  {plan:>5}\n")
-        })
-        .collect();
+    let color_mode = ColorMode::detect(std::io::stdout().is_terminal());
+    let background = Background::detect();
+    let mut text = String::new();
+    for (row_index, [day, model, through, settled, unknown, plan]) in table.iter().enumerate() {
+        let padded_model = format!("{model:m$}");
+        let rendered_model = if row_index == 0 || row_index + 1 == table.len() {
+            padded_model
+        } else {
+            paint_model_text(
+                &padded_model,
+                resolve_model_accent(model),
+                color_mode,
+                background,
+                false,
+            )
+        };
+        text.push_str(&format!(
+            "{day:10}  {rendered_model}  {through:t$}  {settled:>s$}  {unknown:>7}  {plan:>5}\n"
+        ));
+    }
     write_stdout(&text)?;
     Ok(i32::from(!missing.is_empty()))
 }

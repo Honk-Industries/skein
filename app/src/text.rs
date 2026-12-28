@@ -1,5 +1,8 @@
 //! Text for a terminal: cleaning, measuring, wrapping, styling.
 
+use crate::colors::{
+    resolve_model_accent, resolve_route_accent, sgr_foreground, Background, ColorMode, ModelAccent,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -25,10 +28,23 @@ pub enum S {
     /// The color of a thread. It carries no information beyond its name.
     Yarn(u8),
     YarnBold(u8),
+    /// A model accent color from the authoritative palette.
+    Model(ModelAccent),
+    ModelBold(ModelAccent),
     /// A reference that can be opened.
     Link(u8),
     /// A half-block character that renders two vertical pixels (`0` is transparent).
     Pixel(u8, u8),
+}
+
+/// Resolve a model or route identifier to `S::Model`, or `fallback` when the model is unknown.
+pub fn model_style(identifier: &str, fallback: S) -> S {
+    resolve_model_accent(identifier).map_or(fallback, S::Model)
+}
+
+/// Resolve a route/model pair to `S::Model`, preferring the model ID over the route alias.
+pub fn model_style_for(route_name: &str, model_name: &str, fallback: S) -> S {
+    resolve_route_accent(route_name, model_name).map_or(fallback, S::Model)
 }
 
 /// Seven muted colors with a contrast of at least 3.4 to 1 on both light and dark backgrounds. Red, green and
@@ -52,6 +68,8 @@ static TINTED: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy)]
 pub struct TextStyle {
     pub color: bool,
+    pub color_mode: ColorMode,
+    pub background: Background,
     pub attrs: bool,
     pub ascii: bool,
 }
@@ -64,10 +82,13 @@ impl TextStyle {
             .or_else(|| var("LC_CTYPE"))
             .or_else(|| var("LANG"));
         let utf8 = locale.is_none_or(|l| l.to_lowercase().replace('-', "").contains("utf8"));
-        let color = tty && !dumb && var("NO_COLOR").is_none();
+        let color_mode = ColorMode::detect(tty);
+        let color = color_mode != ColorMode::None;
         TINTED.store(color, Ordering::Relaxed);
         Self {
             color,
+            color_mode,
+            background: Background::detect(),
             attrs: tty && !dumb,
             ascii: var("SKEIN_ASCII").is_some() || !utf8,
         }
@@ -112,13 +133,41 @@ impl TextStyle {
             };
             let text = if self.ascii { ascii(&text) } else { text };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
+            let effective_mode = if self.color {
+                match self.color_mode {
+                    ColorMode::None => ColorMode::Ansi256,
+                    other => other,
+                }
+            } else {
+                ColorMode::None
+            };
+            let owned_code: String;
             let code = match s {
-                S::Yarn(n) if self.color => &format!("38;5;{}", yarn(n)),
-                S::YarnBold(n) if self.color => &format!("1;38;5;{}", yarn(n)),
-                S::Link(n) if self.color => &format!("4;38;5;{}", yarn(n)),
+                S::Yarn(n) if self.color => {
+                    owned_code = format!("38;5;{}", yarn(n));
+                    owned_code.as_str()
+                }
+                S::YarnBold(n) if self.color => {
+                    owned_code = format!("1;38;5;{}", yarn(n));
+                    owned_code.as_str()
+                }
+                S::Model(accent) if self.color => {
+                    owned_code = sgr_foreground(*accent, effective_mode, self.background, false)
+                        .unwrap_or_default();
+                    owned_code.as_str()
+                }
+                S::ModelBold(accent) if self.color => {
+                    owned_code = sgr_foreground(*accent, effective_mode, self.background, true)
+                        .unwrap_or_else(|| "1".into());
+                    owned_code.as_str()
+                }
+                S::Link(n) if self.color => {
+                    owned_code = format!("4;38;5;{}", yarn(n));
+                    owned_code.as_str()
+                }
                 S::Link(_) => "4",
-                S::Yarn(_) => "",
-                S::YarnBold(_) => "1",
+                S::Yarn(_) | S::Model(_) => "",
+                S::YarnBold(_) | S::ModelBold(_) => "1",
                 S::Plain | S::Pixel(..) => "",
                 S::Dim => "2",
                 S::Bold => "1",
@@ -829,5 +878,73 @@ mod tests {
                 "{rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn model_accents_support_truecolor_256_color_no_color_and_unknown_fallback() {
+        let row = vec![
+            (S::Yarn(0), "│ ".into()),
+            (
+                model_style("deepseek/deepseek-v4.1-flash-1214", S::Dim),
+                "deepseek".into(),
+            ),
+            (S::Plain, " ".into()),
+            (model_style("unknown-model-xyz", S::Dim), "mystery".into()),
+        ];
+
+        let truecolor = TextStyle {
+            color: true,
+            color_mode: ColorMode::TrueColor,
+            background: Background::Dark,
+            attrs: true,
+            ascii: false,
+        };
+        let painted_tc = truecolor.paint(&row);
+        assert!(
+            painted_tc.contains("\x1b[38;5;31m│ \x1b[0m"),
+            "thread yarn preserved: {painted_tc:?}"
+        );
+        assert!(
+            painted_tc.contains("\x1b[38;2;"),
+            "model uses truecolor: {painted_tc:?}"
+        );
+        assert!(
+            painted_tc.contains("\x1b[2mmystery\x1b[0m"),
+            "unknown falls back to Dim: {painted_tc:?}"
+        );
+
+        let ansi256 = TextStyle {
+            color: true,
+            color_mode: ColorMode::Ansi256,
+            background: Background::Light,
+            attrs: true,
+            ascii: false,
+        };
+        let painted_256 = ansi256.paint(&row);
+        assert!(
+            painted_256.contains("\x1b[38;5;"),
+            "model falls back to 256-color: {painted_256:?}"
+        );
+        assert!(
+            !painted_256.contains("38;2;"),
+            "256-color mode emits no truecolor: {painted_256:?}"
+        );
+
+        let no_color = TextStyle {
+            color: false,
+            color_mode: ColorMode::None,
+            background: Background::Unknown,
+            attrs: true,
+            ascii: false,
+        };
+        let painted_nc = no_color.paint(&row);
+        assert!(
+            !painted_nc.contains("38;"),
+            "NO_COLOR emits no color escapes: {painted_nc:?}"
+        );
+        assert!(
+            painted_nc.contains("deepseek"),
+            "text preserved under NO_COLOR: {painted_nc:?}"
+        );
     }
 }

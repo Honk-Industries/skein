@@ -2,6 +2,7 @@
 //! the selection, Enter confirms, Tab marks a favorite and Escape goes back. The complete description of the
 //! selected entry is shown below the list, so that the rows can be short.
 
+use crate::colors::ModelAccent;
 use crate::text::{clean, cut, display_width, row_width, wrap_row, Row, S};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +47,8 @@ pub struct Item {
     pub needs_consent: Option<String>,
     /// Always displayed regardless of the filter, because it leads to a different menu.
     pub opens_menu: bool,
+    /// Optional model accent color for model and provider entries.
+    pub accent: Option<ModelAccent>,
 }
 
 #[derive(Clone, Debug)]
@@ -301,7 +304,7 @@ impl Menu {
             let name_style = match () {
                 () if at => S::Here,
                 () if i.trouble.is_some() => S::Dim,
-                () => S::Plain,
+                () => i.accent.map_or(S::Plain, S::Model),
             };
             let mut row: Row = vec![(S::Bold, if at { "› " } else { "  " }.into())];
             if marks > 0 {

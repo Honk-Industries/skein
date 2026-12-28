@@ -211,14 +211,16 @@ pub fn status_line(
         .filter(|_| !seam)
         .map(|(c, limit)| format!("context {} · ", c.brief(limit)));
     let cost = context.unwrap_or_default() + &cost;
-    let who = p(
-        S::Dim,
-        format!("{}{}", one_line(&some.join(" · ")), one_line(&used)),
-    );
-    let mut out = if display_width(&who.1) + display_width(&cost) + 3 <= width {
-        spread(vec![who], vec![p(S::Dim, cost)], width)
+    let mut who_row = styled_route(&some.join(" · "), S::Dim);
+    let used_text = one_line(&used);
+    if !used_text.is_empty() {
+        who_row.push(p(S::Dim, used_text));
+    }
+    let mut out = if row_width(&who_row) + display_width(&cost) + 3 <= width {
+        spread(who_row, vec![p(S::Dim, cost)], width)
     } else {
-        wrap_row(&vec![who, p(S::Dim, format!(" · {cost}"))], width)
+        who_row.push(p(S::Dim, format!(" · {cost}")));
+        wrap_row(&who_row, width)
     };
     if let Some((c, limit, why)) = agent
         .context
@@ -559,7 +561,7 @@ pub fn costs(all: &Costs, width: usize) -> Page {
             entry(
                 &mut page,
                 &format!("  {}", row.model),
-                S::Plain,
+                model_style(&row.model, S::Plain),
                 Some(&row.through),
                 &row.sum,
             );
@@ -567,21 +569,31 @@ pub fn costs(all: &Costs, width: usize) -> Page {
         entry(&mut page, "total", S::Bold, None, &all.total);
     } else {
         for (i, r) in table.iter().enumerate() {
-            let pad = |i: usize| " ".repeat(columns[i].saturating_sub(display_width(&r[i])));
-            let left = (0..3).map(|i| format!("{}{}  ", r[i], pad(i)));
-            let right = (3..6)
-                .map(|i| format!("{}{}", pad(i), r[i]))
-                .collect::<Vec<_>>()
-                .join("  ");
+            let pad_col =
+                |col: usize| " ".repeat(columns[col].saturating_sub(display_width(&r[col])));
             let style = if i == 0 || i == table.len() - 1 {
                 S::Bold
             } else {
                 S::Plain
             };
-            put(
-                &mut page,
-                wrap_row(&vec![p(style, left.collect::<String>() + &right)], width),
-            );
+            let model_cell_style = if i == 0 || i == table.len() - 1 {
+                style
+            } else {
+                model_style(&r[1], style)
+            };
+            let right = (3..6)
+                .map(|col| format!("{}{}", pad_col(col), r[col]))
+                .collect::<Vec<_>>()
+                .join("  ");
+            let row = vec![
+                p(style, format!("{}{}  ", r[0], pad_col(0))),
+                p(model_cell_style, r[1].clone()),
+                p(
+                    style,
+                    format!("{}  {}{}  {right}", pad_col(1), r[2], pad_col(2)),
+                ),
+            ];
+            put(&mut page, wrap_row(&row, width));
         }
     }
     if !all.missing.is_empty() {
@@ -675,7 +687,11 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
         put(&mut page, vec![vec![p(S::Bold, "Models")]]);
     }
     for (model, through, u) in all.models.iter().filter(|(_, _, u)| u.requests > 0) {
-        let left = vec![p(S::Plain, format!("  {}", crate::text::clean(model)))];
+        let model_text = crate::text::clean(model);
+        let left = vec![
+            p(S::Plain, "  "),
+            p(model_style(&model_text, S::Plain), model_text),
+        ];
         let right = vec![p(S::Plain, plural(u.requests as usize, "request"))];
         put(&mut page, spread(left, right, width));
         let mut more = vec![crate::text::clean(through)];

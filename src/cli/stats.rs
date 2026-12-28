@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use skein::accounting::{self, Call, Sum, UNDATED};
 use skein::journal::{Outcome, Record, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
 use std::collections::{BTreeMap, HashMap};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -335,7 +337,9 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
             ]);
         }
         text += "\n";
-        text += &aligned(&table, 2);
+        let color_mode = ColorMode::detect(std::io::stdout().is_terminal());
+        let background = Background::detect();
+        text += &aligned_with_model_column(&table, 2, Some(0), color_mode, background);
     }
 
     let mut facts: Vec<[String; 2]> = Vec::new();
@@ -381,21 +385,53 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
 
 /// Format a table whose first `left` columns are aligned left, and the others right.
 fn aligned<const N: usize>(table: &[[String; N]], left: usize) -> String {
-    let wide = |i: usize| {
-        let cells = table.iter().map(|r| r[i].chars().count());
-        cells.max().unwrap_or(0)
-    };
-    let widths: Vec<usize> = (0..N).map(wide).collect();
-    let line = |row: &[String; N]| {
-        let cells = row.iter().zip(&widths).enumerate();
-        let cells = cells.map(|(i, (cell, w))| match i < left {
-            true => format!("{cell:w$}"),
-            false => format!("{cell:>w$}"),
-        });
-        let line = cells.collect::<Vec<_>>().join("  ");
-        format!("{}\n", line.trim_end())
-    };
-    table.iter().map(line).collect()
+    aligned_with_model_column(table, left, None, ColorMode::None, Background::Unknown)
+}
+
+/// Format a table, optionally accenting data cells in `model_col` using the authoritative model palette.
+fn aligned_with_model_column<const N: usize>(
+    table: &[[String; N]],
+    left: usize,
+    model_col: Option<usize>,
+    color_mode: ColorMode,
+    background: Background,
+) -> String {
+    let widths: Vec<usize> = (0..N)
+        .map(|col| {
+            table
+                .iter()
+                .map(|row| row[col].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for (row_index, row) in table.iter().enumerate() {
+        let mut cells = Vec::with_capacity(N);
+        for (col, (cell, width)) in row.iter().zip(&widths).enumerate() {
+            let formatted = if col < left {
+                format!("{cell:width$}")
+            } else {
+                format!("{cell:>width$}")
+            };
+            let rendered = if row_index > 0 && model_col == Some(col) {
+                paint_model_text(
+                    &formatted,
+                    resolve_model_accent(cell),
+                    color_mode,
+                    background,
+                    false,
+                )
+            } else {
+                formatted
+            };
+            cells.push(rendered);
+        }
+        let line = cells.join("  ");
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
 }
 
 fn some(n: u64) -> String {

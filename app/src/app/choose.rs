@@ -165,6 +165,7 @@ impl App {
                 let one = |(name, about): &(String, String)| Item {
                     cols: vec![about.clone()],
                     about: vec![(S::Plain, format!("{name} · {about}"))],
+                    accent: crate::colors::resolve_model_accent(name),
                     ..item(name)
                 };
                 let mut menu = Menu::new(
@@ -184,6 +185,7 @@ impl App {
                     "Requesting the providers of {model} from OpenRouter…"
                 ));
                 let role = self.granting_role.clone();
+                let model_accent = crate::colors::resolve_model_accent(model);
                 let one = |(tag, about): (String, String)| {
                     Item {
                     cols: vec![about.clone()],
@@ -195,6 +197,7 @@ impl App {
                     needs_consent: Some(format!(
                         "Role {role} can then send the contents of its threads to {tag}, and you pay per request: {about}."
                     )),
+                    accent: model_accent,
                     ..item(&tag)
                 }
                 };
@@ -380,6 +383,7 @@ impl App {
                     self.granting_role, c.name
                 )
             });
+            let accent = crate::colors::resolve_route_accent(&c.name, &c.model);
             Item {
                 id: c.name.clone(),
                 cols: vec![
@@ -405,6 +409,7 @@ impl App {
                 needs_consent: permissions_gained,
                 name: c.name,
                 opens_menu: false,
+                accent,
             }
         };
         let mut out: Vec<Item> = all.into_iter().map(one).collect();

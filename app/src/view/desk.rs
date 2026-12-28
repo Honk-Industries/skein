@@ -52,14 +52,14 @@ pub(crate) fn last_answer_rows(
 pub(crate) fn wide_row(
     who: [Row; 2],
     words: Vec<Row>,
-    facts: Vec<String>,
+    facts: Vec<Row>,
     at: usize,
     width: usize,
 ) -> Vec<Row> {
     let mut who = who.into_iter();
     let (mut words, mut facts) = (
         words.into_iter(),
-        facts.into_iter().filter(|f| !f.is_empty()),
+        facts.into_iter().filter(|f| row_width(f) > 0),
     );
     let mut out = Vec::new();
     loop {
@@ -72,11 +72,7 @@ pub(crate) fn wide_row(
             row.push(p(S::Plain, " ".repeat(at.saturating_sub(row_width(&row)))));
             row.extend(mid);
         }
-        out.extend(spread(
-            row,
-            right.map_or(Row::new(), |f| vec![p(S::Dim, f)]),
-            width,
-        ));
+        out.extend(spread(row, right.unwrap_or_default(), width));
     }
 }
 
@@ -159,10 +155,20 @@ pub(crate) fn card(
             } else {
                 cost(&spent)
             };
+        let mut right_facts = vec![vec![p(S::Dim, when)]];
+        if !sent.is_empty() {
+            right_facts.push(vec![p(S::Dim, sent)]);
+        } else if agent.busy() && !model_name(&agent.route).is_empty() {
+            let route_label = model_name(&agent.route);
+            right_facts.push(vec![p(model_style(route_label, S::Dim), route_label)]);
+        }
+        if !spent.is_empty() {
+            right_facts.push(vec![p(S::Dim, spent)]);
+        }
         return wide_row(
             who,
             said(width - at - DETAILS_WIDTH),
-            vec![when, sent, spent],
+            right_facts,
             at,
             width,
         );
@@ -571,24 +577,34 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
                 [&mark[..], &[name]].concat(),
                 vec![p(S::Plain, "    "), words],
             ];
+            let mut route_when = Vec::new();
+            if !route_name.is_empty() {
+                route_when.push(p(model_style(route_name, S::Dim), route_name));
+                route_when.push(p(S::Dim, format!(" · {when}")));
+            } else {
+                route_when.push(p(S::Dim, when));
+            }
             return wide_row(
                 who,
                 said(width - 28 - DETAILS_WIDTH),
-                vec![format!("{route_name} · {when}"), spent],
+                vec![route_when, vec![p(S::Dim, spent)]],
                 28,
                 width,
             );
         }
         let head = [&mark[..], &[name, p(S::Plain, "  "), words]].concat();
         // If the details don't fit in one row, omit the model, which is displayed on the subagent's own page.
-        let facts = format!("{route_name} · {spent} · {when}");
-        let fits = row_width(&head) + display_width(&facts) + 2 <= width;
-        let facts = if fits {
-            facts
+        let facts_text = format!("{route_name} · {spent} · {when}");
+        let fits = row_width(&head) + display_width(&facts_text) + 2 <= width;
+        let facts = if fits && !route_name.is_empty() {
+            vec![
+                p(model_style(route_name, S::Dim), route_name),
+                p(S::Dim, format!(" · {spent} · {when}")),
+            ]
         } else {
-            format!("{spent} · {when}")
+            vec![p(S::Dim, format!("{spent} · {when}"))]
         };
-        let mut rows = spread(head, vec![p(S::Dim, facts)], width);
+        let mut rows = spread(head, facts, width);
         rows.extend(
             said(width.saturating_sub(4))
                 .into_iter()
@@ -658,32 +674,40 @@ pub(crate) fn sent_rows(sent: &[Sent], yarn: u8, width: usize) -> Vec<Row> {
             p(S::Plain, pad(&subagent.name, name_w)),
             p(S::Plain, "  "),
         ];
-        let mut words = Vec::new();
+        let mut spans: Vec<(S, String)> = Vec::new();
         if !good {
-            words.push(subagent.why.as_ref().map_or(subagent.state.clone(), |why| {
-                format!("{}: {}", subagent.state, one_line(why))
-            }));
+            spans.push(p(
+                S::Dim,
+                subagent.why.as_ref().map_or(subagent.state.clone(), |why| {
+                    format!("{}: {}", subagent.state, one_line(why))
+                }),
+            ));
         }
         if subagent.requests > 0 {
-            words.extend([
-                subagent.model.clone(),
-                plural(subagent.requests as usize, "request"),
-                subagent.cost.clone(),
-            ]);
+            let model_text = one_line(&subagent.model);
+            spans.push(p(model_style(&model_text, S::Dim), model_text));
+            spans.push(p(S::Dim, plural(subagent.requests as usize, "request")));
+            spans.push(p(S::Dim, subagent.cost.clone()));
         }
         let col = name_w + 4;
-        if good
-            && subagent.requests > 0
-            && display_width(&words.join(" · ")) > width.saturating_sub(col)
-        {
-            words.remove(0);
+        let plain_width: usize = spans
+            .iter()
+            .map(|(_, text)| display_width(text))
+            .sum::<usize>()
+            + spans.len().saturating_sub(1) * 3;
+        if good && subagent.requests > 0 && plain_width > width.saturating_sub(col) {
+            spans.remove(0);
         }
-        for (i, r) in wrap_row(
-            &vec![p(S::Dim, words.join(" · "))],
-            width.saturating_sub(col),
-        )
-        .into_iter()
-        .enumerate()
+        let mut detail_row = Row::new();
+        for (i, span) in spans.into_iter().enumerate() {
+            if i > 0 {
+                detail_row.push(p(S::Dim, " · "));
+            }
+            detail_row.push(span);
+        }
+        for (i, r) in wrap_row(&detail_row, width.saturating_sub(col))
+            .into_iter()
+            .enumerate()
         {
             let lead = if i == 0 {
                 name.to_vec()
@@ -746,10 +770,13 @@ pub(crate) fn at_work(model: &Model, agent: &Agent, width: usize, most: usize) -
             ]);
             continue;
         };
-        let model = Some(model_name(&x.route))
-            .filter(|m| !m.is_empty())
-            .map_or(String::new(), |m| format!("{m} · "));
-        let right = vec![p(S::Dim, format!("{model}{}", cost(&x.spend)))];
+        let model = model_name(&x.route);
+        let mut right = Row::new();
+        if !model.is_empty() {
+            right.push(p(model_style(model, S::Dim), model));
+            right.push(p(S::Dim, " · "));
+        }
+        right.push(p(S::Dim, cost(&x.spend)));
         let (style, what) = match &x.ask {
             Some(q) => (S::Need, format!("needs you: {}", one_line(&q.title))),
             None if x.busy() => (S::Plain, one_line(&x.current_activity())),
@@ -815,12 +842,13 @@ pub fn head(model: &Model, agent: &Agent, route: &str, width: usize) -> Vec<Row>
         p(S::Yarn(agent.color), format!(" {line} ")),
         p(S::Dim, began),
     ]];
-    out.extend(prose(
-        &format!("{} · {route}", agent.reach),
-        S::Dim,
-        3,
-        width,
-    ));
+    let mut subtitle = vec![p(S::Dim, format!("{} · ", one_line(&agent.reach)))];
+    subtitle.extend(styled_route(route, S::Dim));
+    for wrapped in wrap_row(&subtitle, width.saturating_sub(3).max(8)) {
+        let mut row = vec![p(S::Plain, "   ")];
+        row.extend(wrapped);
+        out.push(row);
+    }
     out
 }
 

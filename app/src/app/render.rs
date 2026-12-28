@@ -145,9 +145,14 @@ impl App {
                     Some(what) => format!("  · has changed: {}", clean(what)),
                     None => String::new(),
                 };
+                let name_style = if r.trouble.is_some() {
+                    S::Dim
+                } else {
+                    crate::text::model_style_for(&r.name, &r.model, S::Plain)
+                };
                 let row = vec![
                     (S::Plain, "  ".to_string()),
-                    (S::Plain, r.name.clone()),
+                    (name_style, r.name.clone()),
                     (S::Dim, now),
                 ];
                 let mut rows = vec![if i == pick { selected(row, false) } else { row }];
@@ -507,9 +512,17 @@ impl App {
                 .world
                 .role()
                 .map_or(String::new(), |r| format!(" · role {r}"));
+            let accent = crate::text::model_style_for(&r.name, &r.model, S::Dim);
+            let (first, rest) = match r.brief.split_once(" · ") {
+                Some((head, tail)) => (head.to_string(), format!(" · {tail}")),
+                None => (r.brief, String::new()),
+            };
             // The model and billing come first, in case the line is truncated.
             wrap_row(
-                &vec![(S::Dim, format!("{}{role} · a new thread{folder}", r.brief))],
+                &vec![
+                    (accent, first),
+                    (S::Dim, format!("{rest}{role} · a new thread{folder}")),
+                ],
                 w,
             )
         };
