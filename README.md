@@ -18,7 +18,7 @@ Skein is built around a few hard rules:
 
 ## Interface
 
-Running `skein` with no arguments opens `skein-app`. Every subcommand (`skein ask`, `skein list`, `skein show`, and so on) works from the shell and accepts `-j` for machine-readable JSON. `skein-app` never reads thread journals directly and never touches provider credentials; it drives `skein` over that same versioned JSON stream.
+Running `skein` with no arguments opens `skein-app`. Every workflow is available from the shell (`skein ask`, `skein list`, `skein show`, and so on), and inspection and listing commands (`add`, `cost`, `diff`, `fork`, `list`, `mcp`, `model`, `role`, `show`, `stats`, and `tools`) accept `-j` for versioned JSON output; see [`docs/json.md`](docs/json.md). `skein-app` never reads thread journals directly and never touches provider credentials; it drives `skein` through that JSON interface.
 
 ![A question, the command that was run, the answer with the lines it names, and the cost](art/screens/answer.webp)
 
@@ -45,14 +45,14 @@ Cited source files open at the referenced line. If the file changed or the line 
 
 *Screenshots show the real application driven by a scripted local model.*
 
-## Platform support and current limits
+## Platform support and limitations
 
 Full command sandboxing and web access target **Apple Silicon macOS (`arm64`)**. Linux supports conversation-only roles (`view: null`). FreeBSD support is parked indefinitely.
 
-A few practical limits to know up front:
+Limitations:
 
 - Sandboxed commands have no network access and cannot read your home directory as a whole, so builds or test suites that fetch dependencies will fail inside `exec`.
-- Specialist delegation, web search services, and Claude subscription renewal or usage-limit edge cases have thorough offline test coverage but limited live real-model mileage.
+- Specialist delegation, web search services, and Claude subscription renewal or usage-limit edge cases have thorough offline test coverage and limited testing with live models.
 - Check the answers. Skein guarantees an accurate record of what ran, not that the model's conclusion is right.
 
 ## Installation
@@ -96,7 +96,7 @@ skein config          # validates routes and roles, confirms subscription settin
 Ask about the current directory, add routes, inspect costs, or edit files:
 
 ```sh
-skein ask "Where are timeouts handled?"
+skein ask -n timeouts "Where are timeouts handled?"
 skein reply timeouts "And who calls that?"
 skein add opus                  # add a subscription model
 skein add google/gemini-helium  # inspect OpenRouter providers and prices
@@ -115,7 +115,7 @@ Other day-to-day workflows:
 - **Images and context control:** attach PNG, JPEG, GIF, or WebP files with `-p` (or drag-and-drop into the TUI), and drop old command output on demand with `skein shorten` (`/omit-output`) without model-written summaries.
 - **Conversations without files:** start `skein` in your home directory or pass `-r talk` anywhere. Enable web access on `talk` with `skein role -s web=on talk`, or fork a conversation into a project later with `skein fork -r look my-chat`.
 - **Clarification pauses:** opt in with `skein role -s clarify=on ROLE` or `skein ask --clarify` so a model can pause with `ask_user` instead of guessing; answer in the TUI or with `skein answer`.
-- **Interactive menus:** `/model` and `/role` in the TUI inspect and change routes and permissions. Any change that widens access or increases potential spend is summarized first and requires a second confirmation.
+- **Model and role selection:** `/model` and `/role` in the TUI inspect and change routes and permissions. Any change that widens access or increases potential spend is summarized first and requires a second confirmation.
 
 ## Routes, roles, and subagents
 
@@ -181,7 +181,7 @@ When a role enables `web` (or a configured search service), web subagents fetch 
 
 ## Local tools, MCP servers, and custom tools
 
-New threads with local file access store deterministic guidance for Skein's 14-tool local CLI catalog (`rg`, `fd`, `ast-grep`, `jq`, `yq`, `difft`, `gh`, `uv`, `hyperfine`, `shellcheck`, `shfmt`, `bbedit`, `bbdiff`, `bbfind`), covering bounded flags, Unix fallbacks, and offline/headless sandbox restrictions without adding per-command model tools. Installing or removing tools on your machine never alters existing threads, replay hashes, or prompt caches. Adopt updated guidance explicitly with `-C DIR`, or disable it per role with `skein role -s tool_guidance=off ROLE`.
+New threads with local file access store deterministic guidance for optional CLI utilities discovered on the host (inspect them with `skein tools`), covering bounded flags, Unix fallbacks, and offline sandbox restrictions without adding per-command model tools. Installing or removing tools on your machine never alters existing threads, replay hashes, or prompt caches. Adopt updated guidance explicitly with `-C DIR`, or disable it per role with `skein role -s tool_guidance=off ROLE`.
 
 External local stdio MCP servers and custom executable tools are configured with `skein mcp` and `skein tools` (or `/mcp` and `/tools` in the TUI). Both live strictly under `~/.config/skein/{mcp,tools}`. Skein never auto-runs project `.mcp.json` files, requires explicit approval and user-role authorization, strips Skein credentials from the environment, and runs servers and tools inside Seatbelt with stripped Mach ports and full process-group and detached-child reaping.
 
@@ -202,10 +202,10 @@ Gossamer, a goose, occasionally naps on an idle desk, and Frank and Wayne wander
 |---|---|
 | `man skein` ([`skein.1`](skein.1)) | Complete CLI, TUI, and configuration reference |
 | [`docs/json.md`](docs/json.md) | Machine-readable `-j` JSON event and document contracts |
-| [`DESIGN.md`](DESIGN.md) | Normative guarantees and architecture |
+| [`DESIGN.md`](DESIGN.md) | Architecture and guarantees |
 | [`docs/design/README.md`](docs/design/README.md) | Design rationale, measurements, and rejected alternatives |
 | [`AGENTS.md`](AGENTS.md) | Engineering rules, writing standards, and verification commands |
 
-Skein is mostly written by language models, supervised and held to account by one person.
+Skein is mostly written by language models. Maintained by one person.
 
 Apache-2.0.
