@@ -30,7 +30,10 @@ use std::io::{BufWriter, IsTerminal, StdoutLock, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
+
+type RouteCache = Mutex<HashMap<(String, String, String), Option<skein::config::RouteConfig>>>;
 
 const APP: &str = "skein-app";
 
@@ -55,7 +58,12 @@ fn changed(dir: &Path) -> u64 {
 
 /// Read a thread and determine whether it is working. If it changed in the meantime, it is read again, so
 /// that work that has just ended isn't reported as interrupted.
-fn look(location: &ThreadLocation, name: &str) -> Value {
+fn look(
+    location: &ThreadLocation,
+    name: &str,
+    config_dir: Option<&Path>,
+    route_cache: Option<&RouteCache>,
+) -> Value {
     let mut tries = 0;
     loop {
         let before = (follow::at_work(&location.dir), changed(&location.dir));
@@ -69,18 +77,31 @@ fn look(location: &ThreadLocation, name: &str) -> Value {
                 Ok((thread, tail)) => (thread, Ok(tail)),
                 Err(e) => (Thread::default(), Err(e)),
             };
-            return row(location, name, &thread, &tail, &working);
+            return row(
+                location,
+                name,
+                &thread,
+                &tail,
+                &working,
+                Some(after.1),
+                config_dir,
+                route_cache,
+            );
         }
     }
 }
 
 /// The state of a thread, as provided to user interfaces. All values come from the journal.
+#[allow(clippy::too_many_arguments)]
 fn row(
     location: &ThreadLocation,
     name: &str,
     thread: &Thread,
     tail: &Result<Tail, String>,
     working: &Result<bool, String>,
+    changed_ms: Option<u64>,
+    config_dir: Option<&Path>,
+    route_cache: Option<&RouteCache>,
 ) -> Value {
     let (state, detail) = match tail {
         _ if *working == Ok(true) => ("working", None),
@@ -105,14 +126,15 @@ fn row(
         Record::Say { text, pictures, .. } => Some((text, pictures)),
         _ => None,
     });
-    let waiting = notes::waiting(&location.dir, idle.then_some(thread))
+    let waiting: Vec<Value> = notes::waiting(&location.dir, idle.then_some(thread))
         .into_iter()
         .map(|mut note| {
             let with = brief(&std::mem::take(&mut note.pictures));
             let mut value = json!(note);
             value["pictures"] = with;
             value
-        });
+        })
+        .collect();
     // The model's last answer, not including text that accompanied a tool call.
     let answer = thread.records.iter().rev().find_map(|record| match record {
         Record::Receipt {
@@ -138,14 +160,44 @@ fn row(
     let context = skein::context_usage::of_thread(thread);
     let recorded_route = thread.terms().map(|terms| &terms.route);
     let configured_route = thread.terms().and_then(|terms| {
-        route_in(
-            &home().ok()?.join(".config/skein"),
-            &terms.route.name,
-            &location.role,
-            Path::new(&terms.folder),
-        )
+        if let (Some(cfg_dir), Some(cache)) = (config_dir, route_cache) {
+            let key = (
+                terms.route.name.clone(),
+                location.role.clone(),
+                terms.folder.clone(),
+            );
+            if let Ok(guard) = cache.lock() {
+                if let Some(hit) = guard.get(&key) {
+                    return hit.clone();
+                }
+            }
+            let loaded = route_in(
+                cfg_dir,
+                &terms.route.name,
+                &location.role,
+                Path::new(&terms.folder),
+            );
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key, loaded.clone());
+            }
+            loaded
+        } else {
+            let cfg_dir = config_dir
+                .map(Path::to_path_buf)
+                .or_else(|| Some(home().ok()?.join(".config/skein")))?;
+            route_in(
+                &cfg_dir,
+                &terms.route.name,
+                &location.role,
+                Path::new(&terms.folder),
+            )
+        }
     });
-    let resume = if idle {
+    let resume = if idle
+        && !(matches!(tail, Ok(Tail::Clean))
+            && thread.next() == skein::journal::Next::Wait
+            && waiting.is_empty())
+    {
         resume(location, thread, tail)
     } else {
         None
@@ -166,7 +218,7 @@ fn row(
         "asked_with": brief(asked.map_or(&[], |a| a.1)),
         "answer": answer,
         "began_unix_ms": began,
-        "changed_unix_ms": changed(&location.dir),
+        "changed_unix_ms": changed_ms.unwrap_or_else(|| changed(&location.dir)),
         // The number of records that this state is based on. Not every record produces an event.
         "records": thread.records.len(),
         // Continuing without a new message would repeat a request that may already have been billed.
@@ -183,7 +235,7 @@ fn row(
         // The option required to continue: `-C` or `--accept-unknown-cost`.
         "needs": needs,
         // Messages that have not been read yet.
-        "waiting": waiting.collect::<Vec<_>>(),
+        "waiting": waiting,
         "resume_command": resume.map(|action| action.command(location)),
         // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
@@ -375,16 +427,46 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
 // ---- skein list ----
 
 /// In order of creation, so that the order is stable.
-fn all() -> Result<Vec<Value>, String> {
+fn all(filter_one: Option<&str>, include_idle_subagents: bool) -> Result<Vec<Value>, String> {
     let thread_locations = thread_locations()?;
+    let counts = ThreadLocation::top_name_counts(&thread_locations);
+    let config_dir = home().ok().map(|h| h.join(".config/skein"));
+    let route_cache: RouteCache = Mutex::new(HashMap::new());
+    // Pre-compute O(N) display names and filter before reading journals when listing a single thread
+    // or skipping idle subagents.
+    let work_items: Vec<(&ThreadLocation, String)> = thread_locations
+        .iter()
+        .filter_map(|loc| {
+            let display = loc.display_name_with_counts(&counts);
+            if let Some(one) = filter_one {
+                let lead_match = display.split_once('/').is_some_and(|(lead, _)| lead == one);
+                if display != one && !lead_match {
+                    return None;
+                }
+            } else if loc.subagent && !include_idle_subagents {
+                // Idle subagents are omitted unless `-a -j` or a specific thread was requested.
+                if follow::at_work(&loc.dir) == Ok(false) {
+                    return None;
+                }
+            }
+            Some((loc, display))
+        })
+        .collect();
     // Every record is read and verified. This is done in parallel, because it would be slow for a thousand
     // threads.
     let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
-    let row = |p: &ThreadLocation| look(p, &p.display_name_among(&thread_locations));
+    let cfg_ref = config_dir.as_deref();
+    let cache_ref = &route_cache;
     let mut rows: Vec<Value> = std::thread::scope(|s| {
-        let parts = thread_locations.chunks(thread_locations.len().div_ceil(worker_count).max(1));
+        let parts = work_items.chunks(work_items.len().div_ceil(worker_count).max(1));
         let parts: Vec<_> = parts
-            .map(|part| s.spawn(move || part.iter().map(row).collect::<Vec<_>>()))
+            .map(|part| {
+                s.spawn(move || {
+                    part.iter()
+                        .map(|(loc, name)| look(loc, name, cfg_ref, Some(cache_ref)))
+                        .collect::<Vec<_>>()
+                })
+            })
             .collect();
         parts
             .into_iter()
@@ -417,7 +499,6 @@ fn all() -> Result<Vec<Value>, String> {
 }
 
 pub fn list(g: &Arguments) -> Result<i32, Fail> {
-    let mut rows = all()?;
     // With a name, list that thread and all its subagents. Without one, subagents are listed only while they are
     // working.
     let one = g
@@ -425,13 +506,14 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
         .first()
         .map(|name| find_thread(name)?.display_name().map_err(Fail::from))
         .transpose()?;
+    let everything = g.has_flag("-a") && g.has_flag("-j");
+    let mut rows = all(one.as_deref(), everything || one.is_some())?;
     let lead = |r: &Value| {
         r["name"]
             .as_str()
             .and_then(|n| n.split_once('/'))
             .map(|n| n.0.to_string())
     };
-    let everything = g.has_flag("-a") && g.has_flag("-j");
     rows.retain(|r| match (&one, lead(r)) {
         (Some(one), l) => r["name"] == **one || l.as_ref() == Some(one),
         (None, Some(_)) => everything || r["state"] == "working",
@@ -467,56 +549,101 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
 
 // ---- skein search ----
 
+fn contains_case_insensitive(line: &str, wanted_lower: &str, wanted_ascii: bool) -> bool {
+    if wanted_ascii {
+        let needle = wanted_lower.as_bytes();
+        if needle.is_empty() {
+            return true;
+        }
+        line.as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    } else {
+        line.to_lowercase().contains(wanted_lower)
+    }
+}
+
 pub fn search(g: &Arguments) -> Result<i32, Fail> {
     let wanted = g.operands[0].to_lowercase();
     if wanted.trim().is_empty() {
         return Err("the string is empty".into());
     }
-    let (thread_locations, mut found) = (thread_locations()?, false);
-    for location in &thread_locations {
-        let name = location.display_name_among(&thread_locations);
-        let thread = match journal::read(&location.dir) {
-            Ok((thread, tail)) => {
-                // While a thread is working, its last record can be incomplete.
-                if let Some(detail) =
-                    tail_problem(&tail).filter(|_| journal::in_use(&location.dir) != Ok(true))
-                {
-                    eprintln!(
-                        "{}",
-                        Fail::from(format!("only part of {name} was searched: {detail}"))
-                    );
-                }
-                thread
-            }
-            Err(error) => {
-                eprintln!("{}", Fail::from(format!("can't search {name}: {error}")));
-                continue;
-            }
-        };
-        let (mut teller, mut hits) = (EventBuilder::default(), String::new());
-        for event in thread
-            .records
-            .iter()
-            .flat_map(|record| teller.events_of(record))
-        {
-            let texts = match &event {
-                Event::Said { text, piped, .. } => [*text, piped.unwrap_or("")],
-                Event::Reply { text, .. } => [*text, ""],
-                Event::Tool { argument, .. } => [argument.as_deref().unwrap_or(""), ""],
-                Event::ToolEnd { output, .. } => [output.as_str(), ""],
-                Event::Failed { why, .. } => [&**why, ""],
-                _ => continue,
-            };
-            for line in texts
-                .iter()
-                .flat_map(|text| text.lines())
-                .filter(|line| line.to_lowercase().contains(&wanted))
-            {
-                hits += &format!("{name}: {}\n", sanitize_text(line.trim()));
-            }
+    let wanted_ascii = wanted.is_ascii();
+    let thread_locations = thread_locations()?;
+    let counts = ThreadLocation::top_name_counts(&thread_locations);
+    let items: Vec<(&ThreadLocation, String)> = thread_locations
+        .iter()
+        .map(|loc| (loc, loc.display_name_with_counts(&counts)))
+        .collect();
+    let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
+    let wanted_ref = wanted.as_str();
+    let results: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
+        let parts = items.chunks(items.len().div_ceil(worker_count).max(1));
+        let handles: Vec<_> = parts
+            .map(|part| {
+                s.spawn(move || {
+                    let mut out = Vec::with_capacity(part.len());
+                    for (location, name) in part {
+                        let mut warnings = Vec::new();
+                        let thread = match journal::read(&location.dir) {
+                            Ok((thread, tail)) => {
+                                if let Some(detail) = tail_problem(&tail)
+                                    .filter(|_| journal::in_use(&location.dir) != Ok(true))
+                                {
+                                    warnings.push(format!(
+                                        "only part of {name} was searched: {detail}"
+                                    ));
+                                }
+                                thread
+                            }
+                            Err(error) => {
+                                warnings.push(format!("can't search {name}: {error}"));
+                                out.push((String::new(), warnings));
+                                continue;
+                            }
+                        };
+                        let (mut teller, mut hits) = (EventBuilder::default(), String::new());
+                        for event in thread
+                            .records
+                            .iter()
+                            .flat_map(|record| teller.events_of(record))
+                        {
+                            let texts = match &event {
+                                Event::Said { text, piped, .. } => [*text, piped.unwrap_or("")],
+                                Event::Reply { text, .. } => [*text, ""],
+                                Event::Tool { argument, .. } => {
+                                    [argument.as_deref().unwrap_or(""), ""]
+                                }
+                                Event::ToolEnd { output, .. } => [output.as_str(), ""],
+                                Event::Failed { why, .. } => [&**why, ""],
+                                _ => continue,
+                            };
+                            for line in texts.iter().flat_map(|text| text.lines()).filter(|line| {
+                                contains_case_insensitive(line, wanted_ref, wanted_ascii)
+                            }) {
+                                hits += &format!("{name}: {}\n", sanitize_text(line.trim()));
+                            }
+                        }
+                        out.push((hits, warnings));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut found = false;
+    for (hits, warnings) in results {
+        for warn in warnings {
+            eprintln!("{}", Fail::from(warn));
         }
-        found |= !hits.is_empty();
-        write_stdout(&hits)?;
+        if !hits.is_empty() {
+            found = true;
+            write_stdout(&hits)?;
+        }
     }
     Ok(i32::from(!found))
 }
@@ -570,7 +697,16 @@ impl Listener for Printer<'_> {
                 json!({"event": "partial", "id": id, "text": text}),
             ),
             FollowUpdate::State { working, tail } => {
-                let mut state = row(self.location, &self.name, t, &tail, &working);
+                let mut state = row(
+                    self.location,
+                    &self.name,
+                    t,
+                    &tail,
+                    &working,
+                    None,
+                    None,
+                    None,
+                );
                 state["event"] = json!("state");
                 (line(None, None), state)
             }

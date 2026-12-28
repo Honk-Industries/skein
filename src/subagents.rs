@@ -58,12 +58,20 @@ pub fn subagent_directory(lead: &Path, name: &str) -> PathBuf {
 
 /// The directories of a thread's subagents, sorted by name.
 pub fn subagent_dirs(lead: &Path) -> Vec<PathBuf> {
-    let all = fs::read_dir(lead.join(FOLDER))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path());
-    let mut all: Vec<PathBuf> = all.filter(|p| p.is_dir()).collect();
+    let Ok(entries) = fs::read_dir(lead.join(FOLDER)) else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+            _ => false,
+        };
+        if is_dir {
+            all.push(entry.path());
+        }
+    }
     all.sort();
     all
 }

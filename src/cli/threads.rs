@@ -32,6 +32,33 @@ pub struct ThreadLocation {
 }
 
 impl ThreadLocation {
+    /// Count top-level thread names once in O(N) so display-name formatting for N threads is O(N) instead of O(N^2).
+    pub(super) fn top_name_counts(
+        locations: &[ThreadLocation],
+    ) -> std::collections::HashMap<&str, usize> {
+        let mut counts = std::collections::HashMap::with_capacity(locations.len());
+        for loc in locations {
+            if !loc.subagent {
+                *counts.entry(loc.name.as_str()).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    /// The name to display using a precomputed top-level name count map.
+    pub(super) fn display_name_with_counts(
+        &self,
+        counts: &std::collections::HashMap<&str, usize>,
+    ) -> String {
+        let top = self.name.split('/').next().unwrap_or("");
+        if counts.get(top).copied().unwrap_or(0) <= 1 {
+            self.name.clone()
+        } else {
+            let prefix = self.lead_role.as_deref().unwrap_or(&self.role);
+            format!("{prefix}:{}", self.name)
+        }
+    }
+
     /// The name to display. Threads in different roles can have the same name.
     pub(super) fn display_name_among(&self, locations: &[ThreadLocation]) -> String {
         let top = self.name.split('/').next().unwrap_or("");
@@ -90,8 +117,13 @@ fn directory_names(dir: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let path = entry.path();
-        if !path.is_dir() {
+        // Use d_type from getdirentries (zero extra stat syscalls on APFS/macOS), falling back only for symlinks.
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+            _ => false,
+        };
+        if !is_dir {
             continue;
         }
         let Some(name) = entry.file_name().into_string().ok() else {
@@ -108,40 +140,61 @@ fn directory_names(dir: &Path) -> Result<Vec<String>, String> {
 /// journal are skipped.
 pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
     let root = state_folder()?.join("threads");
-    let mut locations = Vec::new();
+    let mut pairs = Vec::new();
     for role in directory_names(&root)? {
         let role_dir = root.join(&role);
         for name in directory_names(&role_dir)? {
             let dir = role_dir.join(&name);
-            if !dir.join(journal::FILE).is_file() {
-                continue;
-            }
-            locations.push(ThreadLocation {
-                role: role.clone(),
-                lead_role: None,
-                name,
-                dir: dir.clone(),
-                path: None,
-                subagent: false,
-                lead_dir: None,
-            });
-            for subagent_dir in subagents::subagent_dirs(&dir) {
-                if !subagent_dir.join(journal::FILE).is_file() {
-                    continue;
-                }
-                let sub_role = journal::read_role(&subagent_dir).unwrap_or_else(|| role.clone());
-                locations.push(ThreadLocation {
-                    role: sub_role,
-                    lead_role: Some(role.clone()),
-                    name: subagents::qualified_name(&subagent_dir),
-                    lead_dir: subagents::lead(&subagent_dir).map(Path::to_path_buf),
-                    dir: subagent_dir,
-                    path: None,
-                    subagent: true,
-                });
-            }
+            pairs.push((role.clone(), name, dir));
         }
     }
+    let inspect = |(role, name, dir): &(String, String, PathBuf)| -> Vec<ThreadLocation> {
+        if !dir.join(journal::FILE).is_file() {
+            return Vec::new();
+        }
+        let mut out = vec![ThreadLocation {
+            role: role.clone(),
+            lead_role: None,
+            name: name.clone(),
+            dir: dir.clone(),
+            path: None,
+            subagent: false,
+            lead_dir: None,
+        }];
+        for subagent_dir in subagents::subagent_dirs(dir) {
+            if !subagent_dir.join(journal::FILE).is_file() {
+                continue;
+            }
+            let sub_name = subagent_dir
+                .file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let sub_role = journal::read_role(&subagent_dir).unwrap_or_else(|| role.clone());
+            out.push(ThreadLocation {
+                role: sub_role,
+                lead_role: Some(role.clone()),
+                name: format!("{name}/{sub_name}"),
+                lead_dir: Some(dir.clone()),
+                dir: subagent_dir,
+                path: None,
+                subagent: true,
+            });
+        }
+        out
+    };
+    if pairs.len() < 32 {
+        return Ok(pairs.iter().flat_map(inspect).collect());
+    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let locations = std::thread::scope(|s| {
+        let chunks = pairs.chunks(pairs.len().div_ceil(workers).max(1));
+        let handles: Vec<_> = chunks
+            .map(|chunk| s.spawn(move || chunk.iter().flat_map(inspect).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
     Ok(locations)
 }
 
@@ -243,11 +296,22 @@ pub use skein::time::{date_days_before, format_time, today_date};
 /// The stored threads in the form used by the accounting scan.
 pub fn thread_sites() -> Result<Vec<skein::accounting::ThreadSite>, String> {
     let locations = thread_locations()?;
+    let counts = ThreadLocation::top_name_counts(&locations);
     let mut sites = Vec::with_capacity(locations.len());
     for location in &locations {
+        let word = match &location.path {
+            Some(path) => path.clone(),
+            None => location.display_name_with_counts(&counts),
+        };
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
+        let command_name = if word.chars().all(is_plain) {
+            word
+        } else {
+            format!("'{}'", word.replace('\'', "'\\''"))
+        };
         sites.push(skein::accounting::ThreadSite {
             dir: location.dir.clone(),
-            command_name: location.resolve_thread_argument(&locations),
+            command_name,
             subagent: location.subagent,
             lead_dir: location.lead_dir.clone(),
         });

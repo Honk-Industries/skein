@@ -9,7 +9,7 @@
 //! `sha` covers `MAGIC|seq|[meta|...]prev_sha|payload`, so frames form a hash chain.
 //! A tail that could be an interrupted append is `Torn`. Anything else is `Corrupt`.
 
-use crate::durability::{durable_sync_dir, durable_sync_file, hex_encode, own_file};
+use crate::durability::{durable_sync_dir, durable_sync_file, own_file};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -39,18 +39,49 @@ pub enum Tail {
     Corrupt { offset: u64, detail: String },
 }
 
-fn digest(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) -> String {
-    let mut head = format!("{}|{seq}|", layout.magic);
-    for part in meta {
-        head.push_str(part);
-        head.push('|');
-    }
-    head.push_str(prev);
-    head.push('|');
+fn digest_bytes(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) -> [u8; 64] {
+    let mut seq_buf = [0u8; 20];
+    let seq_bytes = format_u64(seq, &mut seq_buf);
     let mut hasher = Sha256::new();
-    hasher.update(head.as_bytes());
+    hasher.update(layout.magic.as_bytes());
+    hasher.update(b"|");
+    hasher.update(seq_bytes);
+    hasher.update(b"|");
+    for part in meta {
+        hasher.update(part.as_bytes());
+        hasher.update(b"|");
+    }
+    hasher.update(prev.as_bytes());
+    hasher.update(b"|");
     hasher.update(payload);
-    hex_encode(&hasher.finalize())
+    let raw = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, &b) in raw.iter().enumerate() {
+        out[i * 2] = HEX[(b >> 4) as usize];
+        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    out
+}
+
+fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    if n == 0 {
+        buf[19] = b'0';
+        return &buf[19..];
+    }
+    let mut i = 20;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    &buf[i..]
+}
+
+fn digest(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) -> String {
+    let bytes = digest_bytes(layout, seq, meta, prev, payload);
+    // `bytes` contains only ASCII hex characters.
+    String::from_utf8(bytes.to_vec()).expect("hex is valid UTF-8")
 }
 
 fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) -> bool {
@@ -114,24 +145,61 @@ fn read_frame<'a>(
         });
     };
     let header = std::str::from_utf8(&rest[..nl]).map_err(|_| corrupt("non-UTF-8 header"))?;
-    if !header_ok(layout, header, seq, prev, false) {
-        return Err(corrupt("bad header"));
-    }
-    let tokens: Vec<&str> = header.split(' ').collect();
-    let meta_end = 2 + layout.meta.len();
-    let meta = tokens[2..meta_end].to_vec();
-    let len: usize = tokens[meta_end]
-        .parse()
-        .map_err(|_| corrupt("bad length"))?;
-    let sha = tokens[meta_end + 2];
+    // Fast-path exact header validation for the common zero-meta layout (`HJNL2`) without Vec allocations.
+    let (meta, len, sha): (Vec<&str>, usize, &str) = if layout.meta.is_empty() {
+        if header
+            .bytes()
+            .any(|b| !b.is_ascii() || b.is_ascii_control())
+        {
+            return Err(corrupt("bad header"));
+        }
+        let mut parts = header.split(' ');
+        let (Some(m), Some(s), Some(l), Some(p), Some(h), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(corrupt("bad header"));
+        };
+        let mut seq_buf = [0u8; 20];
+        let seq_bytes = format_u64(seq, &mut seq_buf);
+        if m != layout.magic
+            || s.as_bytes() != seq_bytes
+            || p != prev
+            || h.len() != 64
+            || !h.bytes().all(|b| b.is_ascii_hexdigit())
+            || l.is_empty()
+            || !l.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(corrupt("bad header"));
+        }
+        let len: usize = l.parse().map_err(|_| corrupt("bad length"))?;
+        (Vec::new(), len, h)
+    } else {
+        if !header_ok(layout, header, seq, prev, false) {
+            return Err(corrupt("bad header"));
+        }
+        let tokens: Vec<&str> = header.split(' ').collect();
+        let meta_end = 2 + layout.meta.len();
+        let meta = tokens[2..meta_end].to_vec();
+        let len: usize = tokens[meta_end]
+            .parse()
+            .map_err(|_| corrupt("bad length"))?;
+        let sha = tokens[meta_end + 2];
+        (meta, len, sha)
+    };
     let start = at + nl + 1;
-    let trailer = format!("\nEND {sha}\n");
+    let trailer_len = 5 + sha.len() + 1; // "\nEND " + sha + "\n"
     let (body_end, end) = start
         .checked_add(len)
-        .and_then(|b| b.checked_add(trailer.len()).map(|e| (b, e)))
+        .and_then(|b| b.checked_add(trailer_len).map(|e| (b, e)))
         .ok_or_else(|| corrupt("length overflow"))?;
 
     if end > raw.len() {
+        let trailer = format!("\nEND {sha}\n");
         if body_end >= raw.len() {
             // An intact trailer contradicts a torn payload. Never discard this record,
             // or later ones, because of a damaged length alone.
@@ -140,17 +208,21 @@ fn read_frame<'a>(
                 return Err(corrupt("length contradicts a complete trailer"));
             }
         } else if !trailer.as_bytes().starts_with(&raw[body_end..])
-            || digest(layout, seq, &meta, prev, &raw[start..body_end]) != sha
+            || digest_bytes(layout, seq, &meta, prev, &raw[start..body_end]) != sha.as_bytes()
         {
             return Err(corrupt("damaged record before an unfinished trailer"));
         }
         return Err(torn());
     }
     let payload = &raw[start..body_end];
-    if &raw[body_end..end] != trailer.as_bytes() {
+    let tail_slice = &raw[body_end..end];
+    if !tail_slice.starts_with(b"\nEND ")
+        || &tail_slice[5..5 + sha.len()] != sha.as_bytes()
+        || tail_slice[5 + sha.len()] != b'\n'
+    {
         return Err(corrupt("trailer mismatch"));
     }
-    if digest(layout, seq, &meta, prev, payload) != sha {
+    if digest_bytes(layout, seq, &meta, prev, payload) != sha.as_bytes() {
         return Err(corrupt("SHA-256 mismatch"));
     }
     Ok((
