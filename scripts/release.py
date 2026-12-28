@@ -9,10 +9,13 @@
                                                  print a Homebrew formula for macOS on Apple silicon
     scripts/release.py --write-tap DIR ARCHIVE [--url URL | --github] [--tag TAG]
                                                  write Formula/skein.rb into a Homebrew tap checkout
+    scripts/release.py --bump X.Y.Z              update Cargo.toml, app/Cargo.toml, shared/Cargo.toml, and Cargo.lock
+    scripts/release.py --publish [--dry-run] [--skip-gate] [--upgrade] [--notes TEXT]
+                                                 run gate, build reproducibly, tag, publish GitHub release, and update tap
 
-This builds only committed files, in a temporary directory, and publishes nothing. The archive contains `bin`
-and `share`, so it is installed by unpacking it in ~/.local or through Homebrew (`honk-industries/tap/skein`).
-It contains nothing that is stored in the directories for settings, keys or threads.
+Archive builds use only committed files in a temporary directory. `--publish` publishes the tagged GitHub
+release and updates the private `honk-industries/homebrew-tap` repository (with `--dry-run`, nothing is
+pushed or modified). The archive contains `bin` and `share`, and nothing from settings, keys or threads.
 """
 import argparse, gzip, hashlib, http.server, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
@@ -21,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PROGRAMS = ["skein", "skein-app"]
 NAMES = {"apple-darwin": "macos", "unknown-linux-musl": "linux", "unknown-freebsd": "freebsd"}
 REPO_URL = "https://github.com/honk-industries/skein"
+DEFAULT_TAP_REPO = "honk-industries/homebrew-tap"
+MANIFESTS = ("Cargo.toml", "app/Cargo.toml", "shared/Cargo.toml")
 REQUIRED_ARCHIVE_FILES = (
     "bin/skein",
     "bin/skein-app",
@@ -58,11 +63,111 @@ def licences(tree, env, target):
 
 def version_of(tree, tags):
     """The version, if everything that states it agrees. `tags`: the version tags of the commit."""
-    found = {f: re.search(r'(?m)^version = "(.*)"', (tree / f).read_text())[1] for f in ("Cargo.toml", "app/Cargo.toml", "shared/Cargo.toml")}
+    found = {f: re.search(r'(?m)^version = "(.*)"', (tree / f).read_text())[1] for f in MANIFESTS}
     found |= {f"tag {t}": t.removeprefix("v") for t in tags}
     if len(set(found.values())) != 1:
         sys.exit("release: the versions differ: " + ", ".join(f"{k}: {v}" for k, v in found.items()))
     return found["Cargo.toml"]
+
+
+def require_clean_tree():
+    """Refuse to bump or publish if tracked files have uncommitted edits."""
+    status = run("git", "status", "--porcelain").strip()
+    if status:
+        sys.exit(f"release: working tree is not clean; commit or stash changes first:\n{status}")
+
+
+def bump(new_version):
+    """Update the workspace version across all three Cargo.toml manifests and refresh Cargo.lock."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", new_version):
+        sys.exit(f"release: expected semantic version X.Y.Z, not {new_version!r}")
+    require_clean_tree()
+    for rel in MANIFESTS:
+        path = ROOT / rel
+        text = path.read_text(encoding="utf-8")
+        updated, count = re.subn(r'(?m)^version = "[^"]*"$', f'version = "{new_version}"', text, count=1)
+        if count != 1:
+            sys.exit(f"release: could not update version line in {rel}")
+        path.write_text(updated, encoding="utf-8")
+    subprocess.run(["cargo", "check", "--offline"], cwd=ROOT, check=True)
+    print(f"bumped workspace manifests and Cargo.lock to {new_version}")
+    print(f"next: git add {' '.join(MANIFESTS)} Cargo.lock && git commit -m 'release: bump version to {new_version}'")
+    print("then: python3 scripts/release.py --publish [--dry-run] [--upgrade]")
+
+
+def publish(dry_run, skip_gate, upgrade, tap_repo, notes):
+    """Run checks, build reproducible arm64 archive, tag, publish GitHub release, and update private Homebrew tap."""
+    require_clean_tree()
+    branch = run("git", "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if branch != "main":
+        sys.exit(f"release: --publish must run from branch 'main', not {branch!r}")
+    host = re.search(r"(?m)^host: (.*)$", run("rustc", "-vV"))[1]
+    if host != "aarch64-apple-darwin":
+        sys.exit(f"release: Homebrew publication requires Apple silicon macOS, not {host}")
+
+    commit = run("git", "rev-parse", "HEAD").strip()
+    existing_tags = re.findall(r"(?m)^v\d\S*$", run("git", "tag", "--points-at", commit))
+    version = version_of(ROOT, existing_tags)
+    tag = f"v{version}"
+
+    if not skip_gate:
+        if shutil.which("mandoc"):
+            subprocess.run(["mandoc", "-T", "lint", "skein.1"], cwd=ROOT, check=True)
+        subprocess.run([sys.executable, str(ROOT / "scripts/check.py")], cwd=ROOT, check=True)
+
+    with tempfile.TemporaryDirectory(prefix="skein-publish-") as room:
+        room = Path(room).resolve()
+        out_dir = room / "out"
+        archive = make(out_dir, host, twice=True)
+        if check(archive):
+            sys.exit("release: isolated archive check failed; nothing was published")
+        rb = formula(archive, github=True, tag=tag)
+        if dry_run:
+            print(f"\n--- dry-run: would tag {tag}, publish release, and update {tap_repo} ---\n")
+            print(rb, end="")
+            return
+
+        # Push main, create/push annotated tag if needed, and publish GitHub release.
+        subprocess.run(["git", "push", "origin", "main"], cwd=ROOT, check=True)
+        tag_exists = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=ROOT, capture_output=True).returncode == 0
+        if tag_exists:
+            tag_commit = run("git", "rev-list", "-n", "1", tag).strip()
+            if tag_commit != commit:
+                sys.exit(f"release: tag {tag} already points to {tag_commit[:7]}, not HEAD {commit[:7]}; bump version first")
+        else:
+            subprocess.run(["git", "tag", "-a", tag, "-m", f"Skein {version}"], cwd=ROOT, check=True)
+        subprocess.run(["git", "push", "origin", tag], cwd=ROOT, check=True)
+
+        release_exists = subprocess.run(["gh", "release", "view", tag], cwd=ROOT, capture_output=True).returncode == 0
+        if release_exists:
+            sys.exit(f"release: GitHub release {tag} already exists; bump version first")
+        release_notes = notes or f"Skein {version} (Apple silicon macOS archive and SHA256SUMS)."
+        subprocess.run(
+            ["gh", "release", "create", tag, str(archive), str(out_dir / "SHA256SUMS"), "--title", f"Skein {version}", "--notes", release_notes],
+            cwd=ROOT,
+            check=True,
+        )
+
+        # Verify tap repository remains private, update Formula/skein.rb, commit and push.
+        tap_meta = json.loads(run("gh", "repo", "view", tap_repo, "--json", "isPrivate"))
+        if not tap_meta.get("isPrivate"):
+            sys.exit(f"release: refusing to update non-private tap repository {tap_repo}")
+        tap_dir = room / "tap"
+        subprocess.run(["gh", "repo", "clone", tap_repo, str(tap_dir)], cwd=room, check=True)
+        write_tap(tap_dir, archive, github=True, tag=tag)
+        subprocess.run(["git", "-C", str(tap_dir), "add", "Formula/skein.rb"], check=True)
+        diff = subprocess.run(["git", "-C", str(tap_dir), "diff", "--cached", "--quiet"]).returncode
+        if diff == 0:
+            print(f"tap {tap_repo} already at {version}")
+        else:
+            subprocess.run(["git", "-C", str(tap_dir), "commit", "-m", f"skein {version}"], check=True)
+            subprocess.run(["git", "-C", str(tap_dir), "push", "origin", "main"], check=True)
+
+        if upgrade:
+            subprocess.run(["brew", "update"], check=True)
+            subprocess.run(["brew", "upgrade", "honk-industries/tap/skein"], check=True)
+            subprocess.run(["brew", "test", "honk-industries/tap/skein"], check=True)
+        print(f"published {tag} and updated {tap_repo}")
 
 
 def build(target):
@@ -388,11 +493,26 @@ if __name__ == "__main__":
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--formula", action="store_true")
     ap.add_argument("--write-tap", type=Path, default=None, metavar="DIR", help="write Formula/skein.rb into a tap checkout")
+    ap.add_argument("--bump", default=None, metavar="X.Y.Z", help="bump version across all workspace Cargo.toml files and Cargo.lock")
+    ap.add_argument("--publish", action="store_true", help="verify, build reproducibly, tag, publish GitHub release, and update Homebrew tap")
+    ap.add_argument("--dry-run", action="store_true", help="with --publish: run build and checks without tagging or pushing")
+    ap.add_argument("--skip-gate", action="store_true", help="with --publish: skip re-running scripts/check.py when already verified")
+    ap.add_argument("--upgrade", action="store_true", help="with --publish: also run brew update, brew upgrade, and brew test locally")
+    ap.add_argument("--tap-repo", default=DEFAULT_TAP_REPO, help=f"Homebrew tap repository (default: {DEFAULT_TAP_REPO})")
+    ap.add_argument("--notes", default=None, help="GitHub release notes for --publish")
     ap.add_argument("--github", action="store_true", help="use the tagged GitHub release URL in the formula")
     ap.add_argument("--tag", default=None, help="expected release tag (e.g. v0.2.0)")
     ap.add_argument("--url", help="the address of the archive, if not the local file")
-    ap.add_argument("place", type=Path)
+    ap.add_argument("place", nargs="?", type=Path, default=None)
     a = ap.parse_args()
+    if a.bump is not None:
+        bump(a.bump)
+        sys.exit()
+    if a.publish:
+        publish(a.dry_run, a.skip_gate, a.upgrade, a.tap_repo, a.notes)
+        sys.exit()
+    if a.place is None:
+        ap.error("place is required unless --bump or --publish is specified")
     if a.check:
         sys.exit(check(a.place.resolve()))
     if a.write_tap is not None:

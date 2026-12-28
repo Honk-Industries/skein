@@ -39,6 +39,7 @@ Ask the owner before:
 - Deleting anything you did not create.
 - Running git reset, force-pushing or amending published commits.
 - Publishing another session's work.
+- Creating release tags, publishing GitHub releases, updating the private Homebrew tap, or changing host Homebrew installations.
 - Modifying other computers or system settings.
 
 Approval applies to the authorized task. Do not request approval again for previously authorized work within that scope.
@@ -83,6 +84,9 @@ Apply these principles without claiming formal compliance.
     python3 app/tests/check.py
     python3 scripts/check_language.py
     python3 scripts/check.py
+    python3 scripts/release.py --bump X.Y.Z
+    python3 scripts/release.py --publish --dry-run
+    python3 scripts/release.py --publish --upgrade
 
 Build examples before individual Rust integration tests. Application tests require tmux. The language checker is advisory.
 
@@ -118,6 +122,13 @@ Use judgment when determining review scope. Report findings, resolve material de
 - Inspect outgoing commits before publication.
 - Never publish credentials, personal information, private paths, raw reviews, transcripts or handoff notes.
 - After pushing from another worktree, update the main checkout with git pull --ff-only if it is clean and on main.
+
+## Releases and Homebrew
+
+- Keep versions identical across `Cargo.toml`, `app/Cargo.toml`, `shared/Cargo.toml`, and the release tag `vX.Y.Z`. Use `python3 scripts/release.py --bump X.Y.Z` to update all three manifests and `Cargo.lock` together, then commit the version bump.
+- Run `python3 scripts/release.py --publish --dry-run` to verify the full gate, byte-identical reproducible build (`--twice`), isolated install/active-work-upgrade/removal check (`--check`), and generated Homebrew formula without modifying GitHub.
+- With owner approval, run `python3 scripts/release.py --publish` (add `--upgrade` to also upgrade and test the host Homebrew installation). The script verifies the gate, tags `vX.Y.Z`, publishes the standalone Apple silicon archive and `SHA256SUMS` to GitHub Releases, confirms `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, and pushes the tap.
+- Keep `honk-industries/homebrew-tap` private and keep standalone archives alongside Homebrew distribution. Do not modify repository visibility or user data in `~/.config/skein` and `~/.local/state/skein`.
 
 ## Autonomous work
 

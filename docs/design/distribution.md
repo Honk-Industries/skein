@@ -24,7 +24,9 @@ Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repos
 brew install honk-industries/tap/skein
 ```
 
-`scripts/release.py --formula ARCHIVE --github` generates `Formula/skein.rb` pointing at the tagged GitHub release archive (`vVERSION`) with its verified SHA-256 checksum, and `--write-tap DIR ARCHIVE --github` writes it directly into a tap checkout. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, `skein-login`), manual page (`skein.1`), zsh and bash completions, and third-party license texts without requiring Rust.
+`scripts/release.py --bump X.Y.Z` updates `Cargo.toml`, `app/Cargo.toml`, `shared/Cargo.toml`, and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish --dry-run` verifies the gate, reproducible `--twice` build, isolated `--check` suite, and generated formula without touching GitHub; `scripts/release.py --publish [--upgrade]` tags `vX.Y.Z`, publishes the GitHub release archive and `SHA256SUMS`, verifies `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, pushes the tap, and optionally upgrades and tests the local Homebrew install.
+
+`scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, `skein-login`), manual page (`skein.1`), zsh and bash completions, and third-party license texts without requiring Rust.
 
 `scripts/release.py --check ARCHIVE` verifies installation, upgrading while a worker thread is actively in flight, reinstallation, removal, symlink preservation, and preservation of `~/.config/skein` and `~/.local/state/skein` in an isolated temporary home directory. `brew upgrade` deletes old binaries, so open Skein windows should be closed and started again after an upgrade while in-flight threads finish cleanly.
 
