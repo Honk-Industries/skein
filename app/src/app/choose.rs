@@ -2,6 +2,7 @@
 //! through `skein`, so the same names can be used in the shell.
 
 use super::*;
+use crate::event::RoleFile;
 use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
@@ -600,7 +601,7 @@ impl App {
                 });
                 if let Some(name) = marked.filter(|n| !n.is_empty()) {
                     self.menus.clear();
-                    self.write_role(name);
+                    self.write_role(name, RoleFile::Prompt);
                 }
             }
             Key::Ctrl('l') => self.term.resized(),

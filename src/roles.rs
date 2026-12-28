@@ -23,6 +23,9 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
         return Err(Fail::from("-e and -s can't be combined").hint("skein role -h"));
     }
     if let (Some(name), true) = (g.operands.first(), g.has("-e")) {
+        if g.has("-j") {
+            return edit_json(&config, name, g.value("-r"), &here);
+        }
         return edit(&config, name, g.value("-r"), &here);
     }
     if let (Some(name), true) = (
@@ -752,12 +755,7 @@ fn set(
     let before = match (&old, is_there) {
         (Some(text), _) => text.clone(),
         (None, _) if is_own => initial_settings(name),
-        (None, Ok(From::Project)) => {
-            return Err(Fail::from(format!(
-                "role {name} is defined by this project and can only be changed in its files"
-            ))
-            .hint(format!("skein role -r {PLAIN} NAME")))
-        }
+        (None, Ok(From::Project)) => return Err(project_role(name)),
         (None, Ok(_)) if like.is_none() => {
             words = role::prompt_of(config, name, here);
             new_words = words.is_some();
@@ -955,23 +953,11 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     let folder = config.join("roles");
     let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
     if json.exists() || md.exists() {
-        if let Some(like) = like {
-            return Err(format!(
-                "role {name} already exists; to change the role it inherits from, edit {}: \"like\": {like:?}",
-                short(&json)
-            )
-            .into());
-        }
+        reject_other_source(name, like, &json)?;
         open(if md.exists() { &md } else { &json })?;
         return check(config, name, here);
     }
-    if !folder.join(format!("{PLAIN}.json")).exists() {
-        return Err(Fail::from("there are no roles yet to inherit from").hint("skein config"));
-    }
-    let like = like.unwrap_or(PLAIN);
-    if !folder.join(format!("{like}.json")).exists() {
-        return Err(Fail::from(format!("{like:?} is not one of your roles")).hint("skein role"));
-    }
+    let like = existing_source(&folder, like)?;
     private_folder(&folder)?;
     let begin = role::prompt_of(config, name, here).unwrap_or(BLANK.into());
     save(&md, &begin, None)?;
@@ -995,6 +981,83 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     // Keep the user's text even if the editor failed.
     opened?;
     check(config, name, here)
+}
+
+/// Open the settings file of a user role in the editor. It is created if there is none, with the settings that
+/// the role already has.
+fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i32, Fail> {
+    check_name("role", name)?;
+    let folder = config.join("roles");
+    let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
+    if json.exists() || md.exists() {
+        reject_other_source(name, like, &json)?;
+    }
+    if json.exists() {
+        open(&json)?;
+        return check(config, name, here);
+    }
+    let source = existing_source(&folder, like)?;
+    let from = role::open(config, name, here).map(|r| r.from).ok();
+    if from == Some(From::Project) {
+        return Err(project_role(name));
+    }
+    // A settings file replaces a built-in role, including its prompt, so the prompt is copied as well.
+    let prompt = role::prompt_of(config, name, here).filter(|_| from == Some(From::Skein));
+    let begin = match like {
+        Some(_) => inheriting_settings(source),
+        None => initial_settings(name),
+    };
+    private_folder(&folder)?;
+    if let Some(prompt) = &prompt {
+        save(&md, prompt, None)?;
+    }
+    save(&json, &begin, None)?;
+    let opened = open(&json);
+    if fs::read_to_string(&json).is_ok_and(|now| now == begin) {
+        for file in [Some(&json), prompt.is_some().then_some(&md)]
+            .into_iter()
+            .flatten()
+        {
+            let _ = fs::remove_file(file);
+        }
+        opened?;
+        note("the settings were not changed, so no file was created. If your editor returns immediately, configure it to wait, for example EDITOR='code --wait'");
+        return Ok(1);
+    }
+    // Keep the user's text even if the editor failed.
+    opened?;
+    check(config, name, here)
+}
+
+fn project_role(name: &str) -> Fail {
+    Fail::from(format!(
+        "role {name} is defined by this project and can only be changed in its files"
+    ))
+    .hint(format!("skein role -r {PLAIN} NAME"))
+}
+
+/// `-r` selects the role that a new role inherits from. For an existing one, this is defined in its file.
+fn reject_other_source(name: &str, like: Option<&str>, json: &Path) -> Result<(), Fail> {
+    match like {
+        None => Ok(()),
+        Some(like) => Err(format!(
+            "role {name} already exists; to change the role it inherits from, edit {}: \"like\": {like:?}",
+            short(json)
+        )
+        .into()),
+    }
+}
+
+/// The user role that a new role inherits from.
+fn existing_source<'a>(folder: &Path, like: Option<&'a str>) -> Result<&'a str, Fail> {
+    let exists = |name: &str| folder.join(format!("{name}.json")).exists();
+    if !exists(PLAIN) {
+        return Err(Fail::from("there are no roles yet to inherit from").hint("skein config"));
+    }
+    match like.unwrap_or(PLAIN) {
+        like if exists(like) => Ok(like),
+        like => Err(Fail::from(format!("{like:?} is not one of your roles")).hint("skein role")),
+    }
 }
 
 /// Find the editor in the same way as Git. The variable can contain options, so it is run by a shell.

@@ -7,7 +7,7 @@
 
 use crate::event::{
     now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RolePage, Setting, SettingChoice, StartProblem, Sum, World,
+    RoleFile, RolePage, Setting, SettingChoice, StartProblem, Sum, World,
 };
 use crate::picture;
 use crate::real::{self, Story};
@@ -1843,9 +1843,14 @@ impl World for Skein {
         out
     }
 
-    fn write_role(&self, name: &str, folder: Option<&str>) -> Result<(), String> {
+    fn write_role(&self, name: &str, file: RoleFile, folder: Option<&str>) -> Result<(), String> {
+        let options: &[&str] = match file {
+            RoleFile::Prompt => &["role", "-e"],
+            RoleFile::Settings => &["role", "-e", "-j"],
+        };
         let run = at(folder, &self.program)
-            .args(["role", "-e", name])
+            .args(options)
+            .arg(name)
             .stderr(Stdio::piped())
             .spawn();
         let out = run

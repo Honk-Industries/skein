@@ -3,7 +3,7 @@
 
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
-use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, Sent, Sum};
+use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, RoleFile, Sent, Sum};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{clean, cut, one_line, pad, prose, row_width, spread, width, wrap_row, Row, S};
 
@@ -33,9 +33,9 @@ pub enum Target {
     /// The n-th reference on the page, so that two references to the same file remain distinct. In files and
     /// command output, n is the line that contains the reference.
     Link(usize, Box<Target>),
-    /// For a role: one of its settings, its prompt, and using it.
+    /// For a role: one of its settings, one of its files, and using it.
     Set(String),
-    Words,
+    Edit(RoleFile),
     Use,
 }
 
@@ -2545,13 +2545,18 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
     }
     if !role.project && !role.settings.is_empty() {
         gap(&mut page);
-        put(&mut page, vec![vec![p(S::Dim, "  Prompt")]]);
-        let row = vec![
-            p(S::Plain, "  "),
-            p(S::Plain, "words"),
-            p(S::Dim, format!("{}in your editor", " ".repeat(19))),
-        ];
-        link(&mut page, vec![row], Target::Words);
+        put(&mut page, vec![vec![p(S::Dim, "  Files")]]);
+        for (label, file) in [
+            ("Edit prompt", RoleFile::Prompt),
+            ("Edit JSON", RoleFile::Settings),
+        ] {
+            let row = vec![
+                p(S::Plain, "  "),
+                p(S::Plain, format!("{label:24}")),
+                p(S::Dim, "in your editor"),
+            ];
+            link(&mut page, vec![row], Target::Edit(file));
+        }
     }
     let mut rest = Page::new();
     let told = if role.prompt.is_empty() {

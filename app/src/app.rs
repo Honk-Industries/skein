@@ -5,7 +5,9 @@ use crate::cited::CitationStatus;
 use crate::code;
 use crate::dogs;
 use crate::edit;
-use crate::event::{now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RolePage, World};
+use crate::event::{
+    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, World,
+};
 use crate::goose;
 use crate::menu::{Menu, MenuKind};
 use crate::model::{accepts_text_answer, Agent, Entry, Model, NotFound, State};
@@ -1083,7 +1085,11 @@ impl App {
             Target::Page(w, file, line, end) => self.go(Place::Page(w, file, line, end)),
             Target::Line(_) => {}
             Target::Set(key) => self.choose(MenuKind::Setting(key), ""),
-            Target::Words => self.open_in_editor(),
+            Target::Edit(file) => {
+                if let Place::Role(_, name) = self.place().clone() {
+                    self.write_role(name, file);
+                }
+            }
             Target::Use => {
                 if let Place::Role(_, name) = self.place().clone() {
                     // After selecting a role for a new thread, go to the start page.
@@ -1455,7 +1461,7 @@ impl App {
                         Target::Turn(_) => "Enter opens it".into(),
                         Target::Line(_) => "Enter opens it".into(),
                         Target::Set(_) => "Enter changes it".into(),
-                        Target::Words => "Enter opens your editor".into(),
+                        Target::Edit(_) => "Enter opens your editor".into(),
                         Target::Use => "Enter uses it".into(),
                     };
                     (EnterAction::Go(t), self.hint_line(&what))
@@ -3017,7 +3023,7 @@ impl App {
     /// Ctrl-G: open the displayed file or the draft in the user's editor.
     fn open_in_editor(&mut self) {
         if let (Place::Role(_, name), true) = (self.place().clone(), self.line().is_empty()) {
-            return self.write_role(name);
+            return self.write_role(name, RoleFile::Prompt);
         }
         let file = match self.place() {
             Place::Code(_, path) if self.line().is_empty() => crate::code::resolve(path),
@@ -3044,13 +3050,13 @@ impl App {
         }
     }
 
-    /// Edit the prompt of a role in the user's editor, then return to the page.
-    fn write_role(&mut self, name: String) {
+    /// Edit a file of a role in the user's editor, then return to the page.
+    fn write_role(&mut self, name: String, file: RoleFile) {
         let who = self.place().who().map(str::to_string);
         let folder = self.folder_of(who.as_deref());
         let done = self
             .term
-            .suspend_for(|| self.world.write_role(&name, folder.as_deref()));
+            .suspend_for(|| self.world.write_role(&name, file, folder.as_deref()));
         self.visible_question = None;
         let looked = self.need_roles();
         if done.is_ok() {

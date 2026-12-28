@@ -400,6 +400,13 @@ impl Files {
     }
 }
 
+/// The two files that define a role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleFile {
+    Prompt,
+    Settings,
+}
+
 /// What the user has to do before a model or role can be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remedy {
@@ -641,8 +648,14 @@ pub trait World {
     fn recent(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Open a role in the user's editor. If it isn't one of the user's own roles, a copy is created first.
-    fn write_role(&self, _name: &str, _folder: Option<&str>) -> Result<(), String> {
+    /// Open a file of a role in the user's editor. If it isn't one of the user's own roles, a copy is created
+    /// first.
+    fn write_role(
+        &self,
+        _name: &str,
+        _file: RoleFile,
+        _folder: Option<&str>,
+    ) -> Result<(), String> {
         Err("This is not supported here.".into())
     }
     /// The unsent draft for a thread, or for a new one.

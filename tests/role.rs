@@ -1164,3 +1164,57 @@ fn role_with_a_renamed_key_is_rejected_with_the_new_name() {
         assert!(error.contains("rename it in this file"), "{error}");
     }
 }
+
+#[test]
+fn json_settings_can_be_edited_directly() {
+    let home = Home::new();
+    let roles = home.0.join(".config/skein/roles");
+    let read = |file: &str| fs::read_to_string(roles.join(file));
+    let edit = |editor: &str, args: &[&str]| {
+        let args = [&["role", "-e", "-j"], args].concat();
+        home.command(&args).env("EDITOR", editor).output().unwrap()
+    };
+    let limit =
+        "f() { sed -i.old 's/^{/{\"limits\": {\"max_requests\": 7},/' \"$1\"; rm \"$1.old\"; }; f";
+
+    // The prompt file is not opened, although `-e` alone prefers it.
+    home.user_config("roles/look.md", "Look closely.\n");
+    home.user_config("roles/look.json", "{\"routes\": [\"plain\"]}\n");
+    let o = edit(limit, &["look"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(read("look.json").unwrap().contains("max_requests"));
+    assert_eq!(read("look.md").unwrap(), "Look closely.\n");
+
+    // A built-in role keeps its prompt when it becomes the user's own.
+    let prompt = home.cfg("review").system_prompt;
+    let o = edit("true", &["review"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(read("review.json").is_err() && read("review.md").is_err());
+    let o = edit(limit, &["review"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let cfg = home.cfg("review");
+    assert_eq!(
+        (cfg.system_prompt, cfg.limits.unwrap().max_requests),
+        (prompt, 7)
+    );
+
+    // An invalid file is kept and reported, and can be opened again.
+    let o = edit("f() { echo '{' > \"$1\"; }; f", &["review"]);
+    assert!(
+        !o.status.success() && err(&o).contains("review.json"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(read("review.json").unwrap(), "{\n");
+    let o = edit(
+        "f() { echo '{\"like\": \"look\"}' > \"$1\"; }; f",
+        &["review"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+
+    // A role of the project is changed in the files of the project.
+    home.project("theirs.md", "Theirs.\n");
+    let o = edit(limit, &["theirs"]);
+    assert!(err(&o).contains("defined by this project"), "{}", err(&o));
+    assert!(read("theirs.json").is_err());
+}

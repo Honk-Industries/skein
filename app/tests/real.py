@@ -822,7 +822,7 @@ def roles(url):
     t.type("rev", wait=0.3)
     t.key("Right", wait=0.4)
     s = t.screen()
-    ok("→ shows all permissions of a role before it is selected", all(w in s for w in ("Role review", "can read this directory", "no access", "after 20 requests", "  Prompt", "e edit")), s)
+    ok("→ shows all permissions of a role before it is selected", all(w in s for w in ("Role review", "can read this directory", "no access", "after 20 requests", "  Prompt", "Edit JSON")), s)
     t.key("Right", "l", wait=0.3)
     ok("→ does not select the role", "Role review" in t.screen() and "Press Enter to use it" in t.flat(), t.screen())
     for w, wide in ((40, 12), (160, 50), (110, 44)):
@@ -857,7 +857,14 @@ def roles(url):
     t.key("C-g", wait=0.8)
     ok("a role written in the editor is displayed after saving", t.until("Role mine") and "Added." in t.screen() and os.path.exists(config + "mine.md"), t.screen())
     t.key("C-g", wait=0.8)
-    ok("e opens the new role in the editor again", open(config + "mine.md").read().count("Added.") == 2 and t.screen().count("Added.") == 2, t.screen())
+    ok("Ctrl-G opens the new role in the editor again", open(config + "mine.md").read().count("Added.") == 2 and t.screen().count("Added.") == 2, t.screen())
+    for _ in range(40):
+        if re.search("› *Edit JSON", t.screen()):
+            break
+        t.key("Down", wait=0.05)
+    ok("the role page offers both files of the role", "Edit prompt" in t.screen() and re.search("› *Edit JSON", t.screen()), t.screen())
+    t.key("Enter", wait=0.8)
+    ok("Edit JSON opens the settings, and reports an error in them", "Added." in open(config + "mine.json").read() and "mine.json" in t.flat(), t.screen())
     open(config + "mine.json", "w").write('{"like": "nobody"}')
     t.key("C-g", wait=0.8)
     ok("an error in a role file is shown immediately", "which is not one of your roles" in t.flat(), t.screen())
