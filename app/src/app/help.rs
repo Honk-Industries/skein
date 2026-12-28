@@ -1,0 +1,192 @@
+//! The searchable reference of keys and commands.
+
+use super::*;
+use crate::menu::Item;
+
+/// The description of a key, and the alternative if messages can't be sent while a thread is working.
+type Keys = &'static [(&'static str, &'static str, &'static str)];
+
+impl App {
+    /// The entries of the help menu, starting with those that apply to the current page.
+    pub(super) fn help_items(&self) -> Vec<Item> {
+        let (here, steers) = (self.useful(), self.world.knows("hurry"));
+        let talk: Keys = &[
+        ("Enter", "the action described below the input line. Twice while a thread is working: stop the current step and read your message now", "the action described below the input line"),
+        ("↑ ↓", "navigate the input history. Ctrl-R searches it", "="),
+        ("→", "on an empty line: select references in the last answer or, while subagents are working, a subagent", "on an empty line: select references in the last answer"),
+        ("←", "on an empty line: go back, and finally to the list. Alt-→ goes forward again", "="),
+        ("PageUp", "the whole thread, starting at its end. Ctrl-T lists its turns by your messages", "="),
+        ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
+        ("Ctrl-C", "clears the line. On an empty line, it offers to stop the work or, if there is none, to quit. Press it again to confirm", "clears the line. Twice on an empty line: quit"),
+        ("Ctrl-D", "on an empty line: quit. Work continues", "on an empty line: quit"),
+        ("Ctrl-J", "insert a line break", "="),
+        ("Ctrl-O", "the complete output of the last command", "="),
+        ("Alt-← →", "move by words. Ctrl-A, E, W, U, K and Y work as in a shell", "="),
+    ];
+        let page_keys: Keys = &[
+        ("j k  ↑ ↓", "select or, if there is nothing to select, scroll", "="),
+        ("l  → Enter", "open the selection. In a source file, → shows where the line was mentioned", "="),
+        ("q  Esc h ←", "go back. Alt-→ goes forward again. In the list, q quits Skein, and Esc returns to the previous conversation", "="),
+        ("Space b", "page down and up. d and u move by half a page, g and G to the beginning and end", "="),
+        ("/", "search this page or, in the list, everything", "="),
+        ("n N", "next and previous match", "="),
+        ("n i", "in the list: a new thread", "="),
+        ("i", "write a message about the selection. Esc returns to the page", "="),
+        (":", "a command", "="),
+        ("r", "on the page of a role: reset the selected setting", "="),
+        ("e", "open the file or role in your editor, $VISUAL or $EDITOR", "="),
+        ("v", "mark lines of a file to ask about them", "="),
+        ("│ ┊", "next to a source line: it was mentioned in this thread. Dashed: only the line number matches, and it may be a different line", "="),
+    ];
+        let everywhere: Keys = &[
+            (
+                "Ctrl-F",
+                "search everything: messages, subagents, files, lines of the open file",
+                "=",
+            ),
+            (
+                "Ctrl-N",
+                "go to a thread that needs your attention, or that ended after you left it",
+                "go to a thread that ended after you left it",
+            ),
+            (
+                "Ctrl-G",
+                "open your editor, also for the message you are writing",
+                "=",
+            ),
+            (
+                "Ctrl-L",
+                "",
+                "refresh the list. The open thread is updated automatically",
+            ),
+        ];
+        let menus: Keys = &[
+            (
+                "type",
+                "filter the list. ↑ ↓ select, Enter confirms, Esc closes without changes",
+                "=",
+            ),
+            ("Tab", "in /model: keeps a favorite", "="),
+        ];
+
+        let (mut near, mut rest) = (Vec::new(), Vec::new());
+        let mut add = |applies: bool, group: &str, id: String, name: String, what: &str| {
+            let group = if applies { "On this page" } else { group };
+            let entry = Item {
+                id,
+                name,
+                cols: vec![what.into()],
+                group: group.into(),
+                about: vec![(S::Plain, what.into())],
+                ..Item::default()
+            };
+            if applies { &mut near } else { &mut rest }.push(entry);
+        };
+        for v in self.verbs() {
+            let name = format!("/{} {}", v.name, v.args).trim_end().to_string();
+            let applies = here.contains(&v.name);
+            add(applies, v.group, format!("/{}", v.name), name, v.does);
+        }
+        for (group, keys) in [
+            ("Keys in a conversation", talk),
+            ("Keys on a page", page_keys),
+            ("Keys in a menu", menus),
+            ("Keys everywhere", everywhere),
+        ] {
+            for (key, what, without) in keys {
+                let what = if steers || *without == "=" {
+                    what
+                } else {
+                    without
+                };
+                if !what.is_empty() {
+                    let applies = here.contains(key) && group != "Keys in a menu";
+                    add(
+                        applies,
+                        group,
+                        format!("{group}: {key}"),
+                        key.to_string(),
+                        what,
+                    );
+                }
+            }
+        }
+        for state in [
+            State::Working,
+            State::Finished,
+            State::NeedsYou,
+            State::Failed,
+            State::Damaged,
+            State::Unknown,
+            State::Silent,
+            State::Stopped,
+        ] {
+            let what = format!("the thread is in the state “{}”", state.word());
+            let id = format!("symbol {}", state.word());
+            add(false, "Symbols", id, state.mark().to_string(), &what);
+        }
+        // Each group once, in the order in which it first appears.
+        let mut groups: Vec<String> = Vec::new();
+        for i in &rest {
+            if !groups.contains(&i.group) {
+                groups.push(i.group.clone());
+            }
+        }
+        rest.sort_by_key(|i| groups.iter().position(|g| *g == i.group));
+        near.append(&mut rest);
+        near
+    }
+
+    /// The keys and commands relevant to the page from which help was opened, as named in the help text.
+    fn useful(&self) -> Vec<&'static str> {
+        match self.place() {
+            Place::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
+            Place::Desk => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "n i",
+                "/",
+                ":",
+                "q  Esc h ←",
+                "Ctrl-L",
+                "archive",
+            ],
+            Place::Talk(w) | Place::Question(w) => {
+                let Some(a) = self.m.get(w) else {
+                    return Vec::new();
+                };
+                if a.busy() || a.ask.is_some() {
+                    return vec![
+                        "Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "queue", "unsend",
+                    ];
+                }
+                let mut out = vec![
+                    "Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "sources", "copy",
+                    "rename", "fork",
+                ];
+                out.push(if a.state == State::Finished {
+                    "archive"
+                } else {
+                    "retry"
+                });
+                out
+            }
+            Place::Code(..) => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "q  Esc h ←",
+                "/",
+                "n N",
+                "v",
+                "i",
+                "e",
+                "│ ┊",
+            ],
+            Place::Turns(_) | Place::Lines(..) | Place::Subagents(_) => {
+                vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
+            }
+            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
+            _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
+        }
+    }
+}

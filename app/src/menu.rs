@@ -16,6 +16,8 @@ pub enum MenuKind {
     Providers(String),
     /// The input history.
     Past,
+    /// The keys and commands.
+    Help,
     /// The messages before which a copy of this thread can end.
     Fork(String),
 }

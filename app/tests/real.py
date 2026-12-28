@@ -297,7 +297,7 @@ def one_thread(url):
     t.type("/cost " + first)
     t.key("Enter", wait=0.3)
     ok("/cost shows the total resource usage of a thread", re.search(r"Commands +1 · \d+ ms CPU time · peak memory of one process [\d,]+ (kB|MB)", t.screen()), t.screen())
-    for page in ("/cost", "/cost " + first, "/sources " + first, "/show " + first, "/show", "/help", "/list"):
+    for page in ("/cost", "/cost " + first, "/sources " + first, "/show " + first, "/show", "/list"):
         t.type(page, wait=0.05)
         t.key("Enter", wait=0.2)
         ok(f"{page.split()[0]} opens a page", re.search(r"(?m)^%|← |Enter opens", t.screen()) and "EXIT" not in t.screen(), t.screen())

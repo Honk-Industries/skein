@@ -22,6 +22,7 @@ use crate::{Verb, VERBS};
 use std::collections::{HashMap, HashSet};
 
 mod choose;
+mod help;
 mod read;
 
 /// Separates the description of an action from the names of attached images.
@@ -57,7 +58,6 @@ pub enum Place {
     Refs(String),
     /// The permissions and settings of a role, for a copy of the given thread or for a new one.
     Role(Option<String>, String),
-    Help,
 }
 
 impl Place {
@@ -1109,7 +1109,6 @@ impl App {
                 Place::Diff(_) => "last change".into(),
                 Place::Refs(_) => "sources".into(),
                 Place::Role(_, name) => format!("role {name}"),
-                Place::Help => "help".into(),
             });
         }
         out.iter().map(|s| clean(s)).collect::<Vec<_>>().join(" › ")
@@ -1373,7 +1372,6 @@ impl App {
                 w,
             ),
             Place::Refs(a) => view::refs_in_app(agent(a)?, self.m.now, w, Some(&self.source_pages)),
-            Place::Help => view::help(&self.verbs(), &self.useful(), self.world.knows("hurry"), w),
         })
     }
 
@@ -1402,62 +1400,6 @@ impl App {
         } else {
             format!("{path}:{from}-{to}")
         })
-    }
-
-    /// The keys and commands relevant to the page from which help was opened, as named in the help text.
-    fn useful(&self) -> Vec<&'static str> {
-        let Some(from) = self.stack.iter().rev().nth(1).map(|s| &s.place) else {
-            return Vec::new();
-        };
-        match from {
-            Place::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
-            Place::Desk => vec![
-                "j k  ↑ ↓",
-                "l  → Enter",
-                "n i",
-                "/",
-                ":",
-                "q  Esc h ←",
-                "Ctrl-L",
-                "archive",
-            ],
-            Place::Talk(w) | Place::Question(w) => {
-                let Some(a) = self.m.get(w) else {
-                    return Vec::new();
-                };
-                if a.busy() || a.ask.is_some() {
-                    return vec![
-                        "Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "queue", "unsend",
-                    ];
-                }
-                let mut out = vec![
-                    "Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "sources", "copy",
-                    "rename", "fork",
-                ];
-                out.push(if a.state == State::Finished {
-                    "archive"
-                } else {
-                    "retry"
-                });
-                out
-            }
-            Place::Code(..) => vec![
-                "j k  ↑ ↓",
-                "l  → Enter",
-                "q  Esc h ←",
-                "/",
-                "n N",
-                "v",
-                "i",
-                "e",
-                "│ ┊",
-            ],
-            Place::Turns(_) | Place::Lines(..) | Place::Subagents(_) => {
-                vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
-            }
-            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
-            _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
-        }
     }
 
     fn draft_key(&self) -> String {
@@ -1599,7 +1541,7 @@ impl App {
         }
         if line == "?" {
             return (
-                EnterAction::Show(Place::Help),
+                EnterAction::Menu(MenuKind::Help),
                 "Enter shows the keys and commands".into(),
             );
         }
@@ -1932,10 +1874,7 @@ impl App {
 
     /// The age of the displayed data, if it isn't updated automatically.
     fn as_of(&self) -> Option<String> {
-        if matches!(
-            self.place(),
-            Place::Role(..) | Place::Help | Place::Costs | Place::Stats
-        ) {
+        if matches!(self.place(), Place::Role(..) | Place::Costs | Place::Stats) {
             return None;
         }
         let looked = self
@@ -2546,7 +2485,7 @@ impl App {
                 }
             }
             "help" => (
-                EnterAction::Show(Place::Help),
+                EnterAction::Menu(MenuKind::Help),
                 "Enter shows the keys and commands".into(),
             ),
             "list" => (
@@ -2674,7 +2613,7 @@ impl App {
             Key::Text(t) if t == " " && empty && matches!(self.place(), Place::Question(_)) => {
                 self.scroll(self.term.h as isize * 2 / 3)
             }
-            Key::Text(t) if t == "?" && empty => self.go(Place::Help),
+            Key::Text(t) if t == "?" && empty => self.choose(MenuKind::Help, ""),
             Key::Text(t) => self.editor().insert(&t),
             Key::Paste(t) => self.editor().insert(&t),
             Key::NewLine => self.editor().insert("\n"),

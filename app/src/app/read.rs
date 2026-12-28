@@ -107,7 +107,7 @@ impl App {
             // In the list, this quits. Work continues.
             "q" if desk => return Ok(true),
             "q" => self.back(),
-            "?" => self.go(Place::Help),
+            "?" => self.choose(MenuKind::Help, ""),
             ":" => self.focus_input("/"),
             "/" if desk => self.focus_input("/search "),
             "/" => {

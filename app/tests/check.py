@@ -266,8 +266,15 @@ def paging():
     t.key("Up", "C-c", "Up", "Up", wait=0.2)
     ok("an edited draft survives recalling another message", re.search("(?m)^% begun again$", t.screen()), t.screen())
     t.key("C-u", "?", wait=0.3)
-    ok("? on an empty line opens the help page", t.on_page() and "as in a pager" in t.screen(), t.screen())
-    t.key("q", "Left", wait=0.3)
+    ok("? on an empty line opens help", "Help ›" in t.screen() and "On this page" in t.screen(), t.screen())
+    t.type("reverted", wait=0.2)
+    ok("help is searched by typing", "No matches" in t.screen(), t.screen())
+    t.key("C-u", wait=0.2)
+    t.type("provider and billing", wait=0.3)
+    ok("help also finds words in the descriptions", re.search(r"(?m)^› /model", t.screen()) and "/archive" not in t.screen(), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("Enter in help writes the command without running it", re.search(r"(?m)^model for|^Model for|^% /model", t.screen()), t.screen())
+    t.key("Escape", "C-u", "Left", wait=0.3)
     ok("← on an empty line opens the list", "Enter opens exec-limit" in t.screen() and t.on_page(), t.screen())
     # The list: filtering by name works as in other menus.
     t.key("G", "g", "j", "j", "k", wait=0.2)
@@ -841,18 +848,15 @@ def hints():
         ok(f"{w} columns: the hints use one row and include who needs the user", "needs you" in rows[0] and "needs you" not in rows[1] and "? help" not in rows[1], t.screen())
         ok(f"{w} columns: the model, billing and cost are shown in full", " ".join(" ".join(rows[1:]).split()) == said, (rows, said))
     t.size(100, 34)
-    t.type("?")
-    t.key("Enter")
+    t.type("?", wait=0.3)
     s = t.screen()
-    here = s.split("\nIn a conversation\n")[0]
-    ok("help for a finished thread begins with its applicable commands", "Here" in s and "/copy" in here and "/archive" in here and "/stop" not in here, s)
-    t.key("End")
-    ok("help lists each remaining command once, further down", "/stop" in t.screen() and "/copy" not in t.screen(), t.screen())
+    here = s.split("\n  Threads\n")[0]
+    ok("help for a finished thread begins with its applicable commands", "On this page" in s and "/copy" in here and "/archive" in here and "/stop" not in here, s)
+    ok("help lists the remaining commands further down", "/stop" in s.split("\n  Threads\n")[1], s)
     t.close()
     t = T(100, 34, "desk")
-    t.type("?")
-    t.key("Enter")
-    here = t.screen().split("\nIn a conversation\n")[0]
+    t.type("?", wait=0.3)
+    here = t.screen().split("\n  Threads\n")[0]
     ok("help for the list begins with the list's commands", "/archive" in here and "/copy" not in here, t.screen())
     t.close()
 
@@ -888,7 +892,7 @@ def sizes():
         t = T(w, h, "desk")
         s = used[w] = t.screen()
         ok(f"{w}x{h}: the start screen says whether the user is needed and what Enter does", ("need you" in s or w == 20) and "Enter opens" in s, s)
-        for page in ("/subagents heat", "/help", "/cost heat", "/show exec-limit", "/show"):
+        for page in ("/subagents heat", "/cost heat", "/show exec-limit", "/show"):
             t.type(page, wait=0.05)
             t.key("Enter", wait=0.1)
             lines = t.screen().split("\n")
@@ -1023,7 +1027,7 @@ def subagents():
         t.key("Down", wait=0.05)
     t.key("Enter")
     s = t.screen()
-    ok("a subagent opens as a conversation, and its task is not shown as the user's message", "> Find what quotes" in s and "% Find" not in s and "Say something to contract-traps" in s, s)
+    ok("a finished subagent opens as a page, and its task is not shown as the user's message", "> Find what quotes" in s and "% Find" not in s and "contract-traps › turn" in s, s)
     t.key("Left")
     ok("← returns to the list of subagents", "The subagents of heat-pumps" in t.screen(), t.screen())
     t.key("Left")

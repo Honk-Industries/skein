@@ -118,6 +118,15 @@ impl App {
                 ];
                 Ok(m)
             }
+            MenuKind::Help => {
+                let mut m = Menu::new(what.clone(), "Help", self.help_items());
+                m.keys = vec![
+                    "Enter types the command",
+                    "Esc closes",
+                    "man skein describes the shell commands",
+                ];
+                Ok(m)
+            }
             MenuKind::Setting(key) => {
                 let Place::Role(_, name) = self.place() else {
                     return Err("Open a role first.".into());
@@ -882,6 +891,14 @@ impl App {
                 }
             }
             MenuKind::Setting(key) => self.set(&key, &i),
+            MenuKind::Help => {
+                self.menus.clear();
+                if i.id.starts_with('/') {
+                    // The user adds the argument, or presses Enter again.
+                    self.save_replaced_text();
+                    self.focus_input(&format!("{} ", i.id));
+                }
+            }
             MenuKind::Past => {
                 self.menus.clear();
                 // Save the draft in the input history.
