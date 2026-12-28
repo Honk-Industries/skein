@@ -1219,7 +1219,7 @@ def helping(url):
     # A web subagent. The host name can't exist, so no request is sent.
     json.dump({"routes": ["mock"], "web": True, "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/far.json", "w"))
     out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"subagents": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
-    ok("skein show lists the pages a web subagent requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "was not found" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
+    ok("skein show lists the pages a web subagent requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "could not be resolved" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
     # A search subagent. The key file doesn't exist, so no request is sent.
     os.makedirs(h.dir + "/.config/skein/search", exist_ok=True)
     json.dump({"service": "parallel", "url": "https://eu.parallel.ai/v1/search", "mode": "fast", "credential_file": h.dir + "/none.key", "price_usd": "0.001", "checked_on": "2026-12-26"}, open(h.dir + "/.config/skein/search/parallel.json", "w"))

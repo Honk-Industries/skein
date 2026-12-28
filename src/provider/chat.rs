@@ -116,8 +116,7 @@ pub(crate) fn render_checked(
     let fits = |r: &ModelRequest| {
         r.system.as_deref() == system
             && r.params["tools"] == params["tools"]
-            && r.params[crate::prompts::PROMPT_VERSION_PARAM]
-                == params[crate::prompts::PROMPT_VERSION_PARAM]
+            && crate::prompts::PromptVersion::from_recorded_params(&r.params).ok() == Some(version)
     };
     let bound = params["model"]
         .as_str()

@@ -89,13 +89,9 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
     struct Warning {
         message: String,
     }
-    let all: Response = serde_json::from_slice(raw).map_err(|e| {
+    let all: Response = serde_json::from_slice(raw).map_err(|error| {
         // Don't include the JSON parser's message, which would quote the response.
-        format!(
-            "its reply cannot be read, from line {}, column {}",
-            e.line(),
-            e.column()
-        )
+        crate::prompts::errors::search_invalid_json(error.line(), error.column())
     })?;
     let one = |r: SearchResult| Found {
         url: r.url,

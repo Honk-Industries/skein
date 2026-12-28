@@ -394,7 +394,7 @@ fn search_subagent_opens_results_and_everything_is_recorded() {
     let first = text(&r[0]["output"]);
     assert!(
         first.starts_with(
-            "⟦1⟧ https://docs.example/landlock\nA title · dated 2026-01-15 by the service\nRules"
+            "⟦1⟧ https://docs.example/landlock\nA title · published 2026-01-15 (reported by search service)\nRules"
         ),
         "{first}"
     );
@@ -588,7 +588,7 @@ fn context_with_private_data_cannot_write_search_queries() {
         vec![look(), sends(told, json!({}))],
     );
     assert!(
-        text(&r[1]["error"]).contains("you have seen files, what commands printed"),
+        text(&r[1]["error"]).contains("because this thread has seen local files, command output"),
         "{}",
         r[1]
     );
@@ -604,7 +604,7 @@ fn context_with_private_data_cannot_write_search_queries() {
         ],
     );
     assert!(
-        text(&r[1]["error"]).contains("has to be words of the user"),
+        text(&r[1]["error"]).contains("exact, contiguous quotation from the user's message"),
         "{}",
         r[1]
     );
@@ -640,7 +640,7 @@ fn context_with_private_data_cannot_write_search_queries() {
         ],
     );
     assert!(
-        text(&r[1]["error"]).contains("what a subagent brought from there"),
+        text(&r[1]["error"]).contains("file-reading subagent responses"),
         "{}",
         r[1]
     );
@@ -656,7 +656,7 @@ fn context_with_private_data_cannot_write_search_queries() {
     c.stdin.take().unwrap().write_all(b"a letter").unwrap();
     c.wait().unwrap();
     assert!(
-        text(&piped.results("t")[0]["error"]).contains("piped in"),
+        text(&piped.results("t")[0]["error"]).contains("piped input"),
         "{:?}",
         piped.results("t")
     );
@@ -752,7 +752,7 @@ fn command_that_did_not_run_still_counts_as_private() {
         r[0]
     );
     assert!(
-        text(&r[1]["error"]).contains("has to be words of the user"),
+        text(&r[1]["error"]).contains("exact, contiguous quotation from the user's message"),
         "{}",
         r[1]
     );
@@ -805,13 +805,13 @@ fn search_and_web_are_separate_permissions() {
         searches[0]
     );
     // If a lead omits it, the call is rejected and no subagent starts.
-    assert!(text(&sent(&home, json!(true), json!(null)).0["error"]).contains("say whether"));
+    assert!(text(&sent(&home, json!(true), json!(null)).0["error"]).contains("may search"));
     home.role(json!({"search": null}));
     assert!(text(&sent(&home, json!(false), json!(true)).0["error"])
-        .contains("sends no subagents to search"));
+        .contains("does not allow web search"));
     home.role(json!({"web": false}));
     assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
-        .contains("sends no subagents to the web"));
+        .contains("does not allow web access"));
     assert_eq!(queries(&web).len(), 2);
     // The lead never has these tools itself, and they are offered to subagents only if the role allows it.
     for b in seen
@@ -885,12 +885,12 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
     // Two for each subagent. The one that received the shared result without a request has one more.
     assert_eq!(sent.len(), 16, "{sent:?}");
     let shared = (0..8)
-        .filter(|n| home.results(&format!("t/h{n}"))[0]["asked_before"].is_string())
+        .filter(|n| home.results(&format!("t/h{n}"))[0]["cached_in_turn"].is_string())
         .count();
     assert_eq!(shared, 7);
     let last = home.results("t/h0").pop().unwrap();
     assert!(
-        text(&last["error"]).contains("the searches of this turn are used up"),
+        text(&last["error"]).contains("search limit for this turn is exhausted"),
         "{last}"
     );
     let costs = (0..8)
@@ -915,7 +915,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
     let two = json!({"subagents": [who("h8", "say x"), who("h9", "say y")]});
     let r = home.lead("q", vec![("delegate", two)]).remove(0);
     assert!(
-        text(&r["error"]).contains("of the 1 search for one turn"),
+        text(&r["error"]).contains("only 1 of 1 search remains for this turn (max_searches)"),
         "{r}"
     );
 }
@@ -976,7 +976,7 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
         assert_eq!(all.len(), if lasts { 1 } else { 2 }, "{what}: {all:?}");
         assert_eq!(r[2]["error"].is_null(), !lasts, "{what}: {}", r[2]);
         assert!(
-            lasts || second.ends_with("the same is not sent twice in a turn, so use other words"),
+            lasts || second.ends_with("duplicate queries are blocked for the rest of this turn, so use different search terms"),
             "{second}"
         );
         assert!(
@@ -984,7 +984,7 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
             "{what}"
         );
         assert!(
-            what != "poor" || second.ends_with("go on without searching"),
+            what != "poor" || second.ends_with("continue without searching"),
             "{second}"
         );
         assert!(!format!("{r:?}").contains(KEY) && !format!("{r:?}").contains('\u{1b}'));
@@ -995,14 +995,14 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
     };
     thread::scope(|s| {
         for case in [
-            ("broken", "its reply cannot be read"),
+            ("broken", "invalid JSON response"),
             ("bad", "HTTP 422: no [31m [key]"),
             ("moved", "HTTP 307"),
-            ("large", "more than 2097152 bytes"),
+            ("large", "exceeded 2097152 bytes"),
             ("busy", "HTTP 429: slow down"),
             ("down", "HTTP 503: Service unavailable"),
             ("later", "HTTP 429: too many"),
-            ("odd", "its reply cannot be read, from line 1"),
+            ("odd", "invalid JSON response at line 1"),
             ("poor", "HTTP 402: Insufficient credit"),
         ] {
             s.spawn(move || each(case));
@@ -1090,14 +1090,14 @@ fn search_results_cannot_forge_skein_output() {
         "{shown:?}"
     );
     assert_eq!(
-        r[0]["left_out"],
-        "8 pages whose address Skein does not open"
+        r[0]["omitted_pages"],
+        "8 pages omitted because their URLs are not permitted"
     );
     // Neither an invented number nor that of an omitted link can be opened.
     assert!(
         r[1..3]
             .iter()
-            .all(|r| text(&r["error"]).starts_with("there is no number")),
+            .all(|r| text(&r["error"]).starts_with("invalid link number")),
         "{r:?}"
     );
     assert!(r[3]["error"].is_null());
@@ -1287,8 +1287,7 @@ fn search_settings_are_validated_before_sending() {
     home.service(json!({"mode": "basic", "credential_file": key}));
     let r = home.send("search a; say done", "search a; say done");
     assert!(
-        text(&r["error"])
-            .contains("searched with Parallel (eu.parallel.ai, fast), and now it would be"),
+        text(&r["error"]).contains("previously searched with Parallel (eu.parallel.ai, fast), not"),
         "{r}"
     );
     assert_eq!(queries(&web).len(), 1);
@@ -1355,7 +1354,10 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
         &go("What of it is true?", subagent(json!({"search": true}))),
         true,
     );
-    assert!(text(&back["error"]).contains("words of the user"), "{back}");
+    assert!(
+        text(&back["error"]).contains("exact, contiguous quotation from the user's message"),
+        "{back}"
+    );
     assert_eq!(queries(&web).len(), 1);
     let bodies = seen.lock().unwrap();
     let leads = bodies.iter().filter(|b| b.to_string().contains("GO0"));

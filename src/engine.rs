@@ -500,9 +500,10 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
         }
     };
     if is_cancelled() {
-        let (mut result, notice) = refuse(false, "you stopped it before this ran".to_string());
-        result.error = result.error.map(|e| format!("stopped_by_owner: {e}"));
-        return (result, notice);
+        return refuse(
+            false,
+            crate::prompts::errors::EXEC_STOPPED_BEFORE_RUN.to_string(),
+        );
     }
     let done = match view.run(&args, wall, is_cancelled) {
         Ok(done) => done,
@@ -518,8 +519,8 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
             None
         }
         End::Signalled(signal) => Some(format!("killed_by_signal: ended by signal {signal}")),
-        End::TimedOut => Some("timed_out: stopped at its time limit".to_string()),
-        End::Cancelled => Some("stopped_by_owner: you stopped it".to_string()),
+        End::TimedOut => Some(crate::prompts::errors::EXEC_TIMED_OUT.to_string()),
+        End::Cancelled => Some(crate::prompts::errors::EXEC_STOPPED.to_string()),
     };
     let error = match (error, done.left) {
         (e, None) => e,
@@ -1022,10 +1023,10 @@ pub fn execute(
                         } else if wall.is_zero() {
                             refuse(crate::prompts::errors::TOOL_REFUSED_TIME_FOR_ANSWER.to_string())
                         } else if tool_calls > limits.max_tool_calls {
-                            refuse(format!(
-                                "tool_call_limit_exceeded: not run, the role allows {} for one turn (max_tool_calls in its file)",
-                                counted(limits.max_tool_calls.into(), "command")
-                            ))
+                            refuse(crate::prompts::errors::tool_call_limit_exceeded(&counted(
+                                limits.max_tool_calls.into(),
+                                "command",
+                            )))
                         } else if let (Some(view), "exec") = (&view, call.function.name.as_str()) {
                             let run = || {
                                 let began = Instant::now();
@@ -1186,10 +1187,8 @@ pub fn execute(
                     // A third request would only add cost, and an answer that arrives too late is useless.
                     let late = answer_now && max_wall.saturating_sub(start.elapsed()) < reserve / 2;
                     if (ignored_instruction || late) && requests < max_requests {
-                        return Err(limit(format!(
-                            "wall_time_exceeded: little is left of the {} that the role allows for one turn \
-                             (max_wall_seconds in its file), and it gave no answer",
-                            counted(max_wall.as_secs(), "second")
+                        return Err(limit(crate::prompts::errors::wall_time_exceeded_no_answer(
+                            &counted(max_wall.as_secs(), "second"),
                         )));
                     }
                     ignored_instruction |= answer_now;
@@ -1200,7 +1199,7 @@ pub fn execute(
     let done = run();
     done.map_err(|Ended { why, error }| {
         // If the response itself contains the reason for the failure, it isn't recorded twice.
-        let said = why == Why::Failed
+        let already_recorded = why == Why::Failed
             && matches!(
                 journal.thread().records.last(),
                 Some(Record::Receipt {
@@ -1208,12 +1207,12 @@ pub fn execute(
                     ..
                 })
             );
-        if attended && !said {
+        if attended && !already_recorded {
             let detail = match why {
                 Why::Stopped if crate::follow::was_lead_lost() => {
-                    "its lead is no longer running".to_string()
+                    crate::prompts::errors::LEAD_TERMINATED.to_string()
                 }
-                Why::Stopped => "stopped_by_owner: you stopped it".to_string(),
+                Why::Stopped => crate::prompts::errors::EXEC_STOPPED.to_string(),
                 _ => error.clone(),
             };
             // If this can't be written either, the thread is shown as interrupted, which is correct.

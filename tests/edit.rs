@@ -1397,7 +1397,7 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     );
     let sent = seen.lock().unwrap()[1].clone();
     assert!(
-        sent.contains("Is 90 enough?") && sent.contains("can be changed"),
+        sent.contains("Is 90 enough?") && sent.contains("Writable directories:"),
         "{sent}"
     );
     assert_eq!(home.skein(&["undo", "x-2"]).0, 0);
@@ -1413,7 +1413,7 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
         .unwrap()
         .last()
         .unwrap()
-        .contains("Nothing there can be changed and there is no network. If the user asks"));
+        .contains("All files are read-only and network access is disabled. If the user asks"));
 }
 
 #[test]

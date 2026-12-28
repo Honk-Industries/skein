@@ -379,7 +379,7 @@ fn web_subagent_opens_user_addresses_and_follows_links() {
     let all = seen.lock().unwrap();
     let reads: Vec<&Value> = all
         .iter()
-        .filter(|b| text(&b["messages"][0]["content"]).contains("You read public pages"))
+        .filter(|b| text(&b["messages"][0]["content"]).contains("retrieve public web pages"))
         .collect();
     assert!(!reads.is_empty());
     for b in reads {
@@ -603,16 +603,16 @@ fn redirect_to_another_site_is_not_followed() {
         r[2]
     );
     for (n, why) in [
-        (3, "it leads to nothing that can be opened"),
-        (4, "it leads to nothing that can be opened"),
-        (5, "without end"),
-        (6, "it is no page of text but image/png"),
-        (7, "packed"),
+        (3, "redirect target is not a valid public URL"),
+        (4, "redirect target is not a valid public URL"),
+        (5, "exceeded maximum redirect limit"),
+        (6, "unsupported content type: image/png"),
+        (7, "compressed Content-Encoding"),
         (8, "HTTP 404"),
-        (9, "leads to 10.0.0.7, which is no public address"),
-        (10, "leads to 192.168.0.1, which is no public address"),
-        (11, "was not found"),
-        (13, "there is no number 99: they go from 1 to 13"),
+        (9, "resolved to non-public IP address 10.0.0.7"),
+        (10, "resolved to non-public IP address 192.168.0.1"),
+        (11, "resolved to no addresses"),
+        (13, "invalid link number 99: valid range is 1 to 13"),
     ] {
         assert!(text(&r[n]["error"]).contains(why), "{n}: {}", r[n]);
     }
@@ -686,23 +686,23 @@ fn unreadable_page_content_is_reported() {
     );
     let r = home.results("t/w");
     assert!(
-        text(&r[0]["doubt"]).starts_with("2 characters of it cannot be read"),
+        text(&r[0]["warnings"]).starts_with("2 undecodable characters"),
         "{}",
         r[0]
     );
     assert!(
-        text(&r[1]["doubt"]).contains("perhaps scripts make this page"),
+        text(&r[1]["warnings"]).contains("page may require JavaScript"),
         "{}",
         r[1]
     );
     assert!(
-        text(&r[2]["around_it"]).contains("at the end of its file")
+        text(&r[2]["non_main_content"]).contains("at the end of 3.txt")
             && !text(&r[2]["output"]).contains("Withdrawn")
     );
     assert_eq!(r[3]["output"], "Withdrawn in 2024\n");
     assert_eq!(r[4]["output"], "1: €50, 10–20 seats");
     assert!(
-        text(&r[5]["doubt"]).contains("a long list or discussion may be missing parts"),
+        text(&r[5]["warnings"]).contains("lists or discussions may be incomplete"),
         "{}",
         r[5]
     );
@@ -731,12 +731,12 @@ fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
         "{shown}"
     );
     assert!(
-        text(&r[1]["error"]).contains("no number 2")
-            && text(&r[2]["error"]).contains("no number 0")
+        text(&r[1]["error"]).contains("invalid link number 2")
+            && text(&r[2]["error"]).contains("invalid link number 0")
     );
     // An address in an answer doesn't become one that can be opened.
     home.send("Go on.", "open 2; say done");
-    assert!(text(&home.results("t/w")[3]["error"]).contains("no number 2"));
+    assert!(text(&home.results("t/w")[3]["error"]).contains("invalid link number 2"));
     assert_eq!(asked(&web), ["a.example/"]);
 }
 
@@ -805,7 +805,7 @@ fn subagents_share_fetched_pages_and_respect_busy_sites() {
             "{r:?}"
         );
         assert!(
-            text(&r[5]["error"]).contains("busy.example asks to be left alone"),
+            text(&r[5]["error"]).contains("busy.example rate-limited requests (HTTP 429)"),
             "{}",
             r[5]
         );
@@ -1019,14 +1019,17 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
         "a correct horse, battery staple",
     ] {
         let e = of(&home.send(own, &format!("Look for {hidden}")));
-        assert!(e.contains("stands only in files"), "{hidden}: {e}");
+        assert!(
+            e.contains("terms found only in private local material"),
+            "{hidden}: {e}"
+        );
     }
     let named = home.send_all(
         own,
         json!([{"name": "zanzibarium", "task": "open 1", "web": true}]),
     );
     assert!(
-        of(&named).contains("stands only in files"),
+        of(&named).contains("terms found only in private local material"),
         "the subagent's name must not reveal the private text: {named}"
     );
     let folder = home
@@ -1070,25 +1073,28 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
         json!([{"name": "reader", "task": "run cat a.txt; say it"}]),
     );
     let e = of(&home.send_all("", one(json!({"give": ["reader"]}))));
-    assert!(e.contains("read files, so its answer does not go"), "{e}");
-    assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("change no files"));
+    assert!(e.contains("had local file access"), "{e}");
+    assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("read-only"));
     // Continuing a web subagent doesn't require the option again, and private data still can't be sent.
     let back = home.send_all("", json!([{"name": "w", "task": "say x"}]));
     assert_eq!(back["subagents"][0]["answer"], "x", "{back}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "say x", "web": false}])));
-    assert!(e.contains("reads the web, and sees no files"), "{e}");
+    assert!(e.contains("web only (no file access)"), "{e}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "look for 734512"}])));
-    assert!(e.contains("stands only in files"), "{e}");
+    assert!(
+        e.contains("terms found only in private local material"),
+        "{e}"
+    );
     let e = of(&home.send_all(
         "",
         json!([{"name": "w", "task": "say x", "give": ["reader"]}]),
     ));
-    assert!(e.contains("read files, so its answer does not go"), "{e}");
+    assert!(e.contains("had local file access"), "{e}");
     let e = of(&home.send_all(
         "",
         json!([{"name": "reader", "task": "say x", "web": true}]),
     ));
-    assert!(e.contains("reads files, and not the web"), "{e}");
+    assert!(e.contains("local files (no web access)"), "{e}");
     let mut c = home.command(&["reply", "t", &go("", one(json!({"give": ["user"]})))]);
     let mut child = c
         .stdin(Stdio::piped())
@@ -1104,7 +1110,10 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
         .unwrap();
     assert!(child.wait().unwrap().success());
     let last = home.results("t").pop().unwrap();
-    assert!(of(&last).contains("piped in does not go"), "{last}");
+    assert!(
+        of(&last).contains("piped input cannot be passed to a web or search subagent"),
+        "{last}"
+    );
     // The user can't pass piped input to a web subagent either.
     let mut c = home.command(&["reply", "t/w", "say x"]);
     let mut child = c
@@ -1153,7 +1162,10 @@ fn only_user_roles_can_allow_web_access() {
     let (at, web) = sites(|_, _| page("<p>x"));
     let home = Home::new(&url, &at, json!({}));
     let back = home.send("no address here", "say x");
-    assert!(text(&back["error"]).contains("wrote no address"), "{back}");
+    assert!(
+        text(&back["error"]).contains("no URLs are available"),
+        "{back}"
+    );
     let offer = |b: &Value| {
         b["tools"][1]["function"]["parameters"]
             .to_string()
@@ -1187,7 +1199,7 @@ fn only_user_roles_can_allow_web_access() {
     seen.lock().unwrap().clear();
     let back = home.send("https://a.example/", "open 1; say done");
     assert!(
-        text(&back["error"]).contains("sends no subagents to the web"),
+        text(&back["error"]).contains("does not allow web access"),
         "{back}"
     );
     assert!(!offer(&seen.lock().unwrap()[0]));
@@ -1270,7 +1282,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
         json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}]),
     ));
     assert!(
-        text(&results("t")[1]["error"]).contains("there are no files here"),
+        text(&results("t")[1]["error"]).contains("role has no file access"),
         "{:?}",
         results("t")
     );

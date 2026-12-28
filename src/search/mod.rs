@@ -224,17 +224,23 @@ fn parse_question(arguments: &str, service: &SearchService) -> Result<Question, 
         .map_err(|error| format!("invalid_tool_arguments: {error}"))?;
     question.goal = question.goal.filter(|goal| !goal.trim().is_empty());
     if question.queries.is_empty() || question.queries.len() > service.wordings() {
-        return Err(format!("give between 1 and {} queries", service.wordings()));
+        return Err(crate::prompts::errors::search_query_count_error(
+            service.wordings(),
+        ));
     }
-    let long = |text: &String, most: usize| text.chars().count() > most;
+    let exceeds_limit = |text: &String, limit: usize| text.chars().count() > limit;
     if question
         .queries
         .iter()
-        .any(|t| t.trim().is_empty() || long(t, MAX_QUERY_CHARS))
-        || question.goal.iter().any(|g| long(g, MAX_GOAL_CHARS))
+        .any(|t| t.trim().is_empty() || exceeds_limit(t, MAX_QUERY_CHARS))
+        || question
+            .goal
+            .iter()
+            .any(|g| exceeds_limit(g, MAX_GOAL_CHARS))
     {
-        return Err(format!(
-            "a query has between 1 and {MAX_QUERY_CHARS} letters, and the goal no more than {MAX_GOAL_CHARS}"
+        return Err(crate::prompts::errors::search_query_length_error(
+            MAX_QUERY_CHARS,
+            MAX_GOAL_CHARS,
         ));
     }
     Ok(question)
@@ -296,21 +302,18 @@ fn claim(
         }
         thread::sleep(rest.min(Duration::from_millis(500)));
     }
-    let rests = web::blocked_until(&page_cache.file(&all))
-        .map(|(why, end)| (why, end.saturating_sub(now_ms() / 1000)));
-    let (this, none) = (
-        web::blocked_until(&page_cache.file(&this)),
-        "; go on without searching",
-    );
-    match (rests, this) {
+    let service_backoff = web::blocked_until(&page_cache.file(&all))
+        .map(|(reason, end)| (reason, end.saturating_sub(now_ms() / 1000)));
+    let query_blocked = web::blocked_until(&page_cache.file(&this));
+    match (service_backoff, query_blocked) {
         // Errors that can't be resolved within this turn are reported without a time.
-        (Some((why, left)), _) if left > 3600 => Err(format!("{why}{none}")),
-        (_, Some((why, _))) => Err(format!(
-            "{why}; the same is not sent twice in a turn, so use other words"
-        )),
-        (Some((why, left)), None) => Err(format!(
-            "{why}, and is not asked again for {}",
-            counted(left, "second")
+        (Some((reason, left)), _) if left > 3600 => {
+            Err(crate::prompts::errors::search_permanent_error(&reason))
+        }
+        (_, Some((reason, _))) => Err(crate::prompts::errors::search_duplicate_blocked(&reason)),
+        (Some((reason, left)), None) => Err(crate::prompts::errors::search_temporary_backoff(
+            &reason,
+            &counted(left, "second"),
         )),
         (None, None) => Ok(Claim::Acquired(held)),
     }
@@ -345,7 +348,7 @@ fn ask(
     // Recorded before sending, so that other subagents don't repeat the search if this process dies before
     // recording a result.
     not(
-        "it was sent already, and what came of it is not known",
+        crate::prompts::errors::SEARCH_SENT_OUTCOME_UNKNOWN,
         &this,
         REST_OF_TURN,
     );
@@ -378,13 +381,13 @@ fn ask(
             Kind::Parallel => parallel::why(&raw),
         };
         // This is untrusted text. It must not contain the key or control the terminal.
-        let said = said.map_or(String::new(), |words| {
+        let detail = said.map_or(String::new(), |words| {
             format!(
                 ": {}",
                 short(&short(&words, usize::MAX).replace(secret, "[key]"), 300)
             )
         });
-        let error = format!("{} answered HTTP {status}{said}", service.name);
+        let error = crate::prompts::errors::search_http_error(&service.name, status, &detail);
         not(&error, &this, REST_OF_TURN);
         match status {
             // Errors related to the key, billing or the account affect all searches until the user resolves
@@ -475,10 +478,7 @@ pub(crate) fn run(
         Ok(Claim::Finished(kept)) => (kept, true, false),
         Ok(Claim::Acquired(held)) => {
             if context.searches == 0 {
-                return not(
-                    false,
-                    "nothing was sent: the searches of this turn are used up; go on with what you have".into(),
-                );
+                return not(false, crate::prompts::errors::SEARCH_LIMIT_EXHAUSTED.into());
             }
             if let Err(e) = may(journal) {
                 return not(false, format!("nothing was sent: {e}"));
@@ -554,35 +554,34 @@ pub(crate) fn run(
         .into_iter()
         .map(str::to_string)
         .collect();
-    let told = format_results(&kept.reply, known, context.opens);
+    let formatted = format_results(&kept.reply, known, context.opens);
     let mut content = json!({
         "file": format!("s{number}.txt"),
         "by": service.name,
-        "pages": told.pages,
-        "output": told.shown,
+        "pages": formatted.pages,
+        "output": formatted.shown,
         "searches_left": left,
     });
     if shared {
-        content["asked_before"] = json!("this was asked in this turn already, so nothing was sent, and the passages were chosen for whoever asked first");
+        content["cached_in_turn"] = json!(crate::prompts::errors::SEARCH_CACHED_IN_TURN);
     }
-    if told.pages == 0 {
-        content["output"] = json!("Nothing was found. Try other words, or fewer.");
+    if formatted.pages == 0 {
+        content["output"] = json!(crate::prompts::errors::SEARCH_EMPTY_RESULTS);
     }
-    if told.dropped > 0 {
-        content["left_out"] = json!(format!(
-            "{} whose address Skein does not open",
-            counted(told.dropped, "page")
+    if formatted.dropped > 0 {
+        content["omitted_pages"] = json!(crate::prompts::errors::search_omitted_pages_notice(
+            &counted(formatted.dropped, "page")
         ));
     }
     if !kept.reply.warnings.is_empty() {
-        let all = kept
+        let warnings = kept
             .reply
             .warnings
             .iter()
             .take(5)
             .map(|w| short(w, 300))
             .collect::<Vec<_>>();
-        content["warnings"] = json!(all.join("; "));
+        content["warnings"] = json!(warnings.join("; "));
     }
     let record = Record::Search {
         id: id.to_string(),
@@ -593,9 +592,9 @@ pub(crate) fn run(
         goal: question.goal.filter(|_| !shared),
         asked_at: kept.at,
         shared,
-        pages: told.pages as u32,
-        text: told.text,
-        links: told.links,
+        pages: formatted.pages as u32,
+        text: formatted.text,
+        links: formatted.links,
     };
     let done = ToolResult {
         ran: true,
@@ -666,7 +665,7 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
         let dated = found
             .dated
             .as_deref()
-            .map(|d| format!("dated {} by the service", short(d, 20)));
+            .map(|date| crate::prompts::errors::search_result_published_date(&short(date, 20)));
         let about = [title, dated]
             .into_iter()
             .flatten()

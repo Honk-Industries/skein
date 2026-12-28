@@ -9,19 +9,20 @@ use super::{historical, PromptVersion};
 /// Instruction injected on the final reserved request of a turn.
 /// Recorded verbatim in `ModelRequest.params["last"]`, so updating this constant never affects
 /// historical request hash verification.
-pub const ANSWER_NOW: &str =
-    "[from Skein, not from the user: this turn is at its end, and nothing more is \
-     run in it. Answer now: give the result as far as you have it, and say what is missing.]";
+pub(crate) const ANSWER_NOW: &str =
+    "[from Skein, not from the user: this turn has reached its request or time limit; no further \
+     tool calls will run. Provide your final answer now based on the evidence gathered, and state \
+     what remains unverified or incomplete.]";
 
 /// Synthetic tool result when a turn stopped before a requested tool call ran.
-pub const TOOL_NOT_RUN: &str = "not_run: the run stopped before this call";
+pub(crate) const TOOL_NOT_RUN: &str = "not_run: the run stopped before this call";
 
 /// Synthetic tool result when a turn stopped during a tool call with no recorded receipt.
-pub const TOOL_OUTCOME_UNKNOWN: &str =
+pub(crate) const TOOL_OUTCOME_UNKNOWN: &str =
     "outcome_unknown: the run stopped during this call; it was not repeated";
 
 /// Format the notice replacing omitted command output in history.
-pub fn shortened_output(
+pub(crate) fn shortened_output(
     lines: usize,
     bytes: usize,
     omitted_bytes: Option<u64>,
@@ -43,7 +44,7 @@ pub fn shortened_output(
 }
 
 /// Format the notice appended to a user turn whose attached images were omitted.
-pub fn omitted_images(names: &[&str], by_user: bool, version: PromptVersion) -> String {
+pub(crate) fn omitted_images(names: &[&str], by_user: bool, version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::omitted_images(names, by_user),
         PromptVersion::V2 => {
@@ -57,7 +58,7 @@ pub fn omitted_images(names: &[&str], by_user: bool, version: PromptVersion) -> 
 }
 
 /// Format the synthetic user turn notifying the model that a prior turn's file edits were undone.
-pub fn undone_changes(asked: &str, files: &[String], version: PromptVersion) -> String {
+pub(crate) fn undone_changes(asked: &str, files: &[String], version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::undone_changes(asked, files),
         PromptVersion::V2 => format!(
@@ -69,7 +70,7 @@ pub fn undone_changes(asked: &str, files: &[String], version: PromptVersion) -> 
 }
 
 /// Prefix for the numbered list of user-provided URLs given to web subagents.
-pub fn user_urls_prefix(version: PromptVersion) -> &'static str {
+pub(crate) fn user_urls_prefix(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::USER_URLS_PREFIX,
         PromptVersion::V2 => "[from Skein: URLs provided by the user that you can open by number]",
@@ -77,7 +78,7 @@ pub fn user_urls_prefix(version: PromptVersion) -> &'static str {
 }
 
 /// Leading instruction block explaining Skein's XML transcript format to Claude Code.
-pub fn claude_code_intro(version: PromptVersion) -> &'static str {
+pub(crate) fn claude_code_intro(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTRO,
         PromptVersion::V2 => {
@@ -89,7 +90,7 @@ pub fn claude_code_intro(version: PromptVersion) -> &'static str {
 }
 
 /// Trailing notice sent to Claude Code when resuming an interrupted turn mid-tool-loop.
-pub fn claude_code_interrupted(version: PromptVersion) -> &'static str {
+pub(crate) fn claude_code_interrupted(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTERRUPTED,
         PromptVersion::V2 => "The previous turn was interrupted here. Continue from this point.",

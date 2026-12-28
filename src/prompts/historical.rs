@@ -21,13 +21,25 @@ pub(crate) const LEGACY_HELPER_WRAPPER: SubagentWrapper = SubagentWrapper {
     tag: "helper",
 };
 
+/// Historical V1 wrapper for user-requested subagent results recorded with the `"subagents"` key
+/// before `PromptVersion::V2`. Frozen independently of `subagents::LIVE_SUBAGENT_WRAPPER`.
+pub(crate) const HISTORICAL_SUBAGENT_WRAPPER: SubagentWrapper = SubagentWrapper {
+    introduction: "[from Skein, not from the user: the user assigned this to subagents before asking you. They did \
+                   not see this conversation. Their results can be wrong, so verify what matters.]",
+    no_results: "They returned no results",
+    no_reason: "no reason was recorded",
+    no_answer: "no answer",
+    bytes_omitted: "more bytes were omitted",
+    tag: "subagent",
+};
+
 /// Select the historical V1 wrapper based on whether the recorded `by-user` call used `"helpers"`.
 pub(crate) fn subagent_wrapper(arguments: &str) -> &'static SubagentWrapper {
     let value: Value = serde_json::from_str(arguments).unwrap_or_default();
     if value.get(LEGACY_HELPERS_KEY).is_some() {
         &LEGACY_HELPER_WRAPPER
     } else {
-        &super::subagents::LIVE_SUBAGENT_WRAPPER
+        &HISTORICAL_SUBAGENT_WRAPPER
     }
 }
 

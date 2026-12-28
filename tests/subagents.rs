@@ -102,12 +102,17 @@ fn serve() -> (String, Seen) {
                     .iter()
                     .any(|w| all[1]["content"].as_str().unwrap().starts_with(w))
                 {
-                    let told = last["role"] == "user" && text.contains("Answer now");
+                    let told =
+                        last["role"] == "user" && text.contains("Provide your final answer now");
                     let first = log
                         .lock()
                         .unwrap()
                         .iter()
-                        .filter(|b| b["messages"].to_string().contains("Answer now"))
+                        .filter(|b| {
+                            b["messages"]
+                                .to_string()
+                                .contains("Provide your final answer now")
+                        })
                         .count()
                         == 1;
                     match (
@@ -345,7 +350,7 @@ fn subagents_run_concurrently_and_return_only_answers() {
     assert_eq!(names(&lead), ["exec", "delegate"]);
     let offer = lead["tools"][1].to_string();
     assert!(
-        offer.contains("small: small; small things; on this computer; effort low/high"),
+        offer.contains("small: small; small things; local; effort low/high"),
         "{offer}"
     );
 
@@ -507,18 +512,18 @@ fn invalid_delegation_is_rejected_before_any_subagent_starts() {
         (json!([]), "between 1 and 8"),
         (
             json!([ok, {"name": "b", "task": "x", "model": "other"}]),
-            "no model \"other\"",
+            "route \"other\" is not available for subagents",
         ),
-        (json!([ok, ok]), "two subagents"),
+        (json!([ok, ok]), "duplicate subagent name"),
         (json!([ok, {"name": "../x", "task": "x"}]), "lowercase"),
-        (json!([ok, {"name": "b", "task": " "}]), "no task"),
+        (json!([ok, {"name": "b", "task": " "}]), "empty task"),
         (
             json!([ok, {"name": "b", "task": "x", "give": ["c"]}]),
-            "no subagent \"c\"",
+            "subagent \"c\" does not exist yet",
         ),
         (
             json!([{"name": "b", "task": "x", "changes": true}]),
-            "can change no files",
+            "role is read-only",
         ),
         (
             json!([{"name": "b", "task": "x", "say": "x"}]),
@@ -865,7 +870,12 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         assert_eq!(one["answer"], "what I have so far");
     }
     let all = of_subagent(&seen, "DIG");
-    let told = |b: &Value| b["messages"].to_string().matches("Answer now").count();
+    let told = |b: &Value| {
+        b["messages"]
+            .to_string()
+            .matches("Provide your final answer now")
+            .count()
+    };
     assert_eq!(all.iter().map(told).collect::<Vec<_>>(), [0, 0, 1]);
     let last = all[2]["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(
@@ -890,10 +900,13 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         "the prefix must stay identical for prompt caching"
     );
     let tools = all[0]["tools"].to_string();
-    assert!(tools.contains("One turn has 4 requests"), "{tools}");
+    assert!(
+        tools.contains("This turn allows 4 model requests"),
+        "{tools}"
+    );
     let lead = seen.lock().unwrap()[0]["tools"].to_string();
     assert!(
-        lead.contains("share 100 model requests equally, with at most 4 each"),
+        lead.contains("share 100 model requests equally, up to 4 each"),
         "{lead}"
     );
     // The request can be rebuilt from the journal, including that instruction.
@@ -992,7 +1005,11 @@ fn time_is_reserved_for_the_answer() {
         text(&tardy.stderr).contains("max_wall_seconds"),
         "{tardy:?}"
     );
-    let told = |b: &&Value| b["messages"].to_string().contains("Answer now");
+    let told = |b: &&Value| {
+        b["messages"]
+            .to_string()
+            .contains("Provide your final answer now")
+    };
     assert_eq!(
         seen.lock().unwrap()[before..].iter().filter(told).count(),
         1
@@ -1005,7 +1022,7 @@ fn time_is_reserved_for_the_answer() {
         "{own:?}"
     );
     let last = seen.lock().unwrap().last().unwrap()["messages"].to_string();
-    assert!(last.contains("Answer now"), "{last}");
+    assert!(last.contains("Provide your final answer now"), "{last}");
     // The reserve is subtracted from the time of subagents only once.
     home.role("look", json!({"limits": {"max_wall_seconds": 27}}));
     assert!(home
@@ -1197,7 +1214,7 @@ fn invalid_user_named_subagents_prevent_the_request() {
     home.role("look", json!({"limits": {"max_requests": 1}}));
     let o = home.skein(&["ask", "-n", "v", "-w", "small", "x"]);
     assert!(
-        text(&o.stderr).contains("1 request for one turn (max_requests"),
+        text(&o.stderr).contains("allows 1 request per turn (max_requests"),
         "{o:?}"
     );
     // A failure is reported to the model like any other.
@@ -1505,7 +1522,7 @@ fn writing_subagent_runs_alone_and_is_undone_with_its_lead() {
     assert!(home.back()["error"]
         .as_str()
         .unwrap()
-        .contains("sent alone"));
+        .contains("dispatched alone"));
     // By default, a subagent can only read, regardless of the permissions of the lead.
     let mut reads = write.clone();
     reads.as_object_mut().unwrap().remove("changes");
@@ -1696,7 +1713,7 @@ fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
     );
     assert!(home.skein(&["reply", "t", &again]).status.success());
     assert!(
-        why(&home).contains("goes by paid, which is not for subagents now"),
+        why(&home).contains("uses route paid, which is no longer allowed for subagents"),
         "{}",
         home.back()
     );

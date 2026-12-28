@@ -59,42 +59,41 @@ pub struct Address(String);
 
 impl Address {
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let bad = |why: &str| Err(format!("not opened: {why}"));
+        use crate::prompts::errors;
+        let reject = |reason: &str| Err(format!("not opened: {reason}"));
         if raw.len() > MAX_ADDRESS_BYTES
             || raw
                 .chars()
                 .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
         {
-            return bad(
-                "an address that is too long, or with a blank, a backslash or a control character",
-            );
+            return reject(&errors::web_url_too_long_or_invalid(MAX_ADDRESS_BYTES));
         }
-        let after = |scheme: &str| {
+        let scheme_len = |scheme: &str| {
             raw.get(..scheme.len())
-                .filter(|s| s.eq_ignore_ascii_case(scheme))
+                .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
                 .map(str::len)
         };
-        let Some(at) = after("https://").or_else(|| after("http://")) else {
-            return bad("only https addresses are");
+        let Some(host_start) = scheme_len("https://").or_else(|| scheme_len("http://")) else {
+            return reject(errors::WEB_URL_SCHEME_UNSUPPORTED);
         };
-        let rest = &raw[at..];
+        let rest = &raw[host_start..];
         let (site, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
         if site.contains('@') {
-            return bad("an address with a name before its site");
+            return reject(errors::WEB_URL_USERINFO_DISALLOWED);
         }
         let site = site
-            .strip_suffix(if at == 8 { ":443" } else { ":80" })
+            .strip_suffix(if host_start == 8 { ":443" } else { ":80" })
             .unwrap_or(site)
             .to_ascii_lowercase();
         let site = site.strip_suffix('.').unwrap_or(&site);
         check_site(site).map_err(|e| format!("not opened: {e}"))?;
         let path = path.split('#').next().unwrap_or("");
         let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-        let mut out = format!("https://{site}{}", without_dots(path));
+        let mut normalized = format!("https://{site}{}", without_dots(path));
         for byte in query.bytes() {
-            encode(&mut out, byte);
+            encode(&mut normalized, byte);
         }
-        Ok(Self(out))
+        Ok(Self(normalized))
     }
 
     /// Resolve a link on this page. `None` if it can't be opened or refers to the same page.
@@ -154,20 +153,20 @@ fn check_site(site: &str) -> Result<(), String> {
     let labels: Vec<&str> = site.split('.').collect();
     let last = labels.last().copied().unwrap_or("");
     if site.contains(':') {
-        return Err("another port than the usual one".into());
+        return Err(crate::prompts::errors::WEB_URL_NON_DEFAULT_PORT.into());
     }
     if site.len() > 253
         || !labels.iter().all(|l| plain(l))
         || labels.iter().any(|l| l.starts_with("xn--"))
     {
-        return Err("a site whose name is not in plain letters".into());
+        return Err(crate::prompts::errors::WEB_URL_NON_ASCII_HOST.into());
     }
     if labels.len() < 2
         || last.len() < 2
         || !last.bytes().all(|b| b.is_ascii_lowercase())
         || OWN.contains(&last)
     {
-        return Err("a number or a name of this network, not of a public site".into());
+        return Err(crate::prompts::errors::WEB_URL_NON_PUBLIC_HOST.into());
     }
     Ok(())
 }
@@ -427,20 +426,17 @@ pub fn is_public(ip: IpAddr) -> bool {
 /// Resolve the host name of a site once. If any of its addresses isn't public, the request is rejected,
 /// because it could be used to access the local network.
 fn resolve(site: &str) -> Result<Vec<SocketAddr>, String> {
-    let all = match pretend().map(|p| p.numbers(site)) {
-        Some(all) => all,
+    let addrs = match pretend().map(|p| p.numbers(site)) {
+        Some(addrs) => addrs,
         None => (site, 443)
             .to_socket_addrs()
-            .map_err(|e| format!("{site} was not found: {e}"))?
+            .map_err(|error| crate::prompts::errors::web_dns_failed(site, &error))?
             .collect(),
     };
-    match all.iter().find(|a| !is_public(a.ip())) {
-        _ if all.is_empty() => Err(format!("{site} was not found")),
-        Some(a) => Err(format!(
-            "not opened: {site} leads to {}, which is no public address",
-            a.ip()
-        )),
-        None => Ok(all),
+    match addrs.iter().find(|addr| !is_public(addr.ip())) {
+        _ if addrs.is_empty() => Err(crate::prompts::errors::web_dns_empty(site)),
+        Some(addr) => Err(crate::prompts::errors::web_non_public_ip(site, addr.ip())),
+        None => Ok(addrs),
     }
 }
 
@@ -551,7 +547,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         // The error message can contain the address, which is already known.
         Err(ureq::Error::Transport(t)) => {
-            return Err(format!("{site} did not answer: {}", t.kind()))
+            return Err(crate::prompts::errors::web_transport_error(site, t.kind()));
         }
     };
     let head = |name: &str| {
@@ -562,9 +558,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
     if head("Content-Encoding")
         .is_some_and(|e: String| !e.is_empty() && !e.eq_ignore_ascii_case("identity"))
     {
-        return Err(format!(
-            "{site} sent the page packed, which it was not asked for"
-        ));
+        return Err(crate::prompts::errors::web_compressed_response(site));
     }
     let mut out = Reply {
         status: reply.status(),
@@ -581,7 +575,7 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
             .into_reader()
             .take(MAX_PAGE_BYTES + 1)
             .read_to_end(&mut out.body);
-        read.map_err(|e| format!("{site} broke off: {e}"))?;
+        read.map_err(|error| crate::prompts::errors::web_connection_closed(site, error))?;
     }
     Ok(out)
 }
@@ -613,7 +607,10 @@ pub(crate) fn post(
                 t.kind(),
                 ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
             );
-            return Err((sent, format!("{site} did not answer: {}", t.kind())));
+            return Err((
+                sent,
+                crate::prompts::errors::web_transport_error(site, t.kind()),
+            ));
         }
     };
     let (status, wait) = (
@@ -627,9 +624,17 @@ pub(crate) fn post(
         .into_reader()
         .take(largest as u64 + 1)
         .read_to_end(&mut raw);
-    read.map_err(|e| (true, format!("{site} broke off: {}", e.kind())))?;
+    read.map_err(|e| {
+        (
+            true,
+            crate::prompts::errors::web_connection_closed(site, e.kind()),
+        )
+    })?;
     if raw.len() > largest {
-        return Err((true, format!("{site} sent more than {largest} bytes")));
+        return Err((
+            true,
+            crate::prompts::errors::web_response_too_large(site, largest),
+        ));
     }
     Ok((status, wait, raw))
 }
@@ -679,7 +684,7 @@ impl PageCache {
         let held =
             ExclusiveLock::acquire(&file).map_err(|error| format!("wait for a page: {error}"))?;
         if Instant::now() >= until {
-            Err("its time was up".into())
+            Err(crate::prompts::errors::WEB_LOCK_TIMED_OUT.into())
         } else {
             Ok(held)
         }
@@ -747,7 +752,10 @@ impl PageCache {
                 .as_deref()
                 .filter(|_| matches!(reply.status, 301 | 302 | 303 | 307 | 308));
             let to = to
-                .map(|to| at.join(to).ok_or("it leads to nothing that can be opened"))
+                .map(|to| {
+                    at.join(to)
+                        .ok_or(crate::prompts::errors::WEB_INVALID_REDIRECT_TARGET)
+                })
                 .transpose()?;
             let elsewhere = to
                 .as_ref()
@@ -785,7 +793,9 @@ impl PageCache {
             }
             return Ok(got);
         }
-        Err("it leads from one address to the next without end".into())
+        Err(crate::prompts::errors::web_redirect_limit_exceeded(
+            MAX_REDIRECTS,
+        ))
     }
 
     /// The file that records until when no requests are sent to this site.
@@ -816,17 +826,17 @@ impl PageCache {
         let _lock = self.lock_site(site, by)?;
         let (until, silent) = (self.until(address), self.dir.join(format!("{site}-silent")));
         let now = now_ms() / 1000;
-        if let Some((why, till)) = blocked_until(&until) {
-            return Err(format!(
-                "{why} for {}; go on with other pages",
-                crate::engine::counted(till - now, "second")
+        if let Some((reason, until_sec)) = blocked_until(&until) {
+            return Err(crate::prompts::errors::web_host_backoff(
+                &reason,
+                &crate::engine::counted(until_sec - now, "second"),
             ));
         }
-        let leave = |why: String, seconds: u64| {
-            block_until(&until, now_ms() / 1000 + seconds, &why);
-            format!(
-                "{why} for {}; go on with other pages",
-                crate::engine::counted(seconds, "second")
+        let pause_host = |reason: String, seconds: u64| {
+            block_until(&until, now_ms() / 1000 + seconds, &reason);
+            crate::prompts::errors::web_host_backoff(
+                &reason,
+                &crate::engine::counted(seconds, "second"),
             )
         };
         let began = Instant::now();
@@ -835,11 +845,8 @@ impl PageCache {
             Err(e) if began.elapsed() < REQUEST_TIMEOUT => return Err(e),
             Err(e) if silent.exists() => {
                 let _ = fs::remove_file(&silent);
-                leave(
-                    format!(
-                        "{} did not answer twice in a row, and is left alone",
-                        address.site()
-                    ),
+                pause_host(
+                    crate::prompts::errors::web_host_repeated_timeouts(address.site()),
                     FAILURE_DELAY,
                 );
                 return Err(e);
@@ -852,8 +859,8 @@ impl PageCache {
         let _ = fs::remove_file(&silent);
         if matches!(reply.status, 429 | 503) {
             let wait = reply.wait.unwrap_or(FAILURE_DELAY).clamp(1, MAX_SITE_DELAY);
-            return Err(leave(
-                format!("{} asks to be left alone", address.site()),
+            return Err(pause_host(
+                crate::prompts::errors::web_host_rate_limited(address.site(), reply.status),
                 wait,
             ));
         }
@@ -1010,11 +1017,7 @@ pub(crate) fn open(
         .and_then(|n| known.get(n))
         .map(|a| Address::parse(a))
     else {
-        let error = format!(
-            "there is no number {}: they go from 1 to {}",
-            args.number,
-            known.len()
-        );
+        let error = crate::prompts::errors::web_invalid_link_number(args.number, known.len());
         return (said(false, Some(error), json!({})), None);
     };
     let (page_cache, to, time) = (
@@ -1027,15 +1030,12 @@ pub(crate) fn open(
     let (got, shared) = match interrupt::run_cancellable(move || page_cache.get(&to, until), time) {
         Ok(Ok(got)) => got,
         Err(e) if left > PAGE_TIMEOUT && e.starts_with("timed_out") => {
-            let error = format!(
-                "{} is slow, and others wait for it too; go on with other pages",
-                address.site()
-            );
+            let error = crate::prompts::errors::web_slot_timeout(address.site());
             return (said(true, Some(error), json!({"address": address.0})), None);
         }
         Ok(Err(e)) | Err(e) => return (said(true, Some(e), json!({"address": address.0})), None),
     };
-    let [a, b] = page::MARKS;
+    let [open_mark, close_mark] = page::MARKS;
     let number = args.number;
     let page = Address(got.way.last().cloned().unwrap_or(address.0));
     let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
@@ -1053,20 +1053,24 @@ pub(crate) fn open(
         text: text.text,
         links,
     };
-    if let Some(to) = &got.elsewhere {
+    if let Some(target) = &got.elsewhere {
         let mut links = Links::new(page, known);
-        let Some(n) = links.number(to) else {
+        let Some(link_number) = links.number(target) else {
             return (
                 said(
                     true,
-                    Some("it leads to another site, which cannot be opened".into()),
+                    Some(crate::prompts::errors::WEB_CROSS_SITE_REDIRECT_BLOCKED.into()),
                     json!({}),
                 ),
                 None,
             );
         };
-        let content = json!({"output": format!("Nothing was read: this leads to another site, {a}{n}{b} {to}\nOpen \
-            that number if you want it.")});
+        let content = json!({"output": crate::prompts::errors::web_cross_site_redirect_notice(
+            open_mark,
+            link_number,
+            close_mark,
+            target,
+        )});
         return (
             said(true, None, content),
             Some(record(page::Text::default(), links.new, &got)),
@@ -1088,60 +1092,56 @@ pub(crate) fn open(
         "read": utc(got.at),
         "output": output,
     });
-    let mut more =
-        |key: &str, v: Option<String>| v.into_iter().for_each(|v| content[key] = json!(v));
-    more("title", text.title.clone());
-    more("site_dates_it", got.dated.clone());
-    more("headings", Some(headings).filter(|o| !o.is_empty()));
-    more(
-        "missing",
+    let mut set_optional =
+        |key: &str, value: Option<String>| value.into_iter().for_each(|v| content[key] = json!(v));
+    set_optional("title", text.title.clone());
+    set_optional("last_modified", got.dated.clone());
+    set_optional("headings", Some(headings).filter(|o| !o.is_empty()));
+    set_optional(
+        "truncation",
         got.cut
-            .then(|| format!("all after the first {MAX_PAGE_BYTES} bytes: it is a larger page")),
+            .then(|| crate::prompts::errors::web_truncated_notice(MAX_PAGE_BYTES)),
     );
-    let mut doubt = Vec::new();
+    let mut warnings = Vec::new();
     if text.text.len() < 400 && got.body.len() > 8 * text.text.len() + 1000 {
-        doubt.push(
-            "there is hardly any text in it: perhaps scripts make this page, and none was run"
-                .to_string(),
-        );
+        warnings.push(crate::prompts::errors::WEB_SCRIPT_RENDERED_WARNING.to_string());
     }
     // For large directories, GitHub includes only some of the names in the HTML and the complete list as data
     // for scripts.
     if text.for_scripts > 20_000.max(text.text.len() + text.rest.len()) {
-        doubt.push(format!(
-            "it also holds {} kB of data that only its scripts would show: a long list or discussion may be missing parts",
-            text.for_scripts / 1000
+        warnings.push(crate::prompts::errors::web_script_data_warning(
+            text.for_scripts / 1000,
         ));
     }
-    let lost = text.text.matches(char::REPLACEMENT_CHARACTER).count();
-    if lost > 0 {
-        doubt.push(format!(
-            "{lost} characters of it cannot be read, as it is written in a way that Skein does not know"
-        ));
+    let replaced_chars = text.text.matches(char::REPLACEMENT_CHARACTER).count();
+    if replaced_chars > 0 {
+        warnings.push(crate::prompts::errors::web_encoding_warning(replaced_chars));
     }
-    more("doubt", Some(doubt.join("; ")).filter(|d| !d.is_empty()));
+    set_optional(
+        "warnings",
+        Some(warnings.join("; ")).filter(|w| !w.is_empty()),
+    );
     content["lines"] = json!(text.text.lines().count());
     // The file contains each link target once, and the text outside the main part, at the end.
     let mut labels = std::mem::take(&mut text.labels);
     labels.sort();
     labels.dedup_by_key(|l| l.0);
-    let rest = std::mem::take(&mut text.rest);
-    if !rest.is_empty() {
-        content["around_it"] =
-            json!("menus and other text outside of its main part are at the end of its file");
+    let non_main = std::mem::take(&mut text.rest);
+    if !non_main.is_empty() {
+        content["non_main_content"] = json!(crate::prompts::errors::web_non_main_notice(number));
         text.text
-            .push_str("\n\nOutside of the main part of the page:\n");
-        text.text.push_str(&rest);
+            .push_str(crate::prompts::errors::WEB_NON_MAIN_HEADER);
+        text.text.push_str(&non_main);
     }
     if !labels.is_empty() {
-        content["links"] = json!(format!(
-            "{} in it, listed at the end of its file",
-            labels.len()
+        content["links"] = json!(crate::prompts::errors::web_links_notice(
+            labels.len(),
+            number,
         ));
-        text.text.push_str("\n\nWhere the links lead:\n");
+        text.text.push_str(crate::prompts::errors::WEB_LINKS_HEADER);
         let line = |(n, label): &(usize, String)| {
             let label: String = label.chars().take(200).collect();
-            format!("{a}{n}{b} {} {label}", links.of(*n))
+            format!("{open_mark}{n}{close_mark} {} {label}", links.of(*n))
                 .trim_end()
                 .to_string()
         };
@@ -1216,15 +1216,8 @@ fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
         });
     if !of_text && !is_html || got.body.contains(&0) && !is_html {
         return Err(match of_text {
-            true => "it holds bytes that are not text".to_string(),
-            false => format!(
-                "it is no page of text but {}",
-                if kind.is_empty() {
-                    "something else"
-                } else {
-                    kind
-                }
-            ),
+            true => crate::prompts::errors::WEB_BINARY_CONTENT.to_string(),
+            false => crate::prompts::errors::web_unsupported_content_type(kind),
         });
     }
     let said = |s: &str| {
