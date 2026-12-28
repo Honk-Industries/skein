@@ -697,6 +697,41 @@ def one_thread(url):
     shutil.rmtree(h.dir)
 
 
+def anchoring(url):
+    """The input line is at the bottom of the window, and the scrollback contains only the conversation."""
+    h = Home(url)
+    Model.replies[:] = ["Short answer.", "\n".join(f"line {i}" for i in range(40)), "Last one."]
+    t = Window(h, 100, 24, desk=False)
+    last = lambda: [i for i, l in enumerate(t.tmux("capture-pane", "-p", "-t", "t").split("\n")) if l.strip()][-1]
+    ok("an empty window has the hints in its last row", last() == 23, t.screen())
+    t.type("Hello")
+    t.key("Enter")
+    t.until("Short answer")
+    time.sleep(0.4)
+    s = t.screen()
+    ok("a short conversation begins at the top, with the hints in the last row", last() == 23 and s.index("Short answer") < s.index("Say something to") and re.search(r"●.*\n(\s*\n){5}", s), s)
+    t.size(100, 34)
+    time.sleep(0.4)
+    ok("the hints move to the last row of a taller window", last() == 33, t.screen())
+    t.type("?", wait=0.3)
+    t.key("Escape", wait=0.3)
+    ok("closing a menu restores the position", last() == 33 and "Short answer." in t.screen(), t.screen())
+    t.size(90, 18)
+    time.sleep(0.4)
+    ok("a short conversation stays visible in a smaller window", last() == 17 and "Short answer." in t.screen(), t.screen())
+    t.type("More")
+    t.key("Enter")
+    t.until("line 39")
+    time.sleep(0.4)
+    s = t.history()
+    ok("the scrollback contains each line once, without gaps or hints", all(s.count(f"  line {i}\n") == 1 for i in range(40)) and re.search(r"line 0\n  line 1\n", s) and s.count("Say something to") == 1, s)
+    t.type("/quit")
+    t.key("Enter", wait=0.5)
+    ok("quitting leaves no hints and no terminal replies behind", "Say something to" not in t.screen() and ";1R" not in t.screen() and "EXIT 0" in t.screen(), t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def picking(url):
     """Models and roles in the menus: quick selection, and confirmation before permissions are extended."""
     h = Home(url)
@@ -2642,7 +2677,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

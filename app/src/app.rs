@@ -113,12 +113,6 @@ impl Place {
     }
 }
 
-/// In windows taller than this, the input line of a short page is placed below its content instead of at the
-/// bottom.
-const TALL_WINDOW: usize = 60;
-/// In such a window, a page with less content is given this many rows, or half as many while a list is open.
-const SHORT_PAGE_ROWS: usize = 40;
-
 struct Screen {
     place: Place,
     sel: Option<Target>,
@@ -2921,7 +2915,7 @@ impl App {
     fn select(&mut self, by: isize) {
         let Some(page) = self.page() else { return };
         let heads = Self::selectable_entries(&page);
-        let h = self.height_of(&page);
+        let h = self.body_height();
         let reading = matches!(self.place(), Place::Turn(..) | Place::Detail(..));
         let Some(s) = self.stack.last_mut() else {
             return;
@@ -2949,7 +2943,7 @@ impl App {
 
     fn scroll(&mut self, by: isize) {
         let Some(page) = self.page() else { return };
-        let h = self.height_of(&page);
+        let h = self.body_height();
         let heads = Self::selectable_entries(&page);
         let Some(s) = self.stack.last_mut() else {
             return;
@@ -2990,7 +2984,7 @@ impl App {
     fn show_selected(&mut self) {
         // An entry can become longer when it is selected.
         let Some(page) = self.page() else { return };
-        let h = self.height_of(&page).saturating_sub(1).max(1);
+        let h = self.body_height().saturating_sub(1).max(1);
         let pin = self.fixed_rows(h);
         let Some(s) = self.stack.last_mut() else {
             return;
@@ -3026,7 +3020,7 @@ impl App {
     /// screen.
     fn scroll_anchor(&self) -> Option<(Result<Target, usize>, usize)> {
         let (page, s) = (self.page()?, self.stack.last()?);
-        let h = self.height_of(&page);
+        let h = self.body_height();
         let top = s.scroll + if s.scroll > 0 { self.fixed_rows(h) } else { 0 };
         let seen = top..s.scroll + h;
         let chosen = Self::selectable_entries(&page)
@@ -3063,7 +3057,7 @@ impl App {
                 })
             }
         };
-        let down = down.min(self.height_of(&page).saturating_sub(1));
+        let down = down.min(self.body_height().saturating_sub(1));
         if let (Some(row), Some(s)) = (row, self.stack.last_mut()) {
             s.scroll = row.saturating_sub(down);
         }
@@ -3074,20 +3068,6 @@ impl App {
 
     fn body_height(&self) -> usize {
         self.term.h.saturating_sub(self.bottom().0.len()).max(1)
-    }
-
-    /// The number of rows for this page. In a very tall window, the input line would otherwise be far from
-    /// the content. Lists above the input line cover the page without moving it.
-    fn height_of(&self, page: &Page) -> usize {
-        let h = self.body_height();
-        if self.term.h <= TALL_WINDOW {
-            return h;
-        }
-        let offered = self.palette().len();
-        let near = (h + offered)
-            .min(SHORT_PAGE_ROWS.max(page.len() + 1))
-            .saturating_sub(offered);
-        near.max(h.min(SHORT_PAGE_ROWS / 2))
     }
 
     /// Ctrl-G: open the displayed file or the draft in the user's editor.
@@ -3952,7 +3932,7 @@ impl App {
             .first()
             .map(|a| a.who.split('/').next().unwrap_or("").to_string());
         let desk = matches!(self.place(), Place::Desk);
-        let h = self.height_of(&page);
+        let h = self.body_height();
         let Some(s) = self.stack.last_mut() else {
             return;
         };
@@ -4045,7 +4025,7 @@ impl App {
 
     fn paint_page(&mut self) {
         let Some(page) = self.page() else { return };
-        let h = self.height_of(&page);
+        let h = self.body_height();
         // The fixed rows at the top cover content that is out of sight, but aren't part of it.
         let pin = self.fixed_rows(h).min(page.len());
         let Some(s) = self.stack.last_mut() else {
@@ -4197,7 +4177,7 @@ impl App {
         live.drain(..over);
         let at = (live.len().saturating_sub(bottom.len()) + cur.0, cur.1);
         self.track_question_scroll(0, live.len());
-        self.term.print(&[], &live, at);
+        self.term.print(&[], &live, live.len(), at);
     }
 
     fn paint_talk(&mut self, who: &str) {
@@ -4209,11 +4189,14 @@ impl App {
             self.settle_hint();
             let (mut bottom, cur) = self.bottom();
             bottom.insert(0, Row::new());
-            return self.term.print(&[], &bottom, (cur.0 + 1, cur.1));
+            let rows = bottom.len() - 1;
+            return self.term.print(&[], &bottom, rows, (cur.0 + 1, cur.1));
         };
         let done = |e: &Entry| !matches!(e, Entry::Tool { end: None, .. });
         let mut from = self.printed.get(who).copied().unwrap_or(0);
-        let opened = self.last_thread.as_deref() != Some(who);
+        // Making the window much smaller can move a short conversation out of view.
+        let hidden = std::mem::take(&mut self.term.content_hidden) && !a.busy();
+        let opened = hidden || self.last_thread.as_deref() != Some(who);
         if opened {
             if self.last_thread.is_some() {
                 lines.push(Row::new());
@@ -4342,6 +4325,8 @@ impl App {
             let skip = rest.len().saturating_sub(most);
             live.extend(rest.into_iter().skip(skip));
         }
+        // The state of the thread is displayed next to the input line, and the text next to the previous text.
+        let text = live.len();
         let t = now();
         let look = match a.state {
             _ if !self.goose.here || w < 40 => None,
@@ -4412,7 +4397,8 @@ impl App {
         let over = live.len().saturating_sub(self.term.h.saturating_sub(1));
         live.drain(..over);
         let at = (live.len().saturating_sub(bottom.len()) + cur.0, cur.1);
-        self.term.print(&lines, &live, at);
+        let below = live.len() - text.saturating_sub(over);
+        self.term.print(&lines, &live, below, at);
     }
 }
 

@@ -254,7 +254,7 @@ impl App {
     /// Scroll to the match and select the closest reference.
     fn show_hit(&mut self) {
         let Some(page) = self.page() else { return };
-        let h = self.height_of(&page);
+        let h = self.body_height();
         let pin = self.fixed_rows(h);
         let Some(s) = self.stack.last_mut() else {
             return;

@@ -2,6 +2,7 @@
 //! area below the terminal's scrollback that is updated in place. Uses only libc and no timers.
 
 use crate::text::{fit, row_width, Row, TextStyle};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -80,6 +81,16 @@ pub struct Term {
     live_text: Vec<String>,
     live_at: usize,
     cursor: (usize, usize),
+    /// The number of screen rows above the updated ones, if known. It determines the space needed to keep the
+    /// input line at the bottom.
+    above: Option<usize>,
+    /// Requests for the cursor position that have no reply yet: the row of the cursor within the updated rows,
+    /// or `None` if they have moved since.
+    position_requests: VecDeque<Option<usize>>,
+    /// Whether the window was resized since the position was last known.
+    was_resized: bool,
+    /// After resizing, the printed lines are no longer visible, only the updated rows.
+    pub content_hidden: bool,
     input: Vec<u8>,
     pasting: Option<Vec<u8>>,
     pipe: RawFd,
@@ -151,6 +162,10 @@ impl Term {
                 live_text: Vec::new(),
                 live_at: 0,
                 cursor: (0, 0),
+                above: None,
+                position_requests: VecDeque::new(),
+                was_resized: false,
+                content_hidden: false,
                 input: Vec::new(),
                 pasting: None,
                 pipe: fds[0],
@@ -186,6 +201,7 @@ impl Term {
         self.erase_live();
         self.out += UNDO;
         self.flush();
+        self.await_position();
         raw(false);
     }
 
@@ -203,12 +219,52 @@ impl Term {
         raw(true);
         self.typed_ahead();
         self.measure();
+        self.moved();
         self.out += "\x1b[?2004h";
         if alt {
             self.enter_alt();
         }
         self.flush();
         out
+    }
+
+    /// Wait briefly for outstanding replies of the terminal, so that they don't appear in the shell.
+    fn await_position(&mut self) {
+        while !self.position_requests.is_empty() {
+            let mut p = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&raw mut p, 1, 100) } < 1 {
+                return;
+            }
+            let mut buf = [0u8; 256];
+            let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+            let got = String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned();
+            let replies = got.split("\x1b[").filter(|part| {
+                let part = part.split_once('R').map_or("", |p| p.0);
+                part.contains(';') && part.bytes().all(|b| b.is_ascii_digit() || b == b';')
+            });
+            for _ in 0..replies.count().max(usize::from(n <= 0)) {
+                self.position_requests.pop_front();
+            }
+        }
+    }
+
+    /// The position of the updated rows on the screen is no longer known.
+    fn moved(&mut self) {
+        self.above = None;
+        self.position_requests.iter_mut().for_each(|r| *r = None);
+    }
+
+    /// The terminal reported the row of the cursor, counted from 1.
+    fn position_received(&mut self, row: usize) {
+        if let Some(Some(at)) = self.position_requests.pop_front() {
+            self.above = Some(row.saturating_sub(1 + at));
+            self.content_hidden = self.was_resized && self.above == Some(0);
+            self.was_resized = false;
+        }
     }
 
     /// Process input typed before raw mode was enabled. In this input, Enter is a line feed, which
@@ -254,11 +310,15 @@ impl Term {
 
     /// Sleep until an event occurs. `ms`: the time until the next scheduled one.
     pub fn wait(&mut self, ms: Option<u64>) -> Wake {
+        let known = self.above;
         loop {
             if let Some(k) = self.take_key(false) {
                 self.taken += 1;
                 self.burst = self.taken > 1;
                 return Wake::Key(k);
+            }
+            if self.above != known {
+                return Wake::Time;
             }
             if ENDED.load(Ordering::SeqCst) {
                 return Wake::End;
@@ -399,6 +459,12 @@ impl Term {
                     (b"3", b'~') => Some(Key::Delete),
                     (b"5", b'~') => Some(Key::PageUp),
                     (b"6", b'~') => Some(Key::PageDown),
+                    (at, b'R') if !self.position_requests.is_empty() => {
+                        let row = std::str::from_utf8(at).ok().and_then(|t| t.split_once(';'));
+                        let row = row.and_then(|(row, _)| row.parse().ok());
+                        self.position_received(row.unwrap_or(1));
+                        None
+                    }
                     _ => None,
                 };
                 Some((key, end + 1))
@@ -413,8 +479,17 @@ impl Term {
     }
 
     pub fn resized(&mut self) {
+        // While the user drags the edge of the window, its size changes many times.
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if !RESIZED.swap(false, Ordering::SeqCst) {
+                break;
+            }
+        }
         let old = self.w;
         self.measure();
+        self.moved();
+        self.was_resized = true;
         self.shown.clear();
         if self.alt {
             self.out += "\x1b[2J";
@@ -498,10 +573,29 @@ impl Term {
         }
     }
 
-    /// Append completed lines to the scrollback permanently and redraw the updated rows below them.
-    pub fn print(&mut self, lines: &[Row], live: &[Row], cursor: (usize, usize)) {
+    /// Append completed lines to the scrollback permanently and redraw the updated rows below them. The last
+    /// `bottom` rows are placed at the bottom of the window. The space above them is part of the updated rows,
+    /// so it reaches the scrollback only if the window is made smaller.
+    pub fn print(
+        &mut self,
+        lines: &[Row],
+        live: &[Row],
+        bottom: usize,
+        mut cursor: (usize, usize),
+    ) {
         self.leave_alt();
-        let live: Vec<Row> = live.iter().map(|r| fit(r, self.w)).collect();
+        let mut live: Vec<Row> = live.iter().map(|r| fit(r, self.w)).collect();
+        if let Some(above) = self.above {
+            let used = above + lines.len() + live.len();
+            let space = self.h.saturating_sub(used);
+            let at = live.len().saturating_sub(bottom);
+            live.splice(at..at, std::iter::repeat_n(Row::new(), space));
+            if cursor.0 >= at {
+                cursor.0 += space;
+            }
+            // If there isn't enough space, the terminal scrolls.
+            self.above = Some(self.h.saturating_sub(live.len()).min(above + lines.len()));
+        }
         let text: Vec<String> = live.iter().map(|r| self.look.paint(r)).collect();
         if lines.is_empty() && text == self.live_text && cursor == self.cursor {
             self.flush();
@@ -520,6 +614,8 @@ impl Term {
                 }
             }
         } else {
+            // A reply to an earlier request no longer applies.
+            self.position_requests.iter_mut().for_each(|r| *r = None);
             self.erase_live();
             for l in lines {
                 let painted = self.look.paint(l);
@@ -545,6 +641,13 @@ impl Term {
         self.live_text = text;
         self.live_at = cursor.0;
         self.cursor = cursor;
+        if self.above.is_none() && !self.position_requests.iter().any(Option::is_some) {
+            // A terminal that never replies gets only a few requests.
+            if self.position_requests.len() < 4 {
+                self.out += "\x1b[6n";
+                self.position_requests.push_back(Some(cursor.0));
+            }
+        }
         self.flush();
     }
 }
