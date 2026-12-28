@@ -1578,6 +1578,23 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         ))
         .hint(format!("skein show {}", from.typed())));
     };
+    if g.value("-b").is_none() {
+        let check = |dir: &Path| -> Result<(), Fail> {
+            if follow::at_work(dir).map_err(Fail::from)? {
+                Err(Fail::from(
+                    "a copy can only be made when the thread and its subagents aren't working",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check(&from.dir)?;
+        for sub in subagents::subagent_dirs(&from.dir) {
+            if sub.join(journal::FILE).is_file() {
+                check(&sub)?;
+            }
+        }
+    }
     let part = match g.value("-b") {
         Some(_) if g.has("-r") => {
             return Err(

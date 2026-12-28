@@ -440,28 +440,31 @@ fn delete(place: &Place) -> Result<(), Fail> {
     }
     threads
         .iter()
-        .try_for_each(crate::cost::keep)
+        .zip(&all)
+        .try_for_each(|(t, p)| crate::cost::keep(t, p.name.contains('/')))
         .map_err(Fail::failed)?;
     let state = state_folder()?;
+    // A copy of a thread has the same ID. These files belong to the thread named in the anchor. Remove the
+    // anchors first, while the thread directory still exists, and the drafts after renaming the directory: a
+    // stale application window can then neither mistake the thread for a live one nor keep a new draft.
+    let mut owned = Vec::new();
     for (p, t) in all.iter().zip(&threads) {
         let own = fs::canonicalize(&p.dir).map_err(|e| e.to_string())?;
         let (anchor, draft) = (
             state.join("anchors").join(t.id()),
             state.join("drafts").join(t.id()),
         );
-        // A copy of a thread has the same ID. These files belong to the thread named in the anchor.
         let owner = fs::read_to_string(&anchor)
             .ok()
             .and_then(|a| Some(a.split_once('\n')?.1.to_string()));
         if owner.is_none_or(|o| Path::new(&o) == own) {
-            for beside in [&draft, &anchor] {
-                match fs::remove_file(beside) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(Fail::failed(format!("{}: {e}", beside.display())));
-                    }
-                    _ => {}
+            match fs::remove_file(&anchor) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Fail::failed(format!("{}: {e}", anchor.display())));
                 }
+                _ => {}
             }
+            owned.push(draft);
         }
     }
     // Renaming removes the thread in a single step. If deletion is interrupted, the rest is removed the next
@@ -474,7 +477,22 @@ fn delete(place: &Place) -> Result<(), Fail> {
         .create(&deleted)
         .map_err(bad)?;
     fs::rename(&place.dir, deleted.join(skein::durability::random_hex()?)).map_err(bad)?;
+    for draft in owned {
+        match fs::remove_file(&draft) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Fail::failed(format!("{}: {e}", draft.display())));
+            }
+            _ => {}
+        }
+    }
     for left in fs::read_dir(&deleted).map_err(bad)?.flatten() {
+        // Finish a deletion that was interrupted before removing the draft.
+        if let Ok((t, _)) = journal::read(&left.path()) {
+            let id = t.id();
+            if !id.is_empty() && !state.join("anchors").join(id).exists() {
+                let _ = fs::remove_file(state.join("drafts").join(id));
+            }
+        }
         fs::remove_dir_all(left.path()).map_err(bad)?;
     }
     Ok(())

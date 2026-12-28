@@ -149,13 +149,14 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
             failed = Some(e);
             None
         });
-        threads.entry(place.dir.clone()).or_default().ms = working_time(t);
-        // A subagent is stored in a directory within that of its lead.
+        // A subagent is stored in a directory within that of its lead. Include its time and cost in
+        // the lead's totals, and report only the lead as a thread record.
         let lead = match place.name.contains('/') {
             true => place.dir.ancestors().nth(2).unwrap_or(&place.dir),
             false => &place.dir,
         };
         let w = threads.entry(lead.to_path_buf()).or_default();
+        w.ms = w.ms.saturating_add(working_time(t));
         w.settled = match (w.settled, settled) {
             (Some(a), Some(b)) => a.checked_add(b).ok(),
             (a, b) => a.or(b),
@@ -208,13 +209,14 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
     let most_time = threads
         .iter()
         .filter(|(_, w)| w.ms > 0)
-        .max_by_key(|(_, w)| w.ms)
-        .and_then(|(dir, w)| Some((name(dir)?, w)));
+        .filter_map(|(dir, w)| Some((name(dir)?, w)))
+        .max_by(|(a_name, a), (b_name, b)| a.ms.cmp(&b.ms).then_with(|| b_name.cmp(a_name)));
     let costliest = threads
         .iter()
-        .filter_map(|(dir, w)| Some((w.settled.filter(|s| *s > PicoUsd::ZERO)?, dir)))
-        .max()
-        .and_then(|(s, dir)| Some((s, name(dir)?)));
+        .filter_map(|(dir, w)| Some((w.settled.filter(|s| *s > PicoUsd::ZERO)?, name(dir)?)))
+        .max_by(|(a_cost, a_name), (b_cost, b_name)| {
+            a_cost.cmp(b_cost).then_with(|| b_name.cmp(a_name))
+        });
     let records = json!({
         "busiest_day": busiest.map(|(day, n)| json!({"day": day, "requests": n})),
         "longest_response": longest.map(|(n, c)| json!({"tokens": n, "model": c.model, "day": Some(&c.day).filter(|d| **d != UNDATED)})),

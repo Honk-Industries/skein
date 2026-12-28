@@ -240,6 +240,7 @@ restores the effort set in the route.
 Nothing is sent.
 .It Cm fork
 Copy a thread, including its subagents, and print the name of the copy.
+The thread and its subagents must not be working.
 With
 .Fl r ,
 the copy continues in another role, for example one that can change files.
@@ -257,7 +258,6 @@ a number listed by
 It contains nothing that was sent or received later.
 Subagents are copied up to the last turn that had ended by then.
 If changes that the copy contains were undone later, the copy records that too.
-The thread and its subagents must not be working.
 The cost of what was not copied still counts towards the spending threshold.
 Files are not changed: to restore them as well, first run
 .Cm undo

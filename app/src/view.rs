@@ -5116,7 +5116,7 @@ mod tests {
             "the tool was written in C for that day",
         ] {
             assert!(
-                !says(&format!("\"{q}\" ({url})")).contains("stand at"),
+                !says(&format!("\"{q}\" ({url})")).contains("similar to the quotation"),
                 "{q}"
             );
         }

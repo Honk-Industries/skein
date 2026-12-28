@@ -2097,9 +2097,9 @@ impl World for Skein {
             None => return Ok(()),
             Some(id) => id,
         };
-        let gone = state.join("spent").join(format!("{file}.json")).exists()
-            && !state.join("anchors").join(file).exists();
-        if gone {
+        // A new thread has no anchor. A stored one is deleted together with its anchor, also after its
+        // usage records were deleted.
+        if !who.is_empty() && !state.join("anchors").join(file).exists() {
             return Ok(());
         }
         keep(file, text)

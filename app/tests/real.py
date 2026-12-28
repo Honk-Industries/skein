@@ -702,8 +702,10 @@ def anchoring(url):
     h = Home(url)
     Model.replies[:] = ["Short answer.", "\n".join(f"line {i}" for i in range(40)), "Last one."]
     t = Window(h, 100, 24, desk=False)
-    last = lambda: [i for i, l in enumerate(t.tmux("capture-pane", "-p", "-t", "t").split("\n")) if l.strip()][-1]
-    ok("an empty window has the hints in its last row", last() == 23, t.screen())
+    t.until(r"\S")
+    lines = lambda: [i for i, l in enumerate(t.tmux("capture-pane", "-p", "-t", "t").split("\n")) if l.strip()]
+    last = lambda: lines()[-1]
+    ok("an empty window shows its start page at the top and the hints in its last row", lines()[0] == 0 and last() == 23, t.screen())
     t.type("Hello")
     t.key("Enter")
     t.until("Short answer")
@@ -2092,6 +2094,9 @@ def choosing(url):
     t.type("and only for it")
     asked = len(Model.bodies)
     code = h.run("rm", name)[0]
+    # As after `skein stats --delete-records`, no usage record of the deleted thread remains.
+    for record in os.listdir(h.state + "/spent"):
+        os.remove(os.path.join(h.state, "spent", record))
     t.key("Enter", wait=1.5)
     t.key("Enter", wait=1.5)
     ok("a message to a thread deleted elsewhere does not start a new one", code == 0 and len(Model.bodies) == asked and h.run("list", "-a")[1] == "", t.screen())

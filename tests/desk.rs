@@ -1048,6 +1048,80 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     );
 }
 
+/// A copy can't be made while the thread or one of its subagents is working.
+#[test]
+fn cannot_fork_a_working_thread() {
+    let h = Home::new();
+    let held = h.thread("look", "t", vec![say("q"), request("a")]);
+    let o = h.skein(&["fork", "t"]);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        !o.status.success() && said.contains("thread and its subagents aren't working"),
+        "{said}"
+    );
+    assert!(
+        !h.dir("look", "t-2").exists(),
+        "a failed fork must leave no copy"
+    );
+    drop(held);
+    let held = h.thread("look", "t/helpers/one", vec![say("task"), request("b")]);
+    let o = h.skein(&["fork", "t"]);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        !o.status.success() && said.contains("thread and its subagents aren't working"),
+        "{said}"
+    );
+    assert!(
+        !h.dir("look", "t-2").exists(),
+        "a failed fork must leave no copy"
+    );
+    drop(held);
+    assert!(h.skein(&["fork", "t"]).status.success());
+}
+
+/// A subagent's working time and cost belong to its lead, and equal figures are resolved by name.
+#[test]
+fn stats_include_subagent_working_time_and_resolve_ties_by_name() {
+    let h = Home::new();
+    let lasting = |id: &str, duration_ms: u64| match answer(id, "Done.") {
+        Record::Receipt { id, outcome, .. } => Record::Receipt {
+            id,
+            duration_ms,
+            outcome,
+        },
+        r => r,
+    };
+    drop(h.thread(
+        "look",
+        "lead",
+        vec![say("q"), request("a"), lasting("a", 5)],
+    ));
+    drop(h.thread(
+        "look",
+        "lead/helpers/one",
+        vec![say("task"), request("b"), lasting("b", 15)],
+    ));
+    drop(h.thread(
+        "look",
+        "other",
+        vec![say("q"), request("c"), lasting("c", 12)],
+    ));
+    let longest = |h: &Home| h.data(&["stats", "-j"])["records"]["longest_working_thread"].clone();
+    assert_eq!(longest(&h), json!({"thread": "lead", "ms": 20}));
+    drop(h.thread(
+        "look",
+        "alpha",
+        vec![say("q"), request("d"), lasting("d", 20)],
+    ));
+    drop(h.thread(
+        "look",
+        "beta",
+        vec![say("q"), request("e"), lasting("e", 20)],
+    ));
+    assert_eq!(longest(&h), json!({"thread": "alpha", "ms": 20}));
+    assert_eq!(longest(&h), longest(&h));
+}
+
 /// A fork contains copies of the requests, which belong to the original.
 #[test]
 fn copied_requests_do_not_count_as_work_of_the_fork() {

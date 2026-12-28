@@ -1430,6 +1430,33 @@ fn thread_and_subagents_share_one_spending_threshold() {
     );
 }
 
+/// A copy of a subagent is an independent thread. Its copied requests were made by a subagent, but new
+/// requests after a user message were not.
+#[test]
+fn forked_subagent_attributes_new_requests_to_the_thread() {
+    let (url, _) = serve();
+    let home = Home::new(&url);
+    assert!(home
+        .send(json!([{"name": "one", "task": "first"}]))
+        .status
+        .success());
+    let o = home.skein(&["fork", "t/one"]);
+    assert!(o.status.success(), "{o:?}");
+    let copy = text(&o.stdout).trim().to_string();
+    assert_eq!(copy, "t-one");
+    let o = home.skein(&["reply", &copy, "again"]);
+    assert!(o.status.success(), "{o:?}");
+    // Delete the originals so that only the copy's records remain.
+    assert!(home.skein(&["rm", "t"]).status.success());
+    let stats: Value = serde_json::from_slice(&home.skein(&["stats", "-j"]).stdout).unwrap();
+    let usage = &stats["periods"].as_array().unwrap().last().unwrap()["usage"];
+    assert_eq!(
+        (&usage["requests"], &usage["by_subagents"]),
+        (&json!(4), &json!(1)),
+        "{usage}"
+    );
+}
+
 #[test]
 fn deleting_or_renaming_a_thread_includes_its_subagents() {
     let (url, _) = serve();

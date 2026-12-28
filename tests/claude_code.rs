@@ -6,9 +6,13 @@ use skein::http_client::{ModelReply, ReplyStatus};
 use skein::journal::{self, Effect, Outcome, Record};
 use skein::money::BillingOutcome;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 struct Home(PathBuf);
@@ -692,6 +696,101 @@ fn image_is_passed_to_claude_code_as_an_image() {
             &json!("[picture: w.png]"),
             &json!("<user>\nwhat is it?\n</user>")
         )
+    );
+}
+
+/// Two refreshes that run at the same time keep each other's results.
+#[test]
+fn concurrent_model_refreshes_keep_each_result() {
+    let home = Home::new(json!([]));
+    home.script(
+        "models",
+        json!([{"value": "claude-mock", "resolvedModel": "claude-mock", "description": "Mock.",
+            "supportedEffortLevels": ["low"], "overflow": false}]),
+    );
+    let claude_file = home.0.join(".config/skein/routes/claude.json");
+    let claude_hidden = claude_file.with_extension("held");
+    // The slow ChatGPT response lets the other process refresh Claude while it is running.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let began = home.0.join("chatgpt-began");
+    let marker = began.clone();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            fs::write(marker, "").unwrap();
+            thread::sleep(Duration::from_secs(1));
+            let list = json!({"models": [{"slug": "gpt-6-luna", "visibility": "list",
+                "description": "Fast.", "context_window": 128_000,
+                "supported_reasoning_levels": [{"effort": "low"}]}]})
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{list}",
+                list.len()
+            );
+        }
+    });
+    let sign_in = home.0.join(".config/skein/chatgpt.json");
+    fs::write(
+        &sign_in,
+        json!({"access_token": "eyJ.plan-token.sig", "expires_at": 99_999_999_999u64}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&sign_in, fs::Permissions::from_mode(0o600)).unwrap();
+    let chatgpt_file = home.0.join(".config/skein/routes/luna.json");
+    fs::write(
+        &chatgpt_file,
+        json!({"base_url": url, "model": "gpt-6-luna", "billing": "subscription",
+            "stream": true, "credential_file": sign_in, "credits_blocked_on": "2026-12-24"})
+        .to_string(),
+    )
+    .unwrap();
+    // The first process sees only the ChatGPT route. The second sees only Claude.
+    fs::rename(&claude_file, &claude_hidden).unwrap();
+    let first = home
+        .command(&["refresh", "--models"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !began.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "ChatGPT was not called"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let chatgpt_hidden = chatgpt_file.with_extension("held");
+    fs::rename(&chatgpt_file, &chatgpt_hidden).unwrap();
+    fs::rename(&claude_hidden, &claude_file).unwrap();
+    let second = home
+        .command(&["refresh", "--models"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let second = second.wait_with_output().unwrap();
+    let first = first.wait_with_output().unwrap();
+    fs::rename(&chatgpt_hidden, &chatgpt_file).unwrap();
+    assert!(
+        first.status.success() && second.status.success(),
+        "{first:?}\n{second:?}"
+    );
+
+    let saved: Value =
+        serde_json::from_slice(&fs::read(home.0.join(".local/state/skein/models.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        (
+            &saved["claude"]["models"][0]["model"],
+            &saved["chatgpt"]["models"][0]["model"]
+        ),
+        (&json!("claude-mock"), &json!("gpt-6-luna")),
+        "{saved}"
     );
 }
 

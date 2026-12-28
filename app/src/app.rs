@@ -4180,7 +4180,7 @@ impl App {
         live.drain(..over);
         let at = (live.len().saturating_sub(bottom.len()) + cur.0, cur.1);
         self.track_question_scroll(0, live.len());
-        self.term.print(&[], &live, live.len(), at);
+        self.term.print(&[], &live, bottom.len(), at);
     }
 
     fn paint_talk(&mut self, who: &str) {

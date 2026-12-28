@@ -228,7 +228,8 @@ impl Term {
         out
     }
 
-    /// Wait briefly for outstanding replies of the terminal, so that they don't appear in the shell.
+    /// Wait briefly for outstanding replies of the terminal, so that they don't appear in the shell. Other
+    /// input is kept for the application.
     fn await_position(&mut self) {
         while !self.position_requests.is_empty() {
             let mut p = libc::pollfd {
@@ -241,14 +242,14 @@ impl Term {
             }
             let mut buf = [0u8; 256];
             let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-            let got = String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned();
-            let replies = got.split("\x1b[").filter(|part| {
-                let part = part.split_once('R').map_or("", |p| p.0);
-                part.contains(';') && part.bytes().all(|b| b.is_ascii_digit() || b == b';')
-            });
-            for _ in 0..replies.count().max(usize::from(n <= 0)) {
-                self.position_requests.pop_front();
+            if n <= 0 {
+                return;
             }
+            take_position_replies(
+                &buf[..n as usize],
+                &mut self.position_requests,
+                &mut self.input,
+            );
         }
     }
 
@@ -652,6 +653,43 @@ impl Term {
     }
 }
 
+/// Remove replies to cursor position requests from `received_bytes`, keeping all other input unchanged.
+fn take_position_replies(
+    received_bytes: &[u8],
+    position_requests: &mut VecDeque<Option<usize>>,
+    input: &mut Vec<u8>,
+) {
+    let mut remaining_bytes = received_bytes;
+    while let Some(escape_offset) = remaining_bytes.windows(2).position(|w| w == b"\x1b[") {
+        input.extend_from_slice(&remaining_bytes[..escape_offset]);
+        let bytes_after_escape = &remaining_bytes[escape_offset + 2..];
+        let mut reply_end = None;
+        for (offset, &byte) in bytes_after_escape.iter().enumerate() {
+            if byte == b'R' {
+                let body = &bytes_after_escape[..offset];
+                if !body.is_empty()
+                    && body.contains(&b';')
+                    && body.iter().all(|b| b.is_ascii_digit() || *b == b';')
+                {
+                    reply_end = Some(offset);
+                }
+                break;
+            }
+            if !(byte.is_ascii_digit() || byte == b';') {
+                break;
+            }
+        }
+        if let Some(end) = reply_end {
+            position_requests.pop_front();
+            remaining_bytes = &bytes_after_escape[end + 1..];
+        } else {
+            input.extend_from_slice(b"\x1b[");
+            remaining_bytes = bytes_after_escape;
+        }
+    }
+    input.extend_from_slice(remaining_bytes);
+}
+
 /// Restore the terminal even after an error.
 impl Drop for Term {
     fn drop(&mut self) {
@@ -706,4 +744,22 @@ pub fn watch(path: &Path) -> Result<RawFd, String> {
 pub fn drain(fd: RawFd) {
     let mut buf = [0u8; 4096];
     while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn awaiting_a_cursor_reply_keeps_typed_input() {
+        let mut pending = VecDeque::from([Some(0), Some(1)]);
+        let mut input = b"before".to_vec();
+        take_position_replies(
+            b"typed\x1b[2;5R more \x1b[A\x1b[3;1Rafter",
+            &mut pending,
+            &mut input,
+        );
+        assert!(pending.is_empty());
+        assert_eq!(input, b"beforetyped more \x1b[Aafter");
+    }
 }

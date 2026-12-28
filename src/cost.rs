@@ -108,35 +108,29 @@ impl Sum {
 
 /// Collect the requests of a thread. A fork contains copies of the original's requests, which are identified
 /// by their ID. If only one copy has a recorded result, that one is used.
-fn calls(t: &Thread, all: &mut Calls) {
+fn calls(t: &Thread, is_subagent: bool, all: &mut Calls) {
     let (records, times) = (&t.records, &t.times);
-    let by_subagent = Some(records.iter().any(|r| {
-        matches!(
-            r,
-            Record::Say {
-                by: Some(Speaker::Lead),
-                ..
-            }
-        )
-    }));
-    let mut open: HashMap<&str, (&ModelRequest, String)> = HashMap::new();
+    let mut speaker = None;
+    let mut open: HashMap<&str, (&ModelRequest, String, bool)> = HashMap::new();
     let mut searches: HashMap<&str, Call> = HashMap::new();
     let day = |at: &Option<u64>| at.map_or(UNDATED.to_string(), |at| when(at)[..10].to_string());
     for (r, at) in records.iter().zip(times) {
         match r {
+            Record::Say { by, .. } => speaker = *by,
             Record::Intent {
                 id,
                 effect: Effect::Model(m),
             } => {
                 // Older records have no time.
-                open.insert(id, (m, day(at)));
+                let by_subagent = is_subagent || speaker == Some(Speaker::Lead);
+                open.insert(id, (m, day(at), by_subagent));
             }
             Record::Receipt {
                 id,
                 duration_ms,
                 outcome: Outcome::Model(reply),
             } => {
-                if let Some((m, day)) = open.remove(id.as_str()) {
+                if let Some((m, day, by_subagent)) = open.remove(id.as_str()) {
                     let sent = reply.status != ReplyStatus::NotSent;
                     let usage = Usage {
                         tokens_in: reply.prompt_tokens,
@@ -146,7 +140,7 @@ fn calls(t: &Thread, all: &mut Calls) {
                     };
                     let call = || Call {
                         usage: Some(usage),
-                        by_subagent,
+                        by_subagent: Some(by_subagent),
                         ..call(m, day, Some(reply.billing.clone()))
                     };
                     count(all, id.clone(), sent.then(call));
@@ -162,6 +156,7 @@ fn calls(t: &Thread, all: &mut Calls) {
                     s.url.split('/').nth(2).unwrap_or(&s.url)
                 ));
                 let (day, model) = (day(at), SEARCH.to_string());
+                let by_subagent = Some(is_subagent || speaker == Some(Speaker::Lead));
                 searches.insert(
                     id,
                     Call {
@@ -193,9 +188,9 @@ fn calls(t: &Thread, all: &mut Calls) {
             _ => {}
         }
     }
-    for (id, (m, day)) in open {
+    for (id, (m, day, by_subagent)) in open {
         let call = Call {
-            by_subagent,
+            by_subagent: Some(by_subagent),
             ..call(m, day, None)
         };
         count(all, id.to_string(), Some(call));
@@ -271,7 +266,7 @@ fn read_spent(file: &Path) -> Result<Calls, String> {
 }
 
 /// Save the usage of a thread before it is deleted. A copy with the same ID may contain other requests.
-pub fn keep(t: &Thread) -> Result<(), String> {
+pub fn keep(t: &Thread, is_subagent: bool) -> Result<(), String> {
     let dir = spent()?;
     let file = dir.join(format!("{}.json", t.id()));
     let bad = |e: std::io::Error| format!("failed to save its usage: {}: {e}", file.display());
@@ -280,7 +275,7 @@ pub fn keep(t: &Thread) -> Result<(), String> {
     } else {
         Calls::new()
     };
-    calls(t, &mut all);
+    calls(t, is_subagent, &mut all);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -380,7 +375,7 @@ pub(crate) fn all_calls(
     for p in &places()? {
         let trouble = match journal::read(&p.dir) {
             Ok((t, tail)) => {
-                calls(&t, &mut all);
+                calls(&t, p.name.contains('/'), &mut all);
                 visit(p, &t);
                 part(&tail).filter(|_| journal::in_use(&p.dir) != Ok(true))
             }

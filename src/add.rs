@@ -12,6 +12,7 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use skein::claude_code;
 use skein::config::{day, Billing, PriceConfig, RouteConfig, SkeinConfig, EFFORTS};
+use skein::durability::ExclusiveLock;
 use skein::http_client::get_public_json;
 use skein::models::{
     plan_models, saved_models, AccountModels, OfferedModel, SavedModels, Service, Source,
@@ -610,7 +611,7 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
             )
         })
         .unwrap_or_default();
-    say(&format!("Prices are per million tokens.{most}\n"))?;
+    say(&format!("Prices are per million tokens.{usual}\n"))?;
     if !listed.efforts.is_empty() {
         say(&format!("efforts: {}\n", listed.efforts.join(", ")))?;
     }
@@ -662,7 +663,13 @@ fn refresh_models(config: &Path) -> Result<i32, Fail> {
         say("No route uses a subscription, so there are no models to request.\n")?;
         return Ok(0);
     }
-    let (mut saved, mut code, mut updated) = (saved_lists(), 0, Vec::new());
+    let state = state_folder()?;
+    private_folder(&state)?;
+    let _held = ExclusiveLock::acquire(&state.join("models.lock"))
+        .map_err(|e| format!("models.lock: {e}"))?;
+    let file = state.join("models.json");
+    let before = fs::read_to_string(&file).ok();
+    let (mut saved, mut code, mut updated) = (saved_models(&file), 0, Vec::new());
     for service in [Service::Claude, Service::ChatGpt] {
         let Some(route) = existing.iter().find(|r| Service::of(&r.model) == service) else {
             continue;
@@ -684,10 +691,7 @@ fn refresh_models(config: &Path) -> Result<i32, Fail> {
         }
     }
     if !updated.is_empty() {
-        let file = lists_file()?;
         let text = serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?;
-        private_folder(&state_folder()?)?;
-        let before = fs::read_to_string(&file).ok();
         save(&file, &text, before.as_deref())?;
     }
     let known = plan_models(&saved);

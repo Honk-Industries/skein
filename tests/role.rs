@@ -765,6 +765,39 @@ fn role_setting_can_be_reset() {
         .status
         .success());
     assert!(home.cfg("talk").view.is_none(), "{}", file("talk"));
+    // Resetting the default model of an inheriting role removes its own order, and `default=` is a reset.
+    home.user_config(
+        "roles/default.json",
+        &json!({"like": "look", "routes": ["deep", "plain"]}).to_string(),
+    );
+    assert!(home
+        .skein(&["role", "-s", "default=plain", "default"])
+        .status
+        .success());
+    assert_eq!(setting("default", "default")["is"], "plain");
+    assert!(
+        setting("default", "default")["reset"].is_object(),
+        "{}",
+        setting("default", "default")
+    );
+    assert!(home
+        .skein(&["role", "-s", "default=", "default"])
+        .status
+        .success());
+    assert_eq!(setting("default", "routes")["is"], "deep, plain");
+    assert_eq!(setting("default", "default")["is"], "deep");
+    assert!(!file("default").contains("\"routes\""));
+    // Resetting the file access of `look` restores read access to the current directory.
+    home.user_config(
+        "roles/look.json",
+        &json!({"routes": ["plain"], "view": {"read": ["."], "write": ["."]}}).to_string(),
+    );
+    assert!(home
+        .skein(&["role", "-s", "files=", "look"])
+        .status
+        .success());
+    let look: Value = serde_json::from_str(&file("look")).unwrap();
+    assert_eq!(look["view"], json!({"read": ["."]}), "{}", file("look"));
     // Models of subagents are toggled individually, and "none" replaces an empty selection.
     let choice = |key: &str, value: &str| -> Value {
         let all = setting("mine", key)["choices"].as_array().unwrap().clone();
@@ -1275,6 +1308,58 @@ fn edited_settings_cannot_raise_a_limit_unnoticed() {
         assert_eq!(fs::read_to_string(&file).unwrap(), before, "{new}");
         fs::remove_file(&kept).unwrap();
     }
+}
+
+/// Editing settings in JSON rejects a change that breaks an inheriting role.
+#[test]
+fn edited_settings_cannot_break_an_inheriting_role() {
+    let home = Home::new();
+    let file = home.0.join(".config/skein/roles/look.json");
+    let before = fs::read_to_string(&file).unwrap();
+    home.user_config(
+        "roles/docs.json",
+        &json!({"like": "look", "subagents": ["plain"]}).to_string(),
+    );
+    let changed = json!({"routes": ["deep"], "view": {"read": ["."]}});
+    fs::write(home.0.join("new.json"), changed.to_string()).unwrap();
+    let o = home
+        .command(&["role", "-e", "-j", "look"])
+        .env("EDITOR", "cp \"$HOME/new.json\"")
+        .output()
+        .unwrap();
+    let said = err(&o);
+    assert!(
+        !o.status.success()
+            && said.contains("docs inherits from look and would no longer be usable")
+            && said.contains("was not changed"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}
+
+/// Raising the time or output limit of a command in edited settings needs confirmation.
+#[test]
+fn edited_command_limits_need_confirmation() {
+    let home = Home::new();
+    let file = home.0.join(".config/skein/roles/look.json");
+    let before = fs::read_to_string(&file).unwrap();
+    let mut changed: Value = serde_json::from_str(&before).unwrap();
+    changed["view"]["timeout_seconds"] = json!(300);
+    changed["view"]["max_output_bytes"] = json!(32768);
+    fs::write(home.0.join("new.json"), changed.to_string()).unwrap();
+    let o = home
+        .command(&["role", "-e", "-j", "look"])
+        .env("EDITOR", "cp \"$HOME/new.json\"")
+        .output()
+        .unwrap();
+    let said = err(&o);
+    assert!(
+        !o.status.success()
+            && said.contains("a command can take 300 seconds instead of 60")
+            && said.contains("a command can keep 32768 bytes of output instead of 16384"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
 
 #[test]
