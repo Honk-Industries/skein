@@ -68,9 +68,10 @@ There are no prebuilt releases yet, so you need Rust:
 
 ```sh
 cargo build --release --locked
-install -m 755 target/release/skein target/release/skein-app login/skein-login ~/.local/bin/
+install -m 755 target/release/skein target/release/skein-app chatgpt-login/skein-login ~/.local/bin/
 install -d ~/.local/share/man/man1 && install -m 644 skein.1 ~/.local/share/man/man1/
 install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion; any directory in fpath works
+install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion; or source skein.bash
 ```
 
 To install Skein on a computer without Rust, build an archive and unpack it there:
@@ -150,7 +151,7 @@ skein ask "Have a subagent read https://sqlite.org/limits.html. How many columns
 
 Running `skein` without arguments opens the application, where `?` shows help. `/model` searches the available models, and `/role` shows and changes the permissions of a role. Changes that extend its access or could cost more are described before they take effect.
 
-Settings are small files in `~/.config/skein`. A **route** defines how to reach a model and how it is billed. A **role** defines the prompt, which files can be read or changed, and which routes may receive them. The complete reference is in `man skein`.
+Settings are small files in `~/.config/skein`. A **route** defines how to reach a model and how it is billed. A **role** defines the prompt, which files can be read or changed, and which routes may receive them. The complete reference is in `man skein`, and the JSON documents written by `-j` are described in [docs/json.md](docs/json.md).
 
 ## Security and privacy
 

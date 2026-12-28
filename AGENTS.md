@@ -66,7 +66,7 @@ Apply these principles without claiming formal compliance.
     cargo build --release --locked
     cargo build --offline --locked --examples
     cargo test --offline --locked --test ask
-    python3 login/test_login.py
+    python3 chatgpt-login/test_login.py
     python3 app/tests/real.py
     cargo build --release --locked -p skein-app --features pretend --target-dir target/pretend
     python3 app/tests/check.py

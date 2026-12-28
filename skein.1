@@ -822,15 +822,23 @@ start the application without its goose.
 .El
 .Sh FILES
 .Bl -tag -width "~/.local/state/skein/threads" -compact
+.It Pa ~/.config/skein/chatgpt.json
+The sign-in token for the ChatGPT subscription.
+.It Pa ~/.config/skein/openrouter.key
+The API key for OpenRouter.
 .It Pa ~/.config/skein/roles
 Roles: prompts, permissions, limits and spending thresholds.
 .It Pa ~/.config/skein/routes
 Routes: how to reach each model, its supported efforts, context size and price.
 .It Pa ~/.config/skein/search
 Search services.
+.It Pa ~/.local/state/skein/anchors
+The last known position of each stored thread, used to detect an outdated copy.
 .It Pa ~/.local/state/skein/claude-extra-usage
 Created when Claude Code reports extra usage.
 Nothing is sent through Claude Code until you delete this file.
+.It Pa ~/.local/state/skein/deleted
+Thread directories while deletion is in progress.
 .It Pa ~/.local/state/skein/drafts
 Unsent messages from the application.
 .It Pa ~/.local/state/skein/models.json

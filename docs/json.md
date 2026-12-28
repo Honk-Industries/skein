@@ -1,0 +1,313 @@
+# Machine-readable CLI documents
+
+Commands with `-j` write one JSON document to standard output unless noted. These documents form the
+interface between `skein`, the application and other local programs. The formats are additive: a new
+field may appear at any time, but existing fields keep their names, types and meanings. A reader checks
+the version field and the required fields, and ignores unknown fields. A document with an unexpected
+version is not interpreted.
+
+| Command | Version field |
+|---|---|
+| `SKEIN_ERRORS=json skein ...` (on failure) | `skein_error: 1` |
+| `skein list -j [-a] [NAME]` | `skein_list: 2` |
+| `skein show -j NAME` | stream of `v: 2` lines |
+| `skein show -j NAME` on a version 1 thread | `skein_export: 1` |
+| `skein add -j -l WORDS` | `skein_add: 1` |
+| `skein add -j MODEL` | `skein_add: 1` |
+| `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
+| `skein role -j` | `skein_role: 1` |
+| `skein role -j NAME` | `skein_role: 3` |
+| `skein cost -j` | `skein_cost: 1` |
+| `skein stats -j` | `skein_stats: 1` |
+| `skein diff -j NAME` | `skein_diff: 1` |
+| `skein fork -j [-b N] NAME` | `skein_fork: 1` |
+
+## Notation and presence
+
+Types are `integer`, `number`, `string`, `boolean`, `null`, `array<T>` and `object{...}`. An enum lists
+its exact string values.
+
+- `name: T` means the key is required and the value always has type `T`.
+- `name: T|null` means the key is required; the value is either `T` or `null`.
+- `[name: T]` means the key is optional and omitted when not applicable. An omitted key is not the same
+  as a key whose value is `null`.
+- `[name: true]` means an optional boolean that is present only when it is `true`.
+
+All keys not listed are optional additions and are ignored. Arrays are always present when listed
+without brackets, including when empty.
+
+## Common objects
+
+`PictureBrief`: `name: string`, `bytes: integer`.
+
+`Sum`: `settled: string|null` (a decimal amount in US dollars, or null when unknown),
+`unknown: integer`, `plan: integer`.
+
+`UsageTotal`: `requests: integer`, `by_subagents: integer`, `of_unknown_origin: integer`,
+`tokens_in: integer|null`, `tokens_cached: integer|null`, `tokens_out: integer|null`,
+`cache_percent: number|null`, `incomplete: integer`, `ms: integer|null`, `searches: integer`,
+`settled: string|null`, `unknown: integer`, `plan: integer`.
+
+`RouteChoice`: `name: string`, `about: string|null`, `brief: string|null`, `current: boolean`,
+`selected: boolean`, `levels: array<EffortLevel>`, `new_provider: string|null`,
+`changed: string|null`, `trouble: string|null`, `trouble_kind: string|null`, `model: string|null`,
+`payer: string|null`, `metered: boolean`, `add: string|null`, `only_effort: boolean`,
+`source: string`, `description: string|null`.
+
+`EffortLevel`: `level: string`, `note: string`, `counts: boolean`.
+
+`ThreadRecord` is defined in the `skein_list` section. In a `show` stream it is also the body of a
+`state` line, with the additional field `event: "state"`.
+
+## `skein_error` (version 1)
+
+Written to standard error when `SKEIN_ERRORS=json`. `error` is human-readable, single-line text; `kind`
+is a stable error code such as `invalid_settings_file` or null when no stable code applies; `try` is a
+complete suggested command or null.
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_error` | integer `1` | required |
+| `kind` | `string`\|`null` | required |
+| `error` | `string` | required |
+| `try` | `string`\|`null` | required |
+
+## `skein_list` (version 2)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_list` | integer `2` | required |
+| `threads` | `array<ThreadRecord>` | required |
+
+`ThreadRecord` fields:
+
+| Field | Type | Presence |
+|---|---|---|
+| `id` | `string` | required |
+| `name` | `string` | required |
+| `role` | `string` | required |
+| `subagent` | `boolean` | required |
+| `route` | `string`\|`null` | required |
+| `away` | `boolean` | required |
+| `folder` | `string`\|`null` | required |
+| `state` | `string`: `working`, `finished`, `failed`, `stopped`, `damaged` or `unknown` | required |
+| `detail` | `string`\|`null` | required |
+| `asked` | `string`\|`null` | required |
+| `asked_with` | `array<PictureBrief>` | required |
+| `answer` | `string`\|`null` | required |
+| `began_unix_ms` | `integer`\|`null` | required |
+| `changed_unix_ms` | `integer` | required |
+| `records` | `integer` | required |
+| `resend` | `boolean` | required |
+| `new_provider` | `string`\|`null` | required |
+| `new_price` | `string`\|`null` | required |
+| `new_route` | `object{name: string, changes: string}`\|`null` | required |
+| `effort_used` | `string`\|`null` | required |
+| `context_measured` | `integer`\|`null` | required |
+| `context_estimated` | `integer` | required |
+| `context_limit` | `integer`\|`null` | required |
+| `needs` | `string`: `folder` or `cost`\|`null` | required |
+| `waiting` | `array<QueuedNote>` | required |
+| `resume_command` | `string`\|`null` | required |
+| `resume_action` | `string`: `retry` or `shorten`\|`null` | required |
+
+`QueuedNote` fields:
+
+| Field | Type | Presence |
+|---|---|---|
+| `id` | `string` | required |
+| `text` | `string` | required |
+| `later` | `boolean` | required |
+| `pictures` | `array<PictureBrief>` | required |
+| `by` | `string`: `owner`, `piped` or `lead` | optional (omitted when null) |
+| `piped` | `string` | optional (omitted when null) |
+| `after` | `integer` | optional (omitted when null) |
+
+`subagent` was added to `ThreadRecord` without changing the version; readers of version 2 must ignore it
+if they do not use it. No existing field changed.
+
+## `show -j` event stream (version 2)
+
+Each line is a JSON object. Lines are separated by newlines; the final line of a non-following command is
+a `state` event. Common envelope fields:
+
+| Field | Type | Presence |
+|---|---|---|
+| `v` | integer `2` | required |
+| `thread` | `string` | required |
+| `event` | `string` enum below | required |
+| `[seq: integer]` | optional; omitted when the event is not derived from a numbered record |
+| `[at: integer]` | optional (Unix milliseconds); omitted when the event is not derived from a record or the time is unknown |
+
+`Payer` is `plan`, `metered`, `local` or `not_recorded`. `Cost` is
+`object{kind: "settled", picos: integer|string}` (non-negative pico-dollars), or
+`object{kind: "zero"}` / `object{kind: "not_metered"}` / `object{kind: "unknown"}`.
+`Speaker` is `owner`, `piped` or `lead`. `Reason` is `owner`, `limit` or `broke_off`.
+
+The event bodies are:
+
+| `event` | Required and optional fields beyond the envelope |
+|---|---|
+| `began` | `role: string\|null`, `version: string\|null`, `forked_from: Origin\|null` |
+| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set |
+| `model` | `model: string`, `base_url: string` |
+| `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
+| `request` | `id: string`, `payer: Payer` |
+| `reply` | `id: string`, `ms: integer`, `text: string`, `cost: Cost`, `tokens_in: integer\|null`, `tokens_cached: integer\|null`, `tokens_cache_written: integer\|null`, `tokens_out: integer\|null`, `context_measured: integer\|null`, `context_estimated: integer`, `effort_used: string\|null`, `differs: string\|null` |
+| `tool` | `id: string`, `name: string`, `argument: string\|null`, `[subagents: array<Assignment>]` when non-empty |
+| `tool_end` | `id: string`, `ms: integer`, `ok: boolean`, `used: Used\|null`, `end: string`, `output: string`, `omitted_bytes: integer`, `[stopped: true]`, `[exit_code: integer]`, `[subagents: array<Returned>]` when non-empty |
+| `search` | `by: string`, `price: integer\|string` (pico-dollars) |
+| `not_copied` | `files: integer`, `bytes: integer` |
+| `changed` | `id: string`, `files: array<ChangedFile>`, `doubt: string\|null`, `ignored: array<string>`, `lost: array<string>` |
+| `undone` | `files: array<string>`, `asked: string`, `commands: array<string>` |
+| `shortened` | `[kept_tokens: integer]` when set |
+| `busy` | `why: string`, `seconds: integer` |
+| `renewed` | no additional fields |
+| `lost` | `id: string`, `cost: Cost\|null` |
+| `failed` | `why: string`, `[stopped: true]` |
+| `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
+| `finished` | no additional fields |
+| `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
+| `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
+
+Nested event objects:
+
+- `Origin`: `thread: string`, `records: integer`, `[not_copied: Spend]`.
+- `Spend`: `settled: integer|string`, `unknown: integer`, `under_way: integer`, `searches: integer`,
+  `searched: integer|string`, `largest: integer|string` (pico-dollars).
+- `Assignment`: `name: string`, `task: string`, `[model: string]`, `[effort: string]`,
+  `[give: array<string>]`, `[changes: true]`, `[web: boolean]`, `[search: boolean]`.
+- `Used`: `user_us: integer`, `system_us: integer`, `[peak_rss_bytes: integer]`.
+- `ChangedFile`: `path: string`, `how: "new"|"gone"|"changed"`, `added: integer`, `removed: integer`,
+  `patch: string`.
+- `Returned`: `name: string`, `state: string`, `model: string`, `requests: integer`, `cost: string`,
+  `[why: string]`, `[answer: string]`, `[unfinished: string]`, `[omitted_bytes: integer]`,
+  `[outside: true]`, `[sources: array<string>]`, `[searched: array<string>]`, `[searches: integer]`,
+  `[cited: array<Cited>]`.
+- `Cited`: each key is optional and omitted when null: `[file: string]`, `[address: string]`,
+  `[wrong: string]`.
+
+An event line with an unknown `event` or `v` is rejected as a whole. Unknown additional fields are
+ignored.
+
+## `skein_export` (version 1)
+
+Written by `show -j` for a thread in the old journal format, and by `journal::export`.
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_export` | integer `1` | required |
+| `format` | integer `1` or `2` | required |
+| `tail` | `string` | required |
+| `records` | `array<object>` | required |
+
+For `format: 1`, each record is an old event object. For `format: 2`, each record has an optional `at`
+(`integer`, omitted when unknown) and a flattened journal record with `kind: string` and fields defined by
+that kind. `tail` is `clean`, `torn: …` or `corrupt: …`.
+
+## `skein_add` (version 1)
+
+Search form (`skein add -j -l WORDS`): `skein_add: 1` and `models: array<ModelSummary>`.
+Provider form (`skein add -j MODEL`): `skein_add: 1`, `model: string`, `efforts: array<string>` and
+`providers: array<ModelSummary>`.
+
+`ModelSummary`: `name: string`, `about: string`.
+
+## `skein_model` (version 1)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_model` | integer `1` | required |
+| `routes` | `array<RouteChoice>` | required |
+| `in` | `string` (the role or inherited role that grants the routes) | required |
+
+## `skein_role` (version 1 and version 3)
+
+List form, `skein role -j`, version 1:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_role` | integer `1` | required |
+| `roles` | `array<RoleChoice>` | required |
+
+`RoleChoice`: `name: string`, `about: string|null`, `trouble: string|null`, `project: boolean`,
+`for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
+`files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`.
+
+Page form, `skein role -j NAME`, version 3:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_role` | integer `3` | required |
+| `name` | `string` | required |
+| `facts` | `array<[string, string]>` (label, value) | required |
+| `prompt` | `string` | required |
+| `file` | `string`\|`null` | required |
+| `settings` | `array<Setting>` | required |
+| `followers` | `array<string>` | required |
+| `user` | `boolean` | required |
+| `project` | `boolean` | required |
+
+`Setting`: `group: string`, `key: string`, `label: string`, `about: string`, `is: string`,
+`choices: array<SettingChoice>`, `many: boolean`, `reset: SettingReset|null`.
+`SettingChoice`: `value: string`, `description: string`, `on: boolean`,
+`adds_permissions: string|null`, `sets: string|null`.
+`SettingReset`: `is: string|null`, `adds_permissions: string|null`.
+
+## `skein_cost` (version 1)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_cost` | integer `1` | required |
+| `rows` | `array<CostRow>` | required |
+| `total` | `Sum` | required |
+| `missing` | `array<string>` | required |
+
+`CostRow`: `day: string|null`, `model: string`, `through: string`, `sum: Sum`.
+
+## `skein_stats` (version 1)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_stats` | integer `1` | required |
+| `periods` | `array<Period>` | required |
+| `models` | `array<ModelUsage>` | required |
+| `records` | `Records` | required |
+| `missing` | `array<string>` | required |
+
+`Period`: `period: string`, `from: string|null` (date `YYYY-MM-DD`), `usage: UsageTotal`.
+`ModelUsage`: `model: string`, `through: string`, `usage: UsageTotal`.
+`Records`: `busiest_day: {day: string, requests: integer}|null`,
+`longest_response: {tokens: integer, model: string, day: string|null}|null`,
+`longest_working_thread: {thread: string, ms: integer}|null`,
+`most_expensive_thread: {thread: string, settled: string}|null`.
+
+## `skein_diff` (version 1)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_diff` | integer `1` | required |
+| `asked` | `string`\|`null` | required |
+| `state` | `string` | required |
+| `change` | `string` | required |
+| `can_undo` | `boolean` | required |
+| `notes` | `array<string>` | required |
+| `patch` | `string` | required |
+
+## `skein_fork` (version 1)
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_fork` | integer `1` | required |
+| `messages` | `array<ForkMessage>` | required |
+
+`ForkMessage`: `number: integer`, `at: integer|null`, `text: string`, `by_lead: boolean`,
+`attachments: integer`, `with: array<string>`, `files_changed_since: boolean`.
+
+## Stability rules
+
+Version numbers are separate for each document. Adding an optional field does not change a version.
+Changing a required field's meaning, type or nullability, or removing a field, requires a new version.
+Writers must keep required nullable fields present as `null`; optional fields are omitted when
+inapplicable and must not appear as `null`. `tests/json_contracts.rs` checks versions, field types,
+required presence, the nullable/optional distinction, nested objects and representative errors.
