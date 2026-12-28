@@ -598,12 +598,25 @@ impl App {
         self.term.h.saturating_sub(self.bottom().0.len()).max(1)
     }
 
-    /// Ctrl-G: open the displayed file or the draft in the user's editor.
+    /// Ctrl-G: open the displayed file, diff, role, or draft in the user's editor.
     pub(super) fn open_in_editor(&mut self) {
         if let (Destination::Role(_, name), true) =
             (self.destination().clone(), self.line().is_empty())
         {
             return self.write_role(name, RoleFile::Prompt);
+        }
+        if matches!(self.destination(), Destination::Diff(_)) && self.line().is_empty() {
+            if self.diff.0.patch.is_empty() {
+                self.note = Some("There is no diff patch to open.".into());
+                return;
+            }
+            let patch = self.diff.0.patch.clone();
+            let done = self.term.suspend_for(|| edit::open_diff_patch(&patch));
+            self.visible_question = None;
+            if let Err(error) = done {
+                self.note = Some(error);
+            }
+            return;
         }
         let file = match self.destination() {
             Destination::Code(_, path) if self.line().is_empty() => crate::code::resolve(path),

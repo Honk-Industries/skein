@@ -125,7 +125,7 @@ impl App {
             "i" => self.focus_input(""),
             "e" if matches!(
                 self.destination(),
-                Destination::Code(..) | Destination::Role(..)
+                Destination::Code(..) | Destination::Role(..) | Destination::Diff(_)
             ) =>
             {
                 self.open_in_editor()

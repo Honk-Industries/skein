@@ -2,5 +2,6 @@
 
 pub mod colors;
 pub mod context;
+pub mod editor;
 pub mod name;
 pub mod text;

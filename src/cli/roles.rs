@@ -1314,14 +1314,14 @@ fn existing_source<'a>(folder: &Path, like: Option<&'a str>) -> Result<&'a str, 
 }
 
 /// Find the editor in the same way as Git. The variable can contain options, so it is run by a shell.
+/// For GUI editors such as `bbedit` or `code`, wait flags are appended automatically unless already set.
 fn open(file: &Path) -> Result<(), Fail> {
-    let set = |v| std::env::var(v).ok().filter(|e| !e.trim().is_empty());
-    let editor = set("VISUAL")
-        .or_else(|| set("EDITOR"))
-        .unwrap_or_else(|| "vi".into());
+    let editor = skein_shared::editor::configured_editor();
+    let file_str = file.to_str().ok_or("the file path is not valid UTF-8")?;
+    let args = skein_shared::editor::blocking_edit_args(&editor, file_str);
     let done = Command::new("/bin/sh")
-        .args(["-c", &format!("{editor} \"$1\""), "sh"])
-        .arg(file)
+        .args(["-c", &format!("{editor} \"$@\""), "sh"])
+        .args(&args)
         .status();
     match done {
         Ok(s) if s.success() => Ok(()),
