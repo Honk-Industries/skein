@@ -1128,6 +1128,36 @@ def reading():
     t.close()
 
 
+def workflow():
+    """Quick Ctrl-X background/restore preserves draft and reading position without breaking Ctrl-B or shell editing."""
+    t = T(100, 30, "open exec-limit")
+    # Shell editing (Alt-B / Ctrl-W) still works normally.
+    t.type("hello world", wait=0.1)
+    t.key("C-w", wait=0.1)
+    ok("Ctrl-W still deletes the previous word", "% hello" in t.screen() and "world" not in t.screen(), t.screen())
+    # Ctrl-B on empty line still opens whole thread for paging.
+    t.key("C-u", wait=0.1)
+    t.key("C-b", wait=0.2)
+    ok("Ctrl-B still opens the whole thread for paging", "whole thread" in t.screen(), t.screen())
+    t.key("PageUp", "PageUp", wait=0.15)
+    before = " ".join(l.strip() for l in t.settled().split("\n")[:6])
+    # Ctrl-X backgrounds the thread and shows the restore hint.
+    t.key("C-x", wait=0.2)
+    s = t.screen()
+    ok("Ctrl-X backgrounds the thread with a restore hint", "Backgrounded exec-limit" in s or "Ctrl-X restore exec-limit" in s, s)
+    # Ctrl-X again restores the exact saved reading page and scroll position.
+    t.key("C-x", wait=0.2)
+    after = " ".join(l.strip() for l in t.settled().split("\n")[:6])
+    ok("Ctrl-X restores the exact saved reading position", "whole thread" in t.screen() and before[:30] == after[:30], (before, after, t.screen()))
+    t.close()
+    # Over SSH, /copy uses OSC 52 cleanly without relying on pbcopy.
+    t = T(90, 26, "open exec-limit", env="SSH_CONNECTION=1.2.3.4")
+    t.type("/copy")
+    t.key("Enter", wait=0.2)
+    ok("SSH: /copy falls back to terminal clipboard cleanly", "terminal's clipboard" in t.screen(), t.screen())
+    t.close()
+
+
 def real(files):
     for f in files:
         text = open(f).read()
@@ -1176,7 +1206,7 @@ if __name__ == "__main__":
     files()
     # Each has its own terminals and spends most of its time waiting.
     with ThreadPoolExecutor(4) as pool:
-        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, subagents)]:
+        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, subagents, workflow)]:
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)

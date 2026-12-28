@@ -157,6 +157,13 @@ impl App {
                 self.visible_question = None;
             }
             Key::Ctrl('g') => self.open_in_editor(),
+            Key::Ctrl('x') => {
+                if self.destination().who().is_some() {
+                    self.background_current();
+                } else {
+                    self.restore_background(None);
+                }
+            }
             Key::Ctrl('c') => {
                 // Pressing Ctrl-C twice stops the work immediately.
                 if self.line().trim() == "/stop"
@@ -934,6 +941,14 @@ impl App {
                         "Gossamer is {so}, but only until you quit: {error}"
                     ));
                 }
+            }
+            EnterAction::Background => {
+                done(self);
+                self.background_current();
+            }
+            EnterAction::Restore(name) => {
+                done(self);
+                self.restore_background(name.as_deref());
             }
         }
         Ok(false)

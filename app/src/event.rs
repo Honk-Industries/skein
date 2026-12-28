@@ -570,6 +570,24 @@ pub struct RolePage {
     pub project: bool,
 }
 
+/// Saved reading position and selection for one destination, persisted across thread switches and restarts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedView {
+    pub scroll: usize,
+    pub selection: Option<String>,
+    pub mark: Option<usize>,
+    /// Optional sub-page destination within a thread (such as `all` or `turn:3`), restored by `/fg` or `Ctrl-X`.
+    pub page: Option<String>,
+}
+
+/// Persistent UI session state (stored separately from thread journals in `~/.local/state/skein/drafts/`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionState {
+    pub backgrounded: Vec<String>,
+    pub unfolded: Vec<String>,
+    pub views: std::collections::HashMap<String, SavedView>,
+}
+
 /// The source of all data and the recipient of all actions.
 pub trait World {
     /// All known events in chronological order.
@@ -744,6 +762,13 @@ pub trait World {
         String::new()
     }
     fn keep_draft(&self, _who: &str, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Persistent UI state (backgrounded threads, unfolded folders, per-view scroll/selection).
+    fn load_session(&self) -> SessionState {
+        SessionState::default()
+    }
+    fn save_session(&self, _state: &SessionState) -> Result<(), String> {
         Ok(())
     }
 }

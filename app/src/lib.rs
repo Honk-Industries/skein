@@ -46,6 +46,8 @@ pub const VERBS: &[Verb] = &[
     v("Threads", "new", "WORDS", "start a new thread"),
     v("Threads", "show", "[NAME]", "open a thread, or show the open one from the beginning"),
     v("Threads", "list", "", "list all threads and their state"),
+    v("Threads", "bg", "", "send the current thread to the background (Ctrl-X); work continues"),
+    v("Threads", "fg", "[NAME]", "restore the last backgrounded thread, or a named one (Ctrl-X)"),
     v("Threads", "search", "TEXT", "search all threads and file names"),
     v("Threads", "stop", "[NAME]", "stop the work"),
     v("Threads", "retry", "[NAME]", "continue work that failed or was stopped"),

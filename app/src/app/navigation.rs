@@ -218,6 +218,7 @@ impl App {
     }
 
     pub(super) fn go(&mut self, destination: Destination) {
+        self.remember_current_view();
         self.goose.dogs = None;
         if destination == Destination::Desk
             && matches!(
@@ -279,6 +280,7 @@ impl App {
         if destination == Destination::Desk {
             self.select_previous_thread();
         }
+        self.restore_saved_view();
         self.use_thread_folder();
         // Put the cited line in the middle of the page.
         if let (Destination::Page(..), height) = (&destination, self.body_height()) {
@@ -292,7 +294,7 @@ impl App {
             let height = self.body_height();
             // Below the fixed rows, which would otherwise cover it.
             let above = self.fixed_rows(height).max(height / 3);
-            if let Some(frame) = self.stack.last_mut() {
+            if let Some(frame) = self.stack.last_mut().filter(|frame| frame.scroll == 0) {
                 let at = page
                     .iter()
                     .position(|l| l.to.is_some() && l.to == frame.sel)
@@ -331,6 +333,7 @@ impl App {
     }
 
     pub(super) fn back(&mut self) {
+        self.remember_current_view();
         if self.stack.len() > 1 {
             // Updates that arrived while it was open have been seen.
             if let Destination::Talk(who) = self.destination().clone() {
@@ -457,10 +460,14 @@ impl App {
                     None => Destination::Talk(who),
                 });
             }
-            Target::Folder(f) => match self.unfolded.iter().position(|x| *x == f) {
-                Some(i) => drop(self.unfolded.remove(i)),
-                None => self.unfolded.push(f),
-            },
+            Target::Folder(f) => {
+                match self.unfolded.iter().position(|x| *x == f) {
+                    Some(i) => drop(self.unfolded.remove(i)),
+                    None => self.unfolded.push(f),
+                }
+                self.session_dirty = true;
+                self.persist_session();
+            }
             Target::Detail(i) => {
                 if let Some(who) = self.destination().who().map(str::to_string) {
                     self.go(Destination::Detail(who, i));
@@ -788,4 +795,250 @@ impl App {
     pub(super) fn verbs(&self) -> Vec<&'static Verb> {
         VERBS.iter().filter(|v| self.world.knows(v.name)).collect()
     }
+
+    // ---- background/restore & persistent session views ----
+
+    /// Persist the current session state (backgrounded stack, unfolded folders, per-view positions).
+    pub(super) fn persist_session(&self) {
+        if !self.session_dirty && self.backgrounded.is_empty() && self.unfolded.is_empty() {
+            return;
+        }
+        let state = SessionState {
+            backgrounded: self.backgrounded.clone(),
+            unfolded: self.unfolded.clone(),
+            views: self.saved_views.clone(),
+        };
+        let _ = self.world.save_session(&state);
+    }
+
+    /// Record the active frame's reading position, selection, and mark so switching threads or restarting
+    /// restores them accurately.
+    pub(super) fn remember_current_view(&mut self) {
+        let Some(frame) = self.stack.last() else {
+            return;
+        };
+        let Some(key) = destination_key(&frame.destination) else {
+            return;
+        };
+        let selection = frame.sel.as_ref().and_then(encode_target);
+        self.saved_views.insert(
+            key,
+            SavedView {
+                scroll: frame.scroll,
+                selection,
+                mark: frame.mark,
+                page: None,
+            },
+        );
+        // For any thread-scoped page, also record which sub-page was last active in that thread so
+        // `Ctrl-X` / `/fg` returns to the exact view.
+        if let Some(who) = frame.destination.who() {
+            if let Some(page_code) = encode_thread_page(&frame.destination) {
+                let entry = self.saved_views.entry(who.to_string()).or_default();
+                entry.page = Some(page_code);
+            }
+        }
+    }
+
+    /// Restore saved scroll, selection, and mark for the newly opened top frame, unless an explicit
+    /// initial line/citation selection was already set (for example when opening a cited line).
+    pub(super) fn restore_saved_view(&mut self) {
+        let Some(frame) = self.stack.last_mut() else {
+            return;
+        };
+        if frame.initial_selection.is_some() || frame.sel.is_some() || frame.scroll > 0 {
+            return;
+        }
+        let Some(key) = destination_key(&frame.destination) else {
+            return;
+        };
+        let Some(saved) = self.saved_views.get(&key).cloned() else {
+            return;
+        };
+        frame.scroll = saved.scroll;
+        frame.mark = saved.mark;
+        if let Some(encoded) = saved.selection {
+            frame.sel = decode_target(&encoded);
+        }
+    }
+
+    /// Quick OpenCode-style backgrounding: save the active thread's draft, selection, reading position,
+    /// and sub-page, keep following active work without polling, and return to the start screen.
+    pub(super) fn background_current(&mut self) {
+        let Some(who) = self.destination().who().map(str::to_string) else {
+            self.restore_background(None);
+            return;
+        };
+        self.remember_current_view();
+        self.keep_drafts();
+        self.backgrounded.retain(|name| name != &who);
+        self.backgrounded.push(who.clone());
+        let label = self
+            .m
+            .get(&who)
+            .map_or(who.clone(), |agent| agent.name.clone());
+        self.session_dirty = true;
+        self.persist_session();
+        self.go(Destination::Start);
+        self.note = Some(format!("Backgrounded {label}. Ctrl-X or /fg restores it."));
+    }
+
+    /// Restore the most recently backgrounded thread (or a specifically named one) at its exact saved
+    /// sub-page, selection, reading position, and draft.
+    pub(super) fn restore_background(&mut self, requested: Option<&str>) {
+        // Prune threads that no longer exist.
+        self.backgrounded.retain(|name| self.m.get(name).is_some());
+        let target = match requested {
+            Some(name) => match self.m.find(name) {
+                Ok(agent) => Some(agent.who.clone()),
+                Err(error) => {
+                    self.note = Some(error.into());
+                    return;
+                }
+            },
+            None => self
+                .backgrounded
+                .pop()
+                .or_else(|| view::last_conversation_here(&self.m).map(|agent| agent.who.clone())),
+        };
+        let Some(who) = target else {
+            self.note = Some(
+                "No backgrounded thread to restore. Press Ctrl-X inside a thread to background it."
+                    .into(),
+            );
+            return;
+        };
+        self.backgrounded.retain(|name| name != &who);
+        let saved_page = self
+            .saved_views
+            .get(&who)
+            .and_then(|view| view.page.as_deref())
+            .and_then(|code| decode_thread_page(&who, code));
+        self.session_dirty = true;
+        self.persist_session();
+        let destination = saved_page.unwrap_or_else(|| Destination::Talk(who.clone()));
+        // If restoring directly into a sub-page of `who`, push `Talk(who)` underneath so `←` returns to
+        // the conversation cleanly.
+        if !matches!(destination, Destination::Talk(_)) {
+            self.go(Destination::Talk(who));
+        }
+        self.go(destination);
+    }
+
+    /// Active backgrounded threads (excluding the currently viewed thread).
+    pub(super) fn active_backgrounded(&self) -> Vec<&Agent> {
+        let here = self.destination().who();
+        let mut out = Vec::new();
+        for name in self.backgrounded.iter().rev() {
+            if here == Some(name.as_str()) {
+                continue;
+            }
+            if let Some(agent) = self.m.get(name) {
+                out.push(agent);
+            }
+        }
+        out
+    }
+}
+
+pub(super) fn view_key_matches(key: &str, who: &str) -> bool {
+    key == who || key.starts_with(&format!("{who}:"))
+}
+
+fn destination_key(destination: &Destination) -> Option<String> {
+    match destination {
+        Destination::All(who) => Some(format!("{who}:all")),
+        Destination::Turns(who) => Some(format!("{who}:turns")),
+        Destination::Turn(who, turn) => Some(format!("{who}:turn:{turn}")),
+        Destination::Detail(who, idx) => Some(format!("{who}:detail:{idx}")),
+        Destination::Code(who, path) => Some(format!("{who}:code:{path}")),
+        Destination::Subagents(who) => Some(format!("{who}:subagents")),
+        Destination::Cost(who) => Some(format!("{who}:cost")),
+        Destination::Diff(who) => Some(format!("{who}:diff")),
+        Destination::Refs(who) => Some(format!("{who}:refs")),
+        Destination::Talk(who) => Some(format!("{who}:talk")),
+        _ => None,
+    }
+}
+
+fn encode_thread_page(destination: &Destination) -> Option<String> {
+    match destination {
+        Destination::Talk(_) => Some("talk".into()),
+        Destination::All(_) => Some("all".into()),
+        Destination::Turns(_) => Some("turns".into()),
+        Destination::Turn(_, turn) => Some(format!("turn:{turn}")),
+        Destination::Detail(_, idx) => Some(format!("detail:{idx}")),
+        Destination::Code(_, path) => Some(format!("code:{path}")),
+        Destination::Subagents(_) => Some("subagents".into()),
+        Destination::Cost(_) => Some("cost".into()),
+        Destination::Diff(_) => Some("diff".into()),
+        Destination::Refs(_) => Some("refs".into()),
+        _ => None,
+    }
+}
+
+fn decode_thread_page(who: &str, code: &str) -> Option<Destination> {
+    if code == "talk" {
+        return Some(Destination::Talk(who.to_string()));
+    }
+    if code == "all" {
+        return Some(Destination::All(who.to_string()));
+    }
+    if code == "turns" {
+        return Some(Destination::Turns(who.to_string()));
+    }
+    if code == "subagents" {
+        return Some(Destination::Subagents(who.to_string()));
+    }
+    if code == "cost" {
+        return Some(Destination::Cost(who.to_string()));
+    }
+    if code == "diff" {
+        return Some(Destination::Diff(who.to_string()));
+    }
+    if code == "refs" {
+        return Some(Destination::Refs(who.to_string()));
+    }
+    if let Some(turn) = code.strip_prefix("turn:").and_then(|n| n.parse().ok()) {
+        return Some(Destination::Turn(who.to_string(), turn));
+    }
+    if let Some(idx) = code.strip_prefix("detail:").and_then(|n| n.parse().ok()) {
+        return Some(Destination::Detail(who.to_string(), idx));
+    }
+    if let Some(path) = code.strip_prefix("code:") {
+        if crate::code::read(path).is_some() {
+            return Some(Destination::Code(who.to_string(), path.to_string()));
+        }
+    }
+    None
+}
+
+fn encode_target(target: &Target) -> Option<String> {
+    match target {
+        Target::Talk(w) => Some(format!("talk:{w}")),
+        Target::Folder(f) => Some(format!("folder:{f}")),
+        Target::Detail(i) => Some(format!("detail:{i}")),
+        Target::Line(n) => Some(format!("line:{n}")),
+        Target::Turn(i) => Some(format!("turn:{i}")),
+        _ => None,
+    }
+}
+
+fn decode_target(encoded: &str) -> Option<Target> {
+    if let Some(w) = encoded.strip_prefix("talk:") {
+        return Some(Target::Talk(w.to_string()));
+    }
+    if let Some(f) = encoded.strip_prefix("folder:") {
+        return Some(Target::Folder(f.to_string()));
+    }
+    if let Some(i) = encoded.strip_prefix("detail:").and_then(|n| n.parse().ok()) {
+        return Some(Target::Detail(i));
+    }
+    if let Some(n) = encoded.strip_prefix("line:").and_then(|n| n.parse().ok()) {
+        return Some(Target::Line(n));
+    }
+    if let Some(i) = encoded.strip_prefix("turn:").and_then(|n| n.parse().ok()) {
+        return Some(Target::Turn(i));
+    }
+    None
 }

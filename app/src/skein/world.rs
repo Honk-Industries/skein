@@ -526,7 +526,7 @@ impl World for Skein {
                 return busy
                     .then(|| format!("{who} is working. This can be changed when it is done."));
             }
-            Act::Untell { .. } => return None,
+            Act::Untell { .. } | Act::Answer { .. } => return None,
             Act::Tell { who, .. } | Act::Again { who } => who,
             _ => return Some("This is not supported here yet.".into()),
         };
@@ -1015,6 +1015,71 @@ impl World for Skein {
 
     fn knows(&self, verb: &str) -> bool {
         KNOWN.contains(&verb)
+    }
+
+    fn load_session(&self) -> SessionState {
+        let raw = read_session_file();
+        if raw.trim().is_empty() {
+            return SessionState::default();
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            return SessionState::default();
+        };
+        if value["v"] != 1 {
+            return SessionState::default();
+        }
+        let strings = |key: &str| -> Vec<String> {
+            value[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+        let mut views = HashMap::new();
+        if let Some(map) = value["views"].as_object() {
+            for (k, v) in map {
+                views.insert(
+                    k.clone(),
+                    SavedView {
+                        scroll: v["scroll"].as_u64().unwrap_or(0) as usize,
+                        selection: v["selection"].as_str().map(str::to_string),
+                        mark: v["mark"].as_u64().map(|n| n as usize),
+                        page: v["page"].as_str().map(str::to_string),
+                    },
+                );
+            }
+        }
+        SessionState {
+            backgrounded: strings("backgrounded"),
+            unfolded: strings("unfolded"),
+            views,
+        }
+    }
+
+    fn save_session(&self, state: &SessionState) -> Result<(), String> {
+        if state.backgrounded.is_empty() && state.unfolded.is_empty() && state.views.is_empty() {
+            return write_session_file("");
+        }
+        let mut views = serde_json::Map::new();
+        for (k, v) in &state.views {
+            views.insert(
+                k.clone(),
+                serde_json::json!({
+                    "scroll": v.scroll,
+                    "selection": v.selection,
+                    "mark": v.mark,
+                    "page": v.page,
+                }),
+            );
+        }
+        let doc = serde_json::json!({
+            "v": 1,
+            "backgrounded": state.backgrounded,
+            "unfolded": state.unfolded,
+            "views": views,
+        });
+        write_session_file(&doc.to_string())
     }
 
     fn folder(&self) -> Option<String> {

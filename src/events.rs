@@ -436,6 +436,9 @@ pub struct EventBuilder {
     open_search: Option<(String, PicoUsd)>,
     /// Open question ID and its optional paused tool intent ID.
     open_ask: Option<(String, Option<String>)>,
+    /// Tool intent IDs for `ask_user` calls, which are presented as `Ask`/`Answered`/`Withdrawn`
+    /// events rather than shell-command `Tool`/`ToolEnd` rows.
+    ask_tool_ids: std::collections::HashSet<String>,
 }
 
 /// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
@@ -636,6 +639,10 @@ impl EventBuilder {
                 effect: Effect::Tool(call),
             } => {
                 self.over = false;
+                if call.function.name == crate::clarify::NAME {
+                    self.ask_tool_ids.insert(id.clone());
+                    return out;
+                }
                 self.open.push((id.clone(), None));
                 let key = match call.function.name.as_str() {
                     "exec" => "command",
@@ -845,6 +852,9 @@ impl EventBuilder {
                 self.over = true;
             }
             Outcome::Tool(tool) => {
+                if self.ask_tool_ids.contains(id) {
+                    return;
+                }
                 let content: Value = if self.brief {
                     Value::Null
                 } else {

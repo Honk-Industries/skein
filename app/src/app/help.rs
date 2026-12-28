@@ -50,6 +50,11 @@ impl App {
                 "go to a thread that ended after you left it",
             ),
             (
+                "Ctrl-X",
+                "background the current thread, or restore the last backgrounded thread at its saved position",
+                "=",
+            ),
+            (
                 "Ctrl-G",
                 "open your editor, also for the message you are writing",
                 "=",

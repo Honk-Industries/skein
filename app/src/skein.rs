@@ -8,8 +8,8 @@
 use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RoleFile, RolePage, Setting, SettingChoice, SettingReset, StartProblem, Stats, Sum, Usage,
-    World,
+    RoleFile, RolePage, SavedView, SessionState, Setting, SettingChoice, SettingReset,
+    StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;
 use crate::real::{self, ThreadHistory};
@@ -28,6 +28,8 @@ const KNOWN: &[&str] = &[
     "new",
     "show",
     "list",
+    "bg",
+    "fg",
     "search",
     "stop",
     "retry",
@@ -131,6 +133,52 @@ const NEW: &str = "new";
 const NEW_MODEL: &str = "new.model";
 const NEW_EFFORT: &str = "new.effort";
 const NEW_ROLE: &str = "new.role";
+/// Persistent UI state (backgrounded threads, unfolded folders, reading positions), stored outside
+/// `drafts/` so `drafts/` contains only per-thread draft files.
+const SESSION_PATH: &str = ".local/state/skein/session.json";
+
+fn session_file() -> Result<PathBuf, String> {
+    Ok(PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(SESSION_PATH))
+}
+
+fn read_session_file() -> String {
+    session_file()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
+}
+
+fn write_session_file(text: &str) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let to = session_file()?;
+    let done = if text.is_empty() {
+        std::fs::remove_file(&to).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })
+    } else {
+        let dir = to.parent().ok_or("invalid session path")?;
+        let part = dir.join(format!("session.json.{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .and_then(|()| {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&part)?;
+                file.write_all(text.as_bytes())?;
+                std::fs::rename(&part, &to)
+            })
+    };
+    done.map_err(|e| format!("Failed to save session state: {}: {e}", to.display()))
+}
 /// The user's favorite models, one per line.
 const FAVORITES: &str = "favorite.models";
 /// The default role, as in the engine.
@@ -772,9 +820,15 @@ impl Skein {
                     Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
                         // Only the lead is informed when a subagent ends.
                         if !follower.subagent
-                            && ["finished", "failed", "stopped"].contains(&state.as_str())
+                            && ["finished", "failed", "stopped", "needs_you"]
+                                .contains(&state.as_str())
                         {
-                            self.ended.push((follower.name.clone(), state.clone()));
+                            let label = if state == "needs_you" {
+                                "needs you".to_string()
+                            } else {
+                                state.clone()
+                            };
+                            self.ended.push((follower.name.clone(), label));
                         }
                         active = false;
                         break;

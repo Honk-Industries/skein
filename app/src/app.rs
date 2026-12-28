@@ -7,7 +7,8 @@ use crate::dogs;
 use crate::edit;
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, Stats, World,
+    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, SavedView,
+    SessionState, Stats, World,
 };
 use crate::goose;
 use crate::menu::{Menu, MenuKind};
@@ -284,6 +285,10 @@ enum EnterAction {
     Honk,
     Dogs,
     Goose,
+    /// Send the current thread to the background while keeping work running.
+    Background,
+    /// Restore the last backgrounded thread, or a named thread, at its saved view.
+    Restore(Option<String>),
 }
 
 impl EnterAction {
@@ -318,6 +323,13 @@ pub struct App {
     forward: Vec<Frame>,
     /// The directories whose threads are all listed.
     unfolded: Vec<String>,
+    /// Threads sent to the background via Ctrl-X or `/bg` (most recent last).
+    backgrounded: Vec<String>,
+    /// Saved reading position, selection, and sub-page per destination across switches and restarts.
+    saved_views: HashMap<String, SavedView>,
+    /// True once the user has explicitly modified session state (backgrounding, restoring, or unfolding).
+    /// Read-only viewing never writes `session.json` so viewing remains side-effect free.
+    session_dirty: bool,
     drafts: HashMap<String, Editor>,
     /// The saved draft of each thread, and whether it is currently covered by a command.
     saved_drafts: HashMap<String, (String, bool)>,
@@ -407,6 +419,7 @@ impl App {
             .iter()
             .filter_map(|agent| agent.ask.as_ref().map(|question| question.id.clone()))
             .collect();
+        let session = world.load_session();
         let mut app = Self {
             world,
             events,
@@ -414,7 +427,10 @@ impl App {
             term,
             stack: Vec::new(),
             forward: Vec::new(),
-            unfolded: Vec::new(),
+            unfolded: session.unfolded,
+            backgrounded: session.backgrounded,
+            saved_views: session.views,
+            session_dirty: false,
             drafts: HashMap::new(),
             saved_drafts: HashMap::new(),
             costs: Costs::default(),
@@ -567,6 +583,10 @@ impl App {
                 self.refresh();
             }
         }
+        if self.session_dirty {
+            self.remember_current_view();
+            self.persist_session();
+        }
         self.refresh();
         let mut out = view::goodbye(&self.m);
         if self.goose.here && self.term.h >= 16 && self.term.w >= 50 {
@@ -655,10 +675,14 @@ impl App {
         if let Ok(Act::Remove { who }) = done.as_ref().map(|did| &did.act) {
             self.stack
                 .retain(|frame| frame.destination.who().is_none_or(|current| current != who));
+            self.backgrounded.retain(|name| name != who);
+            self.saved_views
+                .retain(|key, _| !navigation::view_key_matches(key, who));
             self.drafts.remove(who);
             self.saved_drafts.remove(who);
             self.printed.remove(who);
             self.last_thread = self.last_thread.take().filter(|last| last != who);
+            self.persist_session();
             if self.stack.is_empty() {
                 self.go(Destination::Desk);
             }
@@ -704,6 +728,28 @@ impl App {
         if self.last_thread.as_deref() == Some(old) {
             self.last_thread = Some(new.to_string());
         }
+        for name in &mut self.backgrounded {
+            if name == old {
+                *name = new.to_string();
+            }
+        }
+        let old_prefix = format!("{old}:");
+        let renamed_views: Vec<(String, SavedView)> = self
+            .saved_views
+            .drain()
+            .map(|(k, v)| {
+                let updated = if k == old {
+                    new.to_string()
+                } else if let Some(rest) = k.strip_prefix(&old_prefix) {
+                    format!("{new}:{rest}")
+                } else {
+                    k
+                };
+                (updated, v)
+            })
+            .collect();
+        self.saved_views.extend(renamed_views);
+        self.persist_session();
     }
 
     /// Save drafts after every key press, so that nothing is lost however the program ends. A command isn't a

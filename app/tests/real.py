@@ -47,7 +47,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        call = {"index": 0, "id": f"c{Model.asked}", "type": "function", "function": {"name": "delegate" if "subagents" in say else "open" if "number" in say else "search" if "queries" in say else "exec", "arguments": json.dumps(say)}}
+        call = {"index": 0, "id": f"c{Model.asked}", "type": "function", "function": {"name": "delegate" if "subagents" in say else "open" if "number" in say else "search" if "queries" in say else "ask_user" if "title" in say else "exec", "arguments": json.dumps(say)}}
         parts = [{"tool_calls": [call]}] if isinstance(say, dict) else [{"content": first}, {"content": say}] if first else [{"content": say}]
         usage = {"prompt_tokens": 1200, "completion_tokens": 34, "total_tokens": 1234, "prompt_tokens_details": Model.cache}
         if self.model == "paid-mock":
@@ -2560,6 +2560,45 @@ def acting(h):
     t.key("Enter", wait=0)
     ok("the message can be sent after the change was displayed", t.until("Now yes.") and Model.asked == n + 1, t.screen())
     t.close()
+
+    # Background/restore and reading position persist across full restarts.
+    t = Window(h, desk=False)
+    t.type("/show five")
+    t.key("Enter", wait=0.4)
+    t.type("Saved draft text", wait=0.1)
+    t.key("C-x", wait=0.3)
+    ok("Ctrl-X backgrounds the real thread", "Backgrounded five" in t.screen() or "Ctrl-X restore five" in t.screen(), t.screen())
+    t.key("C-d", wait=0.4)
+    t.close()
+    t = Window(h, desk=False)
+    ok("after restart, backgrounded thread is shown in the restore hint", t.until("Ctrl-X restore five"), t.screen())
+    t.key("C-x", wait=0.4)
+    ok("after restart, Ctrl-X restores the thread and its saved draft", t.until("Saved draft text") and "five" in t.history(), t.screen())
+    t.key("C-u", wait=0.1)
+    t.close()
+
+    # Persistent interactive clarification works end-to-end in the real application.
+    h.run("role", "-s", "clarify=on", "look")
+    Model.replies[:] = [
+        {
+            "title": "Which output format?",
+            "facts": [{"label": "File", "value": "summary"}],
+            "choices": [
+                {"label": "Markdown", "description": "Use tables"},
+                {"label": "Plain", "description": "Plain text"},
+            ],
+        },
+        "Chosen Markdown format.",
+    ]
+    t = Window(h, desk=False)
+    t.type("/new Clarify test")
+    t.key("Enter", wait=0)
+    ok("interactive clarification displays the question in the application", t.until("Which output format\\?") and t.until("Markdown"), t.screen())
+    t.type("1", wait=0.3)
+    t.key("Enter", wait=0)
+    ok("answering a clarification resumes and completes the turn", t.until("Chosen Markdown format\\."), t.screen())
+    t.close()
+    h.run("role", "-s", "clarify=off", "look")
 
     if sys.platform == "darwin":
         # A provider that doesn't respond for a while.

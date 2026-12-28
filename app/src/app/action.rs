@@ -440,6 +440,23 @@ impl App {
                 String::new()
             };
             toolbar.push((ALWAYS, format!("Ctrl-N {name} {how}{more}")));
+        } else {
+            let bg = self.active_backgrounded();
+            if !bg.is_empty() {
+                let working = bg.iter().filter(|agent| self.m.is_busy(&agent.who)).count();
+                let waiting = bg
+                    .iter()
+                    .filter(|agent| !self.m.asks_of(&agent.who).is_empty())
+                    .count();
+                let summary = if waiting > 0 {
+                    format!("Ctrl-X restore {} ({waiting} needs you)", bg[0].name)
+                } else if working > 0 {
+                    format!("Ctrl-X restore {} ({working} working)", bg[0].name)
+                } else {
+                    format!("Ctrl-X restore {}", bg[0].name)
+                };
+                toolbar.push((OPEN, summary));
+            }
         }
         toolbar.push((HELP, "? help".into()));
         let room = self.room().saturating_sub(
@@ -1110,6 +1127,40 @@ impl App {
                 EnterAction::Show(Destination::Desk),
                 "Enter goes to the list".into(),
             ),
+            "bg" => match here {
+                Some(agent) => (
+                    EnterAction::Background,
+                    format!(
+                        "Enter sends {} to the background (work continues; Ctrl-X restores)",
+                        agent.name
+                    ),
+                ),
+                None => no("Open a thread first to send it to the background."),
+            },
+            "fg" => {
+                if args.is_empty() {
+                    let next = self
+                        .active_backgrounded()
+                        .first()
+                        .map(|agent| agent.name.clone());
+                    match next {
+                        Some(name) => (
+                            EnterAction::Restore(None),
+                            format!("Enter restores {name} at its saved position"),
+                        ),
+                        None => (
+                            EnterAction::Restore(None),
+                            "Enter restores the last thread".into(),
+                        ),
+                    }
+                } else {
+                    let agent = which!();
+                    (
+                        EnterAction::Restore(Some(agent.who.clone())),
+                        format!("Enter restores {} at its saved position", agent.name),
+                    )
+                }
+            }
             "sources" => {
                 let agent = which!();
                 (
