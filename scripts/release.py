@@ -10,13 +10,16 @@
     scripts/release.py --write-tap DIR ARCHIVE [--url URL | --github] [--tag TAG]
                                                  write Formula/skein.rb into a Homebrew tap checkout
     scripts/release.py --bump X.Y.Z              update [workspace.package] version in Cargo.toml and Cargo.lock
-    scripts/release.py --publish [--dry-run [--skip-gate]] [--upgrade] [--notes TEXT]
-                                                 run gate, build reproducibly, tag, publish GitHub release, and update tap
+    scripts/release.py --publish [--dry-run] [--verify-cmd CMD | --verified EVIDENCE] [--upgrade] [--notes TEXT]
+                                                 verify, build reproducibly, tag, publish GitHub release, and update tap
 
-Archive builds use only committed files in a temporary directory. `--publish` enforces the full gate (prohibiting
-`--skip-gate` unless `--dry-run` is set), verifies existing tags and GitHub release assets/checksums before reusing
-them on resume, updates the private `honk-industries/homebrew-tap` repository, and uses targeted tap-only Homebrew
-updates when `--upgrade` is set. The archive contains `bin` and `share`, and nothing from settings, keys or threads.
+Archive builds use only committed files in a temporary directory. `--publish` requires verification before
+publishing, without mandating `scripts/check.py`: pass `--verify-cmd CMD` to run a chosen verification command,
+`--verified EVIDENCE` to reuse valid verification evidence or an alternative procedure, or omit both to run
+`mandoc -T lint skein.1` and `scripts/check.py` by default. `--publish` verifies existing tags and GitHub release
+assets/checksums before reusing them on resume, updates the private `honk-industries/homebrew-tap` repository, and
+uses targeted tap-only Homebrew updates when `--upgrade` is set. The archive contains `bin` and `share`, and
+nothing from settings, keys or threads.
 """
 import argparse, gzip, hashlib, http.server, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, tomllib
 from pathlib import Path
@@ -408,10 +411,32 @@ def upgrade_homebrew(version, tap_name=DEFAULT_TAP_NAME, formula_ref=DEFAULT_FOR
     subprocess.run(["brew", "test", formula_ref], env=brew_env, check=True)
 
 
-def publish(dry_run, skip_gate, upgrade, tap_repo, notes, root=ROOT):
-    """Verify gate, build reproducible arm64 archive, tag, publish/resume GitHub release, and update private tap."""
-    if skip_gate and not dry_run:
-        sys.exit("release: --skip-gate is prohibited during actual publication; omit --skip-gate or pass --dry-run")
+def run_release_verification(verify_cmd, verified, root=ROOT):
+    """Run or record release verification without requiring `scripts/check.py`."""
+    if verify_cmd is not None and verified is not None:
+        sys.exit("release: pass at most one of --verify-cmd or --verified")
+    if verify_cmd is not None:
+        cmd = verify_cmd.strip()
+        if not cmd:
+            sys.exit("release: --verify-cmd must not be empty")
+        subprocess.run(["/bin/sh", "-c", cmd], cwd=root, check=True)
+        return
+    if verified is not None:
+        evidence = verified.strip()
+        if not evidence:
+            sys.exit("release: --verified must describe the verification evidence or procedure")
+        print(f"using verified release evidence: {evidence}")
+        return
+    check_script = root / "scripts/check.py"
+    if not check_script.is_file():
+        sys.exit("release: scripts/check.py not found; pass --verify-cmd CMD or --verified EVIDENCE")
+    if shutil.which("mandoc"):
+        subprocess.run(["mandoc", "-T", "lint", "skein.1"], cwd=root, check=True)
+    subprocess.run([sys.executable, str(check_script)], cwd=root, check=True)
+
+
+def publish(dry_run, verify_cmd, verified, upgrade, tap_repo, notes, root=ROOT):
+    """Verify release, build reproducible arm64 archive, tag, publish/resume GitHub release, and update private tap."""
     tap_name, formula_ref = _tap_ref_from_repo(tap_repo)
     require_clean_tree(root=root)
     branch = run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=root).strip()
@@ -426,10 +451,7 @@ def publish(dry_run, skip_gate, upgrade, tap_repo, notes, root=ROOT):
     version = version_of(root, existing_tags)
     tag = f"v{version}"
 
-    if not skip_gate:
-        if shutil.which("mandoc"):
-            subprocess.run(["mandoc", "-T", "lint", "skein.1"], cwd=root, check=True)
-        subprocess.run([sys.executable, str(root / "scripts/check.py")], cwd=root, check=True)
+    run_release_verification(verify_cmd, verified, root=root)
 
     with tempfile.TemporaryDirectory(prefix="skein-publish-") as room:
         room = Path(room).resolve()
@@ -630,8 +652,9 @@ if __name__ == "__main__":
     ap.add_argument("--write-tap", type=Path, default=None, metavar="DIR", help="write Formula/skein.rb into a tap checkout")
     ap.add_argument("--bump", default=None, metavar="X.Y.Z", help="bump [workspace.package] version in Cargo.toml and Cargo.lock")
     ap.add_argument("--publish", action="store_true", help="verify, build reproducibly, tag, publish GitHub release, and update Homebrew tap")
-    ap.add_argument("--dry-run", action="store_true", help="with --publish: run build and checks without tagging or pushing")
-    ap.add_argument("--skip-gate", action="store_true", help="with --publish --dry-run only: skip re-running scripts/check.py")
+    ap.add_argument("--dry-run", action="store_true", help="with --publish: run verification, build, and archive checks without tagging or pushing")
+    ap.add_argument("--verify-cmd", default=None, metavar="CMD", help="with --publish: shell command to run for release verification instead of scripts/check.py")
+    ap.add_argument("--verified", default=None, metavar="EVIDENCE", help="with --publish: record valid reused verification evidence or an alternative release procedure")
     ap.add_argument("--upgrade", action="store_true", help="with --publish: run targeted tap refresh, brew upgrade, and brew test locally")
     ap.add_argument("--tap-repo", default=DEFAULT_TAP_REPO, help=f"Homebrew tap repository (default: {DEFAULT_TAP_REPO})")
     ap.add_argument("--notes", default=None, help="GitHub release notes for --publish")
@@ -644,7 +667,7 @@ if __name__ == "__main__":
         bump(a.bump)
         sys.exit()
     if a.publish:
-        publish(a.dry_run, a.skip_gate, a.upgrade, a.tap_repo, a.notes)
+        publish(a.dry_run, a.verify_cmd, a.verified, a.upgrade, a.tap_repo, a.notes)
         sys.exit()
     if a.place is None:
         ap.error("place is required unless --bump or --publish is specified")

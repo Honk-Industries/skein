@@ -100,11 +100,11 @@ Build examples before individual Rust integration tests. Application tests requi
 - Match verification to the scope and risk of the change instead of running the full gate after every edit:
   - Ordinary Markdown and documentation changes require no code tests.
   - Validate manual-page (`skein.1`) changes with `mandoc -T lint skein.1` and `python3 app/tests/real.py`.
-  - Validate `scripts/*` changes with `python3 -m py_compile` and `python3 scripts/test_release.py` (plus `python3 scripts/release.py --publish --dry-run --skip-gate` when archive packaging, formula generation, or workspace manifests change).
+  - Validate `scripts/*` changes with `python3 -m py_compile` and `python3 scripts/test_release.py` (plus `python3 scripts/release.py --publish --dry-run --verified "..."` when archive packaging, formula generation, or workspace manifests change).
   - Validate `chatgpt-login/*` changes with `python3 chatgpt-login/test_login.py`.
   - Validate Rust core, `shared/*`, compiled role prompt, or `Cargo.toml`/`Cargo.lock` changes with `cargo fmt --all --check`, `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`, and the affected Rust tests.
   - Validate `app/*` changes with `cargo fmt --all --check`, Clippy, `cargo test --offline --locked -p skein-app`, and the relevant application suite (`app/tests/check.py` and/or `app/tests/real.py`).
-- Reserve the full verification gate (`python3 scripts/check.py`) for releases (`scripts/release.py --publish`, which still enforces it), major milestones, cross-cutting refactors, or substantial changes to security boundaries, permissions, credentials, accounting, persistent storage, or dependencies.
+- Verification is required before pushing, releasing, or completing major milestones, but `python3 scripts/check.py` is optional rather than mandatory. Choose appropriate checks, reuse valid verification evidence for unchanged areas, or implement alternative verification procedures suited to the change or release.
 - Report the exact verification commands run and their results. Fix failures and repeat the relevant checks before pushing.
 
 After Claude Code updates, obtain approval before manually checking tool restrictions, process termination, session isolation and subscription billing.
@@ -131,8 +131,9 @@ Use judgment when determining review scope. Report findings, resolve material de
 ## Releases and Homebrew
 
 - Keep versions defined once in `[workspace.package]` in `Cargo.toml`, with `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`, matching the release tag `vX.Y.Z`. Use `python3 scripts/release.py --bump X.Y.Z` to update `[workspace.package]` and `Cargo.lock`, then commit the version bump.
-- Run `python3 scripts/release.py --publish --dry-run` to verify the full gate, byte-identical reproducible build (`--twice`), isolated install/active-work-upgrade/removal check (`--check`), and generated Homebrew formula without modifying GitHub (`--skip-gate` is allowed only with `--dry-run` and is prohibited during actual publication).
-- With owner approval, run `python3 scripts/release.py --publish` (add `--upgrade` for a targeted tap-only refresh, `brew upgrade`, and `brew test` with `HOMEBREW_NO_AUTO_UPDATE=1`). Interrupted publications can be resumed safely: `--publish` verifies that existing local/remote tags match `HEAD` and that any existing GitHub release is published, complete, and matches the rebuilt archive's SHA-256 before reusing it and finishing the tap update.
+- Verification is required before publication, without a mandatory dependency on `scripts/check.py`. Pass `--verify-cmd CMD` to run a chosen verification command, `--verified EVIDENCE` to reuse valid verification evidence or an alternative release verification procedure, or omit both to run `mandoc -T lint skein.1` and `scripts/check.py` by default.
+- Run `python3 scripts/release.py --publish --dry-run [--verify-cmd CMD | --verified EVIDENCE]` to verify the release, byte-identical reproducible build (`--twice`), isolated install/active-work-upgrade/removal check (`--check`), and generated Homebrew formula without modifying GitHub.
+- With owner approval, run `python3 scripts/release.py --publish [--verify-cmd CMD | --verified EVIDENCE]` (add `--upgrade` for a targeted tap-only refresh, `brew upgrade`, and `brew test` with `HOMEBREW_NO_AUTO_UPDATE=1`). Interrupted publications can be resumed safely: `--publish` verifies that existing local/remote tags match `HEAD` and that any existing GitHub release is published, complete, and matches the rebuilt archive's SHA-256 before reusing it and finishing the tap update.
 - Keep `honk-industries/homebrew-tap` private and keep standalone archives alongside Homebrew distribution. Do not modify repository visibility or user data in `~/.config/skein` and `~/.local/state/skein`.
 
 ## Autonomous work

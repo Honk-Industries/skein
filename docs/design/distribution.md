@@ -24,7 +24,7 @@ Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repos
 brew install honk-industries/tap/skein
 ```
 
-`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited via `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish --dry-run` verifies the gate, reproducible `--twice` build, isolated `--check` suite, and generated formula without touching GitHub (`--skip-gate` is allowed only with `--dry-run` and is prohibited during actual publication). `scripts/release.py --publish [--upgrade]` runs the gate, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS` (or verifies existing assets and SHA-256 checksums before reusing them when resuming an interrupted release), confirms `honk-industries/homebrew-tap` is private, updates `Formula/skein.rb`, pushes the tap, and with `--upgrade` refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1` before upgrading and testing `honk-industries/tap/skein`.
+`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited via `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish` requires release verification without mandating `scripts/check.py`: pass `--verify-cmd CMD` to run a chosen verification command, `--verified EVIDENCE` to reuse valid verification evidence or an alternative release procedure, or omit both to run `mandoc -T lint skein.1` and `scripts/check.py` by default. With `--dry-run`, `--publish` verifies the release, builds reproducibly (`--twice`), runs the isolated `--check` suite, and prints the generated formula without touching GitHub. Without `--dry-run`, `--publish [--upgrade]` additionally verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS` (or verifies existing assets and SHA-256 checksums before reusing them when resuming an interrupted release), updates `Formula/skein.rb`, pushes the tap, and with `--upgrade` refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1` before upgrading and testing `honk-industries/tap/skein`.
 
 `scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, `skein-login`), manual page (`skein.1`), zsh and bash completions, and third-party license texts without requiring Rust.
 
@@ -34,7 +34,7 @@ brew install honk-industries/tap/skein
 
 | System | Supported | Verified by |
 |---|---|---|
-| macOS on Apple silicon | Everything | The full gate |
+| macOS on Apple silicon | Everything | Automated core, application, login, and release tests |
 | Linux, arm64 | Conversation, following and stopping threads, the application | Installing and using the archive on Debian 13 in a virtual machine |
 | Linux, x86-64 | Presumably the same | Built, never run |
 | FreeBSD 15.2, arm64 | The same as on Linux. Further work is parked indefinitely | Built and tested in a virtual machine |

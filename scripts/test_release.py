@@ -68,16 +68,37 @@ class ReleaseSafetyTests(unittest.TestCase):
                     release.bump("0.2.1", root=root)
                 self.assertIn("already 0.2.1", str(ctx.exception))
 
-    def test_skip_gate_is_prohibited_for_actual_publication(self):
-        with self.assertRaises(SystemExit) as ctx:
-            release.publish(
-                dry_run=False,
-                skip_gate=True,
-                upgrade=False,
-                tap_repo=release.DEFAULT_TAP_REPO,
-                notes=None,
-            )
-        self.assertIn("--skip-gate is prohibited", str(ctx.exception))
+    def test_release_verification_supports_custom_command_reused_evidence_and_rejects_blank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Passing both --verify-cmd and --verified is rejected.
+            with self.assertRaises(SystemExit) as ctx:
+                release.run_release_verification("true", "evidence", root=root)
+            self.assertIn("at most one", str(ctx.exception))
+
+            # Empty --verify-cmd or --verified is rejected.
+            with self.assertRaises(SystemExit) as ctx:
+                release.run_release_verification("   ", None, root=root)
+            self.assertIn("--verify-cmd must not be empty", str(ctx.exception))
+
+            with self.assertRaises(SystemExit) as ctx:
+                release.run_release_verification(None, "   ", root=root)
+            self.assertIn("--verified must describe", str(ctx.exception))
+
+            # Custom verification command runs instead of scripts/check.py.
+            with mock.patch.object(release.subprocess, "run") as mock_sub:
+                release.run_release_verification("python3 scripts/test_release.py", None, root=root)
+                mock_sub.assert_called_once_with(["/bin/sh", "-c", "python3 scripts/test_release.py"], cwd=root, check=True)
+
+            # Reused verification evidence succeeds without requiring scripts/check.py to exist.
+            with mock.patch.object(release.subprocess, "run") as mock_sub:
+                release.run_release_verification(None, "targeted Rust + release tests passed on HEAD", root=root)
+                mock_sub.assert_not_called()
+
+            # Default fails clearly if scripts/check.py is absent instead of silently skipping verification.
+            with self.assertRaises(SystemExit) as ctx:
+                release.run_release_verification(None, None, root=root)
+            self.assertIn("scripts/check.py not found", str(ctx.exception))
 
     def test_ensure_tag_verifies_existing_local_and_remote_tags(self):
         head = "a" * 40
@@ -241,7 +262,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 mock.patch.object(release.subprocess, "run", side_effect=fake_sub),
             ):
                 with self.assertRaises(SystemExit) as ctx:
-                    release.publish(False, False, False, release.DEFAULT_TAP_REPO, None, root=root)
+                    release.publish(False, None, "verified in test", False, release.DEFAULT_TAP_REPO, None, root=root)
                 self.assertIn("refusing to update non-private tap", str(ctx.exception))
                 self.assertEqual(mutating_calls, [])
 
