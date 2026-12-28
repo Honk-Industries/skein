@@ -793,6 +793,22 @@ The default is
 .Cm vi .
 .It Ev NO_COLOR
 If set, disable color.
+.It Ev SKEIN_THEME
+Set to
+.Sq light
+or
+.Sq dark
+to adjust model accent contrast for the terminal background.
+When unset, Skein checks
+.Ev COLORFGBG
+and otherwise chooses contrast legible on both light and dark backgrounds.
+Truecolor is used when
+.Ev COLORTERM
+reports
+.Sq truecolor
+or
+.Sq 24bit ,
+falling back to 256-color ANSI otherwise.
 .It Ev SKEIN_ASCII
 If set, use only ASCII characters for the application's own symbols.
 .It Ev SKEIN_BELL

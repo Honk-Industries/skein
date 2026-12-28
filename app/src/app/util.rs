@@ -129,7 +129,7 @@ pub(super) fn selected(mut row: Row, source: bool) -> Row {
             && display_width(word) > 1
             && matches!(
                 style,
-                S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_) | S::Model(_) | S::ModelBold(_)
+                S::Bold | S::Plain | S::Yarn(_) | S::YarnBold(_) | S::Model(_)
             );
         if name {
             named = true;

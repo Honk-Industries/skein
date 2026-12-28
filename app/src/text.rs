@@ -30,7 +30,6 @@ pub enum S {
     YarnBold(u8),
     /// A model accent color from the authoritative palette.
     Model(ModelAccent),
-    ModelBold(ModelAccent),
     /// A reference that can be opened.
     Link(u8),
     /// A half-block character that renders two vertical pixels (`0` is transparent).
@@ -133,14 +132,6 @@ impl TextStyle {
             };
             let text = if self.ascii { ascii(&text) } else { text };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
-            let effective_mode = if self.color {
-                match self.color_mode {
-                    ColorMode::None => ColorMode::Ansi256,
-                    other => other,
-                }
-            } else {
-                ColorMode::None
-            };
             let owned_code: String;
             let code = match s {
                 S::Yarn(n) if self.color => {
@@ -152,13 +143,8 @@ impl TextStyle {
                     owned_code.as_str()
                 }
                 S::Model(accent) if self.color => {
-                    owned_code = sgr_foreground(*accent, effective_mode, self.background, false)
+                    owned_code = sgr_foreground(*accent, self.color_mode, self.background, false)
                         .unwrap_or_default();
-                    owned_code.as_str()
-                }
-                S::ModelBold(accent) if self.color => {
-                    owned_code = sgr_foreground(*accent, effective_mode, self.background, true)
-                        .unwrap_or_else(|| "1".into());
                     owned_code.as_str()
                 }
                 S::Link(n) if self.color => {
@@ -167,7 +153,7 @@ impl TextStyle {
                 }
                 S::Link(_) => "4",
                 S::Yarn(_) | S::Model(_) => "",
-                S::YarnBold(_) | S::ModelBold(_) => "1",
+                S::YarnBold(_) => "1",
                 S::Plain | S::Pixel(..) => "",
                 S::Dim => "2",
                 S::Bold => "1",

@@ -1000,7 +1000,11 @@ def looks():
     t.close()
     t = T(100, 30, "open exec-limit", env="COLORTERM= TERM_PROGRAM= SKEIN_THEME=light")
     ansi = t.tmux("capture-pane", "-p", "-e", "-t", "t")
-    ok("256-color fallback: model accent omits 24-bit SGR", "\x1b[38;2;" not in ansi and "\x1b[38;5;" in ansi and "deepseek-v4.1-flash" in t.screen(), ansi[:500])
+    ok(
+        "256-color fallback: model accent renders with 256-color SGR",
+        "\x1b[38;2;" not in ansi and re.search(r"\x1b\[38;5;\d+mdeepseek-v4\.1-flash", ansi),
+        ansi[:500],
+    )
     t.close()
     t = T(90, 60, "all exec-limit", env="SKEIN_ASCII=1")
     # The multiplication sign is part of the agent's text.

@@ -376,21 +376,23 @@ impl Background {
 /// suffixes (`:high`, `:tee`, `:free`), then strips provider namespaces (`openai/`, `anthropic/`,
 /// `google/`, `~google/`, etc.) before matching specific variants ahead of broader families.
 pub fn resolve_model_accent(identifier: &str) -> Option<ModelAccent> {
-    let head = identifier
-        .split(" · ")
-        .next()
-        .unwrap_or(identifier)
-        .split(',')
-        .next()
-        .unwrap_or(identifier)
+    let before_bullet = identifier
+        .split_once(" · ")
+        .map_or(identifier, |(head, _)| head);
+    let head = before_bullet
+        .split_once(',')
+        .map_or(before_bullet, |(name, _)| name)
         .trim();
     if head.is_empty() {
         return None;
     }
 
     // Strip provider pins (`@deepinfra/fp8`) and effort/variant suffixes (`:high`, `:tee`).
-    let without_pin = head.split('@').next().unwrap_or(head).trim();
-    let without_suffix = without_pin.split(':').next().unwrap_or(without_pin).trim();
+    let without_pin = head.split_once('@').map_or(head, |(name, _)| name).trim();
+    let without_suffix = without_pin
+        .split_once(':')
+        .map_or(without_pin, |(name, _)| name)
+        .trim();
 
     // Split optional provider prefix (`openrouter/google/gemini-4-neon` -> provider + model).
     let lowered = without_suffix.to_ascii_lowercase();
@@ -443,18 +445,25 @@ fn has_token(tokens: &[&str], needle: &str) -> bool {
 }
 
 fn match_tokens(tokens: &[&str], provider: Option<&str>) -> Option<ModelAccent> {
-    // OpenAI / GPT models.
-    if has_token(tokens, "astra") {
-        return Some(ModelAccent::Gpt63Astra);
-    }
-    if has_token(tokens, "sol") {
-        return Some(ModelAccent::Gpt62Sol);
-    }
-    if has_token(tokens, "luna") {
-        return Some(ModelAccent::Gpt6Luna);
-    }
-    if has_token(tokens, "ada") {
-        return Some(ModelAccent::GptAda);
+    let is_openai = provider.is_none() || provider == Some("openai") || has_token(tokens, "gpt");
+    let is_anthropic =
+        provider.is_none() || provider == Some("anthropic") || has_token(tokens, "claude");
+    let is_google = provider.is_none() || provider == Some("google") || has_token(tokens, "gemini");
+
+    // OpenAI / GPT models (short aliases apply without a conflicting third-party provider prefix).
+    if is_openai {
+        if has_token(tokens, "astra") {
+            return Some(ModelAccent::Gpt63Astra);
+        }
+        if has_token(tokens, "sol") {
+            return Some(ModelAccent::Gpt62Sol);
+        }
+        if has_token(tokens, "luna") {
+            return Some(ModelAccent::Gpt6Luna);
+        }
+        if has_token(tokens, "ada") {
+            return Some(ModelAccent::GptAda);
+        }
     }
 
     // DeepSeek family.
@@ -465,28 +474,31 @@ fn match_tokens(tokens: &[&str], provider: Option<&str>) -> Option<ModelAccent> 
     // Anthropic / Claude family and subscription short aliases.
     if has_token(tokens, "claude")
         || has_token(tokens, "anthropic")
-        || has_token(tokens, "opus")
-        || has_token(tokens, "sonnet")
-        || has_token(tokens, "haiku")
+        || (is_anthropic
+            && (has_token(tokens, "opus")
+                || has_token(tokens, "sonnet")
+                || has_token(tokens, "haiku")))
     {
         return Some(ModelAccent::AnthropicClaude);
     }
 
     // Gemini 4 elements.
-    if has_token(tokens, "helium") {
-        return Some(ModelAccent::Gemini4Helium);
-    }
-    if has_token(tokens, "neon") {
-        return Some(ModelAccent::Gemini4Neon);
-    }
-    if has_token(tokens, "carbon") {
-        return Some(ModelAccent::Gemini4Carbon);
-    }
-    if has_token(tokens, "hydrogen") {
-        return Some(ModelAccent::Gemini4Hydrogen);
-    }
-    if has_token(tokens, "argon") {
-        return Some(ModelAccent::Gemini4Argon);
+    if is_google {
+        if has_token(tokens, "helium") {
+            return Some(ModelAccent::Gemini4Helium);
+        }
+        if has_token(tokens, "neon") {
+            return Some(ModelAccent::Gemini4Neon);
+        }
+        if has_token(tokens, "carbon") {
+            return Some(ModelAccent::Gemini4Carbon);
+        }
+        if has_token(tokens, "hydrogen") {
+            return Some(ModelAccent::Gemini4Hydrogen);
+        }
+        if has_token(tokens, "argon") {
+            return Some(ModelAccent::Gemini4Argon);
+        }
     }
 
     // Mistral 5 variants.
@@ -579,8 +591,8 @@ fn blend_toward(color: Rgb, target: Rgb, factor: f64) -> Rgb {
 
 /// Adjust `color` only when necessary so text stays legible against `background`.
 ///
-/// - On dark backgrounds, lifts dark accents toward white until contrast >= 4.5.
-/// - On light backgrounds, deepens pale accents toward dark slate until contrast >= 4.5.
+/// - On dark backgrounds, lifts dark accents toward `#FFFFFF` until contrast >= 4.5.
+/// - On light backgrounds, deepens pale accents toward `#121212` until contrast >= 4.5.
 /// - When background polarity is unknown, balances extreme light or dark accents so they remain readable
 ///   on both dark and light terminals (>= 3.0 against both references).
 pub fn legible_srgb(color: Rgb, background: Background) -> Rgb {
@@ -641,49 +653,73 @@ pub fn legible_srgb(color: Rgb, background: Background) -> Rgb {
     }
 }
 
+/// Decode an xterm 256-color index (`16..=255`) back to its sRGB value.
+pub fn ansi256_to_rgb(index: u8) -> Rgb {
+    const CUBE_LEVELS: [u8; 6] = [0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF];
+    if index >= 232 {
+        let gray = 8 + (index - 232) * 10;
+        return Rgb::new(gray, gray, gray);
+    }
+    let idx = index.saturating_sub(16);
+    let r = idx / 36;
+    let g = (idx % 36) / 6;
+    let b = idx % 6;
+    Rgb::new(
+        CUBE_LEVELS[(r as usize).min(5)],
+        CUBE_LEVELS[(g as usize).min(5)],
+        CUBE_LEVELS[(b as usize).min(5)],
+    )
+}
+
+fn meets_contrast(color: Rgb, background: Background) -> bool {
+    match background {
+        Background::Dark => contrast_ratio(color, DARK_BG) >= 4.5,
+        Background::Light => contrast_ratio(color, LIGHT_BG) >= 4.5,
+        Background::Unknown => {
+            contrast_ratio(color, DARK_BG) >= 3.0 && contrast_ratio(color, LIGHT_BG) >= 3.0
+        }
+    }
+}
+
 /// Map an sRGB color to the nearest xterm 256-color index (`16..=255`), avoiding theme-dependent `0..=15`.
 pub fn rgb_to_ansi256(color: Rgb) -> u8 {
-    const CUBE_LEVELS: [u8; 6] = [0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF];
+    rgb_to_ansi256_filtered(color, |_| true)
+}
 
+/// Map `color` to the nearest xterm 256-color index (`16..=255`) that still satisfies the legibility
+/// contrast target for `background` after quantization.
+pub fn rgb_to_legible_ansi256(color: Rgb, background: Background) -> u8 {
+    rgb_to_ansi256_filtered(color, |candidate| meets_contrast(candidate, background))
+}
+
+fn rgb_to_ansi256_filtered(color: Rgb, accept: impl Fn(Rgb) -> bool) -> u8 {
     let distance_sq = |a: Rgb, b: Rgb| -> i32 {
         let dr = i32::from(a.r) - i32::from(b.r);
         let dg = i32::from(a.g) - i32::from(b.g);
         let db = i32::from(a.b) - i32::from(b.b);
-        // Redmean-like weighting for perceptual closeness without floating-point overhead.
+        // Fixed 2/4/3 RGB weights emphasize green luminance sensitivity without floating-point overhead.
         2 * dr * dr + 4 * dg * dg + 3 * db * db
     };
 
-    let mut best_index = 16u8;
+    let mut best_index = None;
     let mut best_dist = i32::MAX;
+    let mut fallback_index = 16u8;
+    let mut fallback_dist = i32::MAX;
 
-    for r in 0..6u8 {
-        for g in 0..6u8 {
-            for b in 0..6u8 {
-                let candidate = Rgb::new(
-                    CUBE_LEVELS[r as usize],
-                    CUBE_LEVELS[g as usize],
-                    CUBE_LEVELS[b as usize],
-                );
-                let dist = distance_sq(color, candidate);
-                if dist < best_dist {
-                    best_dist = dist;
-                    best_index = 16 + 36 * r + 6 * g + b;
-                }
-            }
-        }
-    }
-
-    for step in 0..24u8 {
-        let gray = 8 + step * 10;
-        let candidate = Rgb::new(gray, gray, gray);
+    for index in 16..=255u8 {
+        let candidate = ansi256_to_rgb(index);
         let dist = distance_sq(color, candidate);
-        if dist < best_dist {
+        if dist < fallback_dist {
+            fallback_dist = dist;
+            fallback_index = index;
+        }
+        if accept(candidate) && dist < best_dist {
             best_dist = dist;
-            best_index = 232 + step;
+            best_index = Some(index);
         }
     }
 
-    best_index
+    best_index.unwrap_or(fallback_index)
 }
 
 /// Format the SGR parameter sequence for `accent` under `mode` and `background` (without leading `\x1b[`
@@ -699,7 +735,10 @@ pub fn sgr_foreground(
     match mode {
         ColorMode::None => None,
         ColorMode::TrueColor => Some(format!("{prefix}38;2;{};{};{}", rgb.r, rgb.g, rgb.b)),
-        ColorMode::Ansi256 => Some(format!("{prefix}38;5;{}", rgb_to_ansi256(rgb))),
+        ColorMode::Ansi256 => Some(format!(
+            "{prefix}38;5;{}",
+            rgb_to_legible_ansi256(rgb, background)
+        )),
     }
 }
 
@@ -821,6 +860,8 @@ mod tests {
             ("unknown-local-model", None),
             ("solaris-7b", None),
             ("carbonara", None),
+            ("acme/sol-7b", None),
+            ("Helsinki-NLP/opus-mt-en-de", None),
         ];
         for (input, expected) in cases {
             assert_eq!(resolve_model_accent(input), expected, "input={input:?}");
@@ -830,35 +871,36 @@ mod tests {
     #[test]
     fn every_model_color_is_legible_on_dark_light_and_unknown_backgrounds() {
         for spec in MODEL_COLORS {
-            let on_dark = legible_srgb(spec.srgb, Background::Dark);
-            assert!(
-                contrast_ratio(on_dark, DARK_BG) >= 4.5,
-                "{}: dark contrast {:.2}",
-                spec.display_name,
-                contrast_ratio(on_dark, DARK_BG)
-            );
-            let on_light = legible_srgb(spec.srgb, Background::Light);
-            assert!(
-                contrast_ratio(on_light, LIGHT_BG) >= 4.5,
-                "{}: light contrast {:.2}",
-                spec.display_name,
-                contrast_ratio(on_light, LIGHT_BG)
-            );
-            let on_unknown = legible_srgb(spec.srgb, Background::Unknown);
-            assert!(
-                contrast_ratio(on_unknown, DARK_BG) >= 3.0
-                    && contrast_ratio(on_unknown, LIGHT_BG) >= 3.0,
-                "{}: unknown contrast dark={:.2} light={:.2}",
-                spec.display_name,
-                contrast_ratio(on_unknown, DARK_BG),
-                contrast_ratio(on_unknown, LIGHT_BG)
-            );
-            let ansi = rgb_to_ansi256(on_unknown);
-            assert!(
-                ansi >= 16,
-                "{}: ansi index {ansi} must not use 0..15",
-                spec.display_name
-            );
+            for (bg, min_dark, min_light) in [
+                (Background::Dark, 4.5, 0.0),
+                (Background::Light, 0.0, 4.5),
+                (Background::Unknown, 3.0, 3.0),
+            ] {
+                let rgb = legible_srgb(spec.srgb, bg);
+                assert!(
+                    contrast_ratio(rgb, DARK_BG) >= min_dark
+                        && contrast_ratio(rgb, LIGHT_BG) >= min_light,
+                    "{} truecolor ({bg:?}): dark={:.2} light={:.2}",
+                    spec.display_name,
+                    contrast_ratio(rgb, DARK_BG),
+                    contrast_ratio(rgb, LIGHT_BG)
+                );
+                let ansi = rgb_to_legible_ansi256(rgb, bg);
+                assert!(
+                    ansi >= 16,
+                    "{}: ansi index {ansi} must not use 0..15",
+                    spec.display_name
+                );
+                let quantized = ansi256_to_rgb(ansi);
+                assert!(
+                    contrast_ratio(quantized, DARK_BG) >= min_dark
+                        && contrast_ratio(quantized, LIGHT_BG) >= min_light,
+                    "{} 256-color idx {ansi} ({bg:?}): dark={:.2} light={:.2}",
+                    spec.display_name,
+                    contrast_ratio(quantized, DARK_BG),
+                    contrast_ratio(quantized, LIGHT_BG)
+                );
+            }
         }
     }
 
