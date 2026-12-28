@@ -1110,7 +1110,19 @@ def helping(url):
         t.key("Up", wait=0.05)
     show(t, "turn")
     t.key("Enter", wait=0.4)
-    ok("a subagent's name links to its conversation", "says quaggafinch" in t.screen() and "Say something to finder" in t.screen(), t.screen())
+    ok("a subagent's name links to its result, from which references can be followed", "says quaggafinch" in t.screen() and re.search(r"(?m)^  threads › .* › turn › finder › turn$", t.screen()), t.screen())
+    for _ in range(8):
+        if "Enter opens lib/a.rs at 5" in t.flat():
+            break
+        t.key("Down", wait=0.05)
+    t.key("Enter", wait=0.4)
+    ok("a reference in the result of a subagent opens the file", re.search(r"(?m)^› ?.*5  .*step_5", t.screen()) and "finder › turn › a.rs:5" in t.screen(), t.screen())
+    t.key("Left", wait=0.3)
+    ok("← returns to the same reference", "Enter opens lib/a.rs at 5" in t.flat(), t.screen())
+    t.key("M-Right", wait=0.3)
+    ok("Alt-→ goes forward to the file", "finder › turn › a.rs:5" in t.screen(), t.screen())
+    t.key("Left", wait=0.3)
+    t.key("i", wait=0.3)
     Model.to["Find step five."].append("Sure.")
     t.type("Are you sure?")
     t.key("Enter")
@@ -1294,7 +1306,7 @@ def conversing(url):
     t.key("Enter", wait=1.0)
     ok("enabling web access for talk lists the new permission first", "This gives the role additional permissions: subagents can read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
     t.key("Enter", wait=1.0)
-    ok("web access for talk is stored after confirmation", t.until("Role talk was changed") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
+    ok("web access for talk is stored after confirmation", t.until("Saved in role talk") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
     t.key("Left", wait=0.5)
     Model.replies[:] = ["I have not looked it up."]
     t.type("And now?")

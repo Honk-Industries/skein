@@ -1929,6 +1929,14 @@ pub fn head(m: &Model, a: &Agent, route: &str, w: usize) -> Vec<Row> {
     out
 }
 
+/// The header above a turn of a subagent.
+pub fn subagent_head(m: &Model, a: &Agent, w: usize) -> Page {
+    let mut page = Page::new();
+    put(&mut page, head(m, a, &a.route, w));
+    gap(&mut page);
+    page
+}
+
 pub fn detail_page(a: &Agent, idx: usize, w: usize) -> Page {
     let mut page = Page::new();
     if let Entry::Tool {

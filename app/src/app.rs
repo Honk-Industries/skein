@@ -831,7 +831,7 @@ impl App {
                 }
             },
             // The content never changes, so an open page doesn't have to be loaded again.
-            Place::Page(..) if self.stack.iter().any(|s| s.place == *place) => {}
+            Place::Page(..) if self.place() == place => {}
             Place::Page(who, file, line, end) => match self.world.page(who, file) {
                 Ok(None) => {
                     self.note = Some(format!("{who} has no page named {file}"));
@@ -1076,7 +1076,17 @@ impl App {
     fn breadcrumb(&self) -> String {
         let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
         let mut out: Vec<String> = Vec::new();
+        let mut thread = None;
         for s in &self.stack {
+            // Name the thread if the previous page belongs to a different one, or to none.
+            let who = s.place.who();
+            if who.is_some()
+                && who != thread
+                && !matches!(s.place, Place::Talk(_) | Place::Question(_))
+            {
+                out.extend(who.map(last));
+            }
+            thread = who;
             let line = match s.sel {
                 Some(Target::Line(n) | Target::Link(n, _)) => format!(":{n}"),
                 _ => String::new(),
@@ -1107,7 +1117,19 @@ impl App {
 
     fn follow(&mut self, t: Target) {
         match t {
-            Target::Talk(w) => self.go(Place::Talk(w)),
+            Target::Talk(w) => {
+                // Open the result of a subagent as a page, so that its references can be followed immediately.
+                // The conversation of any other thread is opened to continue it.
+                let last = w.contains('/').then(|| {
+                    self.load_page(&Place::Talk(w.clone()));
+                    let a = self.m.get(&w).filter(|a| !a.busy() && a.ask.is_none())?;
+                    a.turns().last().copied()
+                });
+                self.go(match last.flatten() {
+                    Some(turn) => Place::Turn(w, turn),
+                    None => Place::Talk(w),
+                });
+            }
             Target::Folder(f) => match self.unfolded.iter().position(|x| *x == f) {
                 Some(i) => drop(self.unfolded.remove(i)),
                 None => self.unfolded.push(f),
@@ -1232,7 +1254,6 @@ impl App {
         cited: Option<(usize, usize, usize)>,
     ) {
         let place = Place::Code(who, path);
-        self.stack.retain(|s| s.place != place);
         self.stack.push(Screen {
             place: place.clone(),
             sel: Some(Target::Line(line)),
@@ -1314,7 +1335,15 @@ impl App {
             }
             Place::Turns(a) => view::turns(agent(a)?, self.m.now, w, None),
             Place::Lines(a, path, n) => view::turns(agent(a)?, self.m.now, w, Some((path, *n))),
-            Place::Turn(a, i) => view::one_turn(agent(a)?, *i, w),
+            Place::Turn(a, i) => {
+                let a = agent(a)?;
+                let turn = view::one_turn(a, *i, w);
+                match a.is_subagent() {
+                    // Its permissions and model differ from those of the lead.
+                    true => [view::subagent_head(&self.m, a, w), turn].concat(),
+                    false => turn,
+                }
+            }
             Place::Desk => view::desk(
                 &self.m,
                 w,
