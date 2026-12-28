@@ -391,6 +391,7 @@ impl View {
     pub(crate) fn minimal_mcp_sandbox_args(
         _: &Path,
         _: &[String],
+        _: &[String],
     ) -> Result<(String, Vec<String>), String> {
         Ok((String::new(), Vec::new()))
     }

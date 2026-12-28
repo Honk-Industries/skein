@@ -86,6 +86,8 @@ fn local_terms() -> Terms {
         writes: vec![],
         web: false,
         search: None,
+        mcp: vec![],
+        tools: vec![],
         origin: None,
         route: Route {
             name: "mock".into(),
@@ -920,6 +922,46 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
     assert_eq!(model["skein_model"], 1);
     for (index, route) in model["routes"].as_array().unwrap().iter().enumerate() {
         route_choice(route, &format!("skein_model.routes[{index}]"));
+    }
+
+    let mcp = home.data(&["mcp", "-j"]);
+    check_fields(
+        &mcp,
+        &[
+            ("skein_mcp", "integer"),
+            ("servers", "array"),
+            ("ignored_project_configs", "array"),
+        ],
+        "skein_mcp",
+    );
+    assert_eq!(mcp["skein_mcp"], 1);
+
+    let tools = home.data(&["tools", "-j"]);
+    check_fields(
+        &tools,
+        &[
+            ("skein_tools", "integer"),
+            ("optional", "array"),
+            ("custom", "array"),
+            ("mcp", "array"),
+        ],
+        "skein_tools",
+    );
+    assert_eq!(tools["skein_tools"], 1);
+    for (index, opt) in tools["optional"].as_array().unwrap().iter().enumerate() {
+        check_fields(
+            opt,
+            &[
+                ("name", "string"),
+                ("binary", "string"),
+                ("available", "boolean"),
+                ("path", "string|null"),
+                ("category", "string"),
+                ("fallback", "string"),
+                ("bounded_usage", "string"),
+            ],
+            &format!("skein_tools.optional[{index}]"),
+        );
     }
 }
 

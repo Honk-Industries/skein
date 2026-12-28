@@ -310,6 +310,41 @@ Page form, `skein role -j NAME`, version 3:
 `ForkMessage`: `number: integer`, `at: integer|null`, `text: string`, `by_lead: boolean`,
 `attachments: integer`, `with: array<string>`, `files_changed_since: boolean`.
 
+## `skein_mcp` (version 1)
+
+Returned by `skein mcp -j` for each subcommand:
+
+- `list` (default): `skein_mcp: 1`, `servers: array<McpServer>`, `ignored_project_configs: array<string>`.
+- `show`, `approve`, `revoke`: `skein_mcp: 1`, `server: McpServer`.
+- `add`: `skein_mcp: 1`, `server: McpServer`, `path: string`.
+- `discover`: `skein_mcp: 1`, `server: McpServer`, `discovered_count: integer`.
+- `rm`: `skein_mcp: 1`, `removed: string`.
+
+`McpServer`: `name: string`, `command: string`, `args: array<string>`, `env_allow: array<string>`,
+`approved: boolean`, `timeout_seconds: integer`, `max_output_bytes: integer`, `about: string|null`,
+`tools: array<McpTool>`.
+
+`McpTool`: `name: string`, `description: string`, `input_schema: object`.
+
+## `skein_tools` (version 1)
+
+Returned by `skein tools -j` for each subcommand:
+
+- `list` (default): `skein_tools: 1`, `optional: array<OptionalTool>`, `custom: array<CustomTool>`, `mcp: array<DiscoveredMcpTool>`.
+- `show`, `approve`, `revoke`: `skein_tools: 1`, `custom_tool: CustomTool`.
+- `add`: `skein_tools: 1`, `custom_tool: CustomTool`, `path: string`.
+- `rm`: `skein_tools: 1`, `removed: string`.
+
+`OptionalTool`: `name: string`, `binary: string`, `available: boolean`, `path: string|null`,
+`category: string`, `fallback: string`, `bounded_usage: string`.
+
+`CustomTool`: `name: string`, `command: string`, `args: array<string>`, `description: string`,
+`input_schema: object`, `env_allow: array<string>`, `approved: boolean`, `timeout_seconds: integer`,
+`max_output_bytes: integer`.
+
+`DiscoveredMcpTool`: `server: string`, `approved: boolean`, `name: string`, `description: string`,
+`input_schema: object`.
+
 ## Stability rules
 
 Version numbers are separate for each document. Adding an optional field does not change a version.

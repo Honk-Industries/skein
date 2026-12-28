@@ -403,6 +403,8 @@ pub fn run_custom_tool(
     let parsed: Value = if arguments_json.trim().is_empty() {
         json!({})
     } else {
+        validate_no_duplicate_json_keys(arguments_json)
+            .map_err(|e| format!("invalid_arguments: custom tool arguments: {e}"))?;
         serde_json::from_str(arguments_json).map_err(|e| {
             format!("invalid_arguments: custom tool arguments must be valid JSON: {e}")
         })?
@@ -410,13 +412,17 @@ pub fn run_custom_tool(
     if !parsed.is_object() {
         return Err("invalid_arguments: custom tool arguments must be a JSON object".into());
     }
+    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
     let temp = PrivateFolder::new()?;
-    let mut guard =
-        spawn_confined_stdio(&cfg.command, &cfg.args, &cfg.env_allow, &temp.0, view, cwd)?;
-    if let Some(mut stdin) = guard.child_mut().stdin.take() {
-        let payload = parsed.to_string();
-        let _ = stdin.write_all(payload.as_bytes());
-    }
+    let mut guard = spawn_confined_stdio(
+        &cfg.command,
+        &cfg.args,
+        &cfg.env_allow,
+        &temp.0,
+        view,
+        cwd,
+        &credential_files,
+    )?;
     let mut stdout = guard
         .child_mut()
         .stdout
@@ -428,6 +434,7 @@ pub fn run_custom_tool(
         .take()
         .ok_or("custom tool has no stderr")?;
 
+    // Start readers before writing stdin so a tool that writes output before draining stdin cannot deadlock.
     let cap = cfg.max_output_bytes.saturating_mul(2).max(65_536) as u64;
     let (tx_out, rx_out) = mpsc::channel();
     thread::spawn(move || {
@@ -441,6 +448,12 @@ pub fn run_custom_tool(
         let _ = (&mut stderr).take(cap).read_to_end(&mut buf);
         let _ = tx_err.send(buf);
     });
+    if let Some(mut stdin) = guard.child_mut().stdin.take() {
+        let payload = parsed.to_string();
+        thread::spawn(move || {
+            let _ = stdin.write_all(payload.as_bytes());
+        });
+    }
 
     let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
     let deadline = Instant::now() + timeout;

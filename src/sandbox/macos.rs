@@ -191,18 +191,30 @@ impl View {
     }
 
     /// Minimal Seatbelt profile for on-demand MCP discovery or non-file roles: no view directories,
-    /// no network, no access to Skein directories or secrets, writable private `$TMPDIR` only.
+    /// no network, no access to Skein directories, configured route credential files, or secrets,
+    /// writable private `$TMPDIR` only.
     pub(crate) fn minimal_mcp_sandbox_args(
         temp_dir: &Path,
         extra_read_files: &[String],
+        credential_files: &[String],
     ) -> Result<(String, Vec<String>), String> {
         let homes = super::homes(std::env::var_os("HOME").as_deref())?;
         let own = super::own_places(&homes)?;
+        let mut keys = Vec::new();
+        for file in credential_files {
+            if Path::new(file).exists() {
+                if let Ok(real) = super::real_path("credential_file", file) {
+                    if let Ok(plain) = plain_path(&real) {
+                        keys.push(plain);
+                    }
+                }
+            }
+        }
         let empty = View {
             folders: Vec::new(),
             writes: Vec::new(),
             own,
-            keys: Vec::new(),
+            keys,
             timeout: Duration::from_secs(30),
             max_output: 16_384,
             held: false,

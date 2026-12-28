@@ -752,6 +752,30 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     if new.web && !old.web {
         out.push("subagents can read public pages, without access to your files".into());
     }
+    let added_mcp: Vec<&str> = new
+        .mcp
+        .iter()
+        .filter(|name| !old.mcp.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_mcp.is_empty() {
+        out.push(format!(
+            "role can call external MCP servers: {}",
+            added_mcp.join(", ")
+        ));
+    }
+    let added_tools: Vec<&str> = new
+        .tools
+        .iter()
+        .filter(|name| !old.tools.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_tools.is_empty() {
+        out.push(format!(
+            "role can run custom executable tools: {}",
+            added_tools.join(", ")
+        ));
+    }
     if let Some(n) = new
         .search
         .as_ref()

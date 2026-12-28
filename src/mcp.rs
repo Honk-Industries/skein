@@ -115,6 +115,8 @@ impl McpServerConfig {
 }
 
 /// Reject credential-like environment variable names so MCP servers and custom tools cannot exfiltrate keys.
+/// Reject credential-like and runtime-injection environment variable names so MCP servers and custom
+/// tools cannot exfiltrate credentials or override sanitized `PATH`/`HOME`/`TMPDIR`/`LANG`.
 pub fn is_forbidden_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if upper.is_empty()
@@ -124,6 +126,9 @@ pub fn is_forbidden_env_name(name: &str) -> bool {
     {
         return true;
     }
+    const RESERVED_EXACT: &[&str] = &[
+        "PATH", "HOME", "TMPDIR", "LANG", "BASH_ENV", "ENV", "ZDOTDIR", "IFS",
+    ];
     const FORBIDDEN_PREFIXES: &[&str] = &[
         "SKEIN_",
         "OPENAI_",
@@ -131,6 +136,9 @@ pub fn is_forbidden_env_name(name: &str) -> bool {
         "OPENROUTER_",
         "CLAUDE_",
         "AWS_",
+        "DYLD_",
+        "LD_",
+        "LC_",
         "GH_TOKEN",
         "GITHUB_TOKEN",
         "HF_TOKEN",
@@ -146,8 +154,11 @@ pub fn is_forbidden_env_name(name: &str) -> bool {
         "PRIVATE_KEY",
         "AUTH",
     ];
-    FORBIDDEN_PREFIXES.iter().any(|p| upper.starts_with(p))
+    const FORBIDDEN_SUFFIXES: &[&str] = &["_KEY", "_PASS", "_PWD"];
+    RESERVED_EXACT.contains(&upper.as_str())
+        || FORBIDDEN_PREFIXES.iter().any(|p| upper.starts_with(p))
         || FORBIDDEN_SUBSTRINGS.iter().any(|s| upper.contains(s))
+        || FORBIDDEN_SUFFIXES.iter().any(|s| upper.ends_with(s))
 }
 
 pub fn mcp_dir(config_dir: &Path) -> PathBuf {
@@ -287,12 +298,14 @@ pub fn parse_model_tool_name(name: &str) -> Option<(&str, &str)> {
 }
 
 /// Build OpenAI-compatible function tool definitions for all approved, role-authorized MCP servers.
-/// Tool descriptions are marked explicitly as untrusted external text.
+/// Tool descriptions are marked explicitly as untrusted external text, and colliding sanitized names
+/// are deduplicated so providers never receive duplicate function definitions.
 pub fn authorized_tool_schemas(
     config_dir: &Path,
     authorized_servers: &[String],
 ) -> Vec<(String, String, McpToolInfo, Value)> {
     let mut out = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
     for server_name in authorized_servers {
         let Ok(cfg) = load_server(config_dir, server_name) else {
             continue;
@@ -304,6 +317,9 @@ pub fn authorized_tool_schemas(
             let Some(fn_name) = model_tool_name(server_name, &tool.name) else {
                 continue;
             };
+            if fn_name.len() > 64 || !seen_names.insert(fn_name.clone()) {
+                continue;
+            }
             let clean_desc = truncate_chars(&single_line(&tool.description), MAX_DESCRIPTION_CHARS);
             let description = if clean_desc.is_empty() {
                 format!("[untrusted external MCP tool {server_name}/{}]", tool.name)
@@ -366,37 +382,52 @@ impl ProcessGroupGuard {
         self.child.as_mut().expect("child already taken")
     }
 
-    /// Close stdin gracefully, wait briefly, then kill the entire process group and reap the child.
+    /// Close stdin gracefully, wait briefly for leader exit, then unconditionally signal the entire
+    /// process group (`SIGTERM`, then `SIGKILL`) so no background descendants survive or hold pipes open.
     pub(crate) fn shutdown_and_reap(&mut self) {
         if let Some(mut child) = self.child.take() {
             drop(child.stdin.take());
-            let deadline = Instant::now() + Duration::from_millis(250);
+            let mut leader_exited = false;
+            let deadline = Instant::now() + Duration::from_millis(150);
             loop {
                 match child.try_wait() {
-                    Ok(Some(_)) => return,
+                    Ok(Some(_)) => {
+                        leader_exited = true;
+                        break;
+                    }
                     Ok(None) if Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(10));
                     }
                     _ => break,
                 }
             }
+            // Always signal the entire process group (even if the leader already exited) to terminate descendants.
             unsafe {
                 libc::kill(-self.pgid, libc::SIGTERM);
             }
-            let kill_deadline = Instant::now() + Duration::from_millis(250);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) if Instant::now() < kill_deadline => {
-                        thread::sleep(Duration::from_millis(10));
+            if !leader_exited {
+                let kill_deadline = Instant::now() + Duration::from_millis(150);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            leader_exited = true;
+                            break;
+                        }
+                        Ok(None) if Instant::now() < kill_deadline => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        _ => break,
                     }
-                    _ => break,
                 }
+            } else {
+                thread::sleep(Duration::from_millis(20));
             }
             unsafe {
                 libc::kill(-self.pgid, libc::SIGKILL);
             }
-            let _ = child.wait();
+            if !leader_exited {
+                let _ = child.wait();
+            }
         }
     }
 }
@@ -407,7 +438,26 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+fn is_script_interpreter(command: &str) -> bool {
+    let base = command.rsplit('/').next().unwrap_or(command);
+    matches!(
+        base,
+        "python"
+            | "python3"
+            | "node"
+            | "deno"
+            | "bun"
+            | "ruby"
+            | "perl"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "uv"
+    )
+}
+
 /// Spawn an external command in its own process group with filtered environment and macOS Seatbelt sandbox.
+/// Fails closed on platforms without sandboxing so external tools never run unconfined.
 pub(crate) fn spawn_confined_stdio(
     command: &str,
     args: &[String],
@@ -415,39 +465,48 @@ pub(crate) fn spawn_confined_stdio(
     temp_dir: &Path,
     view: Option<&View>,
     cwd: Option<&Path>,
+    credential_files: &[String],
 ) -> Result<ProcessGroupGuard, String> {
-    // Allow read-only access to the exact canonical file literals of the configured executable/script
-    // (while secrets and Skein's own directories remain denied afterwards in the Seatbelt profile).
+    if !SANDBOX_AVAILABLE {
+        return Err(
+            "sandbox_unavailable: external MCP servers and custom tools require macOS sandboxing"
+                .into(),
+        );
+    }
+
+    // Grant read-only literal access only to the executable itself and (for script interpreters)
+    // the first script-file argument, never arbitrary data-file arguments.
     let mut extra_files = Vec::new();
-    for candidate in std::iter::once(command).chain(args.iter().map(String::as_str)) {
+    let mut allow_file = |candidate: &str| {
         if candidate.contains('/') {
             if let Ok(real) = fs::canonicalize(candidate) {
                 if real.is_file() {
                     if let Ok(plain) = crate::sandbox::plain_path(&real) {
-                        extra_files.push(plain);
+                        if !extra_files.contains(&plain) {
+                            extra_files.push(plain);
+                        }
                     }
                 }
             }
         }
+    };
+    allow_file(command);
+    if is_script_interpreter(command) {
+        if let Some(script_arg) = args.iter().find(|arg| !arg.starts_with('-')) {
+            allow_file(script_arg);
+        }
     }
 
-    let mut cmd = if SANDBOX_AVAILABLE {
-        let (profile, params) = match view {
-            Some(v) => v.mcp_sandbox_args(temp_dir, &extra_files),
-            None => View::minimal_mcp_sandbox_args(temp_dir, &extra_files)?,
-        };
-        let mut c = Command::new("/usr/bin/sandbox-exec");
-        c.arg("-p").arg(&profile);
-        for param in &params {
-            c.arg("-D").arg(param);
-        }
-        c.arg("--").arg(command).args(args);
-        c
-    } else {
-        let mut c = Command::new(command);
-        c.args(args);
-        c
+    let (profile, params) = match view {
+        Some(v) => v.mcp_sandbox_args(temp_dir, &extra_files),
+        None => View::minimal_mcp_sandbox_args(temp_dir, &extra_files, credential_files)?,
     };
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.arg("-p").arg(&profile);
+    for param in &params {
+        cmd.arg("-D").arg(param);
+    }
+    cmd.arg("--").arg(command).args(args);
 
     cmd.env_clear()
         .env("PATH", COMMAND_PATH)
@@ -487,9 +546,49 @@ pub(crate) fn spawn_confined_stdio(
     Ok(ProcessGroupGuard::new(child))
 }
 
+/// Read a single `\n`-terminated line without allocating more than `max_bytes` bytes.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut out = Vec::new();
+    loop {
+        let buf = reader
+            .fill_buf()
+            .map_err(|e| format!("read from MCP server: {e}"))?;
+        if buf.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(String::from_utf8_lossy(&out).into_owned()));
+        }
+        if let Some(newline_pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = newline_pos + 1;
+            if out.len() + take > max_bytes {
+                return Err(format!(
+                    "MCP response exceeded size limit (> {max_bytes} bytes)"
+                ));
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(Some(String::from_utf8_lossy(&out).into_owned()));
+        }
+        let len = buf.len();
+        if out.len() + len > max_bytes {
+            return Err(format!(
+                "MCP response exceeded size limit (> {max_bytes} bytes)"
+            ));
+        }
+        out.extend_from_slice(buf);
+        reader.consume(len);
+    }
+}
+
 struct StdioSession {
+    // Field drop order is load-bearing: `stdin` is declared before `guard` so stdin closes first,
+    // giving the child an EOF signal before `ProcessGroupGuard::drop` terminates the process group.
+    stdin: Option<std::process::ChildStdin>,
     guard: ProcessGroupGuard,
-    stdin: std::process::ChildStdin,
     responses: mpsc::Receiver<Result<Value, String>>,
     next_id: u64,
 }
@@ -499,10 +598,25 @@ impl StdioSession {
         cfg: &McpServerConfig,
         view: Option<&View>,
         cwd: Option<&Path>,
+        credential_files: &[String],
+        deadline: Instant,
     ) -> Result<(Self, PrivateFolder), String> {
+        if is_cancelled() {
+            return Err("stopped_by_owner: MCP request cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed_out: no time left before starting MCP server".into());
+        }
         let temp = PrivateFolder::new()?;
-        let mut guard =
-            spawn_confined_stdio(&cfg.command, &cfg.args, &cfg.env_allow, &temp.0, view, cwd)?;
+        let mut guard = spawn_confined_stdio(
+            &cfg.command,
+            &cfg.args,
+            &cfg.env_allow,
+            &temp.0,
+            view,
+            cwd,
+            credential_files,
+        )?;
         let stdin = guard
             .child_mut()
             .stdin
@@ -514,101 +628,88 @@ impl StdioSession {
             .take()
             .ok_or("external MCP server has no stdout")?;
 
-        // Background reader thread terminates when `guard` closes/kills the child on drop.
-        let (tx, rx) = mpsc::channel();
+        // Bounded sync channel prevents a hostile server from queuing unbounded frames in RAM.
+        let (tx, rx) = mpsc::sync_channel(64);
         let max_line = cfg.max_output_bytes.saturating_mul(2).max(65_536);
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        // Support both newline-delimited JSON-RPC (MCP stdio standard) and Content-Length headers.
-                        if let Some(len_str) = trimmed
-                            .strip_prefix("Content-Length:")
-                            .or_else(|| trimmed.strip_prefix("content-length:"))
-                        {
-                            let Ok(len) = len_str.trim().parse::<usize>() else {
-                                let _ = tx.send(Err(
-                                    "malformed Content-Length header from MCP server".into(),
-                                ));
-                                break;
-                            };
-                            if len > max_line {
-                                let _ = tx.send(Err(format!(
-                                    "MCP response exceeded size limit ({len} > {max_line} bytes)"
-                                )));
-                                break;
-                            }
-                            // Consume remaining headers until empty line.
-                            loop {
-                                let mut hdr = String::new();
-                                if reader.read_line(&mut hdr).unwrap_or(0) == 0
-                                    || hdr.trim().is_empty()
-                                {
-                                    break;
-                                }
-                            }
-                            let mut body = vec![0u8; len];
-                            if reader.read_exact(&mut body).is_err() {
-                                let _ = tx.send(Err("truncated MCP response body".into()));
-                                break;
-                            }
-                            match serde_json::from_slice::<Value>(&body) {
-                                Ok(value) => {
-                                    if tx.send(Ok(value)).is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ =
-                                        tx.send(Err(format!("invalid JSON from MCP server: {e}")));
-                                    break;
-                                }
-                            }
-                            continue;
-                        }
-                        if trimmed.len() > max_line {
-                            let _ = tx.send(Err(format!(
-                                "MCP response exceeded size limit ({} > {max_line} bytes)",
-                                trimmed.len()
-                            )));
-                            break;
-                        }
-                        match serde_json::from_str::<Value>(trimmed) {
-                            Ok(value) => {
-                                if tx.send(Ok(value)).is_err() {
-                                    break;
-                                }
-                            }
-                            // Ignore stray non-JSON diagnostic lines on stdout only if they don't look like JSON.
-                            Err(e) if trimmed.starts_with('{') => {
-                                let _ = tx.send(Err(format!("invalid JSON from MCP server: {e}")));
-                                break;
-                            }
-                            Err(_) => {}
-                        }
-                    }
+                let line = match read_bounded_line(&mut reader, max_line) {
+                    Ok(Some(l)) => l,
+                    Ok(None) => break,
                     Err(e) => {
-                        let _ = tx.send(Err(format!("read from MCP server: {e}")));
+                        let _ = tx.send(Err(e));
                         break;
                     }
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(len_str) = trimmed
+                    .strip_prefix("Content-Length:")
+                    .or_else(|| trimmed.strip_prefix("content-length:"))
+                {
+                    let Ok(len) = len_str.trim().parse::<usize>() else {
+                        let _ =
+                            tx.send(Err("malformed Content-Length header from MCP server".into()));
+                        break;
+                    };
+                    if len > max_line {
+                        let _ = tx.send(Err(format!(
+                            "MCP response exceeded size limit ({len} > {max_line} bytes)"
+                        )));
+                        break;
+                    }
+                    loop {
+                        match read_bounded_line(&mut reader, 4096) {
+                            Ok(Some(hdr)) if !hdr.trim().is_empty() => continue,
+                            Ok(_) => break,
+                            Err(e) => {
+                                let _ = tx.send(Err(e));
+                                return;
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; len];
+                    if reader.read_exact(&mut body).is_err() {
+                        let _ = tx.send(Err("truncated MCP response body".into()));
+                        break;
+                    }
+                    match serde_json::from_slice::<Value>(&body) {
+                        Ok(value) => {
+                            if tx.send(Ok(value)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("invalid JSON from MCP server: {e}")));
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                match serde_json::from_str::<Value>(trimmed) {
+                    Ok(value) => {
+                        if tx.send(Ok(value)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) if trimmed.starts_with('{') => {
+                        let _ = tx.send(Err(format!("invalid JSON from MCP server: {e}")));
+                        break;
+                    }
+                    Err(_) => {}
                 }
             }
         });
 
         let mut session = Self {
+            stdin: Some(stdin),
             guard,
-            stdin,
             responses: rx,
             next_id: 1,
         };
-        let deadline = Instant::now() + Duration::from_secs(cfg.timeout_seconds);
         let init_params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
@@ -623,11 +724,15 @@ impl StdioSession {
     }
 
     fn write_message(&mut self, msg: &Value) -> Result<(), String> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or("MCP server stdin is already closed")?;
         let mut line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
         line.push('\n');
-        self.stdin
+        stdin
             .write_all(line.as_bytes())
-            .and_then(|()| self.stdin.flush())
+            .and_then(|()| stdin.flush())
             .map_err(|e| format!("write to MCP server: {e}"))
     }
 
@@ -640,6 +745,14 @@ impl StdioSession {
     }
 
     fn request(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value, String> {
+        if is_cancelled() {
+            self.guard.shutdown_and_reap();
+            return Err("stopped_by_owner: MCP request cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            self.guard.shutdown_and_reap();
+            return Err(format!("timed_out: deadline expired before {method}"));
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.write_message(&json!({
@@ -662,7 +775,6 @@ impl StdioSession {
             match self.responses.recv_timeout(wait) {
                 Ok(Ok(msg)) => {
                     if msg.get("id").and_then(Value::as_u64) != Some(id) {
-                        // Notification or unrelated message; keep reading until our response arrives.
                         continue;
                     }
                     if let Some(error) = msg.get("error") {
@@ -685,7 +797,7 @@ impl StdioSession {
     }
 
     fn close(mut self) {
-        drop(self.stdin);
+        drop(self.stdin.take());
         self.guard.shutdown_and_reap();
     }
 }
@@ -698,8 +810,9 @@ pub fn discover_tools(config_dir: &Path, server_name: &str) -> Result<Vec<McpToo
             "mcp_not_approved: server {server_name:?} is not approved; run `skein mcp approve {server_name}` first"
         ));
     }
-    let (mut session, _temp) = StdioSession::open(&cfg, None, None)?;
+    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(cfg.timeout_seconds);
+    let (mut session, _temp) = StdioSession::open(&cfg, None, None, &credential_files, deadline)?;
     let result = session.request("tools/list", json!({}), deadline);
     session.close();
     let result = result?;
@@ -757,15 +870,18 @@ pub fn call_tool(
     let arguments: Value = if arguments_json.trim().is_empty() {
         json!({})
     } else {
+        validate_no_duplicate_json_keys(arguments_json)
+            .map_err(|e| format!("invalid_arguments: MCP tool arguments: {e}"))?;
         serde_json::from_str(arguments_json)
             .map_err(|e| format!("invalid_arguments: MCP tool arguments must be valid JSON: {e}"))?
     };
     if !arguments.is_object() {
         return Err("invalid_arguments: MCP tool arguments must be a JSON object".into());
     }
+    let credential_files = crate::role::keys(config_dir).unwrap_or_default();
     let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
     let deadline = Instant::now() + timeout;
-    let (mut session, _temp) = StdioSession::open(&cfg, view, cwd)?;
+    let (mut session, _temp) = StdioSession::open(&cfg, view, cwd, &credential_files, deadline)?;
     let result = session.request(
         "tools/call",
         json!({
@@ -848,10 +964,17 @@ mod tests {
             "AWS_SECRET_ACCESS_KEY",
             "MY_CUSTOM_SECRET",
             "DB_PASSWORD",
+            "STRIPE_KEY",
+            "DB_PASS",
+            "MYSQL_PWD",
+            "PATH",
+            "HOME",
+            "BASH_ENV",
+            "DYLD_INSERT_LIBRARIES",
         ] {
             assert!(is_forbidden_env_name(blocked), "{blocked} must be blocked");
         }
-        for allowed in ["RUST_LOG", "NO_COLOR", "TZ", "LC_ALL"] {
+        for allowed in ["RUST_LOG", "NO_COLOR", "TZ"] {
             assert!(
                 !is_forbidden_env_name(allowed),
                 "{allowed} should be allowed"

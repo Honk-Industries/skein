@@ -84,20 +84,27 @@ fn write_with_editor(editor: &str, text: &str) -> Result<String, String> {
     let path_str = file.to_string_lossy().into_owned();
     let args = blocking_edit_args(editor, &path_str);
     let done = run_shell_editor(editor, &args);
-    let after = fs::read(&file).ok().map(|bytes| {
+    let read_result = fs::read(&file).map(|bytes| {
         String::from_utf8_lossy(&bytes)
             .replace("\r\n", "\n")
             .trim_end()
             .to_string()
     });
     match done {
-        Ok(()) => {
-            let _ = fs::remove_file(&file);
-            Ok(after.unwrap_or_else(|| text.to_string()))
-        }
+        Ok(()) => match read_result {
+            Ok(updated) => {
+                let _ = fs::remove_file(&file);
+                Ok(updated)
+            }
+            Err(read_err) => Err(format!(
+                "Failed to read edited draft from {}: {read_err}. Your previous draft was kept.",
+                file.display()
+            )),
+        },
         Err(error) => {
-            let modified = after
+            let modified = read_result
                 .as_deref()
+                .ok()
                 .is_some_and(|updated| updated != text.trim_end());
             if modified {
                 Err(format!(
@@ -151,7 +158,7 @@ mod tests {
             ("/opt/bin/nvim -p", vec!["+7", "/a b.rs"]),
             ("code --wait", vec!["-g", "/a b.rs:7"]),
             ("hx", vec!["/a b.rs:7"]),
-            ("bbedit", vec!["--resume", "+7", "/a b.rs"]),
+            ("bbedit", vec!["+7", "/a b.rs"]),
         ] {
             assert_eq!(source_line_args(editor, "/a b.rs", 7), args, "{editor}");
         }

@@ -33,19 +33,15 @@ fn has_flag(editor: &str, short: &str, long: &str) -> bool {
         .any(|arg| arg == short || arg == long)
 }
 
+fn has_single_flag(editor: &str, flag: &str) -> bool {
+    editor.split_whitespace().skip(1).any(|arg| arg == flag)
+}
+
 /// Arguments that open `file` at `line` in `editor`.
 pub fn source_line_args(editor: &str, file: &str, line: usize) -> Vec<String> {
     let line = line.max(1);
     match editor_program(editor) {
-        "bbedit" => {
-            let mut args = Vec::new();
-            if !has_flag(editor, "--resume", "--resume") {
-                args.push("--resume".into());
-            }
-            args.push(format!("+{line}"));
-            args.push(file.into());
-            args
-        }
+        "bbedit" => vec![format!("+{line}"), file.into()],
         "code" | "cursor" | "codium" | "windsurf" => {
             vec!["-g".into(), format!("{file}:{line}")]
         }
@@ -62,7 +58,7 @@ pub fn blocking_edit_args(editor: &str, file: &str) -> Vec<String> {
             if !has_flag(editor, "-w", "--wait") {
                 args.push("--wait".into());
             }
-            if !has_flag(editor, "--resume", "--resume") {
+            if !has_single_flag(editor, "--resume") {
                 args.push("--resume".into());
             }
         }
@@ -123,7 +119,10 @@ pub fn bounded_search_command(
     prefer_bbfind: bool,
 ) -> (String, Vec<String>) {
     if prefer_bbfind && find_trusted_binary("bbfind").is_some() {
-        return ("bbfind".into(), vec!["-S".into(), query.into(), dir.into()]);
+        return (
+            "bbfind".into(),
+            vec!["-S".into(), "--".into(), query.into(), dir.into()],
+        );
     }
     if find_trusted_binary("rg").is_some() {
         return (
@@ -165,7 +164,7 @@ mod tests {
         assert_eq!(source_line_args("hx", "/a b.rs", 7), vec!["/a b.rs:7"]);
         assert_eq!(
             source_line_args("bbedit", "/a b.rs", 7),
-            vec!["--resume", "+7", "/a b.rs"]
+            vec!["+7", "/a b.rs"]
         );
         assert_eq!(
             source_line_args("/usr/local/bin/bbedit --resume", "/a b.rs", 7),

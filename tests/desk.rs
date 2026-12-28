@@ -125,6 +125,8 @@ fn terms() -> Terms {
         writes: vec![],
         web: false,
         search: None,
+        mcp: vec![],
+        tools: vec![],
         origin: None,
         route,
     }

@@ -35,6 +35,12 @@ pub struct Terms {
     /// The search service the thread can use. Such a thread also has no access to the user's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Box<SearchService>>,
+    /// External local stdio MCP servers authorized when the thread started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
+    /// Custom executable tools authorized when the thread started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
     /// The origin of the role and the role it inherits from, unless it is one of the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
@@ -260,6 +266,16 @@ impl Terms {
                 .clone()
                 .filter(|_| cfg.pages.is_some())
                 .map(Box::new),
+            mcp: if cfg.subagent || cfg.pages.is_some() {
+                Vec::new()
+            } else {
+                cfg.mcp.clone()
+            },
+            tools: if cfg.subagent || cfg.pages.is_some() {
+                Vec::new()
+            } else {
+                cfg.custom_tools.clone()
+            },
             origin: cfg.origin.clone(),
             route: Route::of(route, &cfg.route),
         }
@@ -439,6 +455,22 @@ impl Terms {
                 "role {role:?} now allows commands to change {}, but this thread started with {}; to accept this, use -C {}",
                 list(&new.writes),
                 list(&old.writes),
+                old.folder
+            ));
+        }
+        if new.mcp != old.mcp {
+            return Err(format!(
+                "role {role:?} now authorizes MCP servers {}, but this thread started with {}; to accept this, use -C {}",
+                list(&new.mcp),
+                list(&old.mcp),
+                old.folder
+            ));
+        }
+        if new.tools != old.tools {
+            return Err(format!(
+                "role {role:?} now authorizes custom tools {}, but this thread started with {}; to accept this, use -C {}",
+                list(&new.tools),
+                list(&old.tools),
                 old.folder
             ));
         }
