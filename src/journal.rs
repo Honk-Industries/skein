@@ -808,7 +808,7 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
 
 fn turns(records: &[Record]) -> Vec<Turn<'_>> {
     let mut out = Vec::new();
-    let (short, by_him) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
+    let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
     for (i, r) in records.iter().enumerate() {
         match r {
@@ -831,7 +831,7 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                     let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
                     words.to_mut().push_str(&format!(
                         "\n\n[from Skein: {} left out the pictures that were here, to make room: {}]",
-                        if by_him { "the user has" } else { "Skein has" },
+                        if by_user { "the user has" } else { "Skein has" },
                         names.join(", ")
                     ));
                 }
@@ -866,7 +866,7 @@ fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                 out.extend(answers.map(|c| {
                     let (at, whole) = tool_answer(&records[i + 1..], &c.id);
                     let is_out = at.is_some_and(|at| i + 1 + at < short);
-                    Turn::Answer(c, if is_out { shortened(&whole, by_him).unwrap_or(whole) } else { whole })
+                    Turn::Answer(c, if is_out { shortened(&whole, by_user).unwrap_or(whole) } else { whole })
                 }));
             }
             _ => {}
