@@ -819,7 +819,10 @@ fn role_allows_only_its_routes_and_resolves_its_directory() {
         load(Some("near")).unwrap().stop.is_none(),
         "spending thresholds must not apply to a local model"
     );
-    home.write("roles/look.json", &json!({"routes": ["plan"], "wibble": {}}));
+    home.write(
+        "roles/look.json",
+        &json!({"routes": ["plan"], "wibble": {}}),
+    );
     assert!(load(None)
         .unwrap_err()
         .contains("line 1: unknown setting \"wibble\"; see skein(1) for the valid names"));
