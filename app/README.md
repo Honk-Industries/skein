@@ -1,6 +1,6 @@
 # The terminal application
 
-`skein` without arguments opens this application. `skein show` also uses it to print a thread as text. Its design rules are in [`DESIGN.md`](../DESIGN.md).
+`skein` without arguments opens this application. `skein show` also uses it to print a thread as text. Its design is described in [`docs/design/interface.md`](../docs/design/interface.md), and the guarantees it has to keep in [`DESIGN.md`](../DESIGN.md).
 
 | Source | Purpose |
 |---|---|

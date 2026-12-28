@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Read [`DESIGN.md`](DESIGN.md) before changing Skein's behavior. It defines the rules, design decisions and goals. [`docs/design`](docs/design/README.md) explains the reasons and what was tried before; it isn't normative.
+Read [`DESIGN.md`](DESIGN.md) before changing Skein's behavior. It defines the guarantees, and describes the architecture and goals. [`docs/design`](docs/design/README.md) explains the reasons and what was tried before; it isn't normative.
 
 ## Commands
 
@@ -20,6 +20,7 @@ python3 scripts/check.py     # the full gate, about three minutes
 - While working, run only the tests that cover the change.
 - Run the full gate once before pushing code to `main`, not after every edit or commit. If it fails, fix the problem, rerun the failed part, then run the full gate once more.
 - Changes to `*.md` files don't need the gate, except for `src/roles/*.md`, which are compiled into the binary. `skein.1` needs only `app/tests/real.py` and `mandoc -T lint skein.1`, which must print nothing.
+- Interface tests describe the current behavior. Change them together with the interface, unless they enforce a guarantee in `DESIGN.md`.
 - Test behavior that a user would notice. Every bug fix includes a test that fails without the fix.
 - Report a gate result from its `gate: PASS` or `gate: FAIL` line, not from the exit status of a pipeline.
 - Run web and search test scenes only with a debug build. A release build ignores `SKEIN_PRETEND_WEB` and sends real requests.
@@ -70,7 +71,7 @@ Human-readable text must not serve as a machine-readable interface. Represent be
 
 - Commit and push your own work without asking, including to `main`. After pushing from another worktree, run `git pull --ff-only` in the main checkout if it is clean and on `main`; otherwise, say that you didn't.
 - The repository is public. Never commit secrets, private addresses, local paths or personal data.
-- When a decision changes, update `DESIGN.md` and explain the reason in the commit message.
+- The interface, the implementation and the architecture are yours to improve, based on actual use. If a better approach conflicts with an earlier decision, change the decision, update the documentation and explain the tradeoff in the commit message.
 - Keep editorial changes and behavioral changes in separate commits.
 - Don't commit raw reviews, audits, transcripts or handoff notes.
 - Changes to views, credentials, spending or stored data require one independent review before they are pushed. Report the findings in the conversation, and either fix each one or list it in one line.
@@ -97,7 +98,8 @@ Skein is a personal Unix application. Real security boundaries and honest cost a
 
 - Any request to a live model, whether metered or on the owner's plan. Tests use a mock.
 - Reading or using the owner's keys and sign-ins.
-- Adding a dependency, or changing a rule in `DESIGN.md`.
+- Adding a dependency.
+- Weakening a guarantee in `DESIGN.md`, or raising a default limit on spending.
 - Starting work on a goal in `DESIGN.md`.
 - Deleting anything you didn't create, `git reset`, force-pushing, or amending pushed commits.
 - Publishing another session's work.

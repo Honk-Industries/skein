@@ -1,11 +1,13 @@
 # Interface
 
+This describes the current design, which can change with use. Only the guarantees in [`DESIGN.md`](../../DESIGN.md) are binding.
+
 ## Principles
 
 1. **The terminal belongs to the user.** Conversations are printed into the terminal's scrollback. They can be selected, searched and scrolled, and remain there after the application has quit.
 2. **Each fact appears once.** A value that is not set is not mentioned.
 3. **What costs money or can fail stays visible:** the model, the billing, the cost and the context usage.
-4. **Color has few meanings.** Each thread has its own color. Orange means that the user is needed, and red means that something failed. The interface remains usable without color.
+4. **Color has few meanings.** Each thread has its own color. Orange means that the user is needed, and red means that something failed. The interface remains usable without color and in ASCII.
 
 ## Printed conversations and pages
 
@@ -20,6 +22,8 @@ This results in two kinds of place with different keys:
 | Input line | Always visible | After `i` or `:` |
 
 In an earlier version, letters were typed on every page. Users who are familiar with `less` or `vi` pressed `j` or `/` and started writing a message. Correcting individual keys would not have solved this, because the cause was that pages and conversations were not distinguished.
+
+The arrow keys and Enter work the same way on every page. Source files are displayed, and edited only in the user's editor.
 
 All selections use the same menu: models, efforts, roles, role settings, providers and earlier messages.
 
@@ -54,7 +58,7 @@ Consent applies to what was displayed. Several defects had this cause: input typ
 
 ## Notifications
 
-When work in another thread of the window finishes, the application shows this once, at the edge of the screen and in the terminal title. There is no sound. The end of a helper is shown only in the thread that started it.
+When work in another thread of the window finishes, the application shows this once, at the edge of the screen and in the terminal title. There is no sound. The end of a helper is shown only in the thread that started it. If a helper failed, the start screen and the list also say so until its lead continues. After a failure, Skein names a command that continues from that point.
 
 The start screen and the list are snapshots. They show the time at which they were created. This is the cost of an idle screen that uses no processor time.
 
