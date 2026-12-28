@@ -43,7 +43,8 @@
 .Op Ar thread Op Ar effort
 .Nm
 .Cm fork
-.Op Fl r Ar role
+.Op Fl jl
+.Op Fl b Ar message | Fl r Ar role
 .Ar thread
 .Nm
 .Cm list
@@ -245,6 +246,20 @@ This is refused if that role names a route that the original role does not.
 A copy made with
 .Fl r
 of a thread without file access uses the current directory.
+.Pp
+With
+.Fl b ,
+the copy ends before the given
+.Ar message ,
+a number listed by
+.Fl l .
+It contains nothing that was sent or received later.
+Subagents are copied up to the last turn that had ended by then.
+The cost of what was not copied still counts towards the spending threshold.
+Files are not changed: to restore them as well, first run
+.Cm undo
+in the original.
+.Pp
 A thread that was moved or restored from a backup can be continued only as a
 copy.
 .It Cm list

@@ -699,6 +699,8 @@ impl Model {
                     s.searched = s.searched.saturating_add(*price);
                 }
             }
+            // This cost belongs to no turn of the copy.
+            Ev::NotCopied(before) => a.spend.add(before),
             Ev::Lost(what) => put(a, Entry::Lost(what.clone())),
             Ev::Refused { what, why } => put(
                 a,

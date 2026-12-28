@@ -7,6 +7,8 @@ use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
 const MORE: &str = "…more";
+/// The entry that copies a thread completely.
+const WHOLE: &str = "the whole thread";
 /// The entry that requests the current models of the subscriptions.
 const REFRESH: &str = "…refresh";
 const NEW: &str = "…new";
@@ -193,6 +195,53 @@ impl App {
                     "prices per million tokens",
                 ];
                 m.level_name = "tier";
+                Ok(m)
+            }
+            MenuKind::Fork(who) => {
+                let name = self.m.get(who).map_or(who.clone(), |a| a.name.clone());
+                self.fork_points = self.world.fork_points(who)?;
+                let mut all = vec![Item {
+                    about: vec![(
+                        S::Plain,
+                        format!("Enter continues in a complete copy of {name}. The original is unchanged."),
+                    )],
+                    ..item(WHOLE)
+                }];
+                all.extend(self.fork_points.iter().rev().map(|p| {
+                    let text = crate::text::one_line(&p.text).to_string();
+                    let mut about = vec![(
+                        S::Plain,
+                        "Enter continues in a copy that ends before this message, and puts the message into the input \
+                         line so that you can change it. The original is unchanged, and its cost still counts towards \
+                         the spending threshold of the copy."
+                            .to_string(),
+                    )];
+                    if p.files_changed_since {
+                        about.push((
+                            S::Need,
+                            format!(
+                                "Files changed after this message stay as they are. To revert them, first use /undo in \
+                                 {name}."
+                            ),
+                        ));
+                    }
+                    if p.attachments > 0 {
+                        about.push((
+                            S::Need,
+                            "Its attachments are not included in the input line.".into(),
+                        ));
+                    }
+                    Item {
+                        id: p.number.to_string(),
+                        name: cut(&text, 400),
+                        cols: vec![p.at.map_or(String::new(), |at| view::clock(at, self.m.now))],
+                        group: "Copy only what precedes a message".into(),
+                        about,
+                        ..Item::default()
+                    }
+                }));
+                let mut m = Menu::new(what.clone(), format!("Fork {name}"), all);
+                m.keys = vec!["Enter selects", "Esc closes"];
                 Ok(m)
             }
             MenuKind::Past => {
@@ -794,6 +843,27 @@ impl App {
                     self.menus.clear();
                 }
             }
+            MenuKind::Fork(who) => {
+                let point = self
+                    .fork_points
+                    .iter()
+                    .find(|p| p.number.to_string() == i.id)
+                    .cloned();
+                let act = Act::Fork {
+                    who,
+                    name: String::new(),
+                    role: None,
+                    before: point.as_ref().map(|p| p.number),
+                };
+                if let Some(Act::Fork { name, .. }) = self.act(act) {
+                    self.menus.clear();
+                    self.go(Place::Talk(name));
+                    if let Some(p) = point {
+                        self.focus_input("");
+                        self.editor().set(&p.text);
+                    }
+                }
+            }
             MenuKind::Setting(key) => self.set(&key, &i),
             MenuKind::Past => {
                 self.menus.clear();
@@ -887,6 +957,7 @@ impl App {
                 who: a.who.clone(),
                 name: String::new(),
                 role: Some(role.into()),
+                before: None,
             },
             None => Act::Role { role: role.into() },
         };

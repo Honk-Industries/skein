@@ -62,7 +62,7 @@ The tests listed in each section enforce its rules. Anything that isn't enforced
 - A cost MUST be one of four things: the amount the provider reported, zero for a stated reason, "not metered" for a subscription, or unknown. An unknown cost MUST NOT be shown as zero, and a cost MUST NOT be calculated from a price list.
 - A thread on a metered route MUST have a spending threshold at which it warns and one at which it stops. The thresholds are checked against an estimate, so Skein MUST NOT describe them as a cap. Only a limit on the provider's API key is a cap.
 - Every turn MUST have a time limit and a request limit. A subscription has no spending threshold, so these limits bound its usage.
-- Settled costs, unknown costs and subscription usage MUST NOT be added together. A request copied by a fork MUST be counted once.
+- Settled costs, unknown costs and subscription usage MUST NOT be added together. A request copied by a fork MUST be counted once. If a fork omits part of the original, the cost of that part MUST still count towards its spending threshold.
 - Context usage, cached tokens and the amount charged MUST be reported as separate figures.
 - A figure that the provider didn't report MUST be shown as unavailable, not as zero. Reports MUST state how many requests are missing from a sum.
 

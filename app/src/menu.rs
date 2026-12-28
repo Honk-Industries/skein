@@ -16,6 +16,8 @@ pub enum MenuKind {
     Providers(String),
     /// The input history.
     Past,
+    /// The messages before which a copy of this thread can end.
+    Fork(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

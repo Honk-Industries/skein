@@ -5,6 +5,7 @@
 //! subagents are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
 //! the conversation or this program is closed.
 
+use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
     RoleFile, RolePage, Setting, SettingChoice, StartProblem, Stats, Sum, Usage, World,
@@ -1324,11 +1325,16 @@ impl World for Skein {
                 }
                 (done, who)
             }
-            Act::Fork { who, role, .. } => {
+            Act::Fork {
+                who, role, before, ..
+            } => {
+                let before = before.map(|n| n.to_string());
                 let role = role.iter().flat_map(|r| ["-r", r]);
+                let end = before.iter().flat_map(|n| ["-b", n.as_str()]);
                 let args: Vec<_> = ["fork"]
                     .into_iter()
                     .chain(role)
+                    .chain(end)
                     .chain([who.as_str()])
                     .collect();
                 (self.run_with_input(&args, ""), who)
@@ -1384,8 +1390,9 @@ impl World for Skein {
                     Err(f) => self.need(who, true).and(Err(f.error)),
                 };
             }
-            Act::Undo { who } => (
-                self.run_with_input(&["undo", who], "").map(|_| who.clone()),
+            Act::Undo { who, change } => (
+                self.run_with_input(&["undo", "--change", change, who], "")
+                    .map(|_| who.clone()),
                 who,
             ),
             Act::Shorten { who } => (
@@ -1445,10 +1452,11 @@ impl World for Skein {
                     (self.load_new_thread_models(), self.load_new_thread_role());
             }
             Act::Start { name, text, with }
-        } else if let Act::Fork { role, .. } = act {
+        } else if let Act::Fork { role, before, .. } = act {
             Act::Fork {
                 who,
                 name,
+                before,
                 role: role.clone(),
             }
         } else {
@@ -1600,7 +1608,7 @@ impl World for Skein {
             Act::PutAway { .. } | Act::Remove { .. } | Act::Role { .. } | Act::Fork { .. } => {
                 return None
             }
-            Act::Undo { who }
+            Act::Undo { who, .. }
             | Act::Shorten { who }
             | Act::Route { who, .. }
             | Act::Effort { who, .. }
@@ -2035,7 +2043,33 @@ impl World for Skein {
             asked: v["asked"].as_str().map(str::to_string),
             about,
             patch: text(&v["patch"])?,
+            undoable: v["change"]
+                .as_str()
+                .filter(|_| v["can_undo"] == true)
+                .map(str::to_string),
         })
+    }
+
+    fn fork_points(&self, who: &str) -> Result<Vec<ForkPoint>, String> {
+        let all = ask(&self.program, &["fork", "-jl", who])?;
+        let messages = all
+            .first()
+            .filter(|v| v["skein_fork"] == 1)
+            .and_then(|v| v["messages"].as_array())
+            .ok_or(OTHER_VERSION)?;
+        let one = |m: &Value| {
+            Some(ForkPoint {
+                number: m["number"].as_u64()?,
+                at: m["at"].as_u64(),
+                text: m["text"].as_str()?.to_string(),
+                attachments: m["attachments"].as_u64()?,
+                files_changed_since: m["files_changed_since"].as_bool()?,
+            })
+        };
+        messages
+            .iter()
+            .map(|m| one(m).ok_or(OTHER_VERSION.to_string()))
+            .collect()
     }
 
     fn draft(&self, who: &str) -> String {

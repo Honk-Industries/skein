@@ -37,6 +37,8 @@ pub enum Target {
     Set(String),
     Edit(RoleFile),
     Use,
+    /// Undo the displayed change.
+    Undo,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2353,6 +2355,10 @@ pub fn diff(a: &Agent, diff: &Diff, undone: bool, w: usize) -> Page {
     let since = ["undone since".to_string()];
     for l in if undone { &since[..] } else { &diff.about } {
         put(&mut page, prose(l, S::Plain, 0, w));
+    }
+    if diff.undoable.is_some() && !undone {
+        let row = vec![p(S::Plain, "  "), p(S::Bold, "Undo this change")];
+        link(&mut page, vec![row], Target::Undo);
     }
     for (name, how, lines) in &files {
         gap(&mut page);

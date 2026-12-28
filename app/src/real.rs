@@ -6,6 +6,7 @@
 
 use crate::context::Context;
 use crate::event::{now, Cost, Ev, Event, How, Ms, Sent, Used};
+use crate::model::Spend;
 use crate::picture;
 use serde_json::Value;
 
@@ -18,6 +19,8 @@ pub struct Story {
     /// Whether the timestamp still matches the time the thread was copied.
     copied: bool,
     pub events: Vec<Event>,
+    /// The cost of the part of the original that this copy does not contain, until the first message.
+    not_copied: Option<Spend>,
     /// The number of the last record received.
     pub seq: u64,
     /// The response being received and the time of its last update. Not stored in the thread.
@@ -142,6 +145,7 @@ impl Story {
             at: began,
             copied: false,
             events: Vec::new(),
+            not_copied: None,
             seq: 0,
             partial: None,
             open: None,
@@ -224,6 +228,22 @@ impl Story {
                     .as_str()
                     .map_or("no role recorded".into(), |r| format!("role {r}"));
                 self.reach.clone_from(&self.role);
+                // The cost of the part of the original that this thread doesn't contain.
+                let before = &v["forked_from"]["not_copied"];
+                if before.is_object() {
+                    let count = |key: &str| before[key].as_u64().unwrap_or(0);
+                    let picos = |key: &str| {
+                        let text = || before[key].as_str()?.parse().ok();
+                        before[key].as_u64().or_else(text).unwrap_or(0)
+                    };
+                    let (settled, largest) = (picos("settled"), picos("largest"));
+                    let mut spend = Spend::default();
+                    (spend.settled, spend.largest) = (settled, largest);
+                    spend.settled_n = u64::from(settled > 0);
+                    spend.unknown = count("unknown") + count("under_way");
+                    (spend.searches, spend.searched) = (count("searches"), picos("searched"));
+                    self.not_copied = Some(spend);
+                }
             }
             "terms" => self.terms(v)?,
             "model" => {
@@ -717,6 +737,9 @@ impl Story {
                 lead,
                 timed: v["at"].is_u64(),
             });
+            if let Some(spend) = self.not_copied.clone() {
+                self.put(Ev::NotCopied(spend));
+            }
             self.put(Ev::Turn);
         }
         Ok(())

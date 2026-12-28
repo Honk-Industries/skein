@@ -17,7 +17,9 @@ use skein::exec::View;
 use skein::follow::{self, Listener, News};
 use skein::frame::Tail;
 use skein::interrupt::{install_signal_handlers, is_cancelled};
-use skein::journal::{self, Effect, Journal, Next, Outcome, Record, Speaker, Thread, Watch, Why};
+use skein::journal::{
+    self, Effect, Journal, Next, Outcome, Part, Record, Speaker, Thread, Watch, Why,
+};
 use skein::models::{plan_models, SavedModels, Service, Source};
 use skein::money::BillingOutcome;
 use skein::name::slug;
@@ -1420,6 +1422,7 @@ fn fork_subagent(
     to: &Path,
     role: Option<&str>,
     moved: Option<&Path>,
+    part: Option<Part>,
 ) -> Result<(), String> {
     let new = match role {
         None => None,
@@ -1452,15 +1455,110 @@ fn fork_subagent(
         .mode(0o700)
         .create(to)
         .map_err(|e| e.to_string())?;
-    Journal::fork(from, to, new).inspect_err(|_| {
+    Journal::fork(from, to, new, part).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(to);
     })
+}
+
+/// `skein fork -l`: the messages before which a copy can end. The first one is not included, because nothing
+/// would remain.
+fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
+    let starts = t.turn_starts();
+    let changed = |from: usize| {
+        let of = |r: &Record| matches!(r, Record::Changed { files, .. } if !files.is_empty());
+        t.records[from..].iter().any(of)
+    };
+    let mut rows = Vec::new();
+    for (n, &at) in starts.iter().enumerate().skip(1) {
+        let Record::Say {
+            text,
+            piped,
+            pictures,
+            by,
+            ..
+        } = &t.records[at]
+        else {
+            continue;
+        };
+        let time = t.times.get(at).copied().flatten();
+        rows.push(json!({"number": n + 1, "at": time, "text": text, "by_lead": *by == Some(Speaker::Lead),
+            "attachments": pictures.len() + usize::from(piped.is_some()), "files_changed_since": changed(at)}));
+    }
+    if as_json {
+        say(&format!("{}\n", json!({"skein_fork": 1, "messages": rows})))?;
+        return Ok(0);
+    }
+    for r in &rows {
+        let time = r["at"].as_u64().map_or(String::new(), desk::when);
+        let text = one_line(r["text"].as_str().unwrap_or("")).to_string();
+        say(&format!("{:>4}  {time:16}  {text}\n", r["number"]))?;
+    }
+    if rows.is_empty() {
+        note("This thread has only one message, so it can only be copied as a whole.");
+    }
+    Ok(0)
+}
+
+/// The part of a thread before message `number`, counted from 1, and the part of each subagent that existed
+/// at that time. `None`: the subagent did not exist yet or was still working on its first message.
+type SubagentParts = Vec<(PathBuf, Option<Part>)>;
+
+fn part_before(dir: &Path, t: &Thread, number: &str) -> Result<(Part, SubagentParts), Fail> {
+    let number: usize = number
+        .parse()
+        .map_err(|_| "-b requires the number of a message, as listed by skein fork -l")?;
+    let starts = t.turn_starts();
+    if number < 2 || number > starts.len() {
+        return Err(match starts.len() {
+            0 | 1 => "this thread has only one message, so it can only be copied as a whole".into(),
+            last => Fail::from(format!("-b requires a message number from 2 to {last}")),
+        });
+    }
+    let records = starts[number - 1];
+    let mut not_copied = Spend::before(t).plus(&Spend::of_records(&t.records[records..], t)?)?;
+    let mut parts = Vec::new();
+    for sub in subagents::subagent_dirs(dir) {
+        if !sub.join(journal::FILE).is_file() {
+            continue;
+        }
+        let until = t.times.get(records).copied().flatten().ok_or(
+            "this thread has subagents but no recorded times, because it was created by an older version of Skein. It \
+             can only be copied as a whole",
+        )?;
+        let (s, _) = journal::read(&sub)?;
+        // Copy only the turns that had ended by then.
+        let starts = s.turn_starts();
+        let ends = starts.iter().skip(1).copied().chain([s.records.len()]);
+        let complete = |end: &usize| {
+            let from = starts.first().copied().unwrap_or(0);
+            let times = s.times.get(from..*end).unwrap_or_default();
+            times.iter().flatten().all(|at| *at <= until)
+        };
+        let end = ends.take_while(complete).last();
+        let rest = end.unwrap_or(0);
+        not_copied = not_copied
+            .plus(&Spend::before(&s))?
+            .plus(&Spend::of_records(&s.records[rest..], &s)?)?;
+        let part = end.map(|records| Part {
+            records,
+            not_copied: Spend::default(),
+        });
+        parts.push((sub, part));
+    }
+    let part = Part {
+        records,
+        not_copied,
+    };
+    Ok((part, parts))
 }
 
 pub fn fork(g: &Given) -> Result<i32, Fail> {
     let from = desk::find(&g.operands[0])?;
     // Check the thread first. A copy in the directory of the wrong role would not be usable.
     let (t, _) = journal::read(&from.dir)?;
+    if g.has("-l") || g.has("-j") {
+        return list_messages(&t, g.has("-j"));
+    }
     let Some(role) = t.role().filter(|r| *r == from.role) else {
         return Err(Fail::from(format!(
             "this thread belongs to {}",
@@ -1468,6 +1566,16 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
                 .map_or("no role".to_string(), |r| format!("role {r:?}"))
         ))
         .hint(format!("skein show {}", from.typed())));
+    };
+    let part = match g.value("-b") {
+        Some(_) if g.has("-r") => {
+            return Err(
+                "-b and -r can't be combined; copy the thread with -b first, then copy the result with -r"
+                    .into(),
+            )
+        }
+        Some(number) => Some(part_before(&from.dir, &t, number)?),
+        None => None,
     };
     let mut moved = None;
     // With another role, the copy is treated as if it had been started in that role in the same directory.
@@ -1551,7 +1659,7 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
             slug(&from.name, 24)
         },
     )?;
-    Journal::fork(&from.dir, &to.dir, other).inspect_err(|_| {
+    Journal::fork(&from.dir, &to.dir, other, part.as_ref().map(|p| p.0)).inspect_err(|_| {
         // The directory was just created by this process and is not in use.
         let _ = std::fs::remove_dir_all(&to.dir);
     })?;
@@ -1561,11 +1669,19 @@ pub fn fork(g: &Given) -> Result<i32, Fail> {
         .filter(|d| d.join(journal::FILE).is_file())
     {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let own = match &part {
+            None => None,
+            Some((_, all)) => match all.iter().find(|p| p.0 == *dir) {
+                Some((_, Some(own))) => Some(*own),
+                _ => continue,
+            },
+        };
         if let Err(e) = fork_subagent(
             dir,
             &subagents::place(&to.dir, &name),
             new_role,
             moved.as_deref(),
+            own,
         ) {
             note(&format!(
                 "  subagent {name} and its cost were not copied: {}",

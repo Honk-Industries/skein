@@ -2,6 +2,7 @@
 //! these events yet, but the simulated `World` used by the tests does.
 
 use crate::context::Context;
+use crate::model::Spend;
 use std::path::PathBuf;
 
 pub type Ms = u64;
@@ -179,6 +180,8 @@ pub enum Ev {
     /// A query was sent to a search service, which doesn't report a price. Contains the price according to
     /// the settings.
     Searched(u64),
+    /// The cost of the part of the original that this copy doesn't contain. It counts towards the threshold.
+    NotCopied(Spend),
     /// A request was sent, but no response was received. Skein doesn't repeat it.
     Lost(String),
     Refused {
@@ -259,8 +262,10 @@ pub enum Act {
         who: String,
     },
     /// Revert the most recent changes to files.
+    /// Revert a change that the user has seen. Any other change is refused.
     Undo {
         who: String,
+        change: String,
     },
     Again {
         who: String,
@@ -278,12 +283,13 @@ pub enum Act {
         who: String,
         name: String,
     },
-    /// Continue in a copy, optionally with a different role. The name of the copy is known once it has been
-    /// created.
+    /// Continue in a copy, optionally with a different role or only with what precedes one of the messages.
+    /// The name of the copy is known once it has been created.
     Fork {
         who: String,
         name: String,
         role: Option<String>,
+        before: Option<u64>,
     },
     PutAway {
         who: String,
@@ -430,6 +436,18 @@ pub struct StartProblem {
     pub remedy: Option<Remedy>,
 }
 
+/// A message before which a copy of the thread can end.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForkPoint {
+    pub number: u64,
+    pub at: Option<Ms>,
+    pub text: String,
+    /// The number of images and piped inputs sent with it.
+    pub attachments: u64,
+    /// Whether files were changed in this thread after the message.
+    pub files_changed_since: bool,
+}
+
 /// The changes that `Act::Undo` would revert.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Diff {
@@ -438,6 +456,8 @@ pub struct Diff {
     /// Whether the changes are still in place, and what undo doesn't restore.
     pub about: Vec<String>,
     pub patch: String,
+    /// The ID of the change, if it can be undone.
+    pub undoable: Option<String>,
 }
 
 /// The usage of all threads.
@@ -680,6 +700,10 @@ pub trait World {
     /// The providers of a model with their prices.
     fn providers(&self, _model: &str) -> Result<Vec<(String, String)>, String> {
         Err("This information is not available here.".into())
+    }
+    /// The messages before which a copy of a thread can end, oldest first.
+    fn fork_points(&self, _who: &str) -> Result<Vec<ForkPoint>, String> {
+        Ok(Vec::new())
     }
     /// The user's favorite models.
     fn favorites(&self) -> Vec<String> {

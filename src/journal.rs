@@ -22,6 +22,7 @@ use crate::money::PicoUsd;
 use crate::picture::Picture;
 use crate::responses;
 use crate::search;
+use crate::spend::Spend;
 use crate::terms::Terms;
 use crate::v1;
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,18 @@ pub struct Origin {
     pub thread: String,
     /// The number of copied records, not including the first.
     pub records: u64,
+    /// The cost of what was not copied, if the copy ends before one of the messages. It still counts towards
+    /// the spending threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_copied: Option<Spend>,
+}
+
+/// The part of a thread to copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// The number of records to copy, including the first.
+    pub records: usize,
+    pub not_copied: Spend,
 }
 
 /// The stored form of a record, with the time it was written, if known.
@@ -544,6 +557,27 @@ impl Thread {
 
     pub fn has_effect(&self, id: &str) -> bool {
         self.effects.contains_key(id)
+    }
+
+    /// The positions of the messages that started a turn. Messages sent while the thread was working belong to
+    /// the same turn.
+    pub fn turn_starts(&self) -> Vec<usize> {
+        let mut answered = false;
+        let mut out = Vec::new();
+        for (i, r) in self.records.iter().enumerate() {
+            match r {
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } => answered = m.status == ReplyStatus::Completed && m.tool_calls.is_empty(),
+                Record::Say { note, .. } if note.is_none() || answered => {
+                    out.push(i);
+                    answered = false;
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Actions with an intent but no receipt, whose outcome is unknown.
@@ -1331,9 +1365,14 @@ impl Journal {
     }
 
     /// Copy the records of a thread into a new thread with its own identity. `role` is the new role and its
-    /// terms, if they change.
-    pub fn fork(from: &Path, to: &Path, role: Option<(&str, Terms)>) -> Result<(), String> {
-        let (t, tail) = read(from)?;
+    /// terms, if they change. `part`: copy only the beginning.
+    pub fn fork(
+        from: &Path,
+        to: &Path,
+        role: Option<(&str, Terms)>,
+        part: Option<Part>,
+    ) -> Result<(), String> {
+        let (mut t, tail) = read(from)?;
         // An incomplete last record is not copied.
         if let Tail::Corrupt { detail, .. } = tail {
             return Err(format!("the thread is damaged: {detail}"));
@@ -1341,9 +1380,17 @@ impl Journal {
         if to.join(FILE).exists() {
             return Err("the new thread already exists".to_string());
         }
+        let not_copied = match part {
+            Some(part) => {
+                t.records.truncate(part.records.max(1));
+                part.not_copied
+            }
+            None => Spend::before(&t),
+        };
         let origin = Origin {
             thread: t.id().to_string(),
             records: t.records.len() as u64 - 1,
+            not_copied: Some(not_copied).filter(|s| *s != Spend::default()),
         };
         let own = t.role().map(str::to_string);
         let (role, terms) =

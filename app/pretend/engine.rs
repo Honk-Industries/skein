@@ -192,10 +192,12 @@ fn encode(d: &PerformedAct) -> String {
         }
         Act::Seen { who } => json!({"do": "seen", "who": who}),
         Act::Name { who, name } => json!({"do": "name", "who": who, "name": name}),
-        Act::Fork { who, name, .. } => json!({"do": "fork", "who": who, "name": name}),
+        Act::Fork {
+            who, name, before, ..
+        } => json!({"do": "fork", "who": who, "name": name, "before": before}),
         Act::PutAway { who } => json!({"do": "put-away", "who": who}),
         Act::Remove { who } => json!({"do": "rm", "who": who}),
-        Act::Undo { who } => json!({"do": "undo", "who": who}),
+        Act::Undo { who, change } => json!({"do": "undo", "who": who, "change": change}),
         Act::Shorten { who } => json!({"do": "shorten", "who": who}),
     };
     v["at"] = json!(d.at);
@@ -246,10 +248,14 @@ fn decode(line: &str) -> Option<PerformedAct> {
             who: s("who")?,
             name: s("name")?,
             role: None,
+            before: v["before"].as_u64(),
         },
         "put-away" => Act::PutAway { who: s("who")? },
         "rm" => Act::Remove { who: s("who")? },
-        "undo" => Act::Undo { who: s("who")? },
+        "undo" => Act::Undo {
+            who: s("who")?,
+            change: s("change")?,
+        },
         "shorten" => Act::Shorten { who: s("who")? },
         _ => return None,
     };

@@ -1182,8 +1182,14 @@ impl Work {
         })
     }
 
-    /// Whether the changes are still in place, based on the current files and not on the journal.
-    pub fn undo_status(&self, folder: &Path) -> String {
+    /// Identifies the change, so that undo can be limited to the one that the user has seen.
+    pub fn id(&self) -> &str {
+        self.commands.last().map_or("", String::as_str)
+    }
+
+    /// Whether undo is possible, and whether the changes are still in place, based on the current files and
+    /// not on the journal.
+    pub fn undo_status(&self, folder: &Path) -> (bool, String) {
         let (mut back, mut other) = (Vec::new(), Vec::new());
         let mut disk = Disk::new(&self.writes);
         for c in &self.files {
@@ -1194,31 +1200,38 @@ impl Work {
             }
         }
         let all_back = back.len() == self.files.len();
-        match self.doubt.as_ref().filter(|_| !self.undone) {
-            _ if self.undone && all_back => "undone: the files are in their previous state".into(),
-            _ if self.undone => "undone, but the files have been modified since".into(),
-            Some(doubt) => format!("undo is not possible: {doubt}"),
-            None if self.not_restorable(folder).is_some() => {
-                format!(
-                    "undo is not possible: {}",
-                    self.not_restorable(folder).unwrap_or_default()
-                )
-            }
-            None if all_back => "no longer in place: the files are in their previous state".into(),
-            None if !other.is_empty() => {
-                format!(
-                    "undo is not possible, because these files have been modified since: {}",
-                    other.join(", ")
-                )
-            }
-            None if !back.is_empty() => {
-                format!(
-                    "in place, except for files that are already in their previous state: {}",
-                    back.join(", ")
-                )
-            }
-            None => "in place: undo can revert all of it".into(),
+        if self.undone {
+            let state = match all_back {
+                true => "undone: the files are in their previous state",
+                false => "undone, but the files have been modified since",
+            };
+            return (false, state.into());
         }
+        let obstacle = self
+            .doubt
+            .clone()
+            .or_else(|| self.not_restorable(folder))
+            .or_else(|| self.for_lead.then(|| FOR_LEAD.to_string()));
+        if let Some(why) = obstacle {
+            return (false, format!("undo is not possible: {why}"));
+        }
+        if all_back {
+            let state = "no longer in place: the files are in their previous state";
+            return (false, state.into());
+        }
+        if !other.is_empty() {
+            let files = other.join(", ");
+            let state = "undo is not possible, because these files have been modified since";
+            return (false, format!("{state}: {files}"));
+        }
+        let state = match back.is_empty() {
+            true => "in place: undo can revert all of it".to_string(),
+            false => format!(
+                "in place, except for files that are already in their previous state: {}",
+                back.join(", ")
+            ),
+        };
+        (true, state)
     }
 }
 
@@ -1228,8 +1241,9 @@ pub const FOR_LEAD: &str =
 /// Restore the files to their state before the last turn that changed any. Nothing is changed unless all
 /// files are still as the turn left them and no other process is known to have modified them. If interrupted,
 /// undo can be repeated: files that were already restored are skipped, and it is recorded only after all
-/// files have been restored. Returns the result for each file.
-pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
+/// files have been restored. `change`: the change that the user has seen, if any other must not be undone.
+/// Returns the result for each file.
+pub fn undo(j: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>), String> {
     recover(j)?;
     let thread = j.dir().ok_or("this thread is not stored")?.to_path_buf();
     let folder = j
@@ -1238,6 +1252,12 @@ pub fn undo(j: &mut Journal) -> Result<(Work, Vec<String>), String> {
         .map_or(PathBuf::new(), |t| PathBuf::from(&t.folder));
     let work = last_changes(&j.thread().records, &folder).filter(|w| !w.undone);
     let work = work.ok_or("there are no changes left to undo in this thread")?;
+    if change.is_some_and(|id| id != work.id()) {
+        return Err(
+            "nothing was undone: this is no longer the last change of the thread; look at it again"
+                .into(),
+        );
+    }
     if work.for_lead {
         // These changes are recorded in the lead's thread too, and its model has to be informed.
         return Err(FOR_LEAD.into());

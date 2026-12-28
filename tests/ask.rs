@@ -2333,7 +2333,7 @@ fn engine_rejects_an_outdated_copy_instead_of_resending() {
 
     // A fork can continue, and only an explicit command sends the message again.
     let new = r.home.0.join("new");
-    Journal::fork(&old, &new, None).unwrap();
+    Journal::fork(&old, &new, None, None).unwrap();
     assert_eq!(r.requests(), 1);
     r.run(&new, &[]).unwrap();
     r.run(&thread, &["--prompt", "the original goes on too"])

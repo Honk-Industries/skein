@@ -5,6 +5,7 @@ use crate::cited::CitationStatus;
 use crate::code;
 use crate::dogs;
 use crate::edit;
+use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, Stats, World,
 };
@@ -265,6 +266,8 @@ enum EnterAction {
     Act(Act),
     Go(Target),
     Show(Place),
+    /// Show the last change of a thread, with undoing it selected.
+    PreviewUndo(String),
     Unsend,
     Copy(String),
     Leave,
@@ -282,7 +285,7 @@ impl EnterAction {
     fn requires_visible_hint(&self) -> bool {
         matches!(
             self,
-            EnterAction::Go(Target::Use)
+            EnterAction::Go(Target::Use | Target::Undo)
                 | EnterAction::Act(
                     Act::Answer { pick: Some(_), .. }
                         | Act::Stop { .. }
@@ -318,6 +321,8 @@ pub struct App {
     role: RolePage,
     /// The open menus, with the topmost one last.
     menus: Vec<Menu>,
+    /// The messages listed in the open fork menu.
+    fork_points: Vec<ForkPoint>,
     /// Models that the role doesn't allow yet, and the role that has to allow them.
     disallowed_models: Vec<Choice>,
     granting_role: String,
@@ -411,6 +416,7 @@ impl App {
             disallowed_models: Vec::new(),
             granting_role: String::new(),
             catalogue: Vec::new(),
+            fork_points: Vec::new(),
             page_search: None,
             previous_place: None,
             quit_requested_at: 0,
@@ -1102,6 +1108,18 @@ impl App {
                     self.write_role(name, file);
                 }
             }
+            Target::Undo => {
+                let (Place::Diff(who), Some(change)) =
+                    (self.place().clone(), self.diff.0.undoable.clone())
+                else {
+                    return;
+                };
+                let name = self.m.get(&who).map_or(who.clone(), |a| a.name.clone());
+                if self.act(Act::Undo { who, change }).is_some() {
+                    self.back();
+                    self.note = Some(format!("The last change in {name} was undone."));
+                }
+            }
             Target::Use => {
                 if let Place::Role(_, name) = self.place().clone() {
                     // After selecting a role for a new thread, go to the start page.
@@ -1476,6 +1494,9 @@ impl App {
                         Target::Set(_) => "Enter changes it".into(),
                         Target::Edit(_) => "Enter opens your editor".into(),
                         Target::Use => "Enter uses it".into(),
+                        Target::Undo => {
+                            "Enter restores the files to their state before this change".into()
+                        }
                     };
                     (EnterAction::Go(t), self.hint_line(&what))
                 }
@@ -2307,11 +2328,8 @@ impl App {
                     );
                 }
                 (
-                    EnterAction::Act(Act::Undo { who: a.who.clone() }),
-                    format!(
-                        "Enter reverts the last change in {}. To view it first: /diff",
-                        a.name
-                    ),
+                    EnterAction::PreviewUndo(a.who.clone()),
+                    format!("Enter shows what undo would revert in {}", a.name),
                 )
             }
             "omit-output" => {
@@ -2364,15 +2382,8 @@ impl App {
                     );
                 }
                 (
-                    EnterAction::Act(Act::Fork {
-                        who: a.who.clone(),
-                        name: String::new(),
-                        role: None,
-                    }),
-                    format!(
-                        "Enter continues in a copy of {}. The original is unchanged",
-                        a.name
-                    ),
+                    EnterAction::Menu(MenuKind::Fork(a.who.clone())),
+                    format!("Enter copies {}, completely or up to a message", a.name),
                 )
             }
             "archive" => {
@@ -2755,6 +2766,9 @@ impl App {
             // Navigating must not cause an action.
             (_, Some(Target::Use)) => {
                 self.note = Some("Press Enter to use it. → only opens pages.".into())
+            }
+            (_, Some(Target::Undo)) => {
+                self.note = Some("Press Enter to undo it. → only opens pages.".into())
             }
             (_, Some(t)) => self.follow(t),
         }
@@ -3273,6 +3287,15 @@ impl App {
             EnterAction::Show(p) => {
                 done(self);
                 self.go(p);
+            }
+            EnterAction::PreviewUndo(who) => {
+                done(self);
+                let place = Place::Diff(who);
+                self.go(place.clone());
+                if let Some(s) = self.stack.last_mut().filter(|s| s.place == place) {
+                    s.sel = self.diff.0.undoable.as_ref().map(|_| Target::Undo);
+                    s.scroll = 0;
+                }
             }
             EnterAction::Act(act) => {
                 let answered_in = match &act {
@@ -3899,10 +3922,10 @@ impl App {
                 .map(|x| x.1.clone());
             return;
         }
-        s.sel = s
-            .sel
-            .take()
-            .or_else(|| file.or(heads.first()).map(|x| x.1.clone()));
+        s.sel = s.sel.take().or_else(|| {
+            let first = heads.iter().find(|(_, t)| **t != Target::Undo);
+            file.or(first).map(|x| x.1.clone())
+        });
         self.show_selected();
     }
 

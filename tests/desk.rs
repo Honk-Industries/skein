@@ -6,6 +6,7 @@ use skein::config::Billing;
 use skein::http_client::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
 use skein::journal::{self, Effect, Journal, ModelRequest, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
+use skein::spend::Spend;
 use skein::terms::{Route, Terms};
 use std::collections::BTreeMap;
 use std::fs;
@@ -1062,7 +1063,7 @@ fn copied_requests_do_not_count_as_work_of_the_fork() {
     drop(h.thread("look", "first", records));
     let copy = h.dir("look", "copy");
     fs::create_dir_all(&copy).unwrap();
-    Journal::fork(&h.dir("look", "first"), &copy, None).unwrap();
+    Journal::fork(&h.dir("look", "first"), &copy, None, None).unwrap();
     let mut j = Journal::open_for(&copy, Some("look")).unwrap();
     for r in [say("More?"), request("c"), paid("c")] {
         j.append(r).unwrap();
@@ -1309,4 +1310,98 @@ fn closed_pipe_and_missing_application_do_not_crash() {
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("skein-app"));
+}
+
+/// A copy that ends before a message contains nothing that came later, also in its subagents. Its spending
+/// total includes what was not copied.
+#[test]
+fn fork_before_a_message_omits_later_records_and_keeps_the_spending_total() {
+    let h = Home::new();
+    let later = || std::thread::sleep(std::time::Duration::from_millis(20));
+    let turn = |text: &str, id: &str| [say(text), request(id), paid(id)];
+    let add = |j: &mut Journal, records: [Record; 3]| {
+        later();
+        records.into_iter().for_each(|r| j.append(r).unwrap());
+        later();
+    };
+    let mut lead = h.thread("look", "t", turn("One", "a").to_vec());
+    let sub = |name: &str| h.thread("look", &format!("t/helpers/{name}"), Vec::new());
+    let mut early = sub("early");
+    add(&mut early, turn("Early", "e1"));
+    add(&mut lead, turn("Two", "b"));
+    add(&mut early, turn("Again", "e2"));
+    let mut late = sub("late");
+    add(&mut late, turn("Late", "l1"));
+    add(&mut lead, turn("Three", "c"));
+    drop((lead, early, late));
+
+    let list = h.data(&["fork", "-jl", "t"]);
+    let all: Vec<_> = list["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (&m["number"], &m["text"]))
+        .collect();
+    assert_eq!(
+        all,
+        [(&json!(2), &json!("Two")), (&json!(3), &json!("Three"))]
+    );
+
+    let total = |name: &str| {
+        let dir = h.dir("look", name);
+        Spend::of_all(&journal::read(&dir).unwrap().0, &dir)
+            .unwrap()
+            .settled
+    };
+    let whole = total("t");
+    assert_eq!(whole.to_string(), "$0.72");
+    let cost = h.data(&["stats", "-j"])["periods"].clone();
+    let fork = |args: &[&str]| {
+        let o = h.skein(&[&["fork"], args].concat());
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    let messages = |name: &str| -> Vec<String> {
+        let records = journal::read(&h.dir("look", name)).unwrap().0.records;
+        let text = |r| {
+            if let Record::Say { text, .. } = r {
+                Some(text)
+            } else {
+                None
+            }
+        };
+        records.into_iter().filter_map(text).collect()
+    };
+    let copy = fork(&["-b", "2", "t"]);
+    assert_eq!(messages(&copy), ["One"]);
+    assert_eq!(messages(&format!("{copy}/helpers/early")), ["Early"]);
+    assert!(!h.dir("look", &format!("{copy}/helpers/late")).exists());
+    assert_eq!(total(&copy), whole);
+    assert_eq!(
+        messages("t"),
+        ["One", "Two", "Three"],
+        "the original must not change"
+    );
+
+    // Another copy, whole or shortened again, keeps the total as well.
+    assert_eq!(total(&fork(&[&copy])), whole);
+    let copy = fork(&["-b", "3", "t"]);
+    assert_eq!((messages(&copy).len(), total(&copy)), (2, whole));
+    let copy = fork(&["-b", "2", &copy]);
+    assert_eq!((messages(&copy).len(), total(&copy)), (1, whole));
+    assert_eq!(
+        h.data(&["stats", "-j"])["periods"],
+        cost,
+        "copied requests must be counted once"
+    );
+
+    for wrong in [
+        &["-b", "1", "t"][..],
+        &["-b", "4", "t"],
+        &["-b", "x", "t"],
+        &["-b", "2", "-r", "edit", "t"],
+    ] {
+        let o = h.skein(&[&["fork"], wrong].concat());
+        assert!(!o.status.success(), "{wrong:?}");
+    }
 }

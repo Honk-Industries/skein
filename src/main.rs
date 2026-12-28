@@ -63,8 +63,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "fork",
-        usage: "[-r role] thread",
-        options: &["-r:"],
+        usage: "[-r role | -b message | -jl] thread",
+        options: &["-b:", "-j", "-l", "-r:"],
         takes: &["a thread"],
         optional_operands: 0,
         run: ask::fork,
@@ -152,7 +152,7 @@ const COMMANDS: &[Command] = &[
     },
     Command { name: "stats", usage: "[-j] [--delete-records]", options: &["-j", "--delete-records"], takes: &[], optional_operands: 0, run: stats::stats },
     Command { name: "stop", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::stop },
-    Command { name: "undo", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: desk::undo },
+    Command { name: "undo", usage: "thread", options: &["--change:"], takes: &["a thread"], optional_operands: 0, run: desk::undo },
     Command {
         name: "unsend",
         usage: "thread",

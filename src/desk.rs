@@ -892,10 +892,12 @@ pub fn diff(g: &Given) -> Result<i32, Fail> {
         .iter()
         .map(|c| c.unified(&place.dir, &terms.folder))
         .collect();
-    let state = one_line(&work.undo_status(Path::new(&terms.folder))).to_string();
+    let (can_undo, state) = work.undo_status(Path::new(&terms.folder));
+    let state = one_line(&state).to_string();
     if g.has("-j") {
         let asked = Some(one_line(&work.asked)).filter(|a| !a.is_empty());
         let all = json!({"skein_diff": 1, "asked": asked, "state": state,
+            "change": work.id(), "can_undo": can_undo,
             "notes": unrestored_changes(&work, Path::new(&terms.folder)), "patch": patch});
         return say(&format!("{all}\n")).map(|()| 0).map_err(Into::into);
     }
@@ -941,11 +943,13 @@ fn unrestored_changes(work: &changes::Work, folder: &Path) -> Vec<String> {
 pub fn undo(g: &Given) -> Result<i32, Fail> {
     let place = find(&g.operands[0])?;
     let (_held, mut j) = lock_thread(&place)?;
-    let (work, done) = changes::undo(&mut j).map_err(|e| match place.typed().rsplit_once('/') {
-        Some((lead, _)) if e == changes::FOR_LEAD => {
-            Fail::from(e).hint(format!("skein undo {lead}"))
+    let (work, done) = changes::undo(&mut j, g.value("--change")).map_err(|e| {
+        match place.typed().rsplit_once('/') {
+            Some((lead, _)) if e == changes::FOR_LEAD => {
+                Fail::from(e).hint(format!("skein undo {lead}"))
+            }
+            _ => Fail::failed(e),
         }
-        _ => Fail::failed(e),
     })?;
     for what in &done {
         say(&format!("{}\n", one_line(what)))?;

@@ -13,9 +13,11 @@ use crate::journal::{shortened, Effect, Outcome, Record, Thread};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::TOKENS;
 use crate::{follow, journal, subagents};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Spend {
     pub settled: PicoUsd,
     /// Requests that may have cost money, but whose cost was not reported.
@@ -36,8 +38,31 @@ pub fn searches(n: u32) -> String {
 }
 
 impl Spend {
+    /// The cost of a thread, including the part of the original that a fork did not copy.
     pub fn of(thread: &Thread) -> Result<Self, String> {
-        Self::of_records(&thread.records, thread)
+        Self::before(thread).plus(&Self::of_records(&thread.records, thread)?)
+    }
+
+    /// The cost of the part of the original that this fork did not copy.
+    pub fn before(thread: &Thread) -> Self {
+        match thread.records.first() {
+            Some(Record::Open {
+                forked_from: Some(o),
+                ..
+            }) => o.not_copied.unwrap_or_default(),
+            _ => Self::default(),
+        }
+    }
+
+    pub fn plus(&self, other: &Self) -> Result<Self, String> {
+        Ok(Self {
+            settled: self.settled.checked_add(other.settled)?,
+            unknown: self.unknown.saturating_add(other.unknown),
+            under_way: self.under_way.saturating_add(other.under_way),
+            searches: self.searches.saturating_add(other.searches),
+            searched: self.searched.checked_add(other.searched)?,
+            largest: self.largest.max(other.largest),
+        })
     }
 
     /// The cost of some of a thread's records.
@@ -114,12 +139,7 @@ impl Spend {
             if busy && s.unknown > 0 && t.awaits_reply() {
                 (s.unknown, s.under_way) = (s.unknown - 1, 1);
             }
-            all.settled = all.settled.checked_add(s.settled)?;
-            all.largest = all.largest.max(s.largest);
-            all.unknown += s.unknown;
-            all.under_way += s.under_way;
-            all.searches += s.searches;
-            all.searched = all.searched.checked_add(s.searched)?;
+            all = all.plus(&s)?;
         }
         Ok(all)
     }
