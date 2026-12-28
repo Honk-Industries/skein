@@ -639,6 +639,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_thread_state_has_its_own_symbol() {
+        use crate::model::State::*;
+        let all = [Working, Silent, NeedsYou, Stopped, Failed, Damaged, Unknown, Finished];
+        for ascii_only in [false, true] {
+            let mark = |s: &crate::model::State| if ascii_only { ascii(s.mark()) } else { s.mark().to_string() };
+            let distinct: std::collections::BTreeSet<String> = all.iter().map(mark).collect();
+            assert_eq!(distinct.len(), all.len(), "ASCII only: {ascii_only}: {distinct:?}");
+        }
+    }
+
+    #[test]
     fn unfinished_text_is_not_final() {
         for (t, whole) in [
             ("one", ""),

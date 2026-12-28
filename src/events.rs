@@ -348,7 +348,7 @@ fn helper_result(b: &HelperResult) -> String {
     let why = b.why.as_ref().map_or(String::new(), |w| format!(": {w}"));
     let words = match (&b.answer, &b.unfinished) {
         (Some(a), _) => format!("{a}\n"),
-        (None, Some(u)) => format!("It had written, before it was done:\n{u}\n"),
+        (None, Some(u)) => format!("Incomplete answer:\n{u}\n"),
         _ => String::new(),
     };
     let searched: String = b.searched.iter().map(|s| format!("searched {s}\n")).collect();

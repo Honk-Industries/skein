@@ -1504,7 +1504,7 @@ impl App {
                 self.note = Some(if self.m.asks().is_empty() {
                     "Nothing needs your attention.".into()
                 } else {
-                    "This is the only one.".into()
+                    "This is the only thread that needs your attention.".into()
                 })
             }
         }
@@ -1628,7 +1628,7 @@ impl App {
                 Some(Target::Talk(w)) => self.m.get(w),
                 _ => None,
             };
-            here.or(sel).ok_or_else(|| (EnterAction::Nothing, "Which one? Give its name.".to_string()))
+            here.or(sel).ok_or_else(|| (EnterAction::Nothing, "Specify the name of a thread.".to_string()))
         };
         macro_rules! which {
             () => {
@@ -1639,7 +1639,7 @@ impl App {
             };
         }
         match verb {
-            "ask" if args.is_empty() => no("Say what: /ask ..."),
+            "ask" if args.is_empty() => no("Add your question: /ask ..."),
             "ask" => self.start(args),
             "show" => {
                 let a = which!();
@@ -1694,7 +1694,7 @@ impl App {
                 }
             }
             "later" => match here {
-                _ if args.is_empty() => no("Say what: /later ..."),
+                _ if args.is_empty() => no("Add your message: /later ..."),
                 Some(a) => (
                     EnterAction::Act(Act::Tell {
                         who: a.who.clone(),
@@ -1729,7 +1729,7 @@ impl App {
                 let sent = self.m.total(&a.who).owed;
                 let open = if sent > 0 {
                     format!(
-                        " {} may still be paid for.",
+                        " {} may still be billed.",
                         if sent == 1 {
                             "1 request already sent".into()
                         } else {
@@ -1741,7 +1741,7 @@ impl App {
                 };
                 (
                     EnterAction::Act(Act::Stop { who: a.who.clone() }),
-                    format!("Enter, or Ctrl-C again, stops {}{with}. What is done is kept.{open}", a.name),
+                    format!("Enter, or Ctrl-C again, stops {}{with}. Completed work is kept.{open}", a.name),
                 )
             }
             "retry" => {
@@ -1752,7 +1752,7 @@ impl App {
                 if !a.pending.is_empty() {
                     return (
                         EnterAction::Act(Act::Again { who: a.who.clone() }),
-                        format!("Enter lets {} continue and read your message", a.name),
+                        format!("Enter continues {}, which then reads your message", a.name),
                     );
                 }
                 if a.here && a.state == State::Finished {
@@ -1762,7 +1762,7 @@ impl App {
                     if a.resend { ". This repeats the last request, which may already have been billed" } else { "" };
                 (
                     EnterAction::Act(Act::Again { who: a.who.clone() }),
-                    format!("Enter lets {} continue where it ended{twice}", a.name),
+                    format!("Enter continues {} where it ended{twice}", a.name),
                 )
             }
             "model" => (EnterAction::Menu(MenuKind::Model), "Enter shows the available models".into()),
@@ -1775,7 +1775,7 @@ impl App {
                 let a = which!();
                 (EnterAction::Show(Place::Cost(a.who.clone())), format!("Enter shows the usage of {}", a.name))
             }
-            "search" if args.is_empty() => no("Say what to look for: /search ..."),
+            "search" if args.is_empty() => no("Add a search term: /search ..."),
             "search" => {
                 let found = self.found(args);
                 let more = if self.world.is_reading() {
@@ -1839,7 +1839,7 @@ impl App {
             }
             "name" => match here {
                 Some(a) if a.is_helper() => no("A helper can't be renamed, because its lead refers to it by name."),
-                _ if args.is_empty() => no("Say the new name: /name ..."),
+                _ if args.is_empty() => no("Add the new name: /name ..."),
                 Some(a) => {
                     let name = slug(args, 40);
                     if self.m.agents.iter().any(|x| x.name == name || x.who == name) {
@@ -1868,7 +1868,7 @@ impl App {
                     return (EnterAction::Nothing, "A helper can't be put away separately from its lead.".into());
                 }
                 if self.m.is_busy(&a.who) || !self.m.asks_of(&a.who).is_empty() {
-                    return (EnterAction::Nothing, format!("{} has not ended yet.", a.name));
+                    return (EnterAction::Nothing, format!("{} is still working or needs your answer.", a.name));
                 }
                 if a.away {
                     return (EnterAction::PutBack(a.who.clone()), format!("{} is already put away.", a.name));
@@ -1888,7 +1888,7 @@ impl App {
                     );
                 };
                 if self.m.is_busy(&a.who) {
-                    return (EnterAction::Nothing, format!("{} has not ended yet.", a.name));
+                    return (EnterAction::Nothing, format!("{} is still working.", a.name));
                 }
                 (EnterAction::Act(Act::Remove { who: a.who.clone() }), format!("Enter permanently deletes {}.", a.name))
             }

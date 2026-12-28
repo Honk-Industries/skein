@@ -84,8 +84,9 @@ fn gap(page: &mut Page) {
 pub fn state_style(s: &State) -> S {
     match s {
         State::NeedsYou => S::Need,
-        State::Failed | State::Damaged | State::Unknown | State::Silent => S::Bad,
-        State::Finished => S::Plain,
+        State::Failed | State::Damaged | State::Unknown => S::Bad,
+        // A silent thread may still be working, so it isn't shown as an error.
+        State::Silent | State::Finished => S::Plain,
         State::Stopped => S::Dim,
         State::Working => S::Plain,
     }
@@ -504,7 +505,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             }
             let turn = a.entries[..idx].iter().rev().take_while(|(_, e)| !matches!(e, Entry::You { steer: false, .. }));
             if turn.into_iter().any(|(_, e)| matches!(e, Entry::Tool { sent, .. } if !sent.is_empty())) {
-                t += " · without its helpers";
+                t += " · excluding helper usage";
             }
             // The knot at the end of a turn.
             for (i, r) in wrap_row(&vec![p(S::Dim, t)], w - 2).into_iter().enumerate() {
@@ -694,7 +695,10 @@ pub fn now_rows(m: &Model, a: &Agent, w: usize, most: usize, goose: Option<Vec<R
         State::Silent => {
             let head = format!("no activity since {} · ", clock(a.last, m.now));
             let room = w.saturating_sub(width(&head) + 2);
-            out.push(vec![p(S::Bad, format!("! {head}")), p(S::Plain, cut(&one_line(&a.current_activity()), room))]);
+            out.push(vec![
+                p(S::Plain, format!("{} {head}", State::Silent.mark())),
+                p(S::Plain, cut(&one_line(&a.current_activity()), room)),
+            ]);
         }
         _ => out.extend(goose.unwrap_or_default()),
     }

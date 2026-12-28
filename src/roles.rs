@@ -310,7 +310,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         efforts,
     );
     if role.can_start_helpers() {
-        let auto = "the thread's own model, and all that are not metered";
+        let auto = "the thread's model, plus all subscription and local models of this role";
         let mut all = vec![
             (s("auto"), s(auto), helpers.is_none()),
             (s("none"), s("the model can't start helpers"), helpers.is_some_and(<[String]>::is_empty)),

@@ -60,10 +60,12 @@ impl State {
     pub fn mark(&self) -> &'static str {
         match self {
             State::Working => "○",
-            State::Silent | State::Unknown => "!",
+            State::Silent => "…",
+            State::Unknown => "!",
             State::NeedsYou => "?",
             State::Stopped => "–",
-            State::Failed | State::Damaged => "×",
+            State::Failed => "×",
+            State::Damaged => "#",
             State::Finished => "●",
         }
     }
