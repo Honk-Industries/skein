@@ -160,9 +160,18 @@ class T:
         self.tmux("paste-buffer", "-p", "-r", "-t", "t")
         time.sleep(0.2)
 
-    def size(self, w, h):
+    def size(self, w, h, expect=None):
         self.tmux("resize-window", "-t", "t", "-x", str(w), "-y", str(h))
-        time.sleep(0.2)
+        if callable(expect):
+            end = time.time() + 15
+            while time.time() < end:
+                if expect(self.screen()):
+                    return
+                time.sleep(0.05)
+        elif expect is not None:
+            self.until(expect)
+        else:
+            time.sleep(0.2)
 
     def screen(self):
         return self.tmux("capture-pane", "-p", "-t", "t").rstrip("\n")
@@ -200,6 +209,22 @@ class T:
     def close(self):
         self.tmux("kill-server")
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+CLOCK_TAIL = re.compile(r"\s+(?:(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d$|\s+\d{4}-\d\d-\d\d$")
+
+
+def conversation_text(history):
+    """Non-empty scrollback lines with volatile trailing clock metadata removed."""
+    out = []
+    for line in body(history):
+        if not line:
+            continue
+        cleaned = CLOCK_TAIL.sub("", line)
+        if cleaned.startswith("── "):
+            cleaned = re.sub(r" ─+$", "", cleaned)
+        out.append(cleaned)
+    return out
 
 
 def body(history):
@@ -891,17 +916,25 @@ def still():
     t.close()
 
 
+def has_rule(screen, w):
+    """Whether the application has drawn a single full-width separator at width `w` (not a tmux-wrapped older rule)."""
+    rules = [l for l in screen.splitlines() if l and set(l) == {"─"}]
+    return rules == ["─" * w]
+
+
 def sizes():
     t = T(100, 30, "open mock-flake")
-    before = body(t.history())
+    t.until(r"(?m)^" + "─" * 100 + "$")
+    before = conversation_text(t.history())
     for w, h in [(50, 30), (100, 30), (40, 12), (100, 30), (63, 20), (100, 30)]:
-        t.size(w, h)
+        t.size(w, h, expect=lambda s, w=w: has_rule(s, w))
     h = t.history()
     ok("resizing leaves one input line and one hint", h.count("% Say something to") == 1 and h.count("← list") == 1, h[-1500:])
-    ok("resizing preserves the conversation text", [l for l in body(h) if l] == [l for l in before if l], "\n".join(body(h)))
+    after = conversation_text(h)
+    ok("resizing preserves the conversation text", after == before, "\n".join(after))
     t.type("this draft is long enough to need two or three rows once the window is as narrow as a phone")
     for w in (38, 100, 52, 100):
-        t.size(w, 24)
+        t.size(w, 24, expect=lambda s, w=w: has_rule(s, w))
     ok("resizing prints a draft only once", t.history().count("this draft is long") == 1, t.history()[-1200:])
     t.close()
     used = {}
