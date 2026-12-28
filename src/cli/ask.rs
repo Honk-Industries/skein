@@ -80,7 +80,7 @@ struct Order {
     with: Vec<String>,
 }
 
-/// Where the work takes location, and with which settings.
+/// Where the work takes place, and with which settings.
 struct Plan {
     /// For a new thread, its newly created directory.
     location: ThreadLocation,

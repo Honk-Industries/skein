@@ -141,7 +141,7 @@ impl Evidence {
             .min(missing)
     }
 
-    /// The content shown for lines `a` to `b` and adjacent ones before entry `by`, and the last entry that
+    /// The content shown for lines `start` to `end` and adjacent ones before entry `by`, and the last entry that
     /// showed one of these lines.
     pub fn before(&self, path: &str, start: usize, end: usize, by: usize) -> (Seen, Option<usize>) {
         let (mut seen, mut last) = (Seen::new(), None);
@@ -162,7 +162,7 @@ impl Evidence {
     }
 }
 
-/// Find the current position of lines `a` to `b`.
+/// Find the current position of lines `start` to `end`.
 pub fn follow(seen: &Seen, start: usize, end: usize, now: &[String]) -> CitationStatus {
     if start == 0 || start > end || end > MAX_LINE_NUMBER {
         return CitationStatus::Unsure;

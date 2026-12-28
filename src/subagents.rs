@@ -664,7 +664,7 @@ impl Lead<'_> {
                 {
                     return Err(format!(
                         "you have seen {what}, so what you write yourself does not go to {:?}, which searches: its task \
-                         has to be words of the user, in job row and to the letter, with nothing given but \"user\". If \
+                         has to be words of the user, in a row and to the letter, with nothing given but \"user\". If \
                          that will not do, tell the user what you would have searched for, who can write it",
                         job.name
                     ));

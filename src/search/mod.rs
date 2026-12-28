@@ -633,7 +633,7 @@ struct FormattedResults {
     links: Vec<String>,
 }
 
-/// Shorten untrusted text. Invisible characters are removed, and nothing in it can imitate Skein'service link
+/// Shorten untrusted text. Invisible characters are removed, and nothing in it can imitate Skein's link
 /// numbers.
 fn short(text: &str, most: usize) -> String {
     let clean: String = text.chars().filter_map(page::plain).collect();
