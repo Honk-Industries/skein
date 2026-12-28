@@ -19,6 +19,9 @@ def room():
     ours, sockets = tempfile.mkdtemp(prefix="skein-check-"), tempfile.mkdtemp(prefix="sk-", dir="/tmp")
     os.environ["TMPDIR"] = tempfile.tempdir = ours
     os.environ["TMUX_TMPDIR"] = sockets
+    # The user's editor must not open during a test.
+    os.environ.pop("VISUAL", None)
+    os.environ.pop("EDITOR", None)
 
     def clear():
         for d, _, names in os.walk(sockets):
