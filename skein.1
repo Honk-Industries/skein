@@ -1,4 +1,4 @@
-.Dd December 26, 2026
+.Dd December 28, 2026
 .Dt SKEIN 1
 .Os
 .Sh NAME
@@ -439,6 +439,11 @@ Authorized external local stdio MCP server names, separated by commas, or
 .It Cm tools
 Authorized custom executable tool names, separated by commas, or
 .Li none
+.It Cm tool_guidance
+.Li on
+or
+.Li off
+(persist deterministic local CLI tool guidance on new threads with file access)
 .It Cm search
 The name of a search service, or
 .Li off
@@ -446,10 +451,37 @@ The name of a search service, or
 Route names, separated by commas
 .It Cm default
 The route used first
+.It Cm preferred_model
+Preferred route within
+.Cm routes ,
+or
+.Li default
 .It Cm effort
 The preferred reasoning effort
-.It Cm minutes , requests , commands
-The limits for one turn
+.It Cm delegate_roles
+Specialist role names that this lead may delegate to, separated by commas, or
+.Li none
+.It Cm auto_delegate
+.Li on
+or
+.Li off
+(allow the model to select among
+.Cm delegate_roles
+automatically;
+.Li off
+limits specialist selection to explicit
+.Fl w
+or
+.Ic /with )
+.It Cm allow_project_roles
+Project-defined role names in
+.Pa .skein/roles
+explicitly opted in for delegation (must also appear in
+.Cm delegate_roles ),
+or
+.Li none
+.It Cm minutes , requests , commands , concurrency
+The limits for one turn (subagent concurrency is 1 to 8)
 .It Cm warn , stop
 The spending thresholds in US dollars
 .It Cm about
@@ -673,7 +705,16 @@ Print the version.
 .It Fl w Ar subagent
 Start this subagent before the model is asked.
 .Ar subagent
-is a route allowed by the role, optionally followed by a colon and a task.
+is
+.Sm off
+.Ar route Op / Ar effort
+.Sm on
+or
+.Sm off
+.Li @ Ar role Op / Ar route Op / Ar effort
+.Sm on
+optionally followed by a colon and a task
+.Pq for example Ql @review/deepseek/high:Check auth.rs or Ql @debug//high .
 Without a task, the subagent receives the question and any piped input.
 The option can be given up to eight times.
 The model answers after the subagents have finished, and receives their results.
@@ -683,9 +724,10 @@ to try again.
 Subagents don't receive images, so with
 .Fl p
 each subagent needs a task of its own.
-Naming a metered route here is sufficient permission to use it.
-A subagent uses the effort set in its route; to use one model with different
-efforts, create a route for each.
+Naming a metered route here is sufficient permission to use it when the lead
+role allows that route.
+Project-defined specialist roles require explicit opt-in via
+.Cm allow_project_roles .
 .El
 .Pp
 An argument that begins with a dash is treated as an option unless it follows
@@ -1109,11 +1151,13 @@ A project can define roles in
 at the top of its repository or in one of its directories.
 The built-in roles are
 .Cm audit ,
+.Cm debug ,
 .Cm plan ,
 .Cm research ,
-.Cm review
+.Cm review ,
+.Cm talk
 and
-.Cm talk .
+.Cm test .
 If several roles have the same name, your own takes precedence over the
 project's, and the project's over the built-in one.
 .Pp
@@ -1166,7 +1210,13 @@ The preferred reasoning effort, if the model supports it.
 An effort that you select yourself takes precedence.
 .It Cm routes
 The names of the routes that may receive the data this role reads.
-The first one is used unless you select another.
+The first one is used unless
+.Cm preferred_model
+is set or you select another.
+.It Cm preferred_model
+Optional preferred route name within
+.Cm routes .
+Only your own roles can set this.
 .It Cm subagents
 The routes the model may use for subagents.
 The default is the thread's own route and all routes of the role that are not
@@ -1178,6 +1228,45 @@ here.
 With
 .Li [] ,
 the model can't start subagents.
+.It Cm delegate_roles
+Optional list of specialist role names that this lead role is allowed to
+delegate to.
+Only your own roles can set this.
+Effective subagent permissions, routes, and limits are always the intersection
+of the lead's permissions, the specialist's restrictions, and your delegation
+policy.
+.It Cm auto_delegate
+Whether the model may automatically choose among
+.Cm delegate_roles
+(defaults to
+.Li true
+when
+.Cm delegate_roles
+is non-empty).
+Set to
+.Li false
+to restrict specialist selection to explicit
+.Fl w
+or
+.Ic /with
+requests.
+Only your own roles can set this.
+.It Cm allow_project_roles
+Explicit opt-in list of project-defined role names in
+.Pa .skein/roles
+permitted for delegation (every name must also appear in
+.Cm delegate_roles ).
+Without opt-in, project roles are never eligible for delegation, even if they
+shadow a built-in role name.
+Only your own roles can set this.
+.It Cm tool_guidance
+Whether new threads with a local command view persist deterministic guidance
+for Skein's 14-tool local CLI catalog
+.Pq defaults to Li true .
+Existing threads retain their persisted guidance when installed tools change
+until explicitly adopted with
+.Fl C .
+Only your own roles can set this.
 .It Cm web
 If
 .Li true ,
@@ -1231,9 +1320,11 @@ The limits for one turn:
 .Cm max_wall_seconds ,
 600 by default and at most 28800 (eight hours);
 .Cm max_subagent_requests ,
-100 by default for all subagents together; and
+100 by default for all subagents together;
 .Cm max_searches ,
-40 by default, divided equally among the subagents.
+40 by default, divided equally among the subagents; and
+.Cm max_subagent_concurrency ,
+8 by default (1 to 8) for simultaneously running subagents.
 Each subagent is also subject to the other limits, and must finish within the
 time limit of the thread that started it.
 .Pp

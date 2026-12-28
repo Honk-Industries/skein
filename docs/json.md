@@ -181,12 +181,13 @@ Nested event objects:
 - `Origin`: `thread: string`, `records: integer`, `[not_copied: Spend]`.
 - `Spend`: `settled: integer|string`, `unknown: integer`, `under_way: integer`, `searches: integer`,
   `searched: integer|string`, `largest: integer|string` (pico-dollars).
-- `Assignment`: `name: string`, `task: string`, `[model: string]`, `[effort: string]`,
+- `Assignment`: `name: string`, `task: string`, `[role: string]`, `[model: string]`, `[effort: string]`,
   `[give: array<string>]`, `[changes: true]`, `[web: boolean]`, `[search: boolean]`.
 - `Used`: `user_us: integer`, `system_us: integer`, `[peak_rss_bytes: integer]`.
 - `ChangedFile`: `path: string`, `how: "new"|"gone"|"changed"`, `added: integer`, `removed: integer`,
   `patch: string`.
-- `Returned`: `name: string`, `state: string`, `model: string`, `requests: integer`, `cost: string`,
+- `Returned`: `name: string`, `state: string`, `[role: string]`, `model: string`, `[effort: string]`,
+  `requests: integer`, `cost: string`,
   `[why: string]`, `[answer: string]`, `[unfinished: string]`, `[omitted_bytes: integer]`,
   `[outside: true]`, `[sources: array<string>]`, `[searched: array<string>]`, `[searches: integer]`,
   `[cited: array<Cited>]`.
@@ -238,7 +239,11 @@ List form, `skein role -j`, version 1:
 
 `RoleChoice`: `name: string`, `about: string|null`, `trouble: string|null`, `project: boolean`,
 `for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
-`files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`.
+`files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`,
+`[source: "user"|"project"|"built-in"]`, `[inherits: string]`, `[routes: array<string>]`,
+`[preferred_model: string]`, `[delegate_roles: array<string>]`, `[auto_delegate: boolean]`,
+`[allow_project_roles: array<string>]`, `[precedence_shadowed: array<string>]`,
+`[delegatable_by: array<string>]`.
 
 Page form, `skein role -j NAME`, version 3:
 
@@ -336,7 +341,8 @@ Returned by `skein tools -j` for each subcommand:
 - `rm`: `skein_tools: 1`, `removed: string`.
 
 `OptionalTool`: `name: string`, `binary: string`, `available: boolean`, `path: string|null`,
-`category: string`, `fallback: string`, `bounded_usage: string`.
+`category: string`, `fallback: string`, `bounded_usage: string`, `[sandbox_usable: boolean]`,
+`[limitation: string]`.
 
 `CustomTool`: `name: string`, `command: string`, `args: array<string>`, `description: string`,
 `input_schema: object`, `env_allow: array<string>`, `approved: boolean`, `timeout_seconds: integer`,

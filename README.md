@@ -123,22 +123,34 @@ For a conversation without file access, start `skein` in your home directory or 
 skein role -s web=on talk
 ```
 
-Skein also includes the roles `review`, `audit`, `plan` and `research`, which differ only in their prompts. To define a role, add a Markdown file to your own roles or to `.skein/roles` in a project. Only your own settings determine which files a role can access, which providers receive them and how much it can spend.
+Skein also includes the built-in roles `audit`, `debug`, `plan`, `research`, `review`, `talk` and `test`, which inherit permissions from `look` (with `talk` removing file access). To define a reusable specialist role, add a Markdown and/or JSON file to `~/.config/skein/roles` or to `.skein/roles` in a project. Only your own settings determine which files a role can access, which providers receive them, which specialist roles a lead may delegate to, and how much can be spent.
 
 ```sh
-skein role review     # shows its prompt and permissions
+skein role review     # shows source, precedence, inheritance, routes, permissions, and delegation eligibility
 skein ask -r review "What is wrong with this change?"
 skein role -e docs    # creates or edits your own role
 ```
 
-To have parts of the work done in parallel, ask for subagents or let the model decide:
+To have parts of the work done in parallel, ask for subagents or allow a lead to choose from explicitly authorized specialist roles:
 
 ```sh
 skein ask -n audit "Have a small model check each folder of src for unhandled errors. Then judge what they found."
 skein list audit             # lists its subagents
 skein reply audit/net "Which of these can a user cause?"
-skein ask -w luna -w claude "Is this lock needed?"   # starts these subagents; in the application, use /with luna,claude
+skein ask -w luna -w claude "Is this lock needed?"          # direct route selection; in the app, /with luna,claude
+skein ask -w @review/astra/high:Check\ auth.rs "Review it"  # direct specialist role, route, and effort override
 ```
+
+Example specialist delegation setup: define reusable specialists with preferred models and efforts, allow selected specialists on your lead role, cap concurrency, and explicitly opt in to a project role if desired:
+
+```sh
+skein role -r look -s preferred_model=deepseek -s effort=low -s about="Fast repository explorer" explore
+skein role -s subagents=deepseek,helium,astra -s delegate_roles=explore,review,test -s concurrency=4 edit
+skein role -s delegate_roles=explore,review,test,proj-arch -s allow_project_roles=proj-arch edit
+skein role -s auto_delegate=off edit   # disable automatic role selection; allow -w @ROLE only
+```
+
+Effective subagent permissions, routes, and limits are always enforced as the intersection of the lead's permissions, the specialist's restrictions, and your delegation policy. New threads with local file access also persist deterministic guidance for Skein's 14-tool local CLI catalog (`skein tools`) so models know bounded examples, fallbacks, and offline/headless sandbox restrictions without adding per-command tools or mutating existing threads when installed tools change (adopt updates explicitly with `-C DIR`, or disable per role with `skein role -s tool_guidance=off ROLE`).
 
 So far, the best results have come from a capable model as the lead and an inexpensive one for reading:
 

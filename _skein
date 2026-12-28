@@ -22,7 +22,7 @@ case $words[CURRENT-1] in
   -p) _files; return ;;
   -C) _files -/; return ;;
   -t) compadd flex priority; return ;;
-  -s) compadd -S '' {files,web,clarify,mcp,tools,search,routes,default,effort,subagents,minutes,requests,commands,warn,stop,about}=; return ;;
+  -s) compadd -S '' {files,web,clarify,mcp,tools,tool_guidance,search,routes,default,preferred_model,effort,subagents,delegate_roles,auto_delegate,allow_project_roles,minutes,requests,commands,concurrency,warn,stop,about}=; return ;;
   -n) return ;;
 esac
 

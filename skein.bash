@@ -12,8 +12,10 @@ _skein() {
     done)
   else
     case ${COMP_WORDS[COMP_CWORD - 1]} in
-      -m | -w) all=$(names routes) ;;
+      -m) all=$(names routes) ;;
+      -w) all="$(names routes) $(roles | sed 's/^/@/')" ;;
       -r) all=$(roles) ;;
+      -s) all="files= web= clarify= mcp= tools= tool_guidance= search= routes= default= preferred_model= effort= subagents= delegate_roles= auto_delegate= allow_project_roles= minutes= requests= commands= concurrency= warn= stop= about=" ;;
       -e) [[ $cmd == role ]] && all=$(roles) || all="none minimal low medium high xhigh max" ;;
       -p) COMPREPLY=($(compgen -f -- "$word")); return ;;
       -C) COMPREPLY=($(compgen -d -- "$word")); return ;;
@@ -43,7 +45,7 @@ _skein() {
   # Add words individually instead of using compgen -W, which would execute $( ) in a name.
   COMPREPLY=()
   while read -r all; do
-    [[ $all =~ ^[A-Za-z0-9:/-]+$ && $all == "$word"* ]] && COMPREPLY+=("$all")
+    [[ $all =~ ^[A-Za-z0-9:/@=_-]+$ && $all == "$word"* ]] && COMPREPLY+=("$all")
   done <<<"$(tr -s '[:space:]' '\n' <<<"$all")"
 }
 complete -o filenames -F _skein skein
