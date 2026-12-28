@@ -33,10 +33,9 @@ pub enum Target {
     /// The n-th reference on the page, so that two references to the same file remain distinct. In files and
     /// command output, n is the line that contains the reference.
     Link(usize, Box<Target>),
-    /// For a role: one of its settings, one of its files, and using it.
+    /// For a role: one of its settings, and one of its files.
     Set(String),
     Edit(RoleFile),
-    Use,
     /// Undo the displayed change.
     Undo,
 }
@@ -2646,42 +2645,45 @@ fn work_time(ms: Ms) -> String {
     }
 }
 
-/// The permissions and settings of a role, which can be changed here, and its prompt. `used`: the effect of
-/// using it, or `None` if it is already in use.
-pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: usize) -> Page {
-    let two = w >= WIDE;
+/// The narrowest window in which the page of a role has two columns.
+const ROLE_COLUMNS: usize = 100;
+
+/// The settings of a role and, for the selected one, its explanation. In a narrow window, the explanation is
+/// displayed above the hint line instead: see `explain_setting`.
+pub fn role(
+    name: &str,
+    role: &crate::event::RolePage,
+    selected: Option<&Target>,
+    w: usize,
+) -> Page {
+    let two = w >= ROLE_COLUMNS;
     let whole = w;
     let w = if two { w / 2 - 2 } else { w };
     let mut page = Page::new();
-    put(&mut page, vec![vec![p(S::Bold, format!("Role {name}"))]]);
-    let fact = |what: &str| {
-        role.facts
-            .iter()
-            .filter(|f| f.0 == what)
-            .map(|f| clean(&f.1))
-            .collect::<Vec<_>>()
+    let kind = match (role.project, role.is_user_role) {
+        (true, _) => "defined in this project",
+        (_, true) => "your role",
+        _ => "built in",
     };
-    for about in fact("for") {
+    put(
+        &mut page,
+        vec![vec![
+            p(S::Bold, format!("Role {name}")),
+            p(S::Dim, format!("  {kind}")),
+        ]],
+    );
+    for about in role_facts(role, "for") {
         put(&mut page, prose(&about, S::Plain, 2, w));
-    }
-    gap(&mut page);
-    match used {
-        Some(what) => link(
-            &mut page,
-            vec![vec![p(S::Plain, "  "), p(S::Bold, what)]],
-            Target::Use,
-        ),
-        None => put(&mut page, vec![vec![p(S::Dim, "  This role is in use.")]]),
     }
     let mut group = "";
     for s in &role.settings {
         if s.group != group {
             gap(&mut page);
             group = &s.group;
-            put(&mut page, vec![vec![p(S::Dim, format!("  {group}"))]]);
+            put(&mut page, vec![vec![p(S::Bold, format!("  {group}"))]]);
         }
-        const L: usize = 24;
-        let rows = if w < 60 {
+        const L: usize = 20;
+        let rows = if w < 46 {
             let mut rows = vec![vec![p(S::Plain, "  "), p(S::Plain, s.label.clone())]];
             rows.extend(prose(&clean(&s.current_value), S::Dim, 4, w));
             rows
@@ -2691,7 +2693,7 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
                 let text = first.split_off(1);
                 *first = vec![p(S::Plain, "  "), p(S::Plain, s.label.clone())];
                 first.push(p(S::Plain, " ".repeat(L.saturating_sub(width(&s.label)))));
-                first.extend(text.into_iter().map(|(_, t)| p(S::Dim, t)));
+                first.extend(text);
             }
             rows
         };
@@ -2708,42 +2710,119 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
     }
     if !role.project && !role.settings.is_empty() {
         gap(&mut page);
-        put(&mut page, vec![vec![p(S::Dim, "  Files")]]);
+        put(&mut page, vec![vec![p(S::Bold, "  Files of this role")]]);
         for (label, file) in [
             ("Edit prompt", RoleFile::Prompt),
             ("Edit JSON", RoleFile::Settings),
         ] {
-            let row = vec![
-                p(S::Plain, "  "),
-                p(S::Plain, format!("{label:24}")),
-                p(S::Dim, "in your editor"),
-            ];
+            let row = vec![p(S::Plain, "  "), p(S::Plain, format!("{label:20}"))];
             link(&mut page, vec![row], Target::Edit(file));
         }
     }
-    let mut rest = Page::new();
-    let told = if role.prompt.is_empty() {
-        "This role has no prompt"
-    } else {
-        "Prompt"
+    if !two {
+        gap(&mut page);
+        put(&mut page, role_prompt(role, w));
+        gap(&mut page);
+        put(&mut page, role_details(role, w));
+        return page;
+    }
+    let right = match selected {
+        Some(Target::Set(key)) => role
+            .settings
+            .iter()
+            .find(|s| s.key == *key)
+            .map_or(Vec::new(), |s| setting_details(s, w)),
+        Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, w),
+        Some(Target::Edit(RoleFile::Settings)) => role_details(role, w),
+        _ => [
+            role_prompt(role, w),
+            vec![Row::new()],
+            role_details(role, w),
+        ]
+        .concat(),
     };
-    put(&mut rest, vec![vec![p(S::Dim, format!("  {told}"))]]);
-    gap(&mut rest);
-    put(&mut rest, prose(&clean(&role.prompt), S::Plain, 2, w));
-    gap(&mut rest);
+    // The explanation is next to the settings, separated by a line.
+    let at = whole / 2 + 1;
+    page.resize(page.len().max(right.len() + 2), Line::default());
+    let mut right = right.into_iter();
+    for l in page.iter_mut().skip(2) {
+        let space = at.saturating_sub(row_width(&l.row));
+        l.row.push(p(S::Plain, " ".repeat(space)));
+        l.row.push(p(S::Dim, "│"));
+        l.row.extend(right.next().unwrap_or_default());
+    }
+    page
+}
+
+fn role_facts(role: &crate::event::RolePage, what: &str) -> Vec<String> {
+    role.facts
+        .iter()
+        .filter(|f| f.0 == what)
+        .map(|f| clean(&f.1))
+        .collect()
+}
+
+/// The purpose of a setting, its possible values and the effect of a reset.
+fn setting_details(s: &crate::event::Setting, w: usize) -> Vec<Row> {
+    let mut out = vec![vec![p(S::Bold, format!("  {}", s.label))]];
+    out.extend(prose(&s.description, S::Plain, 2, w));
+    out.push(Row::new());
+    for c in &s.choices {
+        let mark = match (s.many, c.on) {
+            (true, true) => "[x]",
+            (true, false) => "[ ]",
+            (false, true) => "(•)",
+            (false, false) => "( )",
+        };
+        let style = if c.on { S::Bold } else { S::Plain };
+        out.push(vec![p(style, format!("  {mark} {}", clean(&c.value)))]);
+        if !c.description.is_empty() {
+            out.extend(prose(&clean(&c.description), S::Dim, 6, w));
+        }
+    }
+    out.push(Row::new());
+    let reset = match &s.reset {
+        Some(r) => format!("r resets it to: {}", clean(&r.value)),
+        None => "This is the default value.".into(),
+    };
+    out.extend(prose(&reset, S::Dim, 2, w));
+    out
+}
+
+/// The explanation of the selected entry of a role in a window with one column.
+pub fn explain_setting(
+    role: &crate::event::RolePage,
+    selected: Option<&Target>,
+    w: usize,
+) -> Vec<Row> {
+    let Some(Target::Set(key)) = selected.filter(|_| w < ROLE_COLUMNS) else {
+        return Vec::new();
+    };
+    let s = role.settings.iter().find(|s| s.key == *key);
+    s.map_or(Vec::new(), |s| prose(&s.description, S::Plain, 2, w))
+}
+
+fn role_prompt(role: &crate::event::RolePage, w: usize) -> Vec<Row> {
+    if role.prompt.is_empty() {
+        return vec![vec![p(S::Bold, "  This role has no prompt")]];
+    }
+    let mut out = vec![vec![p(S::Bold, "  Prompt")]];
+    out.extend(prose(&clean(&role.prompt), S::Plain, 2, w));
+    out
+}
+
+fn role_details(role: &crate::event::RolePage, w: usize) -> Vec<Row> {
+    let mut out = vec![vec![p(S::Bold, "  Details")]];
     let mut known = |what: &str, all: Vec<String>| {
         for (i, is) in all.iter().enumerate() {
-            put(
-                &mut rest,
-                labelled(if i == 0 { what } else { "" }, is, S::Dim, w),
-            );
+            out.extend(labelled(if i == 0 { what } else { "" }, is, S::Dim, w));
         }
     };
-    known("models", fact("model"));
-    known("commands", fact("commands"));
-    known("from", fact("from"));
+    known("models", role_facts(role, "model"));
+    known("commands", role_facts(role, "commands"));
+    known("from", role_facts(role, "from"));
     if !role.followers.is_empty() {
-        known("changes with it", vec![role.followers.join(", ")]);
+        known("inherited by", vec![role.followers.join(", ")]);
     }
     if role.project {
         known(
@@ -2751,31 +2830,7 @@ pub fn role(name: &str, role: &crate::event::RolePage, used: Option<&str>, w: us
             vec!["the files of this project, which can't grant more than your own role".into()],
         );
     }
-    if !two {
-        gap(&mut page);
-        page.extend(rest);
-        return page;
-    }
-    // Settings and prompt side by side.
-    let at = whole / 2 + 2;
-    let mut rest: Vec<Option<Line>> = [vec![Line::default(), Line::default()], rest]
-        .concat()
-        .into_iter()
-        .map(Some)
-        .collect();
-    let n = page.len().max(rest.len());
-    page.resize(n, Line::default());
-    for (l, right) in page.iter_mut().zip(rest.iter_mut()) {
-        let Some(right) = right.take().filter(|r| !r.row.is_empty()) else {
-            continue;
-        };
-        l.row.push(p(
-            S::Plain,
-            " ".repeat(at.saturating_sub(row_width(&l.row))),
-        ));
-        l.row.extend(right.row);
-    }
-    page
+    out
 }
 
 pub fn cost_page(m: &Model, a: &Agent, w: usize) -> Page {
@@ -2987,7 +3042,7 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
         ("Enter", "the action described below the input line. Twice while a thread is working: stop the current step and read your message now", "the action described below the input line"),
         ("↑ ↓", "navigate the input history. Ctrl-R searches it", "="),
         ("→", "on an empty line: select references in the last answer or, while subagents are working, a subagent", "on an empty line: select references in the last answer"),
-        ("←", "on an empty line: go back, and finally to the list", "="),
+        ("←", "on an empty line: go back, and finally to the list. Alt-→ goes forward again", "="),
         ("PageUp", "the whole thread, starting at its end. Ctrl-T lists its turns by your messages", "="),
         ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
         ("Ctrl-C", "clears the line. On an empty line, it offers to stop the work or, if there is none, to quit. Press it again to confirm", "clears the line. Twice on an empty line: quit"),
@@ -2999,13 +3054,14 @@ pub fn help(verbs: &[&crate::Verb], here: &[&str], steers: bool, w: usize) -> Pa
     let page_keys: Keys = &[
         ("j k  ↑ ↓", "select or, if there is nothing to select, scroll", "="),
         ("l  → Enter", "open the selection. In a source file, → shows where the line was mentioned", "="),
-        ("q  Esc h ←", "go back. In the list, q quits Skein, and Esc returns to the previous conversation", "="),
+        ("q  Esc h ←", "go back. Alt-→ goes forward again. In the list, q quits Skein, and Esc returns to the previous conversation", "="),
         ("Space b", "page down and up. d and u move by half a page, g and G to the beginning and end", "="),
         ("/", "search this page or, in the list, everything", "="),
         ("n N", "next and previous match", "="),
         ("n i", "in the list: a new thread", "="),
         ("i", "write a message about the selection. Esc returns to the page", "="),
         (":", "a command", "="),
+        ("r", "on the page of a role: reset the selected setting", "="),
         ("e", "open the file or role in your editor, $VISUAL or $EDITOR", "="),
         ("v", "mark lines of a file to ask about them", "="),
         ("│ ┊", "next to a source line: it was mentioned in this thread. Dashed: only the line number matches, and it may be a different line", "="),

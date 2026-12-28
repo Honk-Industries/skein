@@ -46,7 +46,7 @@ pub fn roles(g: &Given) -> Result<i32, Fail> {
             let facts: Vec<Value> = rows.iter().map(|(what, is)| json!([what, is])).collect();
             let first = role.files.first().filter(|_| role.from != From::Skein);
             // The version of this document. The list of roles below is a separate document with its own version.
-            let page = json!({"skein_role": 2, "name": name, "facts": facts, "prompt": prompt, "file": first,
+            let page = json!({"skein_role": 3, "name": name, "facts": facts, "prompt": prompt, "file": first,
                 "settings": settings(&config, name, &role), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
             return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
         }
@@ -326,23 +326,24 @@ fn services(config: &Path) -> Vec<String> {
 }
 
 /// The settings that can be changed without an editor, in display order, with their current values and the
-/// available choices. `skein role -s KEY=VALUE` accepts the same values. `many` marks settings that accept
-/// several values, which are toggled individually.
-fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
+/// available choices. `many` marks settings that accept several values, which are toggled individually. In each
+/// choice, `sets` is the value for `skein role -s KEY=VALUE`, or null if the choice can't be made.
+fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
     let (view, limits, stop, subagents) = role.parts();
     let mut out = Vec::new();
     let mut row = |group: &str,
                    key: &str,
                    label: &str,
+                   about: &str,
                    is: String,
                    all: Vec<(String, String, bool)>| {
         let all: Vec<Value> = all
             .into_iter()
             .map(|(v, means, on)| json!({"value": v, "means": one_line(&means), "on": on}))
             .collect();
-        let many = key == "routes";
+        let many = ["routes", "subagents"].contains(&key);
         out.push(
-            json!({"group": group, "key": key, "label": label, "is": one_line(&is), "choices": all, "many": many}),
+            json!({"group": group, "key": key, "label": label, "about": about, "is": one_line(&is), "choices": all, "many": many}),
         );
     };
     let s = |t: &str| t.to_string();
@@ -351,7 +352,8 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     row(
         "Permissions",
         "files",
-        "files",
+        "Files",
+        "What commands can do in the directory in which a thread is started. Whatever a command reads is sent to the model's provider.",
         role.reach(),
         vec![
             (s("none"), s("no file access, no commands"), view.is_none()),
@@ -371,8 +373,9 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     row(
         "Permissions",
         "web",
-        "the web",
-        s(if role.web { yes } else { "no access" }),
+        "Web access",
+        "Whether subagents can read public web pages. Such subagents have no access to your files.",
+        s(if role.web { "on, for subagents" } else { "off" }),
         vec![
             (s("off"), s("no web access"), !role.web),
             (s("on"), s(yes), role.web),
@@ -393,8 +396,15 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         let is = role
             .search
             .as_ref()
-            .map_or("none".into(), |n| format!("subagents can search with {n}"));
-        row("Permissions", "search", "search", is, all);
+            .map_or("off".into(), |n| format!("{n}, for subagents"));
+        row(
+            "Permissions",
+            "search",
+            "Web search",
+            "The service with which subagents can search the web. It receives their queries.",
+            is,
+            all,
+        );
     }
     // All configured routes, starting with those of the role in their order.
     let words = |n: &String| match role::route_file(config, n) {
@@ -415,7 +425,8 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     row(
         "Models",
         "routes",
-        "models",
+        "Allowed models",
+        "The models that a thread in this role can use. The files that it reads can be sent to any of them.",
         role.routes.join(", "),
         all.iter()
             .map(|n| (n.clone(), words(n), role.routes.contains(n)))
@@ -424,7 +435,8 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     row(
         "Models",
         "default",
-        "the default model",
+        "Default model",
+        "The model of a new thread, unless you choose another with /model.",
         role.routes.first().cloned().unwrap_or_default(),
         role.routes
             .iter()
@@ -445,7 +457,8 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     row(
         "Models",
         "effort",
-        "effort",
+        "Reasoning effort",
+        "The effort for models that support it. /effort sets it for a single thread.",
         role.effort
             .as_ref()
             .map_or("as set in the route".into(), |e| {
@@ -454,7 +467,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         efforts,
     );
     if role.can_start_subagents() {
-        let auto = "the thread's model, plus all subscription and local models of this role";
+        let auto = "the thread's own model, and every allowed model that isn't metered";
         let mut all = vec![
             (s("auto"), s(auto), subagents.is_none()),
             (
@@ -464,18 +477,22 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             ),
         ];
         all.extend(role.routes.iter().map(|n| {
-            (
-                n.clone(),
-                format!("only {}", words(n)),
-                subagents == Some(std::slice::from_ref(n)),
-            )
+            let on = subagents.is_some_and(|all| all.contains(n));
+            (n.clone(), words(n), on)
         }));
         let is = match subagents {
-            None => s(auto),
+            None => s("automatic"),
             Some([]) => s("none"),
             Some(some) => format!("only {}", some.join(", ")),
         };
-        row("Models", "subagents", "subagents", is, all);
+        row(
+            "Models",
+            "subagents",
+            "Subagent models",
+            "The models that subagents can use. The model that starts a subagent chooses from them. Metered models are used only if you select them here or if the thread itself uses one.",
+            is,
+            all,
+        );
     }
     // The current value is always included.
     let numbers = |of: &[u64], now: u64, unit: &str| -> Vec<(String, String, bool)> {
@@ -493,20 +510,21 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             "Turn limits",
             key,
             label,
+            "A turn ends when it reaches this limit. /retry continues it. You can type any other number.",
             format!("after {now} {unit}"),
             numbers(of, now, unit),
         );
     };
     turn(
         "minutes",
-        "time",
+        "Time",
         minutes,
         &[5, 10, 30, 60, 120, 480],
         "minutes",
     );
     turn(
         "requests",
-        "requests",
+        "Requests",
         limits.max_requests.into(),
         &[10, 20, 40, 80, 200],
         "requests",
@@ -514,7 +532,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
     if view.is_some() {
         turn(
             "commands",
-            "commands",
+            "Commands",
             limits.max_tool_calls.into(),
             &[20, 40, 80, 200, 500],
             "commands",
@@ -547,9 +565,16 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
                 .collect::<Vec<_>>()
         };
         let group = "Spending";
-        let is = |what: &str, n: &String| format!("at ${n}, based on an estimate{what}");
+        let is = |n: &String| format!("at ${n}");
         let all = money(&["0.10", "0.50", "1.00", "5.00"], &stop.warn_usd, "warns");
-        row(group, "warn", "warns", is("", &stop.warn_usd), all);
+        row(
+            group,
+            "warn",
+            "Warning",
+            "The estimated cost at which a thread shows a warning.",
+            is(&stop.warn_usd),
+            all,
+        );
         let all = money(
             &["0.50", "1.00", "5.00", "10.00", "20.00"],
             &stop.stop_usd,
@@ -558,52 +583,100 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
         row(
             group,
             "stop",
-            "stops",
-            is(
-                ". Only a limit on the provider's key is a real cap",
-                &stop.stop_usd,
-            ),
+            "Limit",
+            "The estimated cost at which a thread stops. Only a limit on the provider's key is a real cap.",
+            is(&stop.stop_usd),
             all,
         );
     }
+    out
+}
+
+/// The settings of a role for its page, including the effect of each choice and of a reset.
+fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
+    let mut out = setting_rows(config, role);
     // Mark the choices that would extend the role's permissions. This is determined by comparing the
     // resulting roles, not inferred from the setting.
     let own = fs::read_to_string(config.join(format!("roles/{name}.json")));
     let own = own.unwrap_or_else(|_| initial_settings(name));
     for r in &mut out {
-        let (key, many) = (
-            r["key"].as_str().unwrap_or("").to_string(),
-            r["many"] == true,
-        );
-        for c in r["choices"].as_array_mut().into_iter().flatten() {
-            let value = c["value"].as_str().unwrap_or("").to_string();
-            let wanted = match (many, c["on"] == true) {
-                (false, true) => continue,
-                (false, false) => value,
-                // Selecting one of several values removes it or adds it at the end. The others are unchanged.
-                (true, true) => role
-                    .routes
-                    .iter()
-                    .filter(|n| **n != value)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(","),
-                (true, false) => format!("{},{value}", role.routes.join(",")),
-            };
-            // If the effect can't be determined here, it is reported when the change is applied.
-            let then = with_setting(config, name, &own, &key, &wanted)
-                .and_then(|t| role::preview(config, name, &t, None));
+        let key = r["key"].as_str().unwrap_or("").to_string();
+        let on: Vec<String> = r["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["on"] == true)
+            .filter_map(|c| c["value"].as_str().map(str::to_string))
+            .collect();
+        let many = r["many"] == true;
+        // If the effect can't be determined here, it is reported when the change is applied.
+        let then = |value: &str| {
+            with_setting(config, name, &own, &key, value)
+                .and_then(|t| role::preview(config, name, &t, None))
+        };
+        let grows = |then: Result<Role, String>| {
             let gains = then.map_or(Vec::new(), |then| {
                 additional_permissions(config, role, &then)
             });
-            c["grows"] = if gains.is_empty() {
-                Value::Null
+            match gains.is_empty() {
+                true => Value::Null,
+                false => json!(one_line(&gains.join("; "))),
+            }
+        };
+        for c in r["choices"].as_array_mut().into_iter().flatten() {
+            let value = c["value"].as_str().unwrap_or("").to_string();
+            let sets = if many {
+                toggled(&key, &on, &value)
             } else {
-                json!(one_line(&gains.join("; ")))
+                Some(value)
             };
+            c["grows"] = match &sets {
+                Some(_) if !many && c["on"] == true => Value::Null,
+                Some(sets) => grows(then(sets)),
+                None => Value::Null,
+            };
+            c["sets"] = json!(sets);
         }
+        let default = with_setting(config, name, &own, &key, "")
+            .ok()
+            .filter(|t| *t != own)
+            .and_then(|t| role::preview(config, name, &t, None).ok());
+        r["reset"] = match default {
+            Some(then) => {
+                let is = setting_rows(config, &then)
+                    .iter()
+                    .find(|x| x["key"] == r["key"])
+                    .map_or(Value::Null, |x| x["is"].clone());
+                json!({"is": is, "grows": grows(Ok(then))})
+            }
+            None => Value::Null,
+        };
     }
     out
+}
+
+/// The complete value of a setting after one of its values was turned on or off. `None` if that would leave a
+/// role without models.
+fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
+    let alone = |v: &str| key == "subagents" && ["auto", "none"].contains(&v);
+    if alone(value) {
+        return Some(value.to_string());
+    }
+    let mut all: Vec<&str> = on
+        .iter()
+        .map(String::as_str)
+        .filter(|v| !alone(v))
+        .collect();
+    match all.iter().position(|v| *v == value) {
+        Some(at) => drop(all.remove(at)),
+        // Preserve the existing order and add a new value at the end.
+        None => all.push(value),
+    }
+    match (all.is_empty(), key) {
+        (false, _) => Some(all.join(",")),
+        (true, "subagents") => Some("none".into()),
+        (true, _) => None,
+    }
 }
 
 /// Describe what `new` allows that `old` doesn't: file access, recipients of data, and spending.
@@ -823,6 +896,9 @@ fn with_setting(
 ) -> Result<String, String> {
     let own: Value =
         serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))?;
+    if value.is_empty() && key != "default" {
+        return without_setting(name, text, &own, key);
+    }
     let from = own["like"]
         .as_str()
         .map(|l| config.join(format!("roles/{l}.json")));
@@ -930,6 +1006,44 @@ fn with_setting(
         }
     };
     crate::add::with_value(text, &field, &new).ok_or(format!(
+        "{name}.json has a structure that can only be changed in an editor"
+    ))
+}
+
+/// The contents of the role's file with one setting reset: to the value of the built-in role with this name, or
+/// removed, so that the inherited or default value applies.
+fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<String, String> {
+    let (field, part) = match key {
+        "files" => ("view", None),
+        "minutes" => ("limits", Some("max_wall_seconds")),
+        "requests" => ("limits", Some("max_requests")),
+        "commands" => ("limits", Some("max_tool_calls")),
+        "warn" => ("stop", Some("warn_usd")),
+        "stop" => ("stop", Some("stop_usd")),
+        "web" | "search" | "routes" | "effort" | "subagents" | "about" => (key, None),
+        _ => return Err(format!("unknown setting {key:?}")),
+    };
+    if key == "routes" && !own["like"].is_string() {
+        return Err("at least one model is required".into());
+    }
+    let built_in: Value = role::base(name)
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
+    let changed = match part {
+        None => match built_in.get(field) {
+            Some(value) => crate::add::with_value(text, field, value),
+            None => crate::add::without_value(text, field),
+        },
+        Some(part) => {
+            let mut all = own[field].as_object().cloned().unwrap_or_default();
+            match all.remove(part) {
+                None => Some(text.to_string()),
+                Some(_) if all.is_empty() => crate::add::without_value(text, field),
+                Some(_) => crate::add::with_value(text, field, &Value::Object(all)),
+            }
+        }
+    };
+    changed.ok_or(format!(
         "{name}.json has a structure that can only be changed in an editor"
     ))
 }

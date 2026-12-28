@@ -8,7 +8,8 @@
 use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RoleFile, RolePage, Setting, SettingChoice, StartProblem, Stats, Sum, Usage, World,
+    RoleFile, RolePage, Setting, SettingChoice, SettingReset, StartProblem, Stats, Sum, Usage,
+    World,
 };
 use crate::picture;
 use crate::real::{self, Story};
@@ -1769,7 +1770,7 @@ impl World for Skein {
         let all = ask_in(folder, &self.program, &["role", "-j", name])?;
         let v = all
             .first()
-            .filter(|v| v["skein_role"] == 2)
+            .filter(|v| v["skein_role"] == 3)
             .ok_or(OTHER_VERSION)?;
         let some = |v: &Value| {
             v.as_str()
@@ -1785,6 +1786,7 @@ impl World for Skein {
         let pick = |c: &Value| {
             Ok(SettingChoice {
                 value: some(&c["value"])?,
+                sets: c["sets"].as_str().map(str::to_string),
                 description: some(&c["means"])?,
                 on: c["on"].as_bool().ok_or_else(bad)?,
                 extends: c["grows"].as_str().map(str::to_string),
@@ -1795,7 +1797,15 @@ impl World for Skein {
                 group: some(&s["group"])?,
                 key: some(&s["key"])?,
                 label: some(&s["label"])?,
+                description: some(&s["about"])?,
                 current_value: some(&s["is"])?,
+                reset: match &s["reset"] {
+                    Value::Null => None,
+                    r => Some(SettingReset {
+                        value: some(&r["is"])?,
+                        extends: r["grows"].as_str().map(str::to_string),
+                    }),
+                },
                 choices: s["choices"]
                     .as_array()
                     .ok_or_else(bad)?

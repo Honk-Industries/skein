@@ -44,6 +44,29 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     (serde_json::from_str::<Value>(&changed).ok()? == wanted).then_some(changed)
 }
 
+/// Remove one value from the text of a settings file, leaving everything else unchanged.
+pub fn without_value(text: &str, name: &str) -> Option<String> {
+    let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+    let Some(old) = all.get(name) else {
+        return Some(text.to_string());
+    };
+    let start = old.get().as_ptr() as usize - text.as_ptr() as usize;
+    let end = start + old.get().len();
+    let key = text[..start].rfind(&format!("\"{name}\""))?;
+    let after = text[end..].trim_start();
+    let changed = match after.strip_prefix(',') {
+        Some(rest) => format!("{}{}", &text[..key], rest.trim_start()),
+        None => {
+            let before = text[..key].trim_end();
+            let before = before.strip_suffix(',').unwrap_or(before);
+            format!("{before}{}", &text[end..])
+        }
+    };
+    let mut wanted: Value = serde_json::from_str(text).ok()?;
+    wanted.as_object_mut()?.remove(name);
+    (serde_json::from_str::<Value>(&changed).ok()? == wanted).then_some(changed)
+}
+
 /// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
 /// display.
 fn per_million(one: &Value) -> Option<String> {

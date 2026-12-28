@@ -528,15 +528,27 @@ pub struct Setting {
     pub group: String,
     pub key: String,
     pub label: String,
+    pub description: String,
     pub current_value: String,
     pub choices: Vec<SettingChoice>,
+    /// The effect of a reset. `None` if the setting already has its default or inherited value.
+    pub reset: Option<SettingReset>,
     /// Whether several values can be selected independently.
     pub many: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingReset {
+    pub value: String,
+    /// The additional permissions or the higher limit that this would give the role, if any.
+    pub extends: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingChoice {
     pub value: String,
+    /// The value of the whole setting after this choice. `None` if a role can't be without it.
+    pub sets: Option<String>,
     pub description: String,
     pub on: bool,
     /// The additional permissions or the higher limit that this value would give the role, if any.

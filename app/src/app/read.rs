@@ -82,7 +82,9 @@ impl App {
             Key::Tab if matches!(self.place(), Place::Code(..)) => self.tab()?,
             Key::Tab | Key::Backspace | Key::Delete | Key::NewLine | Key::Ctrl('a' | 'k' | 'w') => {
             }
-            Key::WordLeft | Key::WordRight | Key::CutWordLeft | Key::CutWordRight => {}
+            Key::WordLeft => self.back(),
+            Key::WordRight => self.go_forward(),
+            Key::CutWordLeft | Key::CutWordRight => {}
             _ => return Ok(None),
         }
         Ok(Some(false))
@@ -124,6 +126,7 @@ impl App {
             "e" if matches!(self.place(), Place::Code(..) | Place::Role(..)) => {
                 self.open_in_editor()
             }
+            "r" if matches!(self.place(), Place::Role(..)) => self.reset_setting(),
             "v" if matches!(self.place(), Place::Code(..)) => self.tab()?,
             _ => {
                 self.note = Some(format!(

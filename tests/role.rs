@@ -723,6 +723,68 @@ fn new_role_inherits_without_additional_permissions() {
 }
 
 #[test]
+fn role_setting_can_be_reset() {
+    let home = Home::new();
+    let file = |name: &str| {
+        fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap()
+    };
+    let setting = |name: &str, key: &str| -> Value {
+        let page: Value =
+            serde_json::from_slice(&home.skein(&["role", "-j", name]).stdout).unwrap();
+        let all = page["settings"].as_array().unwrap().clone();
+        all.into_iter().find(|s| s["key"] == key).unwrap()
+    };
+    // An inheriting role: the rest of the file stays as the user formatted it.
+    let text = "{\n  \"like\": \"look\",\n  \"effort\": \"high\",   \"limits\": {\"max_requests\": 5, \"max_wall_seconds\": 60}\n}\n";
+    home.user_config("roles/mine.json", text);
+    assert!(setting("mine", "files")["reset"].is_null());
+    assert!(setting("mine", "requests")["reset"]["grows"]
+        .as_str()
+        .unwrap()
+        .contains("requests instead of 5"));
+    for change in ["requests=", "effort="] {
+        let o = home.skein(&["role", "-s", change, "mine"]);
+        assert!(o.status.success(), "{change}: {}", err(&o));
+    }
+    assert_eq!(
+        file("mine").replace([' ', '\n'], ""),
+        "{\"like\":\"look\",\"limits\":{\"max_wall_seconds\":60}}"
+    );
+    assert!(home
+        .skein(&["role", "-s", "minutes=", "mine"])
+        .status
+        .success());
+    assert_eq!(file("mine").replace([' ', '\n'], ""), "{\"like\":\"look\"}");
+    // The built-in role talk has no file access, although the role that it inherits from does.
+    assert!(home
+        .skein(&["role", "-s", "files=read", "talk"])
+        .status
+        .success());
+    assert!(home
+        .skein(&["role", "-s", "files=", "talk"])
+        .status
+        .success());
+    assert!(home.cfg("talk").view.is_none(), "{}", file("talk"));
+    // Models of subagents are toggled individually, and "none" replaces an empty selection.
+    let choice = |key: &str, value: &str| -> Value {
+        let all = setting("mine", key)["choices"].as_array().unwrap().clone();
+        all.into_iter().find(|c| c["value"] == value).unwrap()["sets"].clone()
+    };
+    let route = home.about("mine");
+    let own = ["plain", "deep"]
+        .into_iter()
+        .find(|r| route.contains(r))
+        .unwrap();
+    assert_eq!(choice("subagents", own), own);
+    assert!(home
+        .skein(&["role", "-s", &format!("subagents={own}"), "mine"])
+        .status
+        .success());
+    assert_eq!(choice("subagents", own), "none");
+    assert_eq!(choice("subagents", "auto"), "auto");
+}
+
+#[test]
 fn role_details_mark_settings_that_extend_permissions() {
     let home = Home::new();
     home.user_config("roles/long.json", &json!({"like": "look"}).to_string());
@@ -731,7 +793,7 @@ fn role_details_mark_settings_that_extend_permissions() {
     };
     let look = page("look");
     assert!(
-        look["skein_role"] == 2 && look["user"] == true && look["project"] == false,
+        look["skein_role"] == 3 && look["user"] == true && look["project"] == false,
         "{look}"
     );
     assert!(look["prompt"].is_string(), "{look}");

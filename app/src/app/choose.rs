@@ -12,6 +12,8 @@ const WHOLE: &str = "the whole thread";
 /// The entry that requests the current models of the subscriptions.
 const REFRESH: &str = "…refresh";
 const NEW: &str = "…new";
+/// The entry that resets a setting of a role.
+pub(super) const RESET: &str = "…reset";
 /// The default base for a new role.
 const PLAIN: &str = "look";
 
@@ -550,6 +552,15 @@ impl App {
             ..item(&p.value)
         };
         let mut out: Vec<Item> = s.choices.iter().map(one).collect();
+        if let Some(r) = &s.reset {
+            out.push(Item {
+                cols: vec![r.value.clone()],
+                about: about.clone(),
+                needs_consent: r.extends.as_deref().map(asks),
+                name: "reset".into(),
+                ..item(RESET)
+            });
+        }
         // Any number is accepted, not only those in the list.
         let number = text.trim().parse::<f64>().ok().filter(|n| *n > 0.0);
         let counts = ["minutes", "requests", "commands", "warn", "stop"].contains(&key);
@@ -972,6 +983,25 @@ impl App {
         true
     }
 
+    /// Offer to reset the selected setting of the displayed role.
+    pub(super) fn reset_setting(&mut self) {
+        let Some(Target::Set(key)) = self.stack.last().and_then(|s| s.sel.clone()) else {
+            self.note = Some("Select a setting first.".into());
+            return;
+        };
+        let Some(s) = self.role.settings.iter().find(|s| s.key == key) else {
+            return;
+        };
+        if s.reset.is_none() {
+            self.note = Some(format!("{} already has its default value.", s.label));
+            return;
+        }
+        self.choose(MenuKind::Setting(key), "");
+        if let Some(m) = self.menus.last_mut() {
+            m.go_to(RESET);
+        }
+    }
+
     fn set(&mut self, key: &str, i: &Item) {
         let Place::Role(who, name) = self.place().clone() else {
             return;
@@ -979,28 +1009,23 @@ impl App {
         let Some(s) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
             return;
         };
-        let value = if s.many {
-            // Preserve the existing order and add a new value at the end.
-            let mut all: Vec<String> = s
-                .choices
-                .iter()
-                .filter(|c| c.on)
-                .map(|c| c.value.clone())
-                .collect();
-            match all.iter().position(|v| *v == i.id) {
-                Some(at) => drop(all.remove(at)),
-                None => all.push(i.id.clone()),
-            }
-            if all.is_empty() {
-                self.note = Some("At least one is required.".into());
+        let value = match s.choices.iter().find(|c| c.value == i.id) {
+            // An empty value resets the setting.
+            None if i.id == RESET => String::new(),
+            None => i.id.clone(),
+            Some(_) if i.now => {
+                self.menus.pop();
                 return;
             }
-            all.join(",")
-        } else if i.now {
-            self.menus.pop();
-            return;
-        } else {
-            i.id.clone()
+            // Already selected, and not a choice that can be turned off.
+            Some(c) if c.on && c.sets.as_ref() == Some(&c.value) => return,
+            Some(c) => match &c.sets {
+                Some(value) => value.clone(),
+                None => {
+                    self.note = Some("At least one is required.".into());
+                    return;
+                }
+            },
         };
         // Apply the change only if the role is still as displayed when the user confirmed.
         let shown = self.role.settings.clone();
@@ -1033,11 +1058,7 @@ impl App {
                 .iter()
                 .find(|x| x.key == key)
                 .map_or(String::new(), |x| x.current_value.clone());
-            self.note = Some(format!(
-                "Role {name} was changed. {}{}: {is}.",
-                s.label[..1].to_uppercase(),
-                &s.label[1..]
-            ));
+            self.note = Some(format!("Saved in role {name}. {}: {is}.", s.label));
         }
     }
 }

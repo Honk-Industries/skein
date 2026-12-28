@@ -285,7 +285,7 @@ impl EnterAction {
     fn requires_visible_hint(&self) -> bool {
         matches!(
             self,
-            EnterAction::Go(Target::Use | Target::Undo)
+            EnterAction::Go(Target::Undo)
                 | EnterAction::Act(
                     Act::Answer { pick: Some(_), .. }
                         | Act::Stop { .. }
@@ -308,6 +308,8 @@ pub struct App {
     m: Model,
     term: Term,
     stack: Vec<Screen>,
+    /// The pages left with "back", the most recent one last. Opening any other page clears them.
+    forward: Vec<Screen>,
     /// The directories whose threads are all listed.
     unfolded: Vec<String>,
     drafts: HashMap<String, Editor>,
@@ -406,6 +408,7 @@ impl App {
             m,
             term,
             stack: Vec::new(),
+            forward: Vec::new(),
             unfolded: Vec::new(),
             drafts: HashMap::new(),
             saved_drafts: HashMap::new(),
@@ -662,7 +665,7 @@ impl App {
 
     /// Update everything that is stored under the name of a thread.
     fn renamed(&mut self, old: &str, new: &str, printed: Option<usize>) {
-        for s in &mut self.stack {
+        for s in self.stack.iter_mut().chain(&mut self.forward) {
             s.place.rename(old, new);
             if s.sel == Some(Target::Talk(old.to_string())) {
                 s.sel = Some(Target::Talk(new.to_string()));
@@ -938,8 +941,12 @@ impl App {
             self.drafts.insert(who.clone(), e);
             self.saved_drafts.insert(who, (text, false));
         }
-        // If the page is already open, return to it and keep its scroll position.
-        if let Some(i) = self.stack.iter().position(|s| s.place == place) {
+        self.forward.clear();
+        // Return to an open conversation or list, and keep its scroll position. Any other page is opened
+        // again, so that "back" retraces every step.
+        let returns = matches!(place, Place::Desk | Place::Start | Place::Talk(_));
+        let open = self.stack.iter().rposition(|s| s.place == place);
+        if let Some(i) = open.filter(|i| returns || i + 1 == self.stack.len()) {
             self.stack.truncate(i + 1);
         } else {
             // From a subagent, it is possible to go back to its lead.
@@ -1022,7 +1029,9 @@ impl App {
                     let _ = self.act(Act::Seen { who: w });
                 }
             }
-            let from = self.stack.pop().map(|s| s.place);
+            let left = self.stack.pop();
+            let from = left.as_ref().map(|s| s.place.clone());
+            self.forward.extend(left);
             let left = from.as_ref().and_then(|p| p.who().map(str::to_string));
             let here = self.place().clone();
             if here == Place::Desk {
@@ -1031,12 +1040,69 @@ impl App {
             }
             // The window size may have changed.
             self.show_selected();
-            // A different thread is now the open one.
-            if here == Place::Desk || (here.who().is_some() && here.who() != left.as_deref()) {
+            // A different thread is now the open one, or the page shows data that is stored only once.
+            if here == Place::Desk
+                || matches!(here, Place::Role(..) | Place::Diff(_) | Place::Refs(_))
+                || (here.who().is_some() && here.who() != left.as_deref())
+            {
                 self.load_page(&here);
                 self.use_thread_folder();
             }
         }
+    }
+
+    /// Open the page that was last left with "back".
+    fn go_forward(&mut self) {
+        let Some(screen) = self.forward.pop() else {
+            self.note = Some("There is no next page.".into());
+            return;
+        };
+        let thread_exists = screen.place.who().is_none_or(|w| self.m.get(w).is_some());
+        if !thread_exists || !self.load_page(&screen.place) {
+            self.forward.clear();
+            self.note
+                .get_or_insert("The next page is no longer available.".into());
+            return;
+        }
+        if let (Place::Desk, Some(from)) = (self.place().clone(), screen.place.who()) {
+            self.previous_place = Some(Place::Talk(from.to_string()));
+        }
+        self.stack.push(screen);
+        self.use_thread_folder();
+        self.show_selected();
+    }
+
+    /// The open pages, from the list to the current one.
+    fn breadcrumb(&self) -> String {
+        let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.stack {
+            let line = match s.sel {
+                Some(Target::Line(n) | Target::Link(n, _)) => format!(":{n}"),
+                _ => String::new(),
+            };
+            out.push(match &s.place {
+                Place::Desk => "threads".into(),
+                Place::Start => "new thread".into(),
+                Place::Talk(w) | Place::Question(w) => last(w),
+                Place::Code(_, path) => format!("{}{line}", last(path)),
+                Place::Saw(_, path, from, ..) => format!("{}:{from} as read", last(path)),
+                Place::Page(_, file, ..) => last(file),
+                Place::Turns(_) => "turns".into(),
+                Place::Lines(_, path, n) => format!("mentions of {}:{n}", last(path)),
+                Place::Turn(..) => "turn".into(),
+                Place::Subagents(_) => "subagents".into(),
+                Place::All(_) => "whole thread".into(),
+                Place::Detail(..) => "output".into(),
+                Place::Cost(_) | Place::Costs => "cost".into(),
+                Place::Stats => "statistics".into(),
+                Place::Diff(_) => "last change".into(),
+                Place::Refs(_) => "sources".into(),
+                Place::Role(_, name) => format!("role {name}"),
+                Place::Help => "help".into(),
+            });
+        }
+        out.iter().map(|s| clean(s)).collect::<Vec<_>>().join(" › ")
     }
 
     fn follow(&mut self, t: Target) {
@@ -1118,14 +1184,6 @@ impl App {
                 if self.act(Act::Undo { who, change }).is_some() {
                     self.back();
                     self.note = Some(format!("The last change in {name} was undone."));
-                }
-            }
-            Target::Use => {
-                if let Place::Role(_, name) = self.place().clone() {
-                    // After selecting a role for a new thread, go to the start page.
-                    if self.use_role(&name) && matches!(self.place(), Place::Role(..)) {
-                        self.back();
-                    }
                 }
             }
         }
@@ -1275,7 +1333,7 @@ impl App {
             Place::Role(_, name) => view::role(
                 name,
                 &self.role,
-                self.describe_role_change(name).as_deref(),
+                self.stack.last().and_then(|s| s.sel.as_ref()),
                 w,
             ),
             Place::Page(..) => view::read_page(&self.stack.last()?.web_page, w).0,
@@ -1368,7 +1426,7 @@ impl App {
             Place::Turns(_) | Place::Lines(..) | Place::Subagents(_) => {
                 vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
             }
-            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "e", "role"],
+            Place::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
             _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
         }
     }
@@ -1491,9 +1549,8 @@ impl App {
                         Target::At(..) => "Enter opens it".into(),
                         Target::Turn(_) => "Enter opens it".into(),
                         Target::Line(_) => "Enter opens it".into(),
-                        Target::Set(_) => "Enter changes it".into(),
-                        Target::Edit(_) => "Enter opens your editor".into(),
-                        Target::Use => "Enter uses it".into(),
+                        Target::Set(_) => "Enter change".into(),
+                        Target::Edit(_) => "Enter open in your editor".into(),
                         Target::Undo => {
                             "Enter restores the files to their state before this change".into()
                         }
@@ -1763,7 +1820,17 @@ impl App {
                 (MORE, "/ find".into()),
                 (MORE, "q quit".into()),
             ]),
-            Place::Role(..) if !self.typing() => t.push((OPEN, "e edit".into())),
+            Place::Role(..) if !self.typing() => {
+                if matches!(
+                    self.stack.last().and_then(|s| s.sel.as_ref()),
+                    Some(Target::Set(_))
+                ) {
+                    t.push((OPEN, "r reset".into()));
+                }
+                if !self.role.project {
+                    t.push((MORE, "e edit prompt".into()));
+                }
+            }
             _ if self.is_conversation() || self.typing() => {}
             p => {
                 let about = matches!(p, Place::Code(..)) && self.marked().is_some();
@@ -1836,6 +1903,12 @@ impl App {
 
     /// The age of the displayed data, if it isn't updated automatically.
     fn as_of(&self) -> Option<String> {
+        if matches!(
+            self.place(),
+            Place::Role(..) | Place::Help | Place::Costs | Place::Stats
+        ) {
+            return None;
+        }
         let looked = self
             .place()
             .who()
@@ -2589,7 +2662,8 @@ impl App {
                 let (from, to) = (e.at, e.next());
                 e.delete(from, to);
             }
-            Key::Left if empty => self.back(),
+            Key::Left | Key::WordLeft if empty => self.back(),
+            Key::WordRight if empty => self.go_forward(),
             Key::Right if empty => self.open_selected(),
             Key::Ctrl('n') => self.next_ask(),
             Key::Ctrl('f') => self.focus_input("/search "),
@@ -2764,9 +2838,6 @@ impl App {
             }
             (_, None | Some(Target::Line(_))) => {}
             // Navigating must not cause an action.
-            (_, Some(Target::Use)) => {
-                self.note = Some("Press Enter to use it. → only opens pages.".into())
-            }
             (_, Some(Target::Undo)) => {
                 self.note = Some("Press Enter to undo it. → only opens pages.".into())
             }
@@ -3092,18 +3163,12 @@ impl App {
         let looked = self.need_roles();
         if done.is_ok() {
             self.show_role(who, name);
+            // Display the edited file next to the settings.
+            if let Some(s) = self.stack.last_mut() {
+                s.sel = Some(Target::Edit(file));
+            }
         }
         self.note = done.and(looked).err().or(self.note.take());
-    }
-
-    /// The effect of selecting this role, or `None` if it is already in use.
-    fn describe_role_change(&self, name: &str) -> Option<String> {
-        match self.model_of() {
-            Some(a) if self.world.role_of(&a.who).as_deref() == Some(name) => None,
-            Some(a) => Some(format!("Continue in a copy of {} with this role", a.name)),
-            None if self.world.role().as_deref().unwrap_or("look") == name => None,
-            None => Some("Use it for the next new thread".into()),
-        }
     }
 
     fn show_role(&mut self, who: Option<String>, name: String) {
@@ -3746,6 +3811,12 @@ impl App {
             at = (out.len() + cur.0, cur.1);
             out.extend(rows);
         }
+        if self.term.h >= 20 && !self.typing() {
+            if let Place::Role(..) = self.place() {
+                let selected = self.stack.last().and_then(|s| s.sel.as_ref());
+                out.extend(view::explain_setting(&self.role, selected, self.term.w));
+            }
+        }
         let hint = self
             .note
             .clone()
@@ -3841,6 +3912,26 @@ impl App {
         );
         if self.term.h < 8 {
             return Vec::new();
+        }
+        // The model and the usage are relevant only where a message can be written.
+        if !self.typing() && *self.place() != Place::Desk {
+            let path = self.breadcrumb();
+            let over = width(&path).saturating_sub(w);
+            let path = match over {
+                0 => path,
+                // The current page is at the end.
+                _ => {
+                    let mut from = path.len();
+                    for (i, _) in path.char_indices().rev() {
+                        if width(&path[i..]) + 1 > w {
+                            break;
+                        }
+                        from = i;
+                    }
+                    format!("…{}", &path[from..])
+                }
+            };
+            return vec![vec![(S::Dim, path)]];
         }
         let starts = matches!(
             self.available_action(false).0,
