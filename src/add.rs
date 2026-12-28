@@ -593,16 +593,16 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
         return say(&format!("{page}\n")).map(|()| 0).map_err(Fail::from);
     }
     // State the most common context size once instead of repeating it for each provider.
-    let most = listed.all.iter().filter_map(context_size).max();
+    let common_tokens = listed.all.iter().filter_map(context_size).max();
     for e in &listed.all {
         let price = price(e).map_or_else(|e| e, |p| p.brief());
-        let less = context_size(e).filter(|n| Some(*n) != most);
+        let less = context_size(e).filter(|n| Some(*n) != common_tokens);
         let less = less
             .map(|n| format!(" · takes {}k tokens", n / 1000))
             .unwrap_or_default();
         say(&format!("{:wide$}  {}{less}\n", tag(e), one_line(&price)))?;
     }
-    let most = most
+    let usual = common_tokens
         .map(|n| {
             format!(
                 " The context size is {}k tokens unless stated otherwise.",

@@ -908,7 +908,7 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
             }
         })
         .collect();
-    let most = Duration::from_secs(jobs.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
+    let wait_limit = Duration::from_secs(jobs.iter().map(|e| e.seconds).max().unwrap_or(0) + 10);
     let mut asked: Option<Instant> = None;
     loop {
         for s in all.iter_mut().filter(|s| s.code.is_none()) {
@@ -925,7 +925,7 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
             break;
         }
         // Subagents enforce their own time limits. This is a fallback for one that doesn't.
-        let over = began.elapsed() >= most;
+        let over = began.elapsed() >= wait_limit;
         match asked {
             None if is_cancelled() || over => {
                 all.iter().for_each(|s| s.signal(libc::SIGTERM));
@@ -939,7 +939,7 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
         }
         let left = match asked {
             Some(_) => Duration::from_millis(200),
-            None => most.saturating_sub(began.elapsed()),
+            None => wait_limit.saturating_sub(began.elapsed()),
         };
         if sleep(left).is_err() {
             std::thread::sleep(Duration::from_millis(50));

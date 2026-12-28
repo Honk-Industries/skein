@@ -108,8 +108,8 @@ mod system {
             self.add(1, libc::EVFILT_WRITE, 0).map_err(wait_error)
         }
 
-        pub fn wait(&self, most: Option<Duration>) -> Result<Vec<WakeReason>, String> {
-            let time = most.map(|d| libc::timespec {
+        pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
+            let time = timeout.map(|d| libc::timespec {
                 tv_sec: d.as_secs() as libc::time_t,
                 tv_nsec: d.subsec_nanos() as libc::c_long,
             });
@@ -216,17 +216,17 @@ mod system {
             self.add(1, 0, WakeReason::OutputClosed)
         }
 
-        pub fn wait(&self, most: Option<Duration>) -> Result<Vec<WakeReason>, String> {
+        pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
             // A signal interrupts a wait in progress, but not one that hasn't started. If the caller handles
             // signals, the wait is therefore limited to one second.
-            let most = if self.signals {
-                Some(most.unwrap_or(Duration::MAX).min(Duration::from_secs(1)))
+            let timeout = if self.signals {
+                Some(timeout.unwrap_or(Duration::MAX).min(Duration::from_secs(1)))
             } else {
-                most
+                timeout
             };
             // Round up. Otherwise, waits of less than a millisecond would return immediately and be repeated
             // in a busy loop.
-            let time = most.map_or(-1, |d| {
+            let time = timeout.map_or(-1, |d| {
                 d.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
             });
             let mut got: [libc::epoll_event; 8] = unsafe { std::mem::zeroed() };

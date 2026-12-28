@@ -3574,21 +3574,21 @@ impl App {
                 all.push(rows);
             }
             // Show as many rows as fit, always including the selected one.
-            let most = (self.term.h / 2).max(3);
+            let max_rows = (self.term.h / 2).max(3);
             let mut from = 0;
             while from < pick
                 && all[from..=pick.min(all.len() - 1)]
                     .iter()
                     .map(Vec::len)
                     .sum::<usize>()
-                    > most
+                    > max_rows
             {
                 from += 1;
             }
             let (count, mut out) = (all.len(), Vec::new());
             let mut shown = from;
             for rows in all.into_iter().skip(from) {
-                if !out.is_empty() && out.len() + rows.len() > most {
+                if !out.is_empty() && out.len() + rows.len() > max_rows {
                     break;
                 }
                 out.extend(rows);
@@ -3610,14 +3610,14 @@ impl App {
             .filter(|q| !q.trim().is_empty())
         {
             let found = self.found(query);
-            let most = (self.term.h / 3).clamp(3, 9);
+            let max_rows = (self.term.h / 3).clamp(3, 9);
             let at = self.chosen(&found);
-            let from = at.map_or(0, |i| (i + 1).saturating_sub(most));
+            let from = at.map_or(0, |i| (i + 1).saturating_sub(max_rows));
             let mut out: Vec<Row> = found
                 .iter()
                 .enumerate()
                 .skip(from)
-                .take(most)
+                .take(max_rows)
                 .map(|(i, (r, _))| {
                     if Some(i) == at {
                         selected(r.clone(), false)
@@ -3626,10 +3626,10 @@ impl App {
                     }
                 })
                 .collect();
-            if found.len() > from + most {
+            if found.len() > from + max_rows {
                 out.push(vec![(
                     S::Dim,
-                    format!("  {} more", found.len() - from - most),
+                    format!("  {} more", found.len() - from - max_rows),
                 )]);
             }
             return out;
@@ -3638,7 +3638,7 @@ impl App {
             return Vec::new();
         };
         let fits = self.matching_commands(word);
-        let most = (self.term.h / 3).clamp(3, 12);
+        let max_rows = (self.term.h / 3).clamp(3, 12);
         let at = self.selected_command(word, &fits);
         let head = |v: &Verb| format!("/{} {}", v.name, v.args);
         // Show the complete description of the only match.
@@ -3658,7 +3658,7 @@ impl App {
             };
             return rows.into_iter().enumerate().map(row).collect();
         }
-        let from = (at + 1).saturating_sub(most);
+        let from = (at + 1).saturating_sub(max_rows);
         let widest = fits
             .iter()
             .map(|v| head(v).len())
@@ -3684,10 +3684,10 @@ impl App {
             .iter()
             .enumerate()
             .skip(from)
-            .take(most)
+            .take(max_rows)
             .map(row)
             .collect();
-        if fits.len() > most {
+        if fits.len() > max_rows {
             out.push(vec![(
                 S::Dim,
                 format!("  {} of {} · ↑ ↓, or type more of it", at + 1, fits.len()),
@@ -4324,8 +4324,8 @@ impl App {
                 .skip(rows_of_prefix(t, self.streamed, w))
                 .collect();
             self.unfinished = rest.clone();
-            let most = (self.term.h / 2).max(2);
-            let skip = rest.len().saturating_sub(most);
+            let kept_rows = (self.term.h / 2).max(2);
+            let skip = rest.len().saturating_sub(kept_rows);
             live.extend(rest.into_iter().skip(skip));
         }
         // The state of the thread is displayed next to the input line, and the text next to the previous text.

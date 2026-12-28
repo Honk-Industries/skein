@@ -4358,11 +4358,11 @@ pub fn source(
                 )
             })
         };
-        let most = room
+        let max_width = room
             .saturating_sub(indent)
             .max(20)
             .max(if width(l) <= room { room } else { 0 });
-        for line in linked_rows(vec![(style, l.clone())], a, most, place) {
+        for line in linked_rows(vec![(style, l.clone())], a, max_width, place) {
             let num = if first {
                 format!(" {no:>digits$}")
             } else {

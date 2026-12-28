@@ -205,13 +205,13 @@ impl Menu {
         if self.confirmation.is_none() {
             foot.truncate(h.saturating_sub(3).max(1));
         }
-        let most = h.saturating_sub(foot.len() + 1).max(1);
+        let list_rows = h.saturating_sub(foot.len() + 1).max(1);
         let (list, here) = self.list(&fits, w);
         let from = (here + 1)
-            .saturating_sub(most.saturating_sub(1).max(1))
-            .min(list.len().saturating_sub(most));
+            .saturating_sub(list_rows.saturating_sub(1).max(1))
+            .min(list.len().saturating_sub(list_rows));
         let n = fits.iter().filter(|i| !i.opens_menu).count();
-        let count = if list.len() > most {
+        let count = if list.len() > list_rows {
             format!("{}/{n}", (self.at + 1).min(n.max(1)))
         } else {
             String::new()
@@ -222,7 +222,7 @@ impl Menu {
             head.push((S::Dim, count));
         }
         let mut out = vec![head];
-        out.extend(list.into_iter().skip(from).take(most));
+        out.extend(list.into_iter().skip(from).take(list_rows));
         out.extend(foot);
         (out, (0, at))
     }

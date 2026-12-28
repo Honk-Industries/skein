@@ -501,10 +501,10 @@ pub(crate) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, 
         Err(ureq::Error::Transport(t)) => return Err(connection_error(url, &t)),
     };
     let mut raw = Vec::new();
-    let most = 8 << 20;
+    let max_bytes = 8 << 20;
     reply
         .into_reader()
-        .take(most)
+        .take(max_bytes)
         .read_to_end(&mut raw)
         .map_err(|e| format!("failed to retrieve {url}: {e}"))?;
     serde_json::from_slice(&raw)

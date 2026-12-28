@@ -250,12 +250,12 @@ fn common_affix_length(a: &str, b: &str) -> usize {
         .zip(b.bytes())
         .try_fold(0, same)
         .unwrap_or_else(|n| n);
-    let most = a.len().min(b.len()) - start;
+    let suffix_limit = a.len().min(b.len()) - start;
     start
         + a.bytes()
             .rev()
             .zip(b.bytes().rev())
-            .take(most)
+            .take(suffix_limit)
             .try_fold(0, same)
             .unwrap_or_else(|n| n)
 }

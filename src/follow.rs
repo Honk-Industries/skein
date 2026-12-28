@@ -473,7 +473,10 @@ impl Waiter {
     /// Returns `false` if standard output was closed.
     fn wait(&mut self) -> Result<bool, String> {
         // Without a process to watch, its exit would not be noticed.
-        let most = self.worker.is_none().then_some(Duration::from_secs(1));
-        Ok(!self.queue.wait(most)?.contains(&WakeReason::OutputClosed))
+        let timeout = self.worker.is_none().then_some(Duration::from_secs(1));
+        Ok(!self
+            .queue
+            .wait(timeout)?
+            .contains(&WakeReason::OutputClosed))
     }
 }
