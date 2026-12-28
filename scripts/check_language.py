@@ -3,10 +3,10 @@
 
 usage: scripts/check_language.py [REVISION | --all]     default: changes since HEAD, including new files
 
-The patterns come from the literary style that this repository had until 2026-12-26. They detect that style
-reliably, but not unclear identifiers, and only about a third of the comments that needed a rewrite after the
-first cleanup. A match is a reason to reread a sentence, not to avoid a word. Comments at the end of a line of
-code and Python docstrings are not checked. See "Writing" in AGENTS.md.
+The patterns look for indirect or unclear prose in comments and test names. They detect some known patterns,
+but not unclear identifiers, and many matches are ordinary English. A match is a reason to reread a sentence,
+not to avoid a word. Comments at the end of a line of code and Python docstrings are not checked. See
+"Writing" in AGENTS.md.
 """
 import os
 import re
