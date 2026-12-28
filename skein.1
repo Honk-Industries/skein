@@ -334,7 +334,9 @@ If the role is new, belongs to the project or is built in, a copy is first added
 to your own roles; the settings of a project role can only be changed in the
 project.
 If the edited settings give the role additional permissions, they are listed and
-must be confirmed; otherwise the previous settings are restored.
+must be confirmed in a terminal.
+If they are not, or if the settings are invalid, the role is not changed, and
+your edit is opened again the next time.
 A new role inherits from the role given with
 .Fl r ,
 or from

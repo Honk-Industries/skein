@@ -2,6 +2,7 @@
 //! last asked for it.
 
 use crate::config::EFFORTS;
+use crate::role::check_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -199,7 +200,7 @@ pub fn plan_models(saved: &SavedModels) -> Vec<PlanModel> {
                 model: model.to_string(),
                 context_tokens: reported.and_then(|m| m.context_tokens).or(Some(*context)),
                 about: about.to_string(),
-                efforts: reported.map(|m| m.efforts.clone()),
+                efforts: reported.and_then(reported_efforts),
                 source: match (of(model), reported) {
                     (None, _) => Source::BuiltIn,
                     (Some(a), Some(_)) => Source::Account(a.checked_on.clone()),
@@ -214,12 +215,15 @@ pub fn plan_models(saved: &SavedModels) -> Vec<PlanModel> {
                 if all.iter().any(|known| known.model == m.model) {
                     continue;
                 }
+                let Some(name) = route_name(&m.model, &all) else {
+                    continue;
+                };
                 all.push(PlanModel {
-                    name: route_name(&m.model),
+                    name,
                     model: m.model.clone(),
                     context_tokens: m.context_tokens,
                     about: m.about.clone(),
-                    efforts: Some(m.efforts.clone()),
+                    efforts: reported_efforts(m),
                     source: Source::Account(account.checked_on.clone()),
                 });
             }
@@ -228,10 +232,21 @@ pub fn plan_models(saved: &SavedModels) -> Vec<PlanModel> {
     all
 }
 
-fn route_name(model: &str) -> String {
+/// Claude Code reports which models have no efforts. For ChatGPT, an empty list means that they are unknown.
+fn reported_efforts(m: &OfferedModel) -> Option<Vec<String>> {
+    let is_known = Service::of(&m.model) == Service::Claude || !m.efforts.is_empty();
+    is_known.then(|| m.efforts.clone())
+}
+
+/// A valid route name that no other model has. `None` if there is none.
+fn route_name(model: &str, others: &[PlanModel]) -> Option<String> {
     let mut name = model.replace(['.', '_'], "-").to_ascii_lowercase();
-    name.truncate(40);
-    name
+    name.truncate(38);
+    let numbered = (2..10).map(|n| format!("{name}-{n}"));
+    std::iter::once(name.clone())
+        .chain(numbered)
+        .find(|n| others.iter().all(|m| m.name != *n))
+        .filter(|n| check_name("route", n).is_ok())
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -279,12 +294,44 @@ pub(crate) fn chatgpt_models(reply: &Value) -> Result<Vec<OfferedModel>, String>
     not_empty(out, Service::ChatGpt)
 }
 
-fn not_empty(models: Vec<OfferedModel>, service: Service) -> Result<Vec<OfferedModel>, String> {
+/// More models than any service offers.
+const MAX_MODELS: usize = 200;
+
+fn not_empty(mut models: Vec<OfferedModel>, service: Service) -> Result<Vec<OfferedModel>, String> {
+    models.truncate(MAX_MODELS);
     match models.is_empty() {
         true => Err(format!(
             "{} returned no models that Skein can read",
             service.name()
         )),
         false => Ok(models),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_offered_model_has_its_own_route_name() {
+        let names = ["gpt-9.1", "gpt-9-1", "sonnet", "-rf", ".."];
+        let models: Vec<OfferedModel> = names
+            .iter()
+            .filter_map(|m| OfferedModel::new(Service::ChatGpt, m, "", &["low"]))
+            .collect();
+        let checked_on = "2026-12-27".to_string();
+        let saved = SavedModels::from([(Service::ChatGpt, AccountModels { checked_on, models })]);
+        let all = plan_models(&saved);
+        let name = |model: &str| {
+            all.iter()
+                .find(|m| m.model == model)
+                .map(|m| m.name.as_str())
+        };
+        assert_eq!(
+            (name("gpt-9.1"), name("gpt-9-1")),
+            (Some("gpt-9-1"), Some("gpt-9-1-2"))
+        );
+        assert_eq!(name("sonnet"), Some("sonnet-2"));
+        assert_eq!((name("-rf"), name("..")), (None, None));
     }
 }

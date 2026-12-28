@@ -556,7 +556,7 @@ fn renew_sign_in(
     j: &mut Journal,
     needed_for: Duration,
 ) -> Result<String, String> {
-    let url = plan::token_url(&cfg.route.base_url);
+    let url = plan::token_url(&cfg.route.base_url)?;
     j.append(Record::Intent {
         id: id.clone(),
         effect: Effect::Renewal { url: url.clone() },

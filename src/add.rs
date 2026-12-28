@@ -381,7 +381,8 @@ pub fn add(g: &Given) -> Result<i32, Fail> {
         model.to_string()
     } else if !model.contains('/') {
         let known = plan_models(&saved_lists());
-        let Some(found) = known.iter().find(|m| m.name == model || m.model == model) else {
+        let by_model = known.iter().find(|m| m.model == model);
+        let Some(found) = by_model.or_else(|| known.iter().find(|m| m.name == model)) else {
             let all: Vec<&str> = known.iter().map(|m| m.name.as_str()).collect();
             return Err(Fail::from(format!(
                 "{model:?} is neither a route nor a known model of a subscription, which are {}; a model at OpenRouter \
@@ -614,11 +615,25 @@ fn lists_file() -> Result<PathBuf, String> {
 /// user asks for it. No message is sent to a model, and no route or role is changed.
 fn refresh_models(config: &Path) -> Result<i32, Fail> {
     let routes = config.join("routes");
-    let existing: Vec<RouteConfig> = names(&routes)
-        .iter()
-        .filter_map(|n| load(&fs::read_to_string(routes.join(format!("{n}.json"))).ok()?).ok())
-        .filter(|r| r.billing == Billing::Subscription)
-        .collect();
+    let mut existing: Vec<RouteConfig> = Vec::new();
+    let mut unusable = Vec::new();
+    for name in names(&routes) {
+        let route = read_route(&routes, &name);
+        if route["billing"] != "subscription" {
+            continue;
+        }
+        // A route receives the sign-in only if it could also be used for a message.
+        match SkeinConfig::parse_strict_json(&json!({"route": route}).to_string()) {
+            Ok(c) => existing.push(c.route),
+            Err(e) => unusable.push(format!("route {name}: {}", one_line(&e))),
+        }
+    }
+    for why in &unusable {
+        eprintln!("skein: {why}");
+    }
+    if existing.is_empty() && !unusable.is_empty() {
+        return Ok(1);
+    }
     if existing.is_empty() {
         say("No route uses a subscription, so there are no models to request.\n")?;
         return Ok(0);

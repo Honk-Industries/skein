@@ -864,7 +864,7 @@ def roles(url):
         t.key("Down", wait=0.05)
     ok("the role page offers both files of the role", "Edit prompt" in t.screen() and re.search("› *Edit JSON", t.screen()), t.screen())
     t.key("Enter", wait=0.8)
-    ok("Edit JSON opens the settings, and reports an error in them", "Added." in open(config + "mine.json").read() and "mine.json" in t.flat(), t.screen())
+    ok("Edit JSON reports invalid settings and does not apply them", "was not changed" in t.flat() and not os.path.exists(config + "mine.json") and "Added." in open(h.dir + "/.local/state/skein/editing/mine.json").read(), t.screen())
     open(config + "mine.json", "w").write('{"like": "nobody"}')
     t.key("C-g", wait=0.8)
     ok("an error in a role file is shown immediately", "which is not one of your roles" in t.flat(), t.screen())
@@ -2517,7 +2517,7 @@ def extending(url):
     file = h.dir + "/.config/skein/roles/look.json"
     before = open(file).read()
     more = h.dir + "/more"
-    open(more, "w").write("#!/bin/sh\nsed -i.old 's/\"read\"/\"write\": [\".\"], \"read\"/' \"$1\"; rm \"$1.old\"\n")
+    open(more, "w").write("#!/bin/sh\n# The rejected edit is opened again.\ngrep -q write \"$1\" && exit\nsed -i.old 's/\"read\"/\"write\": [\".\"], \"read\"/' \"$1\"; rm \"$1.old\"\n")
     os.chmod(more, 0o755)
     t = Window(h, 100, 40, env=f"EDITOR={more}", desk=False)
     for answer, kept in (("n", False), ("y", True)):
@@ -2528,11 +2528,11 @@ def extending(url):
                 break
             t.key("Down", wait=0.05)
         t.key("Enter", wait=0.3)
-        ok("additional permissions are listed and have to be confirmed", t.until(r"(?s)commands can change this directory.*Keep them\?"), t.screen())
+        ok("additional permissions are listed and have to be confirmed", t.until(r"(?s)commands can change this directory.*Apply them\?"), t.screen())
         t.type(answer)
         t.key("Enter", wait=0.6)
         ok(f"answering {answer} {'keeps' if kept else 'discards'} the change", (open(file).read() != before) == kept, t.screen())
-        ok("the application shows the result", "can change this directory" in t.flat() if kept else "were restored" in t.flat(), t.screen())
+        ok("the application shows the result", "can change this directory" in t.flat() if kept else "was not changed" in t.flat(), t.screen())
         t.key("Escape", wait=0.3)
     t.close()
     shutil.rmtree(h.dir)

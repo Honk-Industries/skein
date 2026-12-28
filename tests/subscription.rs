@@ -971,7 +971,10 @@ fn concurrent_processes_renew_the_token_once() {
     let file = expired(&dir, "a.json");
     let runs: Vec<_> = (0..8)
         .map(|_| {
-            let (path, url) = (file.to_str().unwrap().to_string(), plan::token_url(&url));
+            let (path, url) = (
+                file.to_str().unwrap().to_string(),
+                plan::token_url(&url).unwrap(),
+            );
             thread::spawn(move || plan::renew(&path, &url, Duration::from_secs(60)))
         })
         .collect();
@@ -1009,7 +1012,7 @@ fn files_next_to_the_credential_file_are_protected() {
         );
     }
     assert_eq!(
-        plan::token_url("https://api.openai.com/v1"),
+        plan::token_url("https://api.openai.com/v1").unwrap(),
         "https://auth.openai.com/api/accounts/oauth/token"
     );
 }
@@ -1147,4 +1150,36 @@ fn chatgpt_models_are_read_from_the_account_list() {
     assert!(request().is_err());
     assert_eq!(seen.lock().unwrap().len(), 2);
     assert!(request().unwrap_err().contains("no models"));
+}
+
+/// Like a message, a request for the models may send the sign-in only to the service itself.
+#[test]
+fn refreshing_models_sends_no_token_to_another_address() {
+    let dir = Dir::new();
+    let (url, seen) = serve(vec![(200, "{}".into())]);
+    let port = url.rsplit(':').next().unwrap();
+    let elsewhere = format!("http://0.0.0.0:{port}");
+    for expires_at in [99_999_999_999u64, 1] {
+        let v = json!({"access_token": TOKEN, "refresh_token": "again", "expires_at": expires_at});
+        let sign_in = dir.private("chatgpt.json", &v.to_string());
+        assert!(skein::responses::offered_models(&elsewhere, sign_in.to_str().unwrap()).is_err());
+        let routes = dir.0.join(".config/skein/routes");
+        fs::create_dir_all(&routes).unwrap();
+        for (base_url, confirmed) in [
+            (elsewhere.as_str(), "2026-12-24"),
+            (url.as_str(), "YYYY-MM-DD"),
+        ] {
+            let route = json!({"base_url": base_url, "model": "gpt-6-luna", "billing": "subscription", "stream": true,
+                "credential_file": sign_in, "credits_blocked_on": confirmed});
+            fs::write(routes.join("luna.json"), route.to_string()).unwrap();
+            let o = std::process::Command::new(env!("CARGO_BIN_EXE_skein"))
+                .args(["refresh", "--models"])
+                .env("HOME", &dir.0)
+                .output()
+                .unwrap();
+            let said = String::from_utf8(o.stderr).unwrap();
+            assert!(!o.status.success() && said.contains("route luna"), "{said}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty());
 }

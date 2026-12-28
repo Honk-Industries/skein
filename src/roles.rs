@@ -1,6 +1,6 @@
 //! `skein role`: list roles, show what a role can do before it is used, and create or change roles.
 
-use crate::ask::{home, Fail};
+use crate::ask::{home, state_folder, Fail};
 use crate::setup::{ask_to_confirm, find_files, private_folder, route_problem, save};
 use crate::voice::{self, note, one_line, say};
 use crate::Given;
@@ -962,9 +962,9 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
             .unwrap_or_default();
         // The settings of a built-in role were changed, but it still has the built-in prompt.
         let Some(prompt) = role::built_in_prompt(name)
-            .filter(|_| own.is_object() && own["system_prompt"].is_null())
+            .filter(|_| own.is_object() && own.get("system_prompt").is_none())
         else {
-            return open_settings(config, name, &json, here);
+            return edit_settings(config, name, &json, None, here);
         };
         save(&md, prompt, None)?;
         let opened = open(&md);
@@ -1000,8 +1000,8 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     check(config, name, here)
 }
 
-/// Open the settings file of a user role in the editor. It is created if there is none, with the settings that
-/// the role already has.
+/// Edit the settings file of a user role. It is created if there is none, with the settings that the role
+/// already has.
 fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i32, Fail> {
     check_name("role", name)?;
     let folder = config.join("roles");
@@ -1010,7 +1010,7 @@ fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Resu
         reject_other_source(name, like, &json)?;
     }
     if json.exists() {
-        return open_settings(config, name, &json, here);
+        return edit_settings(config, name, &json, None, here);
     }
     let source = existing_source(&folder, like)?;
     let is_known = role::all(config, here).iter().any(|n| n == name);
@@ -1022,46 +1022,85 @@ fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Resu
         None => initial_settings(name),
     };
     private_folder(&folder)?;
-    save(&json, &begin, None)?;
-    let done = open_settings(config, name, &json, here);
-    if fs::read_to_string(&json).is_ok_and(|now| now == begin) {
-        let _ = fs::remove_file(&json);
-        done?;
-        note("the settings were not changed, so no file was created. If your editor returns immediately, configure it to wait, for example EDITOR='code --wait'");
-        return Ok(1);
-    }
-    done
+    edit_settings(config, name, &json, Some(&begin), here)
 }
 
-/// Open an existing settings file in the editor. If the role then has more permissions, the user has to
-/// confirm them. Otherwise, the previous settings are restored.
-fn open_settings(config: &Path, name: &str, json: &Path, here: &Path) -> Result<i32, Fail> {
-    let before = fs::read_to_string(json).map_err(|e| format!("{}: {e}", short(json)))?;
-    // If the role wasn't usable, compare it with one that only inherits from the default role.
-    let old = role::open(config, name, here)
-        .or_else(|_| role::preview(config, name, &inheriting_settings(PLAIN), None));
-    // Keep the user's text even if the editor failed.
-    open(json)?;
-    let after = fs::read_to_string(json).map_err(|e| format!("{}: {e}", short(json)))?;
-    if let (Ok(old), Ok(new)) = (old, role::open(config, name, here)) {
-        let gains = additional_permissions(config, &old, &new);
-        if after != before && !gains.is_empty() {
-            let gains = one_line(&gains.join("; ")).to_string();
-            let followers = match role::followers(config, name, here).join(", ") {
-                all if all.is_empty() => String::new(),
-                all => format!(" This also applies to {all}, unless they override it."),
-            };
-            let what = format!("Role {name} gets additional permissions: {gains}.{followers}");
-            if !crate::desk::is_for_a_person() {
-                note(&what);
-            } else if !ask_to_confirm(&format!("{what}\nKeep them?"))? {
-                save(json, &before, Some(&after))?;
-                return Err(Fail::from(format!(
-                    "the previous settings of role {name} were restored"
-                )));
-            }
+/// Edit a copy of a settings file. The file itself is replaced only if the copy is valid and the user has
+/// confirmed any additional permissions. Otherwise, the copy is kept and opened again the next time.
+/// `template`: the initial text, if the file doesn't exist yet.
+fn edit_settings(
+    config: &Path,
+    name: &str,
+    json: &Path,
+    template: Option<&str>,
+    here: &Path,
+) -> Result<i32, Fail> {
+    let read = |file: &Path| {
+        fs::read_to_string(file).map_err(|e| Fail::from(format!("{}: {e}", short(file))))
+    };
+    let before = template.map_or_else(|| read(json), |text| Ok(text.to_string()))?;
+    let folder = state_folder()?.join("editing");
+    private_folder(&folder)?;
+    let copy = folder.join(format!("{name}.json"));
+    if copy.exists() && read(&copy)? != before {
+        note(&format!(
+            "continuing with your last edit, which was not applied. To discard it, delete {}",
+            short(&copy)
+        ));
+    } else {
+        let _ = fs::remove_file(&copy);
+        save(&copy, &before, None)?;
+    }
+    let not_applied = |why: &str| {
+        Fail::from(format!(
+            "role {name} was not changed: {}. Your edit is kept in {}",
+            plain(why),
+            short(&copy)
+        ))
+        .hint(format!("skein role -e -j {name}"))
+    };
+    let opened = open(&copy);
+    let after = read(&copy)?;
+    if after == before {
+        let _ = fs::remove_file(&copy);
+        opened?;
+        note("the settings were not changed. If your editor returns immediately, configure it to wait, for example EDITOR='code --wait'");
+        return Ok(1);
+    }
+    opened.map_err(|e| not_applied(&e.error))?;
+    let prompt = fs::read_to_string(json.with_extension("md")).ok();
+    let new = role::preview(config, name, &after, prompt).map_err(|e| not_applied(&e))?;
+    let is_new = !role::all(config, here).iter().any(|n| n == name);
+    let old = match is_new {
+        true => role::preview(config, name, &inheriting_settings(PLAIN), None),
+        false => role::open(config, name, here),
+    };
+    // If the previous permissions can't be determined, list all new ones.
+    let old = old.unwrap_or_else(|_| Role::without_permissions());
+    let gains = additional_permissions(config, &old, &new);
+    if !gains.is_empty() {
+        let followers = match role::followers(config, name, here).join(", ") {
+            all if all.is_empty() => String::new(),
+            all => format!(" This also applies to {all}, unless they override it."),
+        };
+        let gains = gains.join("; ");
+        let what = one_line(&format!(
+            "Role {name} gets additional permissions: {gains}.{followers}"
+        ))
+        .to_string();
+        if !crate::desk::is_for_a_person() {
+            note(&what);
+            return Err(not_applied(
+                "additional permissions have to be confirmed in a terminal",
+            ));
+        }
+        if !ask_to_confirm(&format!("{what}\nApply them?"))? {
+            return Err(not_applied("you did not confirm the permissions"));
         }
     }
+    let current = template.is_none().then_some(before.as_str());
+    save(json, &after, current).map_err(|e| not_applied(&e.error))?;
+    let _ = fs::remove_file(&copy);
     check(config, name, here)
 }
 

@@ -4,6 +4,7 @@
 //! request that needs it, never on a timer. OpenAI replaces the refresh token with every use. Therefore, a
 //! renewal whose result is unknown is not repeated, because the old token may already have been used.
 
+use crate::config::is_loopback_base_url;
 use crate::credential::{bad, is_plain, read_private};
 use crate::durability::{durable_sync_dir, durable_sync_file, ExclusiveLock};
 use crate::http_client::{agent, reply_object};
@@ -22,10 +23,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The address for renewing the sign-in of a route. For the loopback routes used by tests, it is on this
 /// computer.
-pub fn token_url(base_url: &str) -> String {
+pub fn token_url(base_url: &str) -> Result<String, String> {
     match base_url.trim_end_matches('/') {
-        RESOURCE => TOKEN_URL.to_string(),
-        loopback => format!("{loopback}/oauth/token"),
+        RESOURCE => Ok(TOKEN_URL.to_string()),
+        local if is_loopback_base_url(local) => Ok(format!("{local}/oauth/token")),
+        _ => Err(format!("a subscription can only be used at {RESOURCE}")),
     }
 }
 

@@ -691,11 +691,13 @@ pub fn prompt_of(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
-/// The prompt of a built-in role for which the user has defined settings but no prompt.
+/// The prompt of a built-in role for which the user has defined settings but no prompt. The prompt of `talk`
+/// says that there is no file access, so it applies only in that case.
 fn default_prompt(name: &str, settings: &str) -> Option<String> {
     let own: Value = serde_json::from_str(settings).ok()?;
+    let fits = name != TALK || own.get("view").is_some_and(Value::is_null);
     built_in_prompt(name)
-        .filter(|_| own.get("system_prompt").is_none())
+        .filter(|_| fits && own.get("system_prompt").is_none())
         .map(str::to_string)
 }
 
@@ -827,6 +829,18 @@ impl Role {
     }
 
     /// The settings that the role defines itself, for editing: view, limits, spending thresholds and subagents.
+    /// A role that allows nothing, for comparison.
+    pub fn without_permissions() -> Self {
+        whole(
+            RoleFile::default(),
+            None,
+            None,
+            From::User,
+            None,
+            Vec::new(),
+        )
+    }
+
     pub fn parts(
         &self,
     ) -> (

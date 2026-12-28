@@ -19,10 +19,12 @@ const NAMESPACE: &str = "skein";
 /// The models that ChatGPT offers for the user's subscription. No message is sent to a model. An expired sign-in
 /// is renewed first.
 pub fn offered_models(base_url: &str, sign_in: &str) -> Result<Vec<OfferedModel>, String> {
+    // Checked before the sign-in is read.
+    let token_url = plan::token_url(base_url)?;
     let needed_for = Duration::from_secs(60);
     let token = match plan::read_token(sign_in, needed_for)? {
         Some(token) => token,
-        None => plan::renew(sign_in, &plan::token_url(base_url), needed_for).token?,
+        None => plan::renew(sign_in, &token_url, needed_for).token?,
     };
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let reply = get_json(&url, Some(&token))?.ok_or(format!("{url} was not found"))?;

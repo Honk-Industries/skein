@@ -1200,7 +1200,10 @@ fn json_settings_can_be_edited_directly() {
 
     // The prompt is not copied. A prompt written separately is never deleted.
     assert!(read("review.md").is_err());
-    let o = edit("f() { echo Mine. > \"${1%.json}.md\"; }; f", &["audit"]);
+    let o = edit(
+        "f() { echo Mine. > \"$HOME/.config/skein/roles/audit.md\"; }; f",
+        &["audit"],
+    );
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert_eq!(read("audit.md").unwrap(), "Mine.\n");
     assert!(read("audit.json").is_err());
@@ -1218,30 +1221,47 @@ fn json_settings_can_be_edited_directly() {
         "{prompt}"
     );
 
-    // Additional permissions are listed. A terminal is required to confirm them.
-    let o = edit(
-        "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'",
-        &["review"],
-    );
+    // Without a terminal, additional permissions can't be confirmed, so they are listed and not applied.
+    let kept = home.0.join(".local/state/skein/editing/review.json");
+    let before = read("review.json").unwrap();
+    let web = "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'";
+    let o = edit(web, &["review"]);
+    assert!(!o.status.success());
     assert!(
         err(&o).contains("additional permissions: subagents can read public pages"),
         "{}",
         err(&o)
     );
+    assert_eq!(read("review.json").unwrap(), before);
+    assert!(fs::read_to_string(&kept).unwrap().contains("web"));
+    // The same applies if the editor fails after saving.
+    fs::remove_file(&kept).unwrap();
+    let o = edit(&format!("f() {{ {web} \"$1\"; false; }}; f"), &["review"]);
+    assert!(!o.status.success() && read("review.json").unwrap() == before);
+    fs::remove_file(&kept).unwrap();
+    // If the previous permissions are unknown because the role was invalid, all of them are listed.
+    let look = read("look.json").unwrap();
+    home.user_config("roles/look.json", "{");
+    let o = edit(&format!("f() {{ echo '{look}' > \"$1\"; }}; f"), &["look"]);
+    assert!(err(&o).contains("can be sent to plain"), "{}", err(&o));
+    assert_eq!(read("look.json").unwrap(), "{");
+    home.user_config("roles/look.json", &look);
 
-    // An invalid file is kept and reported, and can be opened again.
+    // Invalid settings are reported and not applied. The edit is opened again the next time.
+    let before = read("review.json").unwrap();
     let o = edit("f() { echo '{' > \"$1\"; }; f", &["review"]);
     assert!(
         !o.status.success() && err(&o).contains("review.json"),
         "{}",
         err(&o)
     );
-    assert_eq!(read("review.json").unwrap(), "{\n");
+    assert_eq!(read("review.json").unwrap(), before);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "{\n");
     let o = edit(
-        "f() { echo '{\"like\": \"look\"}' > \"$1\"; }; f",
+        "f() { grep -qx '{' \"$1\" && echo '{\"like\": \"look\"}' > \"$1\"; }; f",
         &["review"],
     );
-    assert!(o.status.success(), "{}", err(&o));
+    assert!(o.status.success() && !kept.exists(), "{}", err(&o));
 
     // A role of the project is changed in the files of the project.
     home.project("theirs.md", "Theirs.\n");
