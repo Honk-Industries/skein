@@ -617,10 +617,10 @@ a second
 .Aq Enter .
 .Ss Subagents
 In a role with file access, the model can start up to eight subagents at a time.
-Subagents use the same model or another one, and work on parts of the question in
-parallel.
-In a role without file access, subagents can only be sent to the web, if the role
-allows it.
+Subagents use the same model or another one, and work on parts of the question
+in parallel.
+In a role without file access, subagents can only be sent to the web, if the
+role allows it.
 You can ask for subagents explicitly or leave the decision to the model.
 Subagents named with
 .Fl w ,
@@ -639,9 +639,10 @@ accept it like any other thread.
 A subagent receives its task and any material passed along with it, but not the
 rest of the conversation.
 Its last message, up to 24 KiB, is returned to the model that started it.
-A subagent can read the same files as that model, and can't start subagents itself.
-A subagent can change files only if it is the only one started and the role allows
-changes.
+A subagent can read the same files as that model, and can't start subagents
+itself.
+A subagent can change files only if it is the only one started and the role
+allows changes.
 Such changes are included in
 .Cm diff
 and
@@ -657,8 +658,8 @@ It starts from an address in one of your messages and can follow links on the
 pages it opens.
 It has no access to your files, and does not receive the role's prompt or piped
 input.
-A task for such a subagent is rejected if it copies names, numbers or phrases that
-the model found only in files or command output.
+A task for such a subagent is rejected if it copies names, numbers or phrases
+that the model found only in files or command output.
 The rejected text is shown; to allow it, include it in a message of your own.
 Common words, and information the model has paraphrased, are not detected.
 The subagent's commands are limited to a few text-processing programs, such as
@@ -677,9 +678,9 @@ a subagent can also find pages itself, without an address from you.
 It writes search queries, usually several as it learns more about the subject,
 and these are sent to the configured search service.
 Search is therefore a separate permission.
-The subagent has no access to your files, and the model can write its task freely
-only until the model has seen private material: a file, command output, an
-image,
+The subagent has no access to your files, and the model can write its task
+freely only until the model has seen private material: a file, command output,
+an image,
 piped input, or the answer of a subagent that read files.
 After that, it can only pass on text from your messages verbatim.
 Anything you write in such a role can therefore be sent to the search service.
@@ -1023,8 +1024,8 @@ The limits for one turn:
 100 by default for all subagents together; and
 .Cm max_searches ,
 40 by default, divided equally among the subagents.
-Each subagent is also subject to the other limits, and must finish within the time
-limit of the thread that started it.
+Each subagent is also subject to the other limits, and must finish within the
+time limit of the thread that started it.
 .Pp
 The last request of a turn is reserved for the answer, as is the last fifth of
 its time, up to three minutes.
