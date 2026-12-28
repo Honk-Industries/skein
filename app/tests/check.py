@@ -818,10 +818,13 @@ def hints():
         t.key("Tab")
         ok(f"{typed}: Tab inserts the suggestion and keeps the arguments", "% " + (meant + typed[typed.find(" "):] if " " in typed else meant) in t.screen(), t.screen())
         t.key("C-u")
-    for typed, meant in (("/compact", "/shorten"), ("/resume", "/list"), ("/tokens", "/cost"), ("/sources", "/refs")):
+    for typed, meant in (("/compact", "/omit-output"), ("/resume", "/list"), ("/tokens", "/cost")):
         t.type(typed)
         ok(f"{typed}: a name used by other programs suggests the Skein command", f"Did you mean {meant}?" in t.screen(), t.screen())
         t.key("C-u")
+    t.type("/q")
+    ok("/q quits, although /queue also matches", "Enter quits" in t.screen(), t.screen())
+    t.key("C-u")
     for typed in ("/zebra", "/cist", "/x"):
         t.type(typed)
         ok(f"{typed}: no suggestion without a single close match", "Unknown command. /help lists all commands." in t.screen(), t.screen())
@@ -839,7 +842,7 @@ def hints():
     t.key("Enter")
     s = t.screen()
     here = s.split("\nIn a conversation\n")[0]
-    ok("help for a finished thread begins with its applicable commands", "Here" in s and "/copy" in here and "/put-away" in here and "/stop" not in here, s)
+    ok("help for a finished thread begins with its applicable commands", "Here" in s and "/copy" in here and "/archive" in here and "/stop" not in here, s)
     t.key("End")
     ok("help lists each remaining command once, further down", "/stop" in t.screen() and "/copy" not in t.screen(), t.screen())
     t.close()
@@ -847,7 +850,7 @@ def hints():
     t.type("?")
     t.key("Enter")
     here = t.screen().split("\nIn a conversation\n")[0]
-    ok("help for the list begins with the list's commands", "/put-away" in here and "/copy" not in here, t.screen())
+    ok("help for the list begins with the list's commands", "/archive" in here and "/copy" not in here, t.screen())
     t.close()
 
 
@@ -898,7 +901,7 @@ def sizes():
     line = lambda: next((i for i, l in enumerate(t.screen().split("\n")) if "────" in l), None)
     before = line()
     t.type("/", wait=0.2)
-    ok("command suggestions do not move the input line", "/ask" in t.screen() and re.match("% /", t.screen().split("\n")[before + 1]), (before, t.screen()))
+    ok("command suggestions do not move the input line", "/new" in t.screen() and re.match("% /", t.screen().split("\n")[before + 1]), (before, t.screen()))
     t.key("C-u")
     t.type("/help")
     t.key("Enter", wait=0.3)
@@ -941,7 +944,7 @@ def moving():
     """The current position stays visible when the window is resized."""
     around = [(60, 24), (420, 100), (90, 30), (130, 18), (200, 58)]
     t = T(200, 58, "open exec-limit")
-    t.type("/refs")
+    t.type("/sources")
     t.key("Enter", "Enter", wait=0.4)
     s = t.screen()
     ok("the question is shown next to the source line it refers to", re.search(r"(?m)^› 230 .*why does watch\(\) compute", s), s)

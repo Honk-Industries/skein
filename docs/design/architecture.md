@@ -90,6 +90,6 @@ In early runs, a capable lead always started helpers that used its own model, ev
 
 ## Context
 
-The entire conversation is sent with each request. Skein doesn't let a model summarize it: a summary costs a request, and afterwards it can't be determined what was omitted. Omitting content also resets the provider's prompt cache, which can cost more than it saves. `/shorten` therefore omits only images and command output, and only when the user requests it. Helpers are the exception, because no user is present to do so.
+The entire conversation is sent with each request. Skein doesn't let a model summarize it: a summary costs a request, and afterwards it can't be determined what was omitted. Omitting content also resets the provider's prompt cache, which can cost more than it saves. `/omit-output` therefore omits only images and command output, and only when the user requests it. Helpers are the exception, because no user is present to do so.
 
 A model that reaches the request limit of a turn would end without an answer. Skein reserves the last request and tells the model to answer. This instruction is sent as a separate message, not as part of a command's output. In a test, DeepSeek had treated the same text inside a command's output as a prompt injection, which is the correct reaction. Tools remain declared in that request, because removing them emptied the prompt cache and, for DeepSeek, removed the model's earlier reasoning.

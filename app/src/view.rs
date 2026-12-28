@@ -1572,7 +1572,7 @@ fn desk_with(
             vec![vec![p(
                 S::Dim,
                 format!(
-                    "    {} put away · /search finds them",
+                    "    {} archived · /search finds them",
                     plural(earlier, "thread")
                 ),
             )]],
@@ -2119,15 +2119,15 @@ pub fn status_line(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> V
     {
         // The warning takes precedence over the names.
         let what = match seam {
-            true => format!("! {why}. /shorten frees up context."),
+            true => format!("! {why}. /omit-output frees up context."),
             false if why == crate::context::OVER => {
                 format!(
-                    "! context {}. {why}. /shorten frees up context.",
+                    "! context {}. {why}. /omit-output frees up context.",
                     c.brief(limit)
                 )
             }
             false => format!(
-                "! context {}: requests fail once it is full. /shorten frees up context.",
+                "! context {}: requests fail once it is full. /omit-output frees up context.",
                 c.brief(limit)
             ),
         };
@@ -2135,8 +2135,8 @@ pub fn status_line(m: &Model, a: &Agent, w: usize, rows: usize, seam: bool) -> V
         // truncated.
         let what = match why == crate::context::OVER {
             _ if rows > 2 || width(&what) <= w => what,
-            true => "! Context full. Use /shorten to continue.".into(),
-            false => "! Context nearly full. Use /shorten.".into(),
+            true => "! Context full. Use /omit-output to continue.".into(),
+            false => "! Context nearly full. Use /omit-output.".into(),
         };
         out.splice(0..0, wrap_row(&vec![p(S::Need, what)], w));
     }

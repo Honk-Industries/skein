@@ -221,8 +221,8 @@ def one_thread(url):
     t.key("Right", "Enter", wait=0.3)
     ok("a source reference opens the file at its line", re.search(r"(?m)^› +5 .*step_5", t.screen()), t.screen())
     t.key("Escape", "Escape", wait=0.3)
-    t.type("/later x")
-    ok("/later sends the message now if the thread is not working", "Enter sends this to step-five now, because it is not working" in t.flat(), t.screen())
+    t.type("/queue x")
+    ok("/queue sends the message now if the thread is not working", "Enter sends this to step-five now, because it is not working" in t.flat(), t.screen())
     t.key("C-u")
     for word, way in (("help", "/help shows"), ("quit", "To quit: /quit"), ("exit", "To quit: /quit"), ("-h", "/help shows"), ("--help", "/help shows")):
         t.type(word)
@@ -247,7 +247,7 @@ def one_thread(url):
     t.type("/cost " + first)
     t.key("Enter", wait=0.3)
     ok("/cost shows the total resource usage of a thread", re.search(r"Commands +1 · \d+ ms CPU time · peak memory of one process [\d,]+ (kB|MB)", t.screen()), t.screen())
-    for page in ("/cost", "/cost " + first, "/refs " + first, "/show " + first, "/show", "/help", "/list"):
+    for page in ("/cost", "/cost " + first, "/sources " + first, "/show " + first, "/show", "/help", "/list"):
         t.type(page, wait=0.05)
         t.key("Enter", wait=0.2)
         ok(f"{page.split()[0]} opens a page", re.search(r"(?m)^%|← |Enter opens", t.screen()) and "EXIT" not in t.screen(), t.screen())
@@ -299,7 +299,7 @@ def one_thread(url):
     t = Window(h, desk=False)
     t.type("/show " + first)
     t.key("Enter", wait=0.4)
-    ok("an old answer reports a cited source that has changed", "This source has changed since it was cited: lib/a.rs:5. See /refs." in t.flat(), t.screen())
+    ok("an old answer reports a cited source that has changed", "This source has changed since it was cited: lib/a.rs:5. See /sources." in t.flat(), t.screen())
     t.close()
     text = run("show", first)[1]
     ok("skein show names a cited line that no longer exists", "Sources that should be checked again:\nlib/a.rs:5" in text, text)
@@ -405,9 +405,9 @@ def one_thread(url):
     t.key("Enter", wait=0.3)
     t.key("Down", wait=0.2)
     ok("a file name that matches two files is not a link", "It is at lib/a.rs:5" in t.screen() and "Enter opens" not in t.screen(), t.screen())
-    t.type("/refs " + linked)
+    t.type("/sources " + linked)
     t.key("Enter", wait=0.3)
-    ok("an entry of /refs is a link", "Enter opens notes.md at 3" in t.flat(), t.screen())
+    ok("an entry of /sources is a link", "Enter opens notes.md at 3" in t.flat(), t.screen())
     t.close()
     ok("the threads are deleted", all(run("rm", x)[0] == 0 for x in (linked, both, two, listed, plain, *moved)))
     os.remove(h.work + "/notes.md")
@@ -1458,15 +1458,15 @@ def known(url):
     ok("the changed price is shown before Enter", t.until("Third time") and "The price has changed since the last request here, from $1 in, $4 out per million tokens to $3 in, $4 out per million tokens." in t.flat(), t.screen())
     Model.replies[:] = [{"command": "cat long.txt"}, "TOO LONG"]
     t.key("Enter", wait=0)
-    ok("if the context is exceeded, the hint offers /shorten first", t.until("maximum context length exceeded") and t.until("/shorten, then /retry continues"), t.screen())
-    t.type("/shorten")
+    ok("if the context is exceeded, the hint offers /omit-output first", t.until("maximum context length exceeded") and t.until("/omit-output, then /retry continues"), t.screen())
+    t.type("/omit-output")
     t.key("Enter", wait=0.5)
-    ok("the same turn can continue after /shorten", t.until("are no longer sent") and "/shorten, then" not in t.screen() and "/retry continues" in t.flat(), t.screen())
+    ok("the same turn can continue after /omit-output", t.until("are no longer sent") and "/omit-output, then" not in t.screen() and "/retry continues" in t.flat(), t.screen())
     Model.replies[:] = ["Three."]
     Model.cache = {"cached_tokens": 0, "cache_write_tokens": 1100}
     t.type("/retry")
     t.key("Enter", wait=0)
-    ok("after /shorten the cache starts at 0% and the output is no longer sent", t.until("Three.") and t.until("cache 0%") and "words\\nwords" not in json.dumps(Model.bodies[-1]), t.screen())
+    ok("after /omit-output the cache starts at 0% and the output is no longer sent", t.until("Three.") and t.until("cache 0%") and "words\\nwords" not in json.dumps(Model.bodies[-1]), t.screen())
     # A setting that requires confirmation: described by Skein, and displayed before Enter if known.
     route["max_tokens"] = 77
     save()
@@ -1523,7 +1523,7 @@ def known(url):
     Model.replies[:] = ["Done."]
     t.type("Is it full?")
     t.key("Enter", wait=0)
-    ok("a small window shows the context warning, the model and the cost", t.until("Done\\.") and t.until("! Context full\\. Use /shorten to continue\\.\\n +mock .*\\$0"), t.screen())
+    ok("a small window shows the context warning, the model and the cost", t.until("Done\\.") and t.until("! Context full\\. Use /omit-output to continue\\.\\n +mock .*\\$0"), t.screen())
     t.close()
 
 
@@ -1655,14 +1655,14 @@ def editing(url):
     t.key("Enter", wait=0)
     t.until("Counted\\.\\s+●")
     ok("the command output was sent", any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]))
-    t.type("/shorten")
-    ok("/shorten describes what it does before Enter", "stops sending images and command output" in t.flat(), t.screen())
+    t.type("/omit-output")
+    ok("/omit-output describes what it does before Enter", "stops sending images and command output" in t.flat(), t.screen())
     t.key("Enter", wait=0)
     ok("the thread records that it was shortened", t.until("shorter +images and the output of the commands above are no longer sent"), t.screen())
     Model.replies[:] = ["Yes."]
     t.type("Do you know it still?")
     t.key("Enter", wait=0)
-    ok("after /shorten the output is not sent and the model is told", t.until("Yes\\.") and not any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]) and any("from Skein: 400 lines" in str(m.get("content")) for m in Model.bodies[-1]["messages"]), Model.bodies[-1])
+    ok("after /omit-output the output is not sent and the model is told", t.until("Yes\\.") and not any("399" in str(m.get("content")) for m in Model.bodies[-1]["messages"]) and any("from Skein: 400 lines" in str(m.get("content")) for m in Model.bodies[-1]["messages"]), Model.bodies[-1])
     ok("the journal still contains the omitted output", "399" in h.run("show", "-j", "rename-nine")[1])
     # An image dragged into the window arrives as its path.
     shot = h.work + "/at 7.31\u202fPM.png"
@@ -1875,7 +1875,7 @@ def choosing(url):
     Model.replies[:] = ["With pleasure.", "Again."]
     t.key("Enter", wait=0)
     ok("the message is sent once with the selected settings", t.until("With pleasure.") and Model.asked == n + 2 and Model.bodies[-1]["provider"]["only"] == ["acme"] and Model.bodies[-1]["reasoning"]["effort"] == "high", Model.bodies[-1])
-    ok("an unreported cost is unknown, and a nearly full context shows a warning", t.until(r"1 request at\s+unknown cost") and t.until("context 82%") and "Requests fail once the context is full. /shorten frees up context" in t.flat(), t.screen())
+    ok("an unreported cost is unknown, and a nearly full context shows a warning", t.until(r"1 request at\s+unknown cost") and t.until("context 82%") and "Requests fail once the context is full. /omit-output frees up context" in t.flat(), t.screen())
     t.type("More")
     ok("a provider that has received the thread is not announced again", new not in t.flat().split("% More")[1], t.screen())
     t.key("C-u")
@@ -1917,17 +1917,17 @@ def choosing(url):
     t.type("Another")
     t.key("C-c")
 
-    t.type("/name step five of many")
+    t.type("/rename step five of many")
     t.key("Enter", wait=0.4)
     s = t.screen()
-    ok("/name renames the thread for the shell", [l.split()[0] for l in h.run("list")[1].splitlines()] == ["step-five-many"] and "Say something to step-five-many" in s, s)
+    ok("/rename renames the thread for the shell", [l.split()[0] for l in h.run("list")[1].splitlines()] == ["step-five-many"] and "Say something to step-five-many" in s, s)
     ok("renaming prints nothing twice", t.history().count("With pleasure.") == 1, t.history())
     t.type("still here")
     ok("the thread continues under its new name", "Enter sends this to step-five-many" in t.flat(), t.screen())
     t.key("C-d", "C-u")
-    t.type("/put-away")
+    t.type("/archive")
     t.key("Enter", wait=0.4)
-    ok("/put-away removes the thread from both lists", "1 thread put away" in t.screen() and "step-five-many" not in t.screen() and h.run("list")[1] == "" and "step-five-many" in h.run("list", "-a")[1], t.screen())
+    ok("/archive removes the thread from both lists", "1 thread archived" in t.screen() and "step-five-many" not in t.screen() and h.run("list")[1] == "" and "step-five-many" in h.run("list", "-a")[1], t.screen())
     t.type("/search pleasure")
     ok("/search finds an archived thread", t.until("Enter opens step-five-many", 5), t.screen())
     t.key("Enter", wait=0.3)
@@ -2249,10 +2249,10 @@ def acting(h):
     t.key("Down", wait=0.3)
     t.key("Enter", wait=0.4)
     ok("the selected role is shown for the next new thread", "mock · on this computer · role talk · a new thread in" in t.flat(), t.screen())
-    # Within a thread, `/ask` starts a new one, and the status line then describes that one.
+    # Within a thread, `/new` starts a new one, and the status line then describes that one.
     t.type("/show five")
     t.key("Enter", wait=0.4)
-    t.type("/ask How are you?")
+    t.type("/new How are you?")
     ok("the selected role applies wherever a new thread is started", "role talk · a new thread in" in t.flat(), t.screen())
     # Meanwhile, the file has changed.
     json.dump({"routes": ["mock"], "system_prompt": "Talk.", "view": {"read": ["."]}}, open(roles + "talk.json", "w"))
@@ -2264,7 +2264,7 @@ def acting(h):
     ok("a message is not sent after the settings changed back unseen", Model.asked == n, t.screen())
     t.key("C-u")
     Model.replies[:] = ["Just talk."]
-    t.type("/ask How are you?")
+    t.type("/new How are you?")
     t.key("Enter", wait=0)
     ok("the thread uses the selected role", t.until("Just talk.") and "role talk · no file access" in t.flat(), t.screen())
     ok("a role without file access gets no tools", "tools" not in Model.bodies[-1] and Model.bodies[-1]["messages"][0]["content"] == "Talk.", Model.bodies[-1])

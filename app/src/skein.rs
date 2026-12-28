@@ -23,9 +23,32 @@ use std::time::Duration;
 
 /// The commands that are supported here. The other entries in `VERBS` are not implemented in Skein yet.
 const KNOWN: &[&str] = &[
-    "ask", "show", "list", "search", "stop", "retry", "model", "role", "effort", "cost", "diff",
-    "undo", "refs", "shorten", "copy", "helpers", "name", "fork", "put-away", "rm", "with",
-    "later", "unsend", "goose", "help", "quit",
+    "new",
+    "show",
+    "list",
+    "search",
+    "stop",
+    "retry",
+    "model",
+    "role",
+    "effort",
+    "cost",
+    "diff",
+    "undo",
+    "sources",
+    "omit-output",
+    "copy",
+    "helpers",
+    "rename",
+    "fork",
+    "archive",
+    "rm",
+    "with",
+    "queue",
+    "unsend",
+    "goose",
+    "help",
+    "quit",
 ];
 const OTHER_VERSION: &str = "this `skein` and its application have different versions";
 

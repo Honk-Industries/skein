@@ -1295,7 +1295,7 @@ impl App {
                 ":",
                 "q  Esc h ←",
                 "Ctrl-L",
-                "put-away",
+                "archive",
             ],
             Place::Talk(w) | Place::Question(w) => {
                 let Some(a) = self.m.get(w) else {
@@ -1303,15 +1303,15 @@ impl App {
                 };
                 if a.busy() || a.ask.is_some() {
                     return vec![
-                        "Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "later", "unsend",
+                        "Enter", "Tab", "→", "Ctrl-O", "Ctrl-C", "stop", "queue", "unsend",
                     ];
                 }
                 let mut out = vec![
-                    "Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "refs", "copy", "name",
-                    "fork",
+                    "Enter", "→", "←", "↑ ↓", "PageUp", "model", "effort", "sources", "copy",
+                    "rename", "fork",
                 ];
                 out.push(if a.state == State::Finished {
-                    "put-away"
+                    "archive"
                 } else {
                     "retry"
                 });
@@ -1673,7 +1673,7 @@ impl App {
                     if a.here && matches!(a.state, State::Failed | State::Stopped) {
                         // If the context was exceeded, retrying without changes would fail again.
                         let way = if a.too_long {
-                            "/shorten, then /retry continues"
+                            "/omit-output, then /retry continues"
                         } else {
                             "/retry continues"
                         };
@@ -1909,19 +1909,16 @@ impl App {
         // The names of these commands in similar programs.
         const ELSEWHERE: &[(&str, &str)] = &[
             ("agents", "helpers"),
-            ("clear", "ask"),
-            ("compact", "shorten"),
+            ("clear", "new"),
+            ("compact", "omit-output"),
             ("context", "cost"),
             ("delete", "rm"),
             ("ls", "list"),
-            ("new", "ask"),
             ("permissions", "role"),
             ("provider", "model"),
-            ("rename", "name"),
             ("resume", "list"),
             ("rewind", "undo"),
             ("sessions", "list"),
-            ("sources", "refs"),
             ("status", "list"),
             ("think", "effort"),
             ("threads", "list"),
@@ -2028,8 +2025,8 @@ impl App {
             };
         }
         match verb {
-            "ask" if args.is_empty() => no("Add your question: /ask ..."),
-            "ask" => self.start(args),
+            "new" if args.is_empty() => no("Add your question: /new ..."),
+            "new" => self.start(args),
             "show" => {
                 let a = which!();
                 if here.is_some_and(|h| h.who == a.who) {
@@ -2105,8 +2102,8 @@ impl App {
                     }
                 }
             }
-            "later" => match here {
-                _ if args.is_empty() => no("Add your message: /later ..."),
+            "queue" => match here {
+                _ if args.is_empty() => no("Add your message: /queue ..."),
                 Some(a) => (
                     EnterAction::Act(Act::Tell {
                         who: a.who.clone(),
@@ -2294,7 +2291,7 @@ impl App {
                     ),
                 )
             }
-            "shorten" => {
+            "omit-output" => {
                 let a = which!();
                 if self.m.is_busy(&a.who) {
                     return (
@@ -2307,11 +2304,11 @@ impl App {
                     format!("Enter stops sending images and command output of {}. You can still see them", a.name),
                 )
             }
-            "name" => match here {
+            "rename" => match here {
                 Some(a) if a.is_helper() => {
                     no("A helper can't be renamed, because its lead refers to it by name.")
                 }
-                _ if args.is_empty() => no("Add the new name: /name ..."),
+                _ if args.is_empty() => no("Add the new name: /rename ..."),
                 Some(a) => {
                     let name = slug(args, 40);
                     if self
@@ -2355,12 +2352,12 @@ impl App {
                     ),
                 )
             }
-            "put-away" => {
+            "archive" => {
                 let a = which!();
                 if a.is_helper() {
                     return (
                         EnterAction::Nothing,
-                        "A helper can't be put away separately from its lead.".into(),
+                        "A helper can't be archived separately from its lead.".into(),
                     );
                 }
                 if self.m.is_busy(&a.who) || !self.m.asks_of(&a.who).is_empty() {
@@ -2372,7 +2369,7 @@ impl App {
                 if a.away {
                     return (
                         EnterAction::PutBack(a.who.clone()),
-                        format!("{} is already put away.", a.name),
+                        format!("{} is already archived.", a.name),
                     );
                 }
                 (
@@ -2420,7 +2417,7 @@ impl App {
                 EnterAction::Show(Place::Desk),
                 "Enter goes to the list".into(),
             ),
-            "refs" => {
+            "sources" => {
                 let a = which!();
                 (
                     EnterAction::Show(Place::Refs(a.who.clone())),
@@ -3230,7 +3227,7 @@ impl App {
                 // Navigation commands aren't added to the input history.
                 app.save_replaced_text();
                 if !picture::is_command(&line)
-                    || ["/with ", "/later ", "/ask "]
+                    || ["/with ", "/queue ", "/new "]
                         .iter()
                         .any(|c| line.starts_with(c))
                 {
@@ -3371,6 +3368,8 @@ impl App {
 
     /// The index of the selected command: the user's selection, an exact match, or the first one.
     fn selected_command(&self, word: &str, fits: &[&Verb]) -> usize {
+        // As in other programs, although `/queue` is listed first.
+        let word = if word == "q" { "quit" } else { word };
         self.selected_index
             .or_else(|| fits.iter().position(|v| v.name == word))
             .unwrap_or(0)
@@ -4194,7 +4193,9 @@ impl App {
         }
         if !gone.is_empty() {
             let t = match &gone[..] {
-                [one] => format!("This source has changed since it was cited: {one}. See /refs."),
+                [one] => {
+                    format!("This source has changed since it was cited: {one}. See /sources.")
+                }
                 all => {
                     let more = if all.len() > 3 {
                         format!(" and {} more", all.len() - 3)
@@ -4202,7 +4203,7 @@ impl App {
                         String::new()
                     };
                     let first = all[..all.len().min(3)].join(", ");
-                    format!("These sources have changed since they were cited: {first}{more}. See /refs.")
+                    format!("These sources have changed since they were cited: {first}{more}. See /sources.")
                 }
             };
             lines.push(Row::new());
