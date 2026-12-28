@@ -253,7 +253,7 @@ def sign_in(path, open_browser, now=time.time, wait=WAIT_SECONDS):
         raise Refused("signed in, but without permission to use your ChatGPT subscription; nothing was saved")
     lifetime = tokens.get("expires_in")
     if not (all(isinstance(tokens.get(k), str) and tokens[k] for k in ("access_token", "refresh_token"))
-            and isinstance(lifetime, int) and lifetime > 0):
+            and type(lifetime) is int and lifetime > 0):
         raise Refused("OpenAI's answer has no usable tokens")
 
     record = {"issuer": ISSUER, "subject": claims["sub"], "email": claims.get("email"), "client_id": client_id,

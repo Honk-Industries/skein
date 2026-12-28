@@ -174,3 +174,35 @@ pub(super) fn copy(text: &str) -> String {
     print!("\x1b]52;c;{out}\x07");
     "Sent to your terminal's clipboard. Not all terminals support this.".into()
 }
+
+/// Byte length of the longest shared UTF-8 character prefix across `candidates`.
+pub(super) fn common_utf8_prefix_len(first: &str, candidates: &[String]) -> usize {
+    let mut prefix_len = 0;
+    for (index, ch) in first.char_indices() {
+        let end = index + ch.len_utf8();
+        if candidates
+            .iter()
+            .all(|candidate| candidate.get(..end) == first.get(..end))
+        {
+            prefix_len = end;
+        } else {
+            break;
+        }
+    }
+    prefix_len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::common_utf8_prefix_len;
+
+    #[test]
+    fn common_utf8_prefix_handles_multibyte_paths() {
+        let candidates = vec![
+            "docs/café-alpha.md".to_string(),
+            "docs/café-beta.md".to_string(),
+        ];
+        let len = common_utf8_prefix_len(&candidates[0], &candidates);
+        assert_eq!(&candidates[0][..len], "docs/café-");
+    }
+}

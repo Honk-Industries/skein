@@ -300,7 +300,7 @@ fn describe_route(routes: &Path, name: &str) -> String {
     let route = read_route(routes, name);
     let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let who = match (&route["provider_only"][0], route["billing"].as_str()) {
-        (Value::String(tag), _) => format!("{tag} at OpenRouteroute, metered"),
+        (Value::String(tag), _) => format!("{tag} at OpenRouter, metered"),
         (_, Some("subscription")) => {
             format!(
                 "on your {} subscription",

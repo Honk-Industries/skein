@@ -667,14 +667,7 @@ impl App {
         );
         if let Some((at, start, fits)) = self.file_start(!waits) {
             if let Some(first) = fits.first() {
-                let same = (0..first.len())
-                    .take_while(|&index| {
-                        first.is_char_boundary(index + 1)
-                            && fits
-                                .iter()
-                                .all(|f| f.get(..index + 1) == first.get(..index + 1))
-                    })
-                    .count();
+                let same = common_utf8_prefix_len(first, &fits);
                 let whole = fits.len() == 1;
                 if whole || same > start.len() {
                     let editor = self.editor();

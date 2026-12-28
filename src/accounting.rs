@@ -1,7 +1,7 @@
 //! Requests recorded for cost and usage reports, including records retained after thread deletion.
 
 use crate::config::is_loopback_base_url;
-use crate::durability::durable_sync_dir;
+use crate::durability::{durable_sync_dir, durable_sync_file};
 use crate::events::plain;
 use crate::journal::{self, Effect, ModelRequest, Outcome, Record, Speaker, Thread};
 use crate::money::{BillingOutcome, PicoUsd};
@@ -314,7 +314,7 @@ pub fn keep(thread: &Thread, is_subagent: bool) -> Result<(), String> {
         .map_err(error)?;
     let encoded = serde_json::to_string(&all).map_err(|e| e.to_string())?;
     output.write_all(encoded.as_bytes()).map_err(error)?;
-    output.sync_all().map_err(error)?;
+    durable_sync_file(&output).map_err(error)?;
     fs::rename(&part, &file).map_err(error)?;
     durable_sync_dir(&dir).map(|_| ()).map_err(error)
 }

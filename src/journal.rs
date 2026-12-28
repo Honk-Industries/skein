@@ -413,9 +413,9 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// Add a record, if it is consistent with the preceding ones.
-    fn add_checked(&mut self, r: Record) -> Result<(), String> {
-        match &r {
+    /// Verify that a record is consistent with the preceding ones without mutating the thread.
+    fn check(&self, r: &Record) -> Result<(), String> {
+        match r {
             Record::Open {
                 renderer, thread, ..
             } if self.records.is_empty() => {
@@ -435,21 +435,40 @@ impl Thread {
             Record::Changed { .. } | Record::Undone { .. } | Record::Shortened { .. } => {}
             Record::NotCopied { .. } => {}
             Record::Page { .. } | Record::Search { .. } => {}
-            Record::Intent { id, effect } => {
+            Record::Intent { id, .. } => {
                 if self.effects.contains_key(id) {
                     return Err(format!("duplicate effect id rejected: {id}"));
                 }
-                self.effects
-                    .insert(id.clone(), (effect.fitting_outcome(), false));
             }
-            Record::Receipt { id, outcome, .. } => match self.effects.get_mut(id) {
-                Some((fits, done)) if !*done && fits(outcome) => {
-                    *done = true;
-                }
+            Record::Receipt { id, outcome, .. } => match self.effects.get(id) {
+                Some((fits, done)) if !*done && fits(outcome) => {}
                 _ => return Err(format!("receipt without a matching open intent: {id}")),
             },
         }
+        Ok(())
+    }
+
+    /// Apply a previously validated record to the in-memory thread state.
+    fn push_checked(&mut self, r: Record) {
+        match &r {
+            Record::Intent { id, effect } => {
+                self.effects
+                    .insert(id.clone(), (effect.fitting_outcome(), false));
+            }
+            Record::Receipt { id, .. } => {
+                if let Some((_, done)) = self.effects.get_mut(id) {
+                    *done = true;
+                }
+            }
+            _ => {}
+        }
         self.records.push(r);
+    }
+
+    /// Add a record, if it is consistent with the preceding ones.
+    fn add_checked(&mut self, r: Record) -> Result<(), String> {
+        self.check(&r)?;
+        self.push_checked(r);
         Ok(())
     }
 
@@ -1453,29 +1472,32 @@ impl Journal {
     }
 
     fn put(&mut self, r: Record, at: Option<u64>) -> Result<(), String> {
+        // Validate and persist before mutating in-memory thread state so a disk failure never leaves
+        // `records`, `times`, `effects` and `shas` out of sync with the log on disk.
+        self.thread.check(&r)?;
         let bytes = serde_json::to_vec(&Stamped { at, record: &r })
             .map_err(|e| format!("encode record: {e}"))?;
-        self.thread.add_checked(r)?;
+        let sha = match &mut self.store {
+            None => sha256_hex(&bytes),
+            Some((dir, log, _)) => {
+                if bytes.len() >= BLOB_THRESHOLD {
+                    let store = if log.defer_sync {
+                        stage_blob
+                    } else {
+                        publish_blob
+                    };
+                    let (blob, len) = store(dir, &bytes).map_err(|e| format!("store blob: {e}"))?;
+                    let reference =
+                        serde_json::to_vec(&BlobRef { blob, len }).map_err(|e| e.to_string())?;
+                    log.append(&reference)?.to_string()
+                } else {
+                    log.append(&bytes)?.to_string()
+                }
+            }
+        };
+        self.thread.push_checked(r);
         self.thread.times.push(at);
-        let Some((dir, log, _)) = &mut self.store else {
-            self.thread.shas.push(sha256_hex(&bytes));
-            self.stored();
-            return Ok(());
-        };
-        let sha = if bytes.len() >= BLOB_THRESHOLD {
-            let store = if log.defer_sync {
-                stage_blob
-            } else {
-                publish_blob
-            };
-            let (blob, len) = store(dir, &bytes).map_err(|e| format!("store blob: {e}"))?;
-            let reference =
-                serde_json::to_vec(&BlobRef { blob, len }).map_err(|e| e.to_string())?;
-            log.append(&reference)?
-        } else {
-            log.append(&bytes)?
-        };
-        self.thread.shas.push(sha.to_string());
+        self.thread.shas.push(sha);
         if let (Some((anchor, own)), Some(Record::Intent { .. })) =
             (&self.anchor, self.thread.records.last())
         {
@@ -1539,4 +1561,39 @@ pub fn export(dir: &Path) -> Result<Value, String> {
         Tail::Corrupt { detail, .. } => format!("corrupt: {detail}"),
     };
     Ok(json!({"skein_export": 1, "format": format, "tail": tail, "records": records}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_append_does_not_mutate_in_memory_thread() {
+        let base = std::env::temp_dir().join(format!(
+            "skein-journal-fail-{}-{}",
+            std::process::id(),
+            random_hex().unwrap()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let mut journal = Journal::open(&base).unwrap();
+        let before_records = journal.thread().records.len();
+        let before_times = journal.thread().times.len();
+        let before_shas = journal.thread().shas.len();
+
+        // Force blob publication to fail by blocking the blobs directory with a regular file.
+        let blobs = base.join("blobs");
+        if blobs.is_dir() {
+            fs::remove_dir_all(&blobs).unwrap();
+        }
+        fs::write(&blobs, b"not a directory").unwrap();
+
+        let huge_message = "x".repeat(BLOB_THRESHOLD + 64);
+        let result = journal.append(Record::say(huge_message));
+        assert!(result.is_err(), "expected blob write failure");
+        assert_eq!(journal.thread().records.len(), before_records);
+        assert_eq!(journal.thread().times.len(), before_times);
+        assert_eq!(journal.thread().shas.len(), before_shas);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

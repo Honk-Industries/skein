@@ -86,7 +86,7 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
         let read = if count < 0 {
             Err(std::io::Error::last_os_error())
         } else {
-            Ok(n as usize)
+            Ok(count as usize)
         };
         libc::tcsetattr(0, libc::TCSAFLUSH, &was);
         eprintln!();

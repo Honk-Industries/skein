@@ -227,7 +227,8 @@ class SignIn(unittest.TestCase):
 
     def test_subscription_scope_and_all_tokens_are_required(self):
         for tokens, why in [({"scope": "openid email"}, "without permission"), ({"refresh_token": None}, "no usable tokens"),
-                            ({"access_token": ""}, "no usable tokens"), ({"expires_in": "3600"}, "no usable tokens")]:
+                            ({"access_token": ""}, "no usable tokens"), ({"expires_in": "3600"}, "no usable tokens"),
+                            ({"expires_in": True}, "no usable tokens")]:
             self.openai.tokens = tokens
             self.refuses(why)
 

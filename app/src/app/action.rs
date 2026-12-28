@@ -728,10 +728,10 @@ impl App {
                     return (EnterAction::Nothing, format!("{top} has no subagents."));
                 }
                 (
-                    EnterAction::Show(Destination::Subagents(top)),
+                    EnterAction::Show(Destination::Subagents(top.clone())),
                     format!(
                         "Enter shows them: {}",
-                        view::plural(self.m.subagents(&agent.who).len().max(1), "subagent")
+                        view::plural(self.m.subagents(&top).len().max(1), "subagent")
                     ),
                 )
             }

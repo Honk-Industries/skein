@@ -19,9 +19,11 @@ def room():
     ours, sockets = tempfile.mkdtemp(prefix="skein-check-"), tempfile.mkdtemp(prefix="sk-", dir="/tmp")
     os.environ["TMPDIR"] = tempfile.tempdir = ours
     os.environ["TMUX_TMPDIR"] = sockets
-    # The user's editor must not open during a test.
-    os.environ.pop("VISUAL", None)
-    os.environ.pop("EDITOR", None)
+    # The user's editor and color/terminal overrides must not affect isolated tests.
+    for key in ("VISUAL", "EDITOR", "NO_COLOR", "SKEIN_ASCII", "COLORTERM"):
+        os.environ.pop(key, None)
+    if os.environ.get("TERM") in (None, "", "dumb"):
+        os.environ["TERM"] = "xterm-256color"
 
     def clear():
         for d, _, names in os.walk(sockets):
