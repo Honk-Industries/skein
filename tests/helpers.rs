@@ -1912,3 +1912,26 @@ fn unseen_output_is_never_omitted() {
         "more output must be kept if there is room"
     );
 }
+
+/// The program can be replaced by an upgrade while a lead is working.
+#[test]
+fn job_from_a_different_version_is_rejected_with_an_explanation() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    let mut child = home
+        .command(&["--helper"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut to, br#"{"lead": "/x", "from_the_future": 1}"#).unwrap();
+    drop(to);
+    let o = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && err.contains("started by a different version of Skein"),
+        "{err}"
+    );
+    assert!(seen.lock().unwrap().is_empty(), "nothing must be sent");
+}

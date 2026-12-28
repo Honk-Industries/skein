@@ -318,7 +318,7 @@ fn main() {
         }
         None => Err(Fail::from("the application needs a terminal").hint("skein -h")),
         Some("-h" | "--help") => voice::say(&usage()).map(|()| 0).map_err(Into::into),
-        Some("-V") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n"))
+        Some("-V" | "--version") => voice::say(concat!("skein ", env!("CARGO_PKG_VERSION"), "\n"))
             .map(|()| 0)
             .map_err(Into::into),
         // Used by Skein to start a helper. The job is read from standard input.

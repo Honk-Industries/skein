@@ -788,6 +788,13 @@ impl Sent<'_> {
 fn start(job: &HelperJob) -> Result<Child, String> {
     let bad = |e: std::io::Error| format!("start a helper: {e}");
     let me = std::env::current_exe().map_err(bad)?;
+    if !me.exists() {
+        return Err(
+            "Skein was upgraded or moved while this thread was working, so it can't start helpers until the \
+             user's next message"
+                .into(),
+        );
+    }
     let mut child = Command::new(me)
         .arg("--helper")
         .env(crate::ERRORS, "json")

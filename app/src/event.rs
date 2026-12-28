@@ -409,6 +409,8 @@ pub enum Remedy {
     EditFile,
     /// The role can't be used in this directory.
     OtherRole,
+    /// The programs of this version were removed, for example by an upgrade.
+    Restart,
 }
 
 /// Why a new thread can't be started.

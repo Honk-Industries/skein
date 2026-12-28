@@ -193,7 +193,7 @@ impl Story {
     /// Process one event line. Lines that describe the state of the thread are handled separately.
     pub fn hear(&mut self, v: &Value) -> Result<(), String> {
         if v["v"] != VERSION {
-            return Err("this `skein` and its application have different versions".into());
+            return Err(crate::skein::OTHER_VERSION.into());
         }
         if v["event"] == "partial" {
             let (at, all) = self.partial.get_or_insert_default();

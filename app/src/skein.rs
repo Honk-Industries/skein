@@ -50,7 +50,9 @@ const KNOWN: &[&str] = &[
     "help",
     "quit",
 ];
-const OTHER_VERSION: &str = "this `skein` and its application have different versions";
+pub const OTHER_VERSION: &str =
+    "The application and `skein` have different versions. Close this window and run skein \
+                             again. If that doesn't help, install both programs again.";
 
 struct Assignment {
     /// Unaffected by renaming. Empty if the journal can't be read.
@@ -432,7 +434,7 @@ impl Skein {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("{}: {e}", self.program.display()))?;
+            .map_err(|e| not_started(&self.program, &e))?;
         let (tx, heard) = channel();
         if let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
             std::thread::spawn(move || {
@@ -734,7 +736,7 @@ impl Skein {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("{}: {e}", self.program.display()))?;
+            .map_err(|e| not_started(&self.program, &e))?;
         if let Some(mut to) = child.stdin.take() {
             // If the command didn't read its input, it reports the reason.
             let _ = to.write_all(words.as_bytes());
@@ -817,7 +819,24 @@ fn remedy(kind: Option<&str>) -> Option<Remedy> {
     match kind? {
         "chatgpt_sign_in_required" => Some(Remedy::Run("login chatgpt")),
         "invalid_settings_file" => Some(Remedy::EditFile),
+        "program_removed" => Some(Remedy::Restart),
         _ => None,
+    }
+}
+
+/// Why `skein` could not be started. A package manager removes the old version during an upgrade, while windows
+/// of that version can still be open.
+fn not_started(program: &Path, error: &std::io::Error) -> Failure {
+    if program.exists() {
+        return format!("{}: {error}", program.display()).into();
+    }
+    Failure {
+        kind: Some("program_removed".into()),
+        error: format!(
+            "{} no longer exists. If Skein was upgraded or moved, close this window and run skein again. Your \
+             threads and unsent text are kept",
+            program.display()
+        ),
     }
 }
 
@@ -846,7 +865,7 @@ fn ask_in(folder: Option<&str>, program: &Path, args: &[&str]) -> Result<Vec<Val
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("{}: {e}", program.display()))?;
+        .map_err(|e| not_started(program, &e))?;
     if !out.status.success() {
         return Err(Failure::of(&out.stderr));
     }
@@ -1756,7 +1775,7 @@ impl World for Skein {
             .args(&args)
             .stdin(Stdio::null())
             .output();
-        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
         if !out.status.success() {
             return Err(Failure::of(&out.stderr).error);
         }
@@ -1831,7 +1850,7 @@ impl World for Skein {
             .spawn();
         let out = run
             .and_then(Child::wait_with_output)
-            .map_err(|e| format!("{}: {e}", self.program.display()))?;
+            .map_err(|e| not_started(&self.program, &e))?;
         if out.status.success() {
             return Ok(());
         }
@@ -1843,7 +1862,7 @@ impl World for Skein {
             .args(["cost", "-j"])
             .stdin(Stdio::null())
             .output();
-        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
         // The exit status is also nonzero if something could not be included.
         if out.stdout.is_empty() {
             return Err(Failure::of(&out.stderr).error);
@@ -1903,7 +1922,7 @@ impl World for Skein {
             .args(["show", who, file])
             .stdin(Stdio::null())
             .output();
-        let out = out.map_err(|e| format!("{}: {e}", self.program.display()))?;
+        let out = out.map_err(|e| not_started(&self.program, &e))?;
         if out.status.success() {
             let [said, text] =
                 [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());

@@ -3759,6 +3759,9 @@ impl App {
 
     /// How to resolve a problem that prevents asking.
     fn describe_remedy(&self, remedy: Option<Remedy>) -> String {
+        if remedy == Some(Remedy::Restart) {
+            return "close this window and run skein again".into();
+        }
         if remedy == Some(Remedy::OtherRole) {
             return "/role selects a different role, /role talk a conversation".into();
         }

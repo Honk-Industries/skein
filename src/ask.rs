@@ -1244,7 +1244,13 @@ pub fn help() -> Result<i32, Fail> {
         .read_to_end(&mut raw)
         .map_err(|e| format!("standard input: {e}"))?;
     let job: HelperJob =
-        serde_json::from_slice(&raw).map_err(|_| "helpers can only be started by Skein")?;
+        serde_json::from_slice(&raw).map_err(|e| {
+            // The program can be replaced while a lead is working.
+            format!(
+                "this helper was started by a different version of Skein; it can be started again after the user's \
+                 next message ({e})"
+            )
+        })?;
     follow::end_with(job.pid)?;
     let (lead, _) = journal::read(&job.lead)?;
     let sender = lead.terms().ok_or("the lead has no recorded permissions")?;

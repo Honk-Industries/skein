@@ -80,7 +80,7 @@ scripts/release.py out                              # built from the last commit
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 
-The same `tar` command upgrades an existing installation. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
+The same `tar` command upgrades an existing installation. After an upgrade, close any open Skein windows and run `skein` again. Threads that are working finish, but can't start helpers until your next message if the old programs were deleted. If `~/.local/bin` is a symbolic link, the `tar` included with macOS also needs `-P`. To uninstall Skein, delete the installed files. Your settings and threads are stored separately, in `~/.config/skein` and `~/.local/state/skein`.
 
 ## Usage
 

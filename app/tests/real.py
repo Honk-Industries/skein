@@ -144,6 +144,56 @@ class Window(check.T):
         return " ".join(self.screen().split())
 
 
+def wait_for(is_so, seconds=20):
+    end = time.time() + seconds
+    while not is_so() and time.time() < end:
+        time.sleep(0.1)
+    return is_so()
+
+
+def upgraded(url):
+    """Homebrew installs each version in its own directory, updates the links to it, and deletes the old one."""
+    h = Home(url)
+    h.ask("-n", "earlier", "What came first?", replies=["The egg."])
+    prefix = tempfile.mkdtemp(prefix="skein-prefix-", dir=h.dir)
+
+    def install(version):
+        kept = f"{prefix}/Cellar/skein/{version}"
+        os.makedirs(kept)
+        for name in ("skein", "skein-app"):
+            shutil.copy(f"{BIN}/{name}", kept)
+            os.symlink(f"{kept}/{name}", f"{prefix}/{name}.new")
+            os.replace(f"{prefix}/{name}.new", f"{prefix}/{name}")
+
+    install(1)
+    t = Window(h, 110, 34, shell=True)
+    t.type(f"{prefix}/skein")
+    t.key("Enter", wait=0.2)
+    ok("the application starts through a link", t.until("continues with earlier"), t.screen())
+    # A thread of the old version is working during the upgrade.
+    Model.replies[:] = [{"command": "sleep 3"}, {"helpers": [{"name": "one", "task": "Count."}]}, "Done without help."]
+    subprocess.run([f"{prefix}/Cellar/skein/1/skein", "ask", "-d", "-n", "busy", "Work."], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True)
+    install(2)
+    shutil.rmtree(f"{prefix}/Cellar/skein/1")
+    t.type("And what came next?")
+    t.key("Enter", wait=0.6)
+    s = t.flat()
+    ok("a window of a removed version says how to continue", "no longer exists. If Skein was upgraded or moved, close this window and run skein again" in s, t.screen())
+    ok("the message that couldn't be sent stays in the input line", "% And what came next?" in t.screen(), t.screen())
+    ok("the thread that was working finishes", wait_for(lambda: "Done without help." in h.run("show", "busy")[1]), h.run("show", "busy"))
+    ok("it reports why it can't start helpers", "Skein was upgraded or moved while this thread was working" in h.run("show", "-j", "busy")[1], h.run("show", "-j", "busy")[1][-1500:])
+    ok("the start page doesn't suggest skein config", "not ready: close this window and run skein again" in s and "kept.." not in s, t.screen())
+    t.close()
+    t = Window(h, 110, 34, shell=True)
+    t.type(f"{prefix}/skein")
+    t.key("Enter", wait=0.4)
+    ok("after a restart the unsent message is still there", t.until("% And what came next[?]"), t.screen())
+    Model.replies[:] = ["The hen."]
+    t.key("Enter", wait=0.4)
+    ok("and can be sent", t.until("The hen."), t.screen())
+    t.close()
+
+
 def many(url):
     """More threads than fit on the screen, in two directories."""
     h = Home(url)
@@ -556,7 +606,7 @@ def one_thread(url):
     alone = tempfile.mkdtemp(prefix="skein-alone-")
     shutil.copy(BIN + "/skein-app", alone)
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
-    ok("the application reports a missing skein executable", r.returncode == 2 and "/skein:" in r.stderr, r)
+    ok("the application reports a missing skein executable", r.returncode == 2 and "/skein no longer exists" in r.stderr, r)
     for what, prints in (("different versions", '{"v": 2, "event": "state"}'), ("no data", "hello")):
         open(alone + "/skein", "w").write(f"#!/bin/sh\necho '{prints}'\n")
         os.chmod(alone + "/skein", 0o755)
@@ -2437,7 +2487,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["editing", "known", "typing", "rewording"], ["choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:
