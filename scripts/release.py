@@ -1,23 +1,38 @@
 #!/usr/bin/env python3
-"""Create an archive for distribution, and its checksum (Python 3 standard library only).
+"""Create an archive for distribution, its checksum, and a Homebrew formula (Python 3 stdlib only).
 
-    scripts/release.py OUT              build the last commit for this computer
-    scripts/release.py --twice OUT      build it twice, in two directories, and compare every byte
-    scripts/release.py --target T OUT   for a different platform; requires a linker configured in Cargo
-    scripts/release.py --check ARCHIVE  test installing, using and uninstalling it in a temporary home directory
-    scripts/release.py --formula ARCHIVE [--url URL]
-                                        print a Homebrew formula that installs this archive (macOS on Apple silicon)
+    scripts/release.py OUT                       build the last commit for this computer
+    scripts/release.py --twice OUT               build it twice, in two directories, and compare every byte
+    scripts/release.py --target T OUT            for a different platform; requires a linker configured in Cargo
+    scripts/release.py --check ARCHIVE           test install, active-work upgrade, reinstall, and removal in isolation
+    scripts/release.py --formula ARCHIVE [--url URL | --github] [--tag TAG]
+                                                 print a Homebrew formula for macOS on Apple silicon
+    scripts/release.py --write-tap DIR ARCHIVE [--url URL | --github] [--tag TAG]
+                                                 write Formula/skein.rb into a Homebrew tap checkout
 
 This builds only committed files, in a temporary directory, and publishes nothing. The archive contains `bin`
-and `share`, so it is installed by unpacking it in ~/.local. It contains nothing that is stored in the
-directories for settings, keys or threads.
+and `share`, so it is installed by unpacking it in ~/.local or through Homebrew (`honk-industries/tap/skein`).
+It contains nothing that is stored in the directories for settings, keys or threads.
 """
-import argparse, gzip, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile
+import argparse, gzip, hashlib, http.server, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAMS = ["skein", "skein-app"]
 NAMES = {"apple-darwin": "macos", "unknown-linux-musl": "linux", "unknown-freebsd": "freebsd"}
+REPO_URL = "https://github.com/honk-industries/skein"
+REQUIRED_ARCHIVE_FILES = (
+    "bin/skein",
+    "bin/skein-app",
+    "bin/skein-login",
+    "share/man/man1/skein.1",
+    "share/zsh/site-functions/_skein",
+    "share/bash-completion/completions/skein",
+    "share/doc/skein/README.md",
+    "share/doc/skein/LICENSE",
+    "share/doc/skein/THIRD-PARTY",
+    "share/doc/skein/COMMIT",
+)
 
 
 def run(*cmd, cwd=ROOT, **more):
@@ -77,8 +92,10 @@ def build(target):
         for name, (data, _) in files.items():
             if str(Path.home()).encode() in data or str(room).encode() in data:
                 sys.exit(f"release: {name} contains the path of its build directory")
+
         def put(place, file, mode=0o644):
             files[place] = ((tree / file).read_bytes(), mode)
+
         put("bin/skein-login", "chatgpt-login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
         manual, mode = files["share/man/man1/skein.1"]
@@ -131,22 +148,47 @@ def make(out, target, twice):
     return archive
 
 
-def formula(archive, url):
-    """A formula refers to one archive by its checksum, so it can't install anything else."""
+def archive_sha256(archive):
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    sums = archive.parent / "SHA256SUMS"
+    if sums.exists():
+        expected = f"{digest}  {archive.name}\n"
+        if expected not in sums.read_text():
+            sys.exit(f"release: SHA256SUMS does not match {archive.name} ({digest})")
+    return digest
+
+
+def verify_archive_manifest(archive):
     named = re.fullmatch(r"skein-([\d.]+)-macos-arm64\.tar\.gz", archive.name)
     if not named:
         sys.exit("release: a formula requires an archive for macOS on Apple silicon")
+    version = named[1]
+    top = archive.name.removesuffix(".tar.gz")
     with tarfile.open(archive) as tar:
-        top = archive.name.removesuffix(".tar.gz")
+        members = set(tar.getnames())
+        missing = [rel for rel in REQUIRED_ARCHIVE_FILES if f"{top}/{rel}" not in members]
+        if missing:
+            sys.exit(f"release: archive is missing required files: {', '.join(missing)}")
         manual = tar.extractfile(f"{top}/share/man/man1/skein.1").read().decode()
-    if f".Os Skein {named[1]}\n" not in manual:
+    if f".Os Skein {version}\n" not in manual:
         sys.exit("release: the manual in the archive states a different version")
+    return version
+
+
+def formula(archive, url=None, github=False, tag=None):
+    """Generate a Homebrew formula referring to one verified Apple Silicon archive by SHA-256."""
+    version = verify_archive_manifest(archive)
+    if tag and tag.removeprefix("v") != version:
+        sys.exit(f"release: tag {tag!r} does not match archive version {version!r}")
+    resolved_tag = tag or f"v{version}"
+    resolved_url = url or (f"{REPO_URL}/releases/download/{resolved_tag}/{archive.name}" if (github or tag) else archive.as_uri())
+    digest = archive_sha256(archive)
     return f"""class Skein < Formula
   desc "Ask a language model about a directory"
-  homepage "https://github.com/Honk-Industries/skein"
-  url "{url or archive.as_uri()}"
-  version "{named[1]}"
-  sha256 "{hashlib.sha256(archive.read_bytes()).hexdigest()}"
+  homepage "{REPO_URL}"
+  url "{resolved_url}"
+  version "{version}"
+  sha256 "{digest}"
   license "Apache-2.0"
 
   depends_on arch: :arm64
@@ -161,18 +203,63 @@ def formula(archive, url):
   end
 
   def caveats
-    "After an upgrade, close any open Skein windows and run skein again."
+    <<~EOS
+      After an upgrade, close any open Skein windows and run skein again.
+      Settings and threads live in ~/.config/skein and ~/.local/state/skein and are preserved across upgrades and removal.
+    EOS
   end
 
   test do
     assert_equal "skein #{{version}}\\n", shell_output("#{{bin}}/skein -V")
+    assert_match "skein_tools", shell_output("#{{bin}}/skein tools -j")
+    assert_match "Sign in to ChatGPT", shell_output("#{{bin}}/skein-login --help")
   end
 end
 """
 
 
+def write_tap(tap_dir, archive, url=None, github=False, tag=None):
+    """Write Formula/skein.rb into a Homebrew tap checkout (`honk-industries/homebrew-tap`)."""
+    content = formula(archive, url=url, github=github, tag=tag)
+    formula_path = tap_dir / "Formula" / "skein.rb"
+    formula_path.parent.mkdir(parents=True, exist_ok=True)
+    formula_path.write_text(content, encoding="utf-8")
+    print(f"wrote {formula_path}")
+    return formula_path
+
+
+def _start_hold_server(release_event):
+    """Local mock model server that holds one response until `release_event` is set."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            release_event.wait(15)
+            body = json.dumps({
+                "id": "r-upgrade",
+                "model": "m",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Finished across upgrade."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port
+
+
 def check(archive):
-    """Test the installation without using the repository."""
+    """Test install, active-work upgrade, reinstall, and removal without touching the host or repository."""
     failed = []
 
     def ok(what, is_so, why=""):
@@ -188,7 +275,7 @@ def check(archive):
         home = Path(home).resolve()
         local = home / ".local"
         local.mkdir()
-        env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm"}
+        env = {"HOME": str(home), "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TERM": "xterm"}
 
         def skein(*args):
             r = subprocess.run([local / "bin/skein", *args], cwd=home, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -199,7 +286,11 @@ def check(archive):
 
         install()
         brought = sorted(str(p.relative_to(local)) for p in local.rglob("*") if p.is_file())
-        ok("unpacking the archive installs the programs and the manual", (local / "bin/skein").exists() and "share/man/man1/skein.1" in brought, brought)
+        ok(
+            "unpacking the archive installs CLI, app, login helper, manual, and completions",
+            all(req in brought for req in REQUIRED_ARCHIVE_FILES),
+            brought,
+        )
         version = re.match(r"skein-([\d.]+)-", archive.name)[1]
         ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
         ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
@@ -217,6 +308,7 @@ def check(archive):
         (home / ".config/skein/routes/here.json").write_text('{"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}')
         (home / ".config/skein/roles/mine.json").write_text('{"routes": ["here"]}')
         skein("ask", "-r", "mine", "-n", "old", "Is anybody there?")
+
         def user_files():
             return {
                 str(p.relative_to(home)): p.read_bytes()
@@ -224,14 +316,50 @@ def check(archive):
                 for p in (home / d).rglob("*")
                 if p.is_file()
             }
+
         before = user_files()
         ok("a question is recorded even if the request fails", any("threads/mine/old" in f for f in before), list(before))
+
+        # Simulate upgrade during active work: unlink & reinstall binaries while a worker is running.
+        release_event = threading.Event()
+        server, port = _start_hold_server(release_event)
+        try:
+            (home / ".config/skein/routes/live.json").write_text(
+                json.dumps({"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "billing": "local", "stream": False})
+            )
+            (home / ".config/skein/roles/active.json").write_text('{"routes": ["live"], "view": null}')
+            code, out, err = skein("ask", "-d", "-r", "active", "-n", "in-flight", "Finish across upgrade")
+            ok("active worker starts before upgrade", code == 0, out + err)
+            # Unlink binaries just like `brew upgrade` replaces the cellar symlink/binaries mid-flight.
+            for rel in ("bin/skein", "bin/skein-app", "bin/skein-login"):
+                (local / rel).unlink()
+            install()
+            release_event.set()
+            deadline = time.time() + 10
+            finished_answer = ""
+            while time.time() < deadline:
+                _, list_out, _ = skein("list", "-j")
+                if list_out.strip():
+                    rows = json.loads(list_out).get("threads", [])
+                    match = next((r for r in rows if r.get("name") == "in-flight"), None)
+                    if match and match.get("state") == "finished":
+                        finished_answer = match.get("answer") or ""
+                        break
+                time.sleep(0.05)
+            ok("active worker completes cleanly after binaries are replaced mid-flight", finished_answer == "Finished across upgrade.", finished_answer)
+        finally:
+            release_event.set()
+            server.shutdown()
+
+        # Verify reinstall and removal preserve user data identically.
+        snapshot = user_files()
         install()
-        ok("reinstalling does not change the user's files", user_files() == before)
-        ok("existing threads are kept", "old" in skein("list")[1], skein("list"))
+        ok("reinstalling does not change the user's files", user_files() == snapshot)
+        ok("existing threads are kept", "old" in skein("list")[1] and "in-flight" in skein("list")[1], skein("list"))
         for f in brought:
             (local / f).unlink()
-        ok("uninstalling keeps the user's files", user_files() == before)
+        ok("uninstalling keeps the user's files", user_files() == snapshot)
+
         # Many users keep their programs in a different directory, behind a symbolic link.
         real = home / "programs"
         (local / "bin").rmdir()
@@ -240,6 +368,15 @@ def check(archive):
         (local / "bin").symlink_to(real)
         subprocess.run(["tar", "-xzf", archive, "--strip-components", "1", "-C", local], stderr=subprocess.DEVNULL)
         ok("a symbolic link to a directory is kept", (local / "bin").is_symlink() and (local / "bin/other").exists())
+
+        # Formula generation verifies SHA-256 and version consistency.
+        if re.fullmatch(r"skein-([\d.]+)-macos-arm64\.tar\.gz", archive.name):
+            rb = formula(archive, github=True)
+            ok("generated Homebrew formula embeds verified version, tag URL, and SHA-256",
+               f'version "{version}"' in rb
+               and f'/releases/download/v{version}/{archive.name}' in rb
+               and hashlib.sha256(archive.read_bytes()).hexdigest() in rb,
+               rb)
     print(f"\n{len(failed)} failed" if failed else "\nall passed")
     return bool(failed)
 
@@ -250,13 +387,19 @@ if __name__ == "__main__":
     ap.add_argument("--twice", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--formula", action="store_true")
+    ap.add_argument("--write-tap", type=Path, default=None, metavar="DIR", help="write Formula/skein.rb into a tap checkout")
+    ap.add_argument("--github", action="store_true", help="use the tagged GitHub release URL in the formula")
+    ap.add_argument("--tag", default=None, help="expected release tag (e.g. v0.2.0)")
     ap.add_argument("--url", help="the address of the archive, if not the local file")
     ap.add_argument("place", type=Path)
     a = ap.parse_args()
     if a.check:
         sys.exit(check(a.place.resolve()))
+    if a.write_tap is not None:
+        write_tap(a.write_tap.resolve(), a.place.resolve(), url=a.url, github=a.github, tag=a.tag)
+        sys.exit()
     if a.formula:
-        print(formula(a.place.resolve(), a.url), end="")
+        print(formula(a.place.resolve(), url=a.url, github=a.github, tag=a.tag), end="")
         sys.exit()
     host = re.search(r"(?m)^host: (.*)$", run("rustc", "-vV"))[1]
     make(a.place.resolve(), a.target or host, a.twice)

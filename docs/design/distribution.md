@@ -18,9 +18,15 @@ The script refuses to build if the versions in the two `Cargo.toml` files or a v
 
 ## Homebrew
 
-`scripts/release.py --formula ARCHIVE` prints a formula that installs the archive for macOS on Apple silicon. It installs the finished programs, so Rust isn't needed. Without `--url`, it refers to the local file. Nothing is published, and there is no tap yet.
+Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repository, installed via:
 
-A tap by another user than Homebrew itself has to be trusted explicitly. `brew upgrade` deletes the old programs, so windows that are open during an upgrade have to be closed and Skein started again; Skein says so.
+```sh
+brew install honk-industries/tap/skein
+```
+
+`scripts/release.py --formula ARCHIVE --github` generates `Formula/skein.rb` pointing at the tagged GitHub release archive (`vVERSION`) with its verified SHA-256 checksum, and `--write-tap DIR ARCHIVE --github` writes it directly into a tap checkout. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, `skein-login`), manual page (`skein.1`), zsh and bash completions, and third-party license texts without requiring Rust.
+
+`scripts/release.py --check ARCHIVE` verifies installation, upgrading while a worker thread is actively in flight, reinstallation, removal, symlink preservation, and preservation of `~/.config/skein` and `~/.local/state/skein` in an isolated temporary home directory. `brew upgrade` deletes old binaries, so open Skein windows should be closed and started again after an upgrade while in-flight threads finish cleanly.
 
 ## Platforms
 
