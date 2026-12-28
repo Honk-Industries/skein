@@ -519,6 +519,19 @@ fn all() -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
+/// The date of the day this many days before the given time. Days have different lengths when the clocks
+/// change, so this can't be calculated in milliseconds.
+pub fn days_before(unix_ms: u64, days: u64) -> String {
+    let noon = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&((unix_ms / 1000) as _), &mut t);
+        t.tm_mday -= days as i32;
+        (t.tm_hour, t.tm_min, t.tm_isdst) = (12, 0, -1);
+        libc::mktime(&mut t)
+    };
+    when((noon as u64).saturating_mul(1000))[..10].to_string()
+}
+
 /// Format a time in the local time zone, to the minute.
 pub fn when(unix_ms: u64) -> String {
     let t = unsafe {

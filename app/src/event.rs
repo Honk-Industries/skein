@@ -476,7 +476,8 @@ pub struct Usage {
     pub tokens_cached: Option<u64>,
     pub tokens_out: Option<u64>,
     pub cache_percent: Option<f64>,
-    pub without_tokens: u64,
+    /// Requests missing from at least one of the sums, because the figure is unavailable.
+    pub incomplete: u64,
     pub ms: Option<Ms>,
     pub searches: u64,
     pub cost: Sum,

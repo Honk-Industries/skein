@@ -2501,9 +2501,10 @@ pub fn stats(all: &Stats, m: &Model, w: usize) -> Page {
     };
     let time = |u: &Usage| u.ms.map_or(number(u, None), work_time);
     type Cell<'a> = &'a dyn Fn(&Usage) -> String;
-    let rows: [(&str, Cell); 11] = [
+    let rows: [(&str, Cell); 12] = [
         ("requests", &|u| count(u.requests)),
         ("  by subagents", &|u| count(u.by_subagents)),
+        ("  incomplete", &|u| some(u.incomplete)),
         ("input tokens", &|u| number(u, u.tokens_in)),
         ("  read from cache", &|u| number(u, u.tokens_cached)),
         ("  cache hit rate", &percent),
@@ -2568,6 +2569,9 @@ pub fn stats(all: &Stats, m: &Model, w: usize) -> Page {
                 number(u, received)
             )),
         }
+        if u.incomplete > 0 && u.tokens_in.is_some() {
+            more.push(format!("{} incomplete", count(u.incomplete)));
+        }
         more.extend(u.cache_percent.map(|c| format!("{c:.1}% from cache")));
         more.extend(u.cost.settled.clone());
         if u.cost.unknown > 0 {
@@ -2613,12 +2617,8 @@ pub fn stats(all: &Stats, m: &Model, w: usize) -> Page {
         notes.push("A wider window also shows 7 and 30 days.".to_string());
     }
     if let Some((_, u)) = all.periods.last() {
-        if u.without_tokens > 0 {
-            notes.push(format!(
-                "{} of {} requests are not included in the token counts: the provider reported none, or the thread was deleted before Skein kept them.",
-                count(u.without_tokens),
-                count(u.requests)
-            ));
+        if u.incomplete > 0 {
+            notes.push("Incomplete requests are missing from at least one sum of tokens or time: the provider didn't report the figure, no result was recorded, or the thread was deleted before Skein kept them.".into());
         }
         if u.of_unknown_origin > 0 {
             notes.push(format!(

@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// The day of requests recorded by older versions, which did not store the time.
 pub(crate) const UNDATED: &str = "undated";
 
+/// Shown in place of a model for web searches.
+const SEARCH: &str = "web search";
+
 /// A request that was sent or may have been sent.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Call {
@@ -105,7 +108,7 @@ impl Sum {
 
 /// Collect the requests of a thread. A fork contains copies of the original's requests, which are identified
 /// by their ID. If only one copy has a recorded result, that one is used.
-pub(crate) fn calls(t: &Thread, all: &mut Calls) {
+fn calls(t: &Thread, all: &mut Calls) {
     let (records, times) = (&t.records, &t.times);
     let by_subagent = Some(records.iter().any(|r| {
         matches!(
@@ -158,7 +161,7 @@ pub(crate) fn calls(t: &Thread, all: &mut Calls) {
                     s.by,
                     s.url.split('/').nth(2).unwrap_or(&s.url)
                 ));
-                let (day, model) = (day(at), "web search".to_string());
+                let (day, model) = (day(at), SEARCH.to_string());
                 searches.insert(
                     id,
                     Call {
@@ -240,18 +243,31 @@ fn spent() -> Result<PathBuf, String> {
 
 pub(crate) type Calls = HashMap<String, Option<Call>>;
 
-/// Count a request once, even if it exists in several threads, and prefer the copy with a recorded result.
+/// Count a request once, even if it exists in several threads, and prefer the most complete copy.
 /// `None`: the request was never sent.
 fn count(all: &mut Calls, id: String, call: Option<Call>) {
-    let open = |c: &Option<Call>| c.as_ref().is_some_and(|c| c.billing.is_none());
-    if all.get(&id).is_none_or(open) {
+    // A thread deleted by an older version has a result but no token counts.
+    let known = |c: &Option<Call>| match c {
+        Some(c) if c.billing.is_none() => 0,
+        Some(c) if c.usage.is_none() => 1,
+        _ => 2,
+    };
+    if all.get(&id).is_none_or(|old| known(old) < known(&call)) {
         all.insert(id, call);
     }
 }
 
 fn read_spent(file: &Path) -> Result<Calls, String> {
     let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))
+    let mut all: Calls =
+        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    // Versions before 2026-12-28 identified searches only by this name, which no model has.
+    let older = all
+        .values_mut()
+        .flatten()
+        .filter(|c| c.by_subagent.is_none());
+    older.for_each(|c| c.search |= c.model == SEARCH);
+    Ok(all)
 }
 
 /// Save the usage of a thread before it is deleted. A copy with the same ID may contain other requests.
@@ -310,21 +326,14 @@ fn retained(ends: &[&str]) -> Result<Vec<PathBuf>, String> {
 
 /// Delete the usage records of deleted threads, after confirmation.
 pub(crate) fn delete_retained() -> Result<i32, Fail> {
-    let threads = retained(&["json"])?.len();
     let files = retained(&["json", "part"])?;
     if files.is_empty() {
         note("there are no usage records of deleted threads");
         return Ok(1);
     }
-    let what = match threads {
-        1 => "1 deleted thread".to_string(),
-        n => format!("{n} deleted threads"),
-    };
-    let question = format!(
-        "Permanently delete the usage records of {what}? Their requests will no longer be included in \
-         skein cost and skein stats."
-    );
-    if !crate::setup::ask_to_confirm(&question)? {
+    let question = "Permanently delete the usage records of all deleted threads? Their requests will no longer be \
+                    included in skein cost and skein stats.";
+    if !crate::setup::ask_to_confirm(question)? {
         note(if is_for_a_person() {
             "nothing was deleted"
         } else {
@@ -333,10 +342,16 @@ pub(crate) fn delete_retained() -> Result<i32, Fail> {
         return Ok(1);
     }
     for file in &files {
-        fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        match fs::remove_file(file) {
+            // Another process may have just completed or deleted it.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", file.display()).into())
+            }
+            _ => {}
+        }
     }
     durable_sync_dir(&spent()?).map_err(|e| format!("usage records: {e}"))?;
-    note(&format!("deleted the usage records of {what}"));
+    note("deleted the usage records of all deleted threads");
     Ok(0)
 }
 

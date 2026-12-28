@@ -1009,10 +1009,7 @@ fn stats_distinguish_reported_from_unavailable_figures() {
         t["tokens_in"].is_null() && t["cache_percent"].is_null(),
         "{t}"
     );
-    assert_eq!(
-        (&t["requests"], &t["without_tokens"]),
-        (&json!(1), &json!(1))
-    );
+    assert_eq!((&t["requests"], &t["incomplete"]), (&json!(1), &json!(1)));
     let text = String::from_utf8(h.skein(&["stats"]).stdout).unwrap();
     assert!(text.contains("unavailable"), "{text}");
 
@@ -1034,17 +1031,55 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     // Records kept by an earlier version contain only the cost.
     let spent = h.0.join(".local/state/skein/spent");
     fs::create_dir_all(&spent).unwrap();
-    let old = json!({"d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true}});
+    let unknown = json!({"status": "unknown", "reason": "the service reports no price"});
+    let old = json!({
+        "d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true},
+        // The same request as above, without its token counts.
+        "b": {"day": "2026-12-01", "model": "m", "through": "p", "billing": unknown, "on_a_plan": false},
+        "s": {"day": "2026-12-01", "model": "web search", "through": "p", "billing": unknown, "on_a_plan": false},
+    });
     fs::write(spent.join("0.json"), old.to_string()).unwrap();
     let t = total();
-    assert_eq!(
-        (&t["requests"], &t["without_tokens"]),
-        (&json!(4), &json!(2))
-    );
+    assert_eq!((&t["requests"], &t["incomplete"]), (&json!(4), &json!(3)));
     assert_eq!(
         (&t["of_unknown_origin"], &t["plan"]),
         (&json!(1), &json!(1))
     );
+}
+
+/// A fork contains copies of the requests, which belong to the original.
+#[test]
+fn copied_requests_do_not_count_as_work_of_the_fork() {
+    let h = Home::new();
+    let records = vec![
+        say("Where?"),
+        request("a"),
+        paid("a"),
+        say("And?"),
+        request("b"),
+        paid("b"),
+    ];
+    drop(h.thread("look", "first", records));
+    let copy = h.dir("look", "copy");
+    fs::create_dir_all(&copy).unwrap();
+    Journal::fork(&h.dir("look", "first"), &copy, None).unwrap();
+    let mut j = Journal::open_for(&copy, Some("look")).unwrap();
+    for r in [say("More?"), request("c"), paid("c")] {
+        j.append(r).unwrap();
+    }
+    drop(j);
+    let stats = h.data(&["stats", "-j"]);
+    assert_eq!(
+        stats["periods"].as_array().unwrap().last().unwrap()["usage"]["requests"],
+        3
+    );
+    let records = &stats["records"];
+    let expensive = &records["most_expensive_thread"];
+    assert_eq!(
+        (&expensive["thread"], &expensive["settled"]),
+        (&json!("first"), &json!("$0.24"))
+    );
+    assert_eq!(records["longest_working_thread"]["thread"], "first");
 }
 
 #[test]

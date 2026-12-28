@@ -318,7 +318,10 @@ opens the prompt in your editor, or with
 .Fl j
 the JSON settings file.
 If the role is new, belongs to the project or is built in, a copy is first added
-to your own roles.
+to your own roles; the settings of a project role can only be changed in the
+project.
+If the edited settings give the role additional permissions, they are listed and
+must be confirmed; otherwise the previous settings are restored.
 A new role inherits from the role given with
 .Fl r ,
 or from
@@ -920,6 +923,8 @@ If its first line begins with
 that line is the description of the role and is not sent to the model.
 A role that consists only of such a file inherits its settings from
 .Cm look .
+If you define only the settings of a built-in role, it keeps its built-in
+prompt.
 .Pp
 A project can define roles in
 .Pa .skein/roles ,

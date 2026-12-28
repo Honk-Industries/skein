@@ -3,17 +3,15 @@
 
 use crate::ask::Fail;
 use crate::cost::{all_calls, delete_retained, Call, Sum, UNDATED};
-use crate::desk::{places, when, Place};
+use crate::desk::{days_before, places, Place};
 use crate::voice::{one_line, say};
 use crate::Given;
 use serde_json::{json, Value};
 use skein::journal::{Outcome, Record, Thread};
-use skein::money::PicoUsd;
+use skein::money::{BillingOutcome, PicoUsd};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const DAY_MS: u64 = 86_400_000;
 
 /// The usage of a set of requests. Each sum of tokens is `None` if no request reported that figure.
 #[derive(Default)]
@@ -27,8 +25,8 @@ struct Total {
     tokens_out: Option<u64>,
     /// The input tokens of the requests that also reported cached tokens.
     cacheable: u64,
-    /// Requests without a complete token count.
-    without_tokens: u64,
+    /// Requests that are missing from at least one of the sums, because the figure is unavailable.
+    incomplete: u64,
     ms: Option<u64>,
     searches: u64,
     cost: Sum,
@@ -59,8 +57,11 @@ impl Total {
         if let Some((Some(all), Some(_))) = used.map(|u| (u.tokens_in, u.tokens_cached)) {
             self.cacheable = self.cacheable.saturating_add(all);
         }
-        let complete = used.is_some_and(|u| u.tokens_in.is_some() && u.tokens_out.is_some());
-        self.without_tokens += u64::from(!complete);
+        let complete = used.is_some_and(|u| {
+            let counts = [u.tokens_in, u.tokens_cached, u.tokens_out];
+            counts.iter().all(Option::is_some)
+        });
+        self.incomplete += u64::from(!complete);
         self.cost.add(c)
     }
 
@@ -74,11 +75,41 @@ impl Total {
         json!({
             "requests": self.requests, "by_subagents": self.by_subagents, "of_unknown_origin": self.of_unknown_origin,
             "tokens_in": self.tokens_in, "tokens_cached": self.tokens_cached, "tokens_out": self.tokens_out,
-            "cache_percent": self.cache_percent(), "without_tokens": self.without_tokens, "ms": self.ms,
+            "cache_percent": self.cache_percent(), "incomplete": self.incomplete, "ms": self.ms,
             "searches": self.searches, "settled": self.cost.settled.map(|s| s.to_string()),
             "unknown": self.cost.unknown, "plan": self.cost.plan,
         })
     }
+}
+
+/// The records of a thread that were not copied from another one by a fork.
+fn own_records(t: &Thread) -> &[Record] {
+    let copied = match t.records.first() {
+        Some(Record::Open {
+            forked_from: Some(o),
+            ..
+        }) => o.records as usize + 1,
+        _ => 0,
+    };
+    t.records.get(copied..).unwrap_or_default()
+}
+
+/// The settled cost of the thread's own requests.
+fn own_cost(t: &Thread) -> Result<Option<PicoUsd>, String> {
+    let mut sum = None;
+    for r in own_records(t) {
+        let Record::Receipt {
+            outcome: Outcome::Model(m),
+            ..
+        } = r
+        else {
+            continue;
+        };
+        if let BillingOutcome::Settled { cost_picos } = &m.billing {
+            sum = Some(sum.unwrap_or(PicoUsd::ZERO).checked_add(*cost_picos)?);
+        }
+    }
+    Ok(sum)
 }
 
 /// The working time and settled cost of a stored thread. The cost includes its subagents.
@@ -98,7 +129,7 @@ fn working_time(t: &Thread) -> u64 {
         } => *duration_ms,
         _ => 0,
     };
-    t.records.iter().map(ms).sum()
+    own_records(t).iter().map(ms).sum()
 }
 
 pub fn stats(g: &Given) -> Result<i32, Fail> {
@@ -114,12 +145,10 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
     let mut threads: HashMap<PathBuf, Worked> = HashMap::new();
     let mut failed = None;
     let (all, missing) = all_calls(|place, t| {
-        let mut own = HashMap::new();
-        crate::cost::calls(t, &mut own);
-        let mut sum = Sum::default();
-        if let Err(e) = own.values().flatten().try_for_each(|c| sum.add(c)) {
+        let settled = own_cost(t).unwrap_or_else(|e| {
             failed = Some(e);
-        }
+            None
+        });
         threads.entry(place.dir.clone()).or_default().ms = working_time(t);
         // A subagent is stored in a directory within that of its lead.
         let lead = match place.name.contains('/') {
@@ -127,7 +156,7 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
             false => &place.dir,
         };
         let w = threads.entry(lead.to_path_buf()).or_default();
-        w.settled = match (w.settled, sum.settled) {
+        w.settled = match (w.settled, settled) {
             (Some(a), Some(b)) => a.checked_add(b).ok(),
             (a, b) => a.or(b),
         };
@@ -139,7 +168,7 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let since = |days: u64| when(now.saturating_sub(days * DAY_MS))[..10].to_string();
+    let since = |days: u64| days_before(now, days);
     // Each period includes today.
     let periods = [
         ("today", Some(since(0))),
@@ -231,6 +260,7 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
     };
     row("requests", &|t| grouped(t.requests));
     row("  by subagents", &|t| grouped(t.by_subagents));
+    row("  incomplete", &|t| some(t.incomplete));
     row("input tokens", &|t| tokens(t, t.tokens_in));
     row("  read from cache", &|t| tokens(t, t.tokens_cached));
     row("  cache hit rate", &|t| match t.cache_percent() {
@@ -247,11 +277,12 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
     row("web searches", &|t| some(t.searches));
     let mut text = aligned(&table, 1);
 
-    if !models.is_empty() {
+    if models.iter().any(|(_, t)| t.requests > 0) {
         let mut table = vec![[
             "MODEL",
             "PROVIDER",
             "REQUESTS",
+            "INCOMPLETE",
             "INPUT",
             "CACHE HITS",
             "OUTPUT",
@@ -264,6 +295,7 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
                 one_line(model).to_string(),
                 one_line(through).to_string(),
                 grouped(t.requests),
+                some(t.incomplete),
                 tokens(t, t.tokens_in),
                 t.cache_percent()
                     .map_or(tokens(t, None), |p| format!("{p:.1}%")),
@@ -303,13 +335,9 @@ pub fn stats(g: &Given) -> Result<i32, Fail> {
         text += &aligned(&facts, 2);
     }
     let total = &sums[sums.len() - 1];
-    if total.without_tokens > 0 {
-        text += &format!(
-            "\n{} of {} requests are not included in the token counts: the provider reported none, or the thread was \
-             deleted before Skein kept them.\n",
-            grouped(total.without_tokens),
-            grouped(total.requests)
-        );
+    if total.incomplete > 0 {
+        text += "\nIncomplete requests are missing from at least one sum of tokens or time: the provider didn't report \
+                 the figure, no result was recorded, or the thread was deleted before Skein kept them.\n";
     }
     if total.of_unknown_origin > 0 {
         text += &format!(

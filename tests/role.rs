@@ -1198,6 +1198,37 @@ fn json_settings_can_be_edited_directly() {
         (prompt, 7)
     );
 
+    // The prompt is not copied. A prompt written separately is never deleted.
+    assert!(read("review.md").is_err());
+    let o = edit("f() { echo Mine. > \"${1%.json}.md\"; }; f", &["audit"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(read("audit.md").unwrap(), "Mine.\n");
+    assert!(read("audit.json").is_err());
+
+    // `-e` alone edits the prompt that the role uses.
+    let o = home
+        .command(&["role", "-e", "review"])
+        .env("EDITOR", "f() { echo Added. >> \"$1\"; }; f")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let prompt = read("review.md").unwrap();
+    assert!(
+        prompt.contains("Review a change") && prompt.ends_with("Added.\n"),
+        "{prompt}"
+    );
+
+    // Additional permissions are listed. A terminal is required to confirm them.
+    let o = edit(
+        "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'",
+        &["review"],
+    );
+    assert!(
+        err(&o).contains("additional permissions: subagents can read public pages"),
+        "{}",
+        err(&o)
+    );
+
     // An invalid file is kept and reported, and can be opened again.
     let o = edit("f() { echo '{' > \"$1\"; }; f", &["review"]);
     assert!(
@@ -1217,4 +1248,11 @@ fn json_settings_can_be_edited_directly() {
     let o = edit(limit, &["theirs"]);
     assert!(err(&o).contains("defined by this project"), "{}", err(&o));
     assert!(read("theirs.json").is_err());
+    home.project("theirs.json", "{\"like\": \"look\", \"web\": true}");
+    let o = edit(limit, &["theirs"]);
+    assert!(
+        !o.status.success() && read("theirs.json").is_err(),
+        "{}",
+        err(&o)
+    );
 }

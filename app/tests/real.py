@@ -2503,10 +2503,37 @@ def records(url):
     for answer, left in (("n", 1), ("y", 0)):
         t.type(f"clear; {SKEIN} stats --delete-records")
         t.key("Enter", wait=0.5)
-        ok("skein states which records will be deleted", "usage records of 1 deleted thread?" in t.flat(), t.screen())
+        ok("skein states which records will be deleted", "usage records of all deleted threads?" in t.flat(), t.screen())
         t.type(answer)
         t.key("Enter", wait=0.5)
         ok(f"answering {answer} leaves {left} records", kept() == left, t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
+def extending(url):
+    """Permissions added in the editor have to be confirmed, also when it is opened from the application."""
+    h = Home(url)
+    file = h.dir + "/.config/skein/roles/look.json"
+    before = open(file).read()
+    more = h.dir + "/more"
+    open(more, "w").write("#!/bin/sh\nsed -i.old 's/\"read\"/\"write\": [\".\"], \"read\"/' \"$1\"; rm \"$1.old\"\n")
+    os.chmod(more, 0o755)
+    t = Window(h, 100, 40, env=f"EDITOR={more}", desk=False)
+    for answer, kept in (("n", False), ("y", True)):
+        t.type("/role look", wait=0.4)
+        t.key("Right", wait=0.4)
+        for _ in range(40):
+            if re.search("› *Edit JSON", t.screen()):
+                break
+            t.key("Down", wait=0.05)
+        t.key("Enter", wait=0.3)
+        ok("additional permissions are listed and have to be confirmed", t.until(r"(?s)commands can change this directory.*Keep them\?"), t.screen())
+        t.type(answer)
+        t.key("Enter", wait=0.6)
+        ok(f"answering {answer} {'keeps' if kept else 'discards'} the change", (open(file).read() != before) == kept, t.screen())
+        ok("the application shows the result", "can change this directory" in t.flat() if kept else "were restored" in t.flat(), t.screen())
+        t.key("Escape", wait=0.3)
     t.close()
     shutil.rmtree(h.dir)
 
@@ -2521,7 +2548,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["records", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
+PARTS = [["one_thread"], ["records", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

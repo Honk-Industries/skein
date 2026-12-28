@@ -1,7 +1,7 @@
 //! `skein role`: list roles, show what a role can do before it is used, and create or change roles.
 
 use crate::ask::{home, Fail};
-use crate::setup::{find_files, private_folder, route_problem, save};
+use crate::setup::{ask_to_confirm, find_files, private_folder, route_problem, save};
 use crate::voice::{self, note, one_line, say};
 use crate::Given;
 use serde::Serialize;
@@ -954,7 +954,24 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
     if json.exists() || md.exists() {
         reject_other_source(name, like, &json)?;
-        open(if md.exists() { &md } else { &json })?;
+        if md.exists() {
+            open(&md)?;
+            return check(config, name, here);
+        }
+        let own: Value = serde_json::from_str(&fs::read_to_string(&json).unwrap_or_default())
+            .unwrap_or_default();
+        // The settings of a built-in role were changed, but it still has the built-in prompt.
+        let Some(prompt) = role::built_in_prompt(name)
+            .filter(|_| own.is_object() && own["system_prompt"].is_null())
+        else {
+            return open_settings(config, name, &json, here);
+        };
+        save(&md, prompt, None)?;
+        let opened = open(&md);
+        if fs::read_to_string(&md).is_ok_and(|now| now == prompt) {
+            let _ = fs::remove_file(&md);
+        }
+        opened?;
         return check(config, name, here);
     }
     let like = existing_source(&folder, like)?;
@@ -993,39 +1010,58 @@ fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Resu
         reject_other_source(name, like, &json)?;
     }
     if json.exists() {
-        open(&json)?;
-        return check(config, name, here);
+        return open_settings(config, name, &json, here);
     }
     let source = existing_source(&folder, like)?;
-    let from = role::open(config, name, here).map(|r| r.from).ok();
-    if from == Some(From::Project) {
+    let is_known = role::all(config, here).iter().any(|n| n == name);
+    if is_known && role::open(config, name, here)?.from == From::Project {
         return Err(project_role(name));
     }
-    // A settings file replaces a built-in role, including its prompt, so the prompt is copied as well.
-    let prompt = role::prompt_of(config, name, here).filter(|_| from == Some(From::Skein));
     let begin = match like {
         Some(_) => inheriting_settings(source),
         None => initial_settings(name),
     };
     private_folder(&folder)?;
-    if let Some(prompt) = &prompt {
-        save(&md, prompt, None)?;
-    }
     save(&json, &begin, None)?;
-    let opened = open(&json);
+    let done = open_settings(config, name, &json, here);
     if fs::read_to_string(&json).is_ok_and(|now| now == begin) {
-        for file in [Some(&json), prompt.is_some().then_some(&md)]
-            .into_iter()
-            .flatten()
-        {
-            let _ = fs::remove_file(file);
-        }
-        opened?;
+        let _ = fs::remove_file(&json);
+        done?;
         note("the settings were not changed, so no file was created. If your editor returns immediately, configure it to wait, for example EDITOR='code --wait'");
         return Ok(1);
     }
+    done
+}
+
+/// Open an existing settings file in the editor. If the role then has more permissions, the user has to
+/// confirm them. Otherwise, the previous settings are restored.
+fn open_settings(config: &Path, name: &str, json: &Path, here: &Path) -> Result<i32, Fail> {
+    let before = fs::read_to_string(json).map_err(|e| format!("{}: {e}", short(json)))?;
+    // If the role wasn't usable, compare it with one that only inherits from the default role.
+    let old = role::open(config, name, here)
+        .or_else(|_| role::preview(config, name, &inheriting_settings(PLAIN), None));
     // Keep the user's text even if the editor failed.
-    opened?;
+    open(json)?;
+    let after = fs::read_to_string(json).map_err(|e| format!("{}: {e}", short(json)))?;
+    if let (Ok(old), Ok(new)) = (old, role::open(config, name, here)) {
+        let gains = additional_permissions(config, &old, &new);
+        if after != before && !gains.is_empty() {
+            let gains = one_line(&gains.join("; ")).to_string();
+            let followers = match role::followers(config, name, here).join(", ") {
+                all if all.is_empty() => String::new(),
+                all => format!(" This also applies to {all}, unless they override it."),
+            };
+            let what = format!("Role {name} gets additional permissions: {gains}.{followers}");
+            if !crate::desk::is_for_a_person() {
+                note(&what);
+            } else if !ask_to_confirm(&format!("{what}\nKeep them?"))? {
+                save(json, &before, Some(&after))?;
+                return Err(Fail::from(format!(
+                    "the previous settings of role {name} were restored"
+                )));
+            }
+        }
+    }
     check(config, name, here)
 }
 

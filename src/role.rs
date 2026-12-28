@@ -536,6 +536,12 @@ fn build(
     instead: Option<&str>,
 ) -> Result<Role, String> {
     let (from, (settings, words, mut files)) = found;
+    let words = words.or_else(|| {
+        settings
+            .as_deref()
+            .filter(|_| from == From::User)
+            .and_then(|s| default_prompt(name, s))
+    });
     // Overriding only the prompt of a built-in role keeps its settings, so it doesn't grant file access.
     let settings = settings.or_else(|| {
         base(name)
@@ -609,6 +615,7 @@ fn build(
         .ok_or_else(none)?;
     let there: RoleFile =
         parse(&base).map_err(|e| reworded(&e, |e| format!("role {like:?}: {e}")))?;
+    let words_there = words_there.or_else(|| default_prompt(&like, &base));
     if there.like.is_some() || there.routes.is_none() {
         return Err(bad(format!(
             "it inherits from {like:?}, which itself inherits; name a role that defines \"routes\""
@@ -682,6 +689,18 @@ fn whole(
 /// The prompt of a role as stored in its file, for use as a template.
 pub fn prompt_of(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
+}
+
+/// The prompt of a built-in role for which the user has defined settings but no prompt.
+fn default_prompt(name: &str, settings: &str) -> Option<String> {
+    let own: Value = serde_json::from_str(settings).ok()?;
+    built_in_prompt(name)
+        .filter(|_| own.get("system_prompt").is_none())
+        .map(str::to_string)
+}
+
+pub fn built_in_prompt(name: &str) -> Option<&'static str> {
+    BUILT_IN.iter().find(|s| s.0 == name).map(|s| s.2)
 }
 
 /// The default settings of a built-in role, which apply unless the user has overridden them.
