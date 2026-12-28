@@ -1586,7 +1586,7 @@ fn role_discovery_reports_source_precedence_inheritance_delegation_and_errors() 
     assert!(deleg.contains("automatic selection enabled"), "{deleg}");
     assert!(deleg.contains("rust: Rust systems specialist"), "{deleg}");
     assert!(
-        deleg.contains("arch: ineligible (project role requires explicit opt-in"),
+        deleg.contains("arch: ineligible (project role requires explicit project-scoped opt-in"),
         "{deleg}"
     );
     assert!(deleg.contains("missing-spec: ineligible"), "{deleg}");

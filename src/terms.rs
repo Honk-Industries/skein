@@ -92,6 +92,9 @@ pub struct TermChanges<'a> {
     pub here: bool,
     /// Set if the thread is a subagent.
     pub subagent: Option<Subagent>,
+    /// Optional lead `(reads, writes)` bounds for a subagent so continuation and `-C` always stay
+    /// within the intersection of the lead's and specialist's views.
+    pub lead_bounds: Option<(&'a [String], &'a [String])>,
 }
 
 /// A subagent's access, relative to that of its lead.
@@ -326,6 +329,7 @@ impl Terms {
         };
         let (mut cfg, route) =
             resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
+        clamp_subagent_view(&mut cfg, requested)?;
         // Persist deterministic local CLI tool guidance only for local command views when enabled by the role.
         if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
             let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
@@ -479,6 +483,7 @@ impl Terms {
         let route = requested.route.unwrap_or(&old.route.name);
         let (mut cfg, route) =
             resolve_settings(config, role, Some(route), &old.folder, requested.subagent)?;
+        clamp_subagent_view(&mut cfg, requested)?;
         // Customizing a built-in role creates a role of the user's own with the same name. That isn't a different
         // role, so the thread can continue. Changes to its permissions are still checked below.
         let customized =
@@ -561,6 +566,31 @@ impl Terms {
             tool_guidance_changed,
         })
     }
+}
+
+fn clamp_subagent_view(cfg: &mut RunConfig, requested: TermChanges<'_>) -> Result<(), String> {
+    let Some((lead_reads, lead_writes)) = requested.lead_bounds else {
+        return Ok(());
+    };
+    let Some(view) = &mut cfg.view else {
+        return Ok(());
+    };
+    let reads = crate::role::intersect_canonical_paths(lead_reads, &view.read);
+    if reads.is_empty() {
+        return Err("specialist role shares no readable directories with the lead".into());
+    }
+    let writes = if requested.subagent == Some(Subagent::Changes) {
+        let w = crate::role::intersect_canonical_paths(lead_writes, &view.write);
+        if w.is_empty() {
+            return Err("specialist role shares no writable directories with the lead".into());
+        }
+        w
+    } else {
+        Vec::new()
+    };
+    view.read = reads;
+    view.write = writes;
+    Ok(())
 }
 
 fn list(folders: &[String]) -> String {

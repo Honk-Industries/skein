@@ -2555,4 +2555,146 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         text(&fk.stderr).contains("subagent s was not copied"),
         "{fk:?}"
     );
+
+    // 3. Project-role opt-in is strictly scoped to its canonical project directory:
+    // opting into `proj-arch` in `work` MUST NOT authorize `.skein/roles/proj-arch.md` in `other-repo`!
+    fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
+    fs::write(
+        home.0.join("work/.skein/roles/proj-arch.md"),
+        "# Trusted repo arch\n\nTrusted prompt.",
+    )
+    .unwrap();
+    fs::create_dir_all(home.0.join("other-repo/.skein/roles")).unwrap();
+    fs::write(
+        home.0.join("other-repo/.skein/roles/proj-arch.md"),
+        "# Untrusted repo arch\n\nHostile prompt.",
+    )
+    .unwrap();
+    assert!(home
+        .skein(&[
+            "role",
+            "-s",
+            "delegate_roles=proj-arch",
+            "-s",
+            "allow_project_roles=proj-arch",
+            "edit",
+        ])
+        .status
+        .success());
+    // Unscoped bare name in raw JSON is rejected!
+    home.role(
+        "bad-scope",
+        json!({
+            "routes": ["strong"],
+            "delegate_roles": ["proj-arch"],
+            "allow_project_roles": ["proj-arch"]
+        }),
+    );
+    let bad_scope = home.skein(&["ask", "-r", "bad-scope", "-n", "bs", "hi"]);
+    assert!(
+        !bad_scope.status.success()
+            && text(&bad_scope.stderr).contains("must be scoped to a project directory"),
+        "{bad_scope:?}"
+    );
+    // In `other-repo`, delegating to `proj-arch` MUST BE REJECTED because opt-in was scoped to `work`!
+    let other_out = home
+        .command(&[
+            "ask",
+            "-r",
+            "edit",
+            "-n",
+            "other-esc",
+            &format!(
+                "SEND {}",
+                json!({"subagents": [{"name": "p", "role": "proj-arch", "task": "Check"}]})
+            ),
+        ])
+        .current_dir(home.0.join("other-repo"))
+        .output()
+        .unwrap();
+    assert!(other_out.status.success(), "{other_out:?}");
+    let other_dir = home.0.join(".local/state/skein/threads/edit/other-esc");
+    let other_recs = journal::read(&other_dir).unwrap().0.records;
+    let other_last = other_recs
+        .into_iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(t.content),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        other_last.contains("project_role_not_opted_in"),
+        "opt-in from work must not authorize other-repo: {other_last}"
+    );
+
+    // 4. Continuing a specialist subagent whose own view is broader than its lead's view
+    // succeeds cleanly (both normal reply and `-C`) and stays clamped to the lead's view!
+    let extra = home.0.join("extra-dir");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("secret.txt"), "extra-secret").unwrap();
+    home.write(
+        "roles/broad-view.json",
+        &json!({
+            "routes": ["small"],
+            "system_prompt": "Broad view.",
+            "view": {"read": [".", extra.to_str().unwrap()]}
+        }),
+    );
+    home.role(
+        "narrow-lead",
+        json!({
+            "routes": ["strong", "small"],
+            "subagents": ["small"],
+            "view": {"read": ["."]},
+            "delegate_roles": ["broad-view"]
+        }),
+    );
+    let start_broad = home.skein(&[
+        "ask",
+        "-r",
+        "narrow-lead",
+        "-n",
+        "clamped",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "b", "role": "broad-view", "task": "First check"}]})
+        ),
+    ]);
+    assert!(start_broad.status.success(), "{start_broad:?}");
+    let sub_dir = home
+        .0
+        .join(".local/state/skein/threads/narrow-lead/clamped/helpers/b");
+    let sub_terms_1 = journal::read(&sub_dir).unwrap().0.terms().unwrap().clone();
+    assert_eq!(
+        sub_terms_1.reads.len(),
+        1,
+        "must be clamped to lead view: {:?}",
+        sub_terms_1.reads
+    );
+
+    let cont = home.skein(&["reply", "clamped/b", "Follow up"]);
+    assert!(
+        cont.status.success(),
+        "continuing clamped specialist failed: {cont:?}"
+    );
+    let cont_c = home.skein(&[
+        "reply",
+        "-C",
+        home.0.join("work").to_str().unwrap(),
+        "clamped/b",
+        "Follow up with -C",
+    ]);
+    assert!(
+        cont_c.status.success(),
+        "continuing with -C failed: {cont_c:?}"
+    );
+    let sub_terms_2 = journal::read(&sub_dir).unwrap().0.terms().unwrap().clone();
+    assert_eq!(
+        sub_terms_2.reads, sub_terms_1.reads,
+        "reply -C on specialist subagent must remain clamped to lead's view"
+    );
 }

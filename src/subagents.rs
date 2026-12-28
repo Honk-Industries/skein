@@ -711,7 +711,11 @@ impl Lead<'_> {
                     if let Some(cfg_dir) = config_dir {
                         if let Ok(spec) = crate::role::open(cfg_dir, &job_role, here) {
                             if spec.from == crate::role::From::Project
-                                && !self.cfg.allow_project_roles.iter().any(|r| r == &job_role)
+                                && !crate::role::is_project_role_opted_in(
+                                    &self.cfg.allow_project_roles,
+                                    &job_role,
+                                    here,
+                                )
                             {
                                 return Err(errors::subagent_project_role_not_opted_in(&job_role));
                             }
@@ -807,7 +811,11 @@ impl Lead<'_> {
                     let cfg_dir = config_dir.ok_or("configuration directory is unavailable")?;
                     let spec = crate::role::open(cfg_dir, spec_name, here)?;
                     if spec.from == crate::role::From::Project
-                        && !self.cfg.allow_project_roles.iter().any(|r| r == spec_name)
+                        && !crate::role::is_project_role_opted_in(
+                            &self.cfg.allow_project_roles,
+                            spec_name,
+                            here,
+                        )
                     {
                         return Err(errors::subagent_project_role_not_opted_in(spec_name));
                     }

@@ -134,11 +134,17 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         (_, true) => Subagent::Changes,
         (_, false) => Subagent::Reads,
     });
+    let job_lead_terms = job
+        .and_then(|e| journal::read(&e.lead).ok())
+        .and_then(|(lead_t, _)| lead_t.terms().cloned());
     let requested = TermChanges {
         route: order.route.as_deref(),
         effort: order.effort.as_deref(),
         here: order.moves,
         subagent,
+        lead_bounds: job_lead_terms
+            .as_ref()
+            .map(|lt| (lt.reads.as_slice(), lt.writes.as_slice())),
     };
     let config = home()?.join(".config/skein");
     let say = order
@@ -241,11 +247,19 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         None => false,
     };
     // A subagent keeps its access, even when the user writes to it. A copy of a web subagent also continues
-    // without file access.
-    let stays = |t: &&Terms| t.outside() || subagents::lead(&location.dir).is_some();
+    // without file access. Intersect against the lead's recorded reads/writes so continuation and `-C` never
+    // fail on a broader specialist view or escalate beyond the lead's permissions.
+    let lead_dir = subagents::lead(&location.dir);
+    let lead_terms = lead_dir
+        .and_then(|dir| journal::read(dir).ok())
+        .and_then(|(lead_t, _)| lead_t.terms().cloned());
+    let stays = |t: &&Terms| t.outside() || lead_dir.is_some();
     let subagent = t.terms().filter(stays).map(Subagent::of);
     let requested = TermChanges {
         subagent,
+        lead_bounds: lead_terms
+            .as_ref()
+            .map(|lt| (lt.reads.as_slice(), lt.writes.as_slice())),
         ..requested
     };
     let mut settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
@@ -346,11 +360,11 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
             check_name("role", spec_role_name)?;
             let spec_role = role::open(config, spec_role_name, here)?;
             if spec_role.from == role::From::Project
-                && !settled
-                    .cfg
-                    .allow_project_roles
-                    .iter()
-                    .any(|r| r == spec_role_name)
+                && !role::is_project_role_opted_in(
+                    &settled.cfg.allow_project_roles,
+                    spec_role_name,
+                    here,
+                )
             {
                 return Err(Fail::from(format!(
                     "project_role_not_opted_in: project role {spec_role_name:?} requires explicit opt-in in allow_project_roles"
@@ -1347,7 +1361,11 @@ pub fn run_subagent() -> Result<i32, Fail> {
             }
         }
         if spec_cfg.from == role::From::Project
-            && !lead_cfg.allow_project_roles.iter().any(|r| r == &job.role)
+            && !role::is_project_role_opted_in(
+                &lead_cfg.allow_project_roles,
+                &job.role,
+                sender_folder,
+            )
         {
             return Err(format!(
                 "project_role_not_opted_in: project role {:?} requires explicit user opt-in in allow_project_roles",
@@ -1779,7 +1797,7 @@ fn subagent_terms(
         let new_lead = role::open(&config, new_lead_role, folder)?;
         let spec = role::open(&config, sub_role, folder)?;
         if spec.from == role::From::Project
-            && !new_lead.allow_project_roles.iter().any(|r| r == sub_role)
+            && !role::is_project_role_opted_in(&new_lead.allow_project_roles, sub_role, folder)
         {
             return Err(format!(
                 "project specialist role {sub_role:?} is not opted in on role {new_lead_role:?}"

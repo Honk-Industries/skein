@@ -355,6 +355,67 @@ fn project(here: &Path) -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
+/// The canonical root directory of the project owning `.skein/roles` for `here`, if any.
+pub fn project_root(here: &Path) -> Option<PathBuf> {
+    let roles_dir = project(here)?;
+    let root = roles_dir.parent()?.parent()?;
+    root.canonicalize().ok()
+}
+
+/// Parse one project-scoped delegation opt-in entry `"<absolute-project-dir>:<role-name>"`.
+pub fn parse_project_role_opt_in(entry: &str) -> Result<(&str, &str), String> {
+    let Some((dir, role)) = entry.rsplit_once(':') else {
+        return Err(format!(
+            "allow_project_roles entry {entry:?} must be scoped to a project directory (\"/absolute/project/dir:role\")"
+        ));
+    };
+    if dir.is_empty() || !Path::new(dir).is_absolute() || dir.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(format!(
+            "allow_project_roles entry {entry:?} must begin with an absolute project directory path"
+        ));
+    }
+    check_name("allow_project_roles", role)?;
+    Ok((dir, role))
+}
+
+/// Format a canonical project-scoped opt-in entry for `role_name` inside `project_dir`.
+pub fn format_project_role_opt_in(project_dir: &Path, role_name: &str) -> Result<String, String> {
+    check_name("allow_project_roles", role_name)?;
+    let canonical = project_dir
+        .canonicalize()
+        .map_err(|e| format!("project directory {}: {e}", short(project_dir)))?;
+    let plain = crate::sandbox::plain_path(&canonical)?;
+    Ok(format!("{plain}:{role_name}"))
+}
+
+/// Whether `role_name` defined by the project at `here` is explicitly opted in for delegation.
+/// Matches ONLY when the entry's canonical project root equals the canonical root of the `.skein/roles`
+/// directory governing `here`, so opting into a role in one repository never authorizes another repository.
+pub fn is_project_role_opted_in(
+    allow_project_roles: &[String],
+    role_name: &str,
+    here: &Path,
+) -> bool {
+    let Some(active_root) = project_root(here) else {
+        return false;
+    };
+    for entry in allow_project_roles {
+        let Ok((dir, name)) = parse_project_role_opt_in(entry) else {
+            continue;
+        };
+        if name != role_name {
+            continue;
+        }
+        if let Ok(allowed_root) = Path::new(dir).canonicalize() {
+            if allowed_root == active_root {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Read a file of a role. A project's role must not be a symlink: it could point to a private file, whose
 /// contents would be sent to the model.
 fn text(file: &Path, from: From) -> Result<Option<String>, String> {
@@ -1251,13 +1312,10 @@ pub fn evaluate_specialist(
 ) -> Result<SpecialistOffer, String> {
     let spec = open(folder, specialist_name, here).map_err(|e| events::plain(&e).to_string())?;
     if spec.from == From::Project
-        && !lead
-            .allow_project_roles
-            .iter()
-            .any(|n| n == specialist_name)
+        && !is_project_role_opted_in(&lead.allow_project_roles, specialist_name, here)
     {
         return Err(format!(
-            "project role requires explicit opt-in (allow_project_roles={specialist_name})"
+            "project role requires explicit project-scoped opt-in (allow_project_roles={specialist_name})"
         ));
     }
     if let Some(pref) = &spec.preferred_model {
@@ -1482,11 +1540,12 @@ fn settings_of(
     for spec_name in &file.delegate_roles {
         check_name("delegate_roles", spec_name).map_err(|e| format!("role {role:?}: {e}"))?;
     }
-    for proj_name in &file.allow_project_roles {
-        check_name("allow_project_roles", proj_name).map_err(|e| format!("role {role:?}: {e}"))?;
-        if !file.delegate_roles.contains(proj_name) {
+    for entry in &file.allow_project_roles {
+        let (_, proj_name) =
+            parse_project_role_opt_in(entry).map_err(|e| format!("role {role:?}: {e}"))?;
+        if !file.delegate_roles.iter().any(|r| r == proj_name) {
             return Err(format!(
-                "role {role:?}: \"allow_project_roles\" contains {proj_name:?}, which is not in \"delegate_roles\""
+                "role {role:?}: \"allow_project_roles\" contains {entry:?}, whose role {proj_name:?} is not in \"delegate_roles\""
             ));
         }
     }

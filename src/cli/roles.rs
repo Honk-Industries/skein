@@ -395,10 +395,15 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             deleg_parts.push(format!("specialists: {}", eligible.join(" | ")));
         }
         if !role.allow_project_roles.is_empty() {
-            deleg_parts.push(format!(
-                "project role opt-ins: {}",
-                role.allow_project_roles.join(", ")
-            ));
+            let formatted: Vec<String> = role
+                .allow_project_roles
+                .iter()
+                .map(|entry| match role::parse_project_role_opt_in(entry) {
+                    Ok((dir, r)) => format!("{r} (in {})", short(Path::new(dir))),
+                    Err(_) => entry.clone(),
+                })
+                .collect();
+            deleg_parts.push(format!("project role opt-ins: {}", formatted.join(", ")));
         }
     }
     let all_roles: Vec<_> = role::all(config, here)
@@ -766,21 +771,47 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
                 to_text("do not allow project-defined roles for delegation"),
                 role.allow_project_roles.is_empty(),
             )];
+            let active_root = role::project_root(cwd);
             for role_name in &role.delegate_roles {
-                let on = role.allow_project_roles.contains(role_name);
+                let on = role::is_project_role_opted_in(&role.allow_project_roles, role_name, cwd);
+                let scoped_value = active_root
+                    .as_deref()
+                    .and_then(|root| role::format_project_role_opt_in(root, role_name).ok());
+                let Some(val) = scoped_value else {
+                    continue;
+                };
                 let desc = match role::open(config, role_name, cwd) {
-                    Ok(r) if r.from == From::Project => {
-                        "project-defined role in .skein/roles (explicit opt-in required)".into()
-                    }
+                    Ok(r) if r.from == From::Project => format!(
+                        "project-defined role in {} (scoped to this project only)",
+                        short(active_root.as_deref().unwrap_or(cwd))
+                    ),
                     Ok(r) => format!("currently {} role", r.source_label()),
                     Err(_) => "not currently defined".into(),
                 };
-                proj_choices.push((role_name.clone(), desc, on));
+                proj_choices.push((val, desc, on));
+            }
+            for entry in &role.allow_project_roles {
+                if !proj_choices.iter().any(|(v, _, _)| v == entry) {
+                    let desc = match role::parse_project_role_opt_in(entry) {
+                        Ok((dir, r)) => {
+                            format!("project role {r} scoped to {}", short(Path::new(dir)))
+                        }
+                        Err(_) => "project-scoped opt-in".into(),
+                    };
+                    proj_choices.push((entry.clone(), desc, true));
+                }
             }
             let proj_is = if role.allow_project_roles.is_empty() {
                 to_text("none")
             } else {
-                role.allow_project_roles.join(", ")
+                role.allow_project_roles
+                    .iter()
+                    .map(|entry| match role::parse_project_role_opt_in(entry) {
+                        Ok((dir, r)) => format!("{r} (in {})", short(Path::new(dir))),
+                        Err(_) => entry.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
             row(
                 "Delegation",
@@ -923,7 +954,7 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
         let many = row["many"] == true;
         // If the effect can't be determined here, it is reported when the change is applied.
         let then = |value: &str| {
-            with_setting(config, name, &own, &key, value)
+            with_setting(config, name, &own, &key, value, here)
                 .and_then(|t| role::preview(config, name, &t, None))
         };
         let adds_permissions = |then: Result<Role, String>| {
@@ -949,7 +980,7 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
             };
             choice["sets"] = json!(sets);
         }
-        let default = with_setting(config, name, &own, &key, "")
+        let default = with_setting(config, name, &own, &key, "", here)
             .ok()
             .filter(|t| *t != own)
             .and_then(|t| role::preview(config, name, &t, None).ok());
@@ -1267,7 +1298,7 @@ fn set(
         let (key, value) = change.split_once('=').ok_or_else(|| {
             Fail::from(format!("expected setting=value, not {change:?}")).hint("skein role -h")
         })?;
-        text = with_setting(config, name, &text, key, value)
+        text = with_setting(config, name, &text, key, value, here)
             .map_err(|e| Fail::from(format!("role {name:?}: {e}")))?;
     }
     if text == before && is_own {
@@ -1298,6 +1329,7 @@ fn with_setting(
     text: &str,
     key: &str,
     value: &str,
+    here: &Path,
 ) -> Result<String, String> {
     let own: Value =
         serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))?;
@@ -1412,7 +1444,24 @@ fn with_setting(
             if value == "none" {
                 json!([])
             } else {
-                json!(list(value))
+                let mut scoped = Vec::new();
+                for raw in list(value) {
+                    let entry = if raw.contains(':') {
+                        let (dir, role_name) = role::parse_project_role_opt_in(&raw)?;
+                        role::format_project_role_opt_in(Path::new(dir), role_name)?
+                    } else {
+                        let root = role::project_root(here).ok_or_else(|| {
+                            format!(
+                                "allow_project_roles={raw:?} requires a project directory with .skein/roles (run inside the project or pass /absolute/project/dir:{raw})"
+                            )
+                        })?;
+                        role::format_project_role_opt_in(&root, &raw)?
+                    };
+                    if !scoped.contains(&entry) {
+                        scoped.push(entry);
+                    }
+                }
+                json!(scoped)
             },
         ),
         "web" | "search" if !SANDBOX_AVAILABLE && value != "off" => {
