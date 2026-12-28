@@ -210,58 +210,38 @@ impl View {
     /// The tool definition. `requests` is the limit for one turn. Models that aren't told about it tend to
     /// use all requests for reading.
     pub fn tool_schema(&self, requests: u32) -> Value {
-        self.schema(
-            requests,
-            &format!(
-                "in {}. Readable folders: {}. {}",
-                self.folders[0],
-                self.folders.join(", "),
-                self.describe_permissions()
-            ),
-        )
+        let location = crate::prompts::tools::exec_local_location(
+            &self.folders[0],
+            &self.folders.join(", "),
+            &self.describe_permissions(),
+        );
+        self.schema(requests, &location)
     }
 
     /// The tool definition for web subagents. It omits the path of the page directory, which changes every time
     /// and is irrelevant to the model.
-    pub fn pages_schema(&self, requests: u32, what: &str) -> Value {
-        let there = format!(
-            "in the folder of {what}. Beside them there is nothing to read, nothing \
-             can be changed, commands have no network, and there are no programs but {}",
-            PAGE_PROGRAMS.join(", ")
-        );
-        self.schema(requests, &there)
+    pub fn pages_schema(&self, requests: u32, scope: &str) -> Value {
+        let location = crate::prompts::tools::exec_pages_location(scope, &PAGE_PROGRAMS.join(", "));
+        self.schema(requests, &location)
     }
 
     fn describe_permissions(&self) -> String {
         match self.writes.as_slice() {
             // Otherwise the model only answers that it can't change files, without mentioning that another
             // role can.
-            [] => "Nothing there can be changed and there is no network. If the user asks for a change, say what it \
-                   would be, and that they can go on in a role that may make it: /role lists them"
-                .to_string(),
-            some => format!(
-                "Files in {} can be changed, for example with git apply, perl -pi or a here-document. Each change is \
-                 kept and shown to the user, who can undo it. Nothing else can be changed, and neither can .git or \
-                 the settings of editors and agents. There is no network",
-                some.join(", ")
-            ),
+            [] => crate::prompts::tools::exec_read_only_permissions(),
+            writable => crate::prompts::tools::exec_writable_permissions(&writable.join(", ")),
         }
     }
 
     fn schema(&self, requests: u32, location: &str) -> Value {
+        let description =
+            crate::prompts::tools::exec_tool_description(location, self.max_output, requests);
         json!({
             "type": "function",
             "function": {
                 "name": "exec",
-                "description": format!(
-                    "Run a shell command (sh, with [[ ]] and <( )) {location}. $TMPDIR is writable and deleted afterwards. \
-                     If the output is longer than {} bytes, its middle is omitted, and omitted_bytes gives the \
-                     number of omitted bytes. You have not seen that part: read it in smaller pieces before you make \
-                     any statement about its content. One turn has {requests} requests, and the last one is reserved \
-                     for your answer: put commands that do not depend on each other into one reply. A message from \
-                     Skein tells you when to answer.",
-                    self.max_output
-                ),
+                "description": description,
                 "parameters": {
                     "type": "object",
                     "additionalProperties": false,

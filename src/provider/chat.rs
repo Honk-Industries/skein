@@ -100,10 +100,25 @@ pub fn render(
     params: &Value,
     records: &[Record],
 ) -> Vec<ChatMessage> {
-    let turns = journal::sent(records, params);
+    render_checked(base_url, system, params, records)
+        .expect("chat::render called with unsupported prompt_version")
+}
+
+pub(crate) fn render_checked(
+    base_url: &str,
+    system: Option<&str>,
+    params: &Value,
+    records: &[Record],
+) -> Result<Vec<ChatMessage>, String> {
+    let version = crate::prompts::PromptVersion::from_recorded_params(params)?;
+    let turns = journal::sent(records, params)?;
     let of_model = |r: &ModelRequest| r.params["model"] == params["model"];
-    let fits =
-        |r: &ModelRequest| r.system.as_deref() == system && r.params["tools"] == params["tools"];
+    let fits = |r: &ModelRequest| {
+        r.system.as_deref() == system
+            && r.params["tools"] == params["tools"]
+            && r.params[crate::prompts::PROMPT_VERSION_PARAM]
+                == params[crate::prompts::PROMPT_VERSION_PARAM]
+    };
     let bound = params["model"]
         .as_str()
         .is_some_and(|m| m.contains("claude"));
@@ -115,7 +130,11 @@ pub fn render(
         .rposition(|t| matches!(t, Turn::Reply(_, Some(r)) if bound && of_model(r) && !fits(r)));
     let short = journal::last_shortened(records)
         .filter(|_| bound)
-        .and_then(|s| journal::turns(&records[..s.0]).len().checked_sub(1));
+        .and_then(|s| {
+            journal::turns_for(&records[..s.0], version)
+                .len()
+                .checked_sub(1)
+        });
     let changed = changed.max(short);
     let system = system
         .filter(|s| !s.is_empty())
@@ -157,7 +176,7 @@ pub fn render(
         all.push(system);
     }
     all.extend(turns);
-    all
+    Ok(all)
 }
 
 /// Whether a provider returned a DeepSeek tool call as plain text instead of translating it.

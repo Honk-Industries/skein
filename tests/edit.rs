@@ -377,7 +377,7 @@ fn diff_and_undo_work_turn_by_turn() {
         assert_eq!(home.skein(&["reply", "x", "what now?"]).0, 0);
         let sent = seen.lock().unwrap().last().unwrap().clone();
         assert!(
-            sent.contains("what you changed for \\\"change it\\\" was undone"),
+            sent.contains("the file changes from \\\"change it\\\" were undone"),
             "{sent}"
         );
         assert_eq!(home.skein(&["fork", "x"]).0, 0);
@@ -1981,7 +1981,7 @@ fn copy_of_a_part_includes_later_undos_of_its_changes() {
     assert_eq!(home.skein(&["reply", copy.trim(), "go on"]).0, 0);
     let sent = seen.lock().unwrap().last().unwrap().clone();
     assert!(
-        sent.contains("was undone") && !sent.contains("three"),
+        sent.contains("were undone") && !sent.contains("three"),
         "{sent}"
     );
     // A copy that doesn't contain the change doesn't mention the undo.

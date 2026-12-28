@@ -182,13 +182,10 @@ fn escape_tags(text: &str) -> String {
 
 /// The conversation as text, because Claude Code accepts only user messages. New content is always appended,
 /// so that the prompt cache remains valid.
-pub fn content(turns: &[Turn], params: &Value) -> Value {
+pub fn content(turns: &[Turn], params: &Value, version: crate::prompts::PromptVersion) -> Value {
     let words = |t: String| json!({"type": "text", "text": t});
     let mut blocks = vec![words(
-        "This is the conversation so far. <user> is the person you work for. <assistant> is what \
-                           you, or another model before you, answered and ran, each command with its result. \
-                           Answer the last <user>, and do not write these tags."
-            .to_string(),
+        crate::prompts::runtime::claude_code_intro(version).to_string(),
     )];
     let mut work = String::new();
     for turn in turns {
@@ -223,7 +220,7 @@ pub fn content(turns: &[Turn], params: &Value) -> Value {
     if !work.is_empty() {
         blocks.push(words(format!("<assistant>\n{work}</assistant>")));
         blocks.push(words(
-            "The work was interrupted here. Go on with it.".to_string(),
+            crate::prompts::runtime::claude_code_interrupted(version).to_string(),
         ));
     }
     if let Some(last) = blocks.last_mut() {

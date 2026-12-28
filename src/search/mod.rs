@@ -190,38 +190,19 @@ pub struct Ended {
 /// `opens`: whether the subagent can also open pages.
 pub fn tool_schema(s: &SearchService, opens: bool) -> Value {
     let max_query_variants = s.wordings();
-    let page_access_instruction = if opens {
-        "open the page that appears closest to the original source by its number ⟦n⟧"
-    } else {
-        "you cannot open the pages themselves"
-    };
-    let query_limit_instruction = if max_query_variants > 1 {
-        format!("Up to {max_query_variants} formulations of the same search, which count as one search. Do not use them for different questions. ")
-    } else {
-        String::new()
-    };
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": format!(
-                "Search the web. The queries and the goal are sent to {}. The result contains up to ten pages with a few \
-                 passages of each, and is stored completely as sN.txt in your directory; {page_access_instruction}. A search that you or \
-                 another subagent already made in this turn is not repeated and does not count. The number of \
-                 searches is limited, and each result states how many are left.",
-                s.recipient()
-            ),
+            "description": crate::prompts::tools::search_tool_description(&s.recipient(), opens),
             "parameters": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["queries"],
                 "properties": {
                     "queries": {"type": "array", "minItems": 1, "maxItems": max_query_variants, "items": {"type": "string", "maxLength": MAX_QUERY_CHARS},
-                        "description": format!("{query_limit_instruction}Each query consists of three to six words that a relevant page would \
-                            contain, such as names, terms, versions or the text of an error message. Do not write \
-                            your question.")},
-                    "goal": {"type": "string", "maxLength": MAX_GOAL_CHARS, "description": "What you want to know, in one \
-                        sentence. It is used to select the passages, and is also sent."}
+                        "description": crate::prompts::tools::search_queries_description(max_query_variants)},
+                    "goal": {"type": "string", "maxLength": MAX_GOAL_CHARS, "description": crate::prompts::tools::SEARCH_GOAL_DESCRIPTION}
                 }
             }
         }
@@ -555,7 +536,8 @@ pub(crate) fn run(
             match kept {
                 Some(kept) => (kept, false, true),
                 None => {
-                    let error = error.unwrap_or_else(|| "it ended without a word".into());
+                    let error =
+                        error.unwrap_or_else(|| crate::prompts::errors::SEARCH_NO_OUTPUT.into());
                     return Ok((refuse(true, error), None, used));
                 }
             }

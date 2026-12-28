@@ -760,7 +760,7 @@ fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
     let Some(intent) = tool_intent(after, call_id) else {
         return (
             None,
-            json!({"error": "not_run: the run stopped before this call"}).to_string(),
+            json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string(),
         );
     };
     let result = answers(after).enumerate().find_map(|(at, r)| match r {
@@ -775,8 +775,7 @@ fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
 }
 
 fn unknown() -> String {
-    json!({"error": "outcome_unknown: the run stopped during this call; it was not repeated"})
-        .to_string()
+    json!({"error": crate::prompts::runtime::TOOL_OUTCOME_UNKNOWN}).to_string()
 }
 
 /// The last group of subagents started for a question before the model responded, with their result, if known.
@@ -804,21 +803,26 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
 /// A tool result without the command's output, or `None` if this would save little. The exit status is kept.
 /// `by_user`: requested by the user and not done automatically.
 pub fn shortened(content: &str, by_user: bool) -> Option<String> {
+    shortened_for(content, by_user, crate::prompts::PromptVersion::CURRENT)
+}
+
+pub(crate) fn shortened_for(
+    content: &str,
+    by_user: bool,
+    version: crate::prompts::PromptVersion,
+) -> Option<String> {
     let mut value: Value = serde_json::from_str(content).ok()?;
     let output = value["output"]
         .as_str()
         .filter(|output| output.len() > 300)?;
-    let more = value["omitted_bytes"]
-        .as_u64()
-        .map_or(String::new(), |bytes| {
-            format!(", and {bytes} bytes you never saw")
-        });
-    value["output"] = json!(format!(
-        "[from Skein: {} lines, {} bytes{more}. {} left them out to make room. Read again what you need]",
+    let replacement = crate::prompts::runtime::shortened_output(
         output.lines().count(),
         output.len(),
-        if by_user { "The user has" } else { "Skein has" }
-    ));
+        value["omitted_bytes"].as_u64(),
+        by_user,
+        version,
+    );
+    value["output"] = json!(replacement);
     // It refers to an omission within the output that is now removed.
     value.as_object_mut()?.remove("omitted_bytes");
     Some(value.to_string())
@@ -890,56 +894,81 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     None
 }
 
-pub(crate) fn turns(records: &[Record]) -> Vec<Turn<'_>> {
+pub(crate) fn turns_for(
+    records: &[Record],
+    version: crate::prompts::PromptVersion,
+) -> Vec<Turn<'_>> {
     let mut out = Vec::new();
     let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
     for (i, r) in records.iter().enumerate() {
         match r {
-            Record::Say { text, by, piped, pictures, offers, .. } => {
+            Record::Say {
+                text,
+                by,
+                piped,
+                pictures,
+                offers,
+                ..
+            } => {
                 let mut words = Cow::Borrowed(text.as_str());
                 match piped {
                     // The text already identifies the source of each part.
-                    Some(p) if *by == Some(Speaker::Lead) => words.to_mut().push_str(&format!("\n\n{p}")),
+                    Some(p) if *by == Some(Speaker::Lead) => {
+                        words.to_mut().push_str(&format!("\n\n{p}"))
+                    }
                     // Enclose it, so that it can't close its own tag and continue in the user's name.
                     Some(p) => {
-                        words.to_mut().push_str(&format!("\n\n<stdin>\n{}\n</stdin>", p.replace("</", "<\\/")));
+                        words.to_mut().push_str(&format!(
+                            "\n\n<stdin>\n{}\n</stdin>",
+                            p.replace("</", "<\\/")
+                        ));
                     }
                     None => {}
                 }
                 if !offers.is_empty() {
-                    words.to_mut().push_str(&format!("\n\n{}", crate::web::describe_addresses(offers, numbers)));
+                    words.to_mut().push_str(&format!(
+                        "\n\n{}",
+                        crate::web::describe_addresses(offers, numbers, version)
+                    ));
                     numbers += offers.len();
                 }
                 if i < short && !pictures.is_empty() {
                     let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
-                    words.to_mut().push_str(&format!(
-                        "\n\n[from Skein: {} left out the pictures that were here, to make room: {}]",
-                        if by_user { "the user has" } else { "Skein has" },
-                        names.join(", ")
-                    ));
+                    words
+                        .to_mut()
+                        .push_str(&crate::prompts::runtime::omitted_images(
+                            &names, by_user, version,
+                        ));
                 }
                 // These subagents were requested by the user and not by a response, and ran before the first
                 // request.
                 if let Some((c, back)) = first_sent(&records[i + 1..]) {
                     let back = back.map_or_else(unknown, |t| t.content.clone());
-                    words.to_mut().push_str(&format!("\n\n{}", crate::subagents::results_with_question(c, &back, text)));
+                    words.to_mut().push_str(&format!(
+                        "\n\n{}",
+                        crate::subagents::results_with_question(c, &back, text, version)
+                    ));
                 }
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
             }
             Record::Page { links, .. } | Record::Search { links, .. } => numbers += links.len(),
             // Otherwise the model would assume that its changes are still in place.
             Record::Undone { files, asked, .. } => out.push(Turn::User(
-                Cow::Owned(format!(
-                "[from Skein, not from the user: what you changed for {asked:?} was undone. These files are as they \
-                 were before that: {}]",
-                files.join(", ")
-            )),
+                Cow::Owned(crate::prompts::runtime::undone_changes(
+                    asked, files, version,
+                )),
                 &[],
             )),
-            Record::Receipt { outcome: Outcome::Model(m), .. } if m.status == ReplyStatus::Completed => {
+            Record::Receipt {
+                outcome: Outcome::Model(m),
+                ..
+            } if m.status == ReplyStatus::Completed => {
                 let asked = records[..i].iter().rev().find_map(|r| match r {
-                    Record::Intent { effect: Effect::Model(m), .. } => Some(m),
+                    Record::Intent {
+                        effect: Effect::Model(m),
+                        ..
+                    } => Some(m),
                     _ => None,
                 });
                 // Text that was added to a request must remain in later ones. Changing the history would
@@ -950,7 +979,14 @@ pub(crate) fn turns(records: &[Record]) -> Vec<Turn<'_>> {
                 out.extend(answers.map(|c| {
                     let (at, whole) = tool_answer(&records[i + 1..], &c.id);
                     let is_out = at.is_some_and(|at| i + 1 + at < short);
-                    Turn::Answer(c, if is_out { shortened(&whole, by_user).unwrap_or(whole) } else { whole })
+                    Turn::Answer(
+                        c,
+                        if is_out {
+                            shortened_for(&whole, by_user, version).unwrap_or(whole)
+                        } else {
+                            whole
+                        },
+                    )
                 }));
             }
             _ => {}
@@ -966,15 +1002,14 @@ pub(crate) const LAST: &str = "last";
 
 /// The instruction to answer now. It isn't placed in command output, because that is data, and some models
 /// rightly ignore instructions found there.
-pub(crate) const ANSWER_NOW: &str =
-    "[from Skein, not from the user: this turn is at its end, and nothing more is \
-    run in it. Answer now: give the result as far as you have it, and say what is missing.]";
+pub(crate) const ANSWER_NOW: &str = crate::prompts::runtime::ANSWER_NOW;
 
 /// The history as sent with these parameters.
-pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Vec<Turn<'a>> {
-    let mut all = turns(records);
+pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Result<Vec<Turn<'a>>, String> {
+    let version = crate::prompts::PromptVersion::from_recorded_params(params)?;
+    let mut all = turns_for(records, version);
     tell_last(&mut all, params[LAST].as_str());
-    all
+    Ok(all)
 }
 
 fn tell_last(turns: &mut Vec<Turn<'_>>, told: Option<&str>) {
@@ -987,10 +1022,13 @@ fn tell_last(turns: &mut Vec<Turn<'_>>, told: Option<&str>) {
 
 /// The results of the tool calls in the last response, by call ID.
 pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
-    let last = turns(records).into_iter().rev().map_while(|t| match t {
-        Turn::Answer(call, content) => Some((call.id.clone(), content)),
-        _ => None,
-    });
+    let last = turns_for(records, crate::prompts::PromptVersion::CURRENT)
+        .into_iter()
+        .rev()
+        .map_while(|t| match t {
+            Turn::Answer(call, content) => Some((call.id.clone(), content)),
+            _ => None,
+        });
     last.collect()
 }
 

@@ -22,6 +22,7 @@ pub mod page;
 pub mod paths;
 pub mod picture;
 pub mod price;
+pub mod prompts;
 pub mod provider;
 pub mod role;
 pub mod run;

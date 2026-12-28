@@ -275,6 +275,7 @@ fn call_model(
     } = *call;
     let api = Api::of(&cfg.route);
     let mut params = api.params(&cfg.route, tools);
+    crate::prompts::PromptVersion::stamp_live(&mut params);
     if last {
         params[journal::LAST] = json!(journal::ANSWER_NOW);
     }
@@ -669,12 +670,8 @@ pub fn execute(
         (None, _) => Vec::new(),
         (Some(v), None) => vec![v.tool_schema(limits.max_requests)],
         (Some(v), Some(_)) => {
-            let what = match (cfg.web, &cfg.search) {
-                (_, None) => "the pages you opened, each a file N.txt",
-                (true, _) => "what you found, each page you opened a file N.txt and each search a file sN.txt",
-                (false, _) => "what you found, each search a file sN.txt",
-            };
-            vec![v.pages_schema(limits.max_requests, what)]
+            let scope = crate::prompts::tools::exec_online_scope(cfg.web, cfg.search.is_some());
+            vec![v.pages_schema(limits.max_requests, scope)]
         }
     };
     if folder.is_some() {
@@ -1021,9 +1018,9 @@ pub fn execute(
                             }
                         };
                         let result = if answer_now {
-                            refuse("not_run: this turn had come to its answer".to_string())
+                            refuse(crate::prompts::errors::TOOL_REFUSED_ANSWER_NOW.to_string())
                         } else if wall.is_zero() {
-                            refuse("not_run: the time that is left is for your answer".to_string())
+                            refuse(crate::prompts::errors::TOOL_REFUSED_TIME_FOR_ANSWER.to_string())
                         } else if tool_calls > limits.max_tool_calls {
                             refuse(format!(
                                 "tool_call_limit_exceeded: not run, the role allows {} for one turn (max_tool_calls in its file)",

@@ -239,13 +239,9 @@ impl PriceConfig {
         self.with_unit("")
     }
 
-    /// The prices as a model sees them, for the choice of a subagent. The wording is that of older versions: a
-    /// changed tool description would invalidate the provider's cache of existing threads.
+    /// The prices as a model sees them when choosing a subagent.
     pub fn for_models(&self) -> String {
-        self.with_charges(
-            " per million tokens",
-            legacy::write(self).into_iter().chain(self.also.clone()),
-        )
+        self.amounts()
     }
 
     fn with_unit(&self, unit: &str) -> String {
@@ -553,9 +549,11 @@ mod tests {
     }
 
     #[test]
-    fn description_for_models_is_the_same_as_in_older_versions() {
-        assert_eq!(charged().for_models(), old(WRITTEN).amounts());
+    fn description_for_models_uses_standard_price_wording() {
+        assert_eq!(charged().for_models(), charged().amounts());
         assert_eq!(old(WRITTEN).for_models(), old(WRITTEN).amounts());
+        assert!(charged().for_models().contains("$0.005 per request"));
+        assert!(charged().for_models().contains("$1.00 cache write"));
     }
 
     #[test]

@@ -80,7 +80,7 @@ pub fn params(route: &RouteConfig, tools: &[Value]) -> Value {
             })
             .collect();
         params["tools"] = json!([{"type": "namespace", "name": NAMESPACE,
-            "description": "Tools on the user's computer.", "tools": functions}]);
+            "description": crate::prompts::tools::RESPONSES_TOOLS_NAMESPACE_DESCRIPTION, "tools": functions}]);
     }
     params
 }

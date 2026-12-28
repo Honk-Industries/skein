@@ -121,23 +121,13 @@ pub struct Role {
 }
 
 /// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes precedence.
-const BUILT_IN: [(&str, Option<&str>, &str); 5] = [
-    ("audit", None, include_str!("roles/audit.md")),
-    ("plan", None, include_str!("roles/plan.md")),
-    ("research", None, include_str!("roles/research.md")),
-    ("review", None, include_str!("roles/review.md")),
-    (
-        TALK,
-        Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"),
-        include_str!("roles/talk.md"),
-    ),
-];
+const BUILT_IN: [(&str, Option<&str>, &str); 5] = crate::prompts::roles::BUILT_IN_ROLES;
 /// The role for conversation. It has no file access, so it works in any directory.
-pub const TALK: &str = "talk";
+pub const TALK: &str = crate::prompts::roles::TALK_ROLE;
 /// The roles used when the user names none. A project can't override them.
 const DEFAULT_ROLES: [&str; 2] = [PLAIN, TALK];
 /// The role from which roles without settings inherit.
-pub const PLAIN: &str = "look";
+pub const PLAIN: &str = crate::prompts::roles::DEFAULT_LOOK_ROLE;
 const MAX_PROMPT_BYTES: u64 = 64 * 1024;
 
 /// Names are used as file names, so only a restricted character set is allowed.
@@ -1016,8 +1006,10 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
             .map(|m| m.3);
         let paid = match (route.billing, &route.price) {
             (Billing::Metered, Some(p)) => Some(p.for_models()),
-            (Billing::Metered, None) => Some("metered".into()),
-            (Billing::Local, _) => Some("on this computer".into()),
+            (Billing::Metered, None) => {
+                Some(crate::prompts::tools::METERED_MODEL_OFFER_LABEL.into())
+            }
+            (Billing::Local, _) => Some(crate::prompts::tools::LOCAL_MODEL_OFFER_LABEL.into()),
             (Billing::Subscription, _) => None,
         };
         let levels = route.levels();

@@ -95,10 +95,8 @@ pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
             pictures,
             ..
         } if pictures.is_empty() => None,
-        Record::Say { .. } => {
-            Some("what was piped in, a picture or words that may not be the user's")
-        }
-        Record::Undone { .. } => Some("which files were changed"),
+        Record::Say { .. } => Some(crate::prompts::errors::PRIVATE_NON_USER_INPUT),
+        Record::Undone { .. } => Some(crate::prompts::errors::PRIVATE_UNDONE_CHANGES),
         Record::Intent {
             id,
             effect: Effect::Tool(call),
@@ -114,8 +112,7 @@ pub(crate) fn private_source(t: &Thread) -> Option<&'static str> {
         } if result.ran || id != sends => {
             let all = subagents::subagent_results(&result.content);
             let public = !all.is_empty() && all.iter().all(|b| b.requests == 0 || b.outside);
-            (!public)
-                .then_some("files, what commands printed, or what a subagent brought from there")
+            (!public).then_some(crate::prompts::errors::PRIVATE_LOCAL_DATA)
         }
         _ => None,
     })

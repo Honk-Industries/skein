@@ -320,14 +320,21 @@ pub(crate) fn user_addresses(thread: &Thread) -> Vec<String> {
 }
 
 /// The text that informs a subagent of these addresses. `before`: the number of addresses already numbered.
-pub(crate) fn describe_addresses(offers: &[String], before: usize) -> String {
+pub(crate) fn describe_addresses(
+    offers: &[String],
+    before: usize,
+    version: crate::prompts::PromptVersion,
+) -> String {
     let [a, b] = page::MARKS;
     let all = offers
         .iter()
         .enumerate()
         .map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1))
         .collect::<String>();
-    format!("[from Skein: the user wrote these addresses, and you can open them]{all}")
+    format!(
+        "{}{all}",
+        crate::prompts::runtime::user_urls_prefix(version)
+    )
 }
 
 /// The links of a page with their existing or new numbers.
@@ -937,20 +944,14 @@ pub fn tool_schema() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Open a public web page by its number: the number of an address that the user wrote, or of a \
-                link ⟦n⟧ on a page you opened. You cannot open any other address. The complete text of the page is \
-                stored as N.txt in your directory, followed by the addresses of its links. The result shows the \
-                headings and the parts that are relevant to your task, with line numbers. Pages that are generated \
-                by scripts are returned nearly empty. You cannot submit forms or sign in.",
+            "description": crate::prompts::tools::OPEN_TOOL_DESCRIPTION,
             "parameters": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["number"],
                 "properties": {
                     "number": {"type": "integer", "minimum": 1},
-                    "look_for": {"type": "string", "description": "A few other words that the page may use for what \
-                        you are looking for. Parts of the page are found by their words, not by their meaning. These \
-                        words only determine which parts are shown to you, and are not sent to anyone."}
+                    "look_for": {"type": "string", "description": crate::prompts::tools::OPEN_LOOK_FOR_DESCRIPTION}
                 }
             }
         }

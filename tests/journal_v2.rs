@@ -552,3 +552,178 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     })
     .collect()
 }
+
+/// Historical V1 requests (recorded without `prompt_version`) must keep their exact rendered
+/// hashes across all three transports, while newly stamped V2 requests render with clean live
+/// templates and never emit legacy `"helper"` wording.
+#[test]
+fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
+    use skein::journal::{ModelRequest, Speaker, ToolResult};
+    use skein::money::{BillingOutcome, PicoUsd};
+    use skein::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
+
+    let legacy_call = ToolCall {
+        id: "by-user".into(),
+        kind: "function".into(),
+        function: ToolCallFunction {
+            name: "delegate".into(),
+            arguments: json!({"helpers": [{"name": "a", "task": "Inspect src"}]}).to_string(),
+        },
+    };
+    let legacy_receipt = ToolResult {
+        ran: true,
+        error: None,
+        content: json!({"helpers": [
+            {"name": "a", "state": "finished", "answer": "Looks clean.", "requests": 1},
+            {"name": "b", "state": "failed"},
+        ]})
+        .to_string(),
+        used: None,
+    };
+    let mut records = vec![
+        Record::Open {
+            thread: "a".repeat(32),
+            renderer: 1,
+            unix_ms: 1,
+            role: Some("look".into()),
+            version: Some("0.2.0".into()),
+            forked_from: None,
+        },
+        Record::Say {
+            text: "Check https://example.com/spec".into(),
+            by: Some(Speaker::Owner),
+            piped: None,
+            pictures: Vec::new(),
+            note: None,
+            with: Vec::new(),
+            offers: vec!["https://example.com/spec".into()],
+            after: None,
+        },
+        Record::Intent {
+            id: "by-user-1".into(),
+            effect: Effect::Tool(legacy_call),
+        },
+        Record::Receipt {
+            id: "by-user-1".into(),
+            duration_ms: 10,
+            outcome: Outcome::Tool(legacy_receipt),
+        },
+        Record::Undone {
+            files: vec!["src/main.rs".into()],
+            asked: "edit".into(),
+            commands: vec!["t1".into()],
+        },
+    ];
+
+    for (api, url) in [
+        (Api::Chat, "https://openrouter.ai/api/v1"),
+        (Api::Responses, "https://api.openai.com/v1"),
+        (Api::ClaudeCode, "https://api.anthropic.com"),
+    ] {
+        // Pre-versioning V1 intent: absent `prompt_version` reproduces historical V1 bytes verbatim.
+        let v1_params = json!({"model": "claude-sonnet-5-6"});
+        let v1_body = journal::request(api, url, Some("sys"), &v1_params, &records).unwrap();
+        let v1_text = String::from_utf8(v1_body.clone()).unwrap();
+        assert!(
+            v1_text.contains("<helper name=\\\"a\\\">")
+                && v1_text.contains("without a word")
+                && v1_text.contains("the user wrote these addresses")
+                && v1_text.contains("what you changed for"),
+            "{api:?} V1 must preserve historical text: {v1_text}"
+        );
+        if api == Api::ClaudeCode {
+            assert!(
+                v1_text.contains("<user> is the person you work for"),
+                "{v1_text}"
+            );
+        }
+
+        // Record the V1 intent and verify rebuild_request matches its SHA-256 exactly.
+        let v1_index = records.len();
+        records.push(Record::Intent {
+            id: format!("v1-{api:?}"),
+            effect: Effect::Model(ModelRequest {
+                api,
+                base_url: url.into(),
+                billing: None,
+                system: Some("sys".into()),
+                params: v1_params,
+                request_sha256: sha256_hex(&v1_body),
+                price: None,
+                reserved: PicoUsd::ZERO,
+            }),
+        });
+        let rebuilt_v1 = journal::rebuild_request(&records, v1_index).unwrap();
+        assert_eq!(sha256_hex(&rebuilt_v1), sha256_hex(&v1_body));
+
+        // Add a completed Claude reply with signed reasoning on V1 to verify V2 omits V1 reasoning.
+        records.push(Record::Receipt {
+            id: format!("v1-{api:?}"),
+            duration_ms: 5,
+            outcome: Outcome::Model(Box::new(ModelReply {
+                status: ReplyStatus::Completed,
+                http_status: Some(200),
+                response_provider: None,
+                response_model: Some("claude-sonnet-5-6".into()),
+                response_effort: None,
+                response_tier: None,
+                response_id: None,
+                prompt_tokens: Some(10),
+                cached_tokens: None,
+                cache_write_tokens: None,
+                completion_tokens: Some(5),
+                reasoning_tokens: None,
+                billing: BillingOutcome::NotMetered,
+                text: "v1 reply".into(),
+                tool_calls: Vec::new(),
+                items: vec![json!({"type": "reasoning.encrypted", "data": "sig-v1"})],
+                request_id: None,
+                again_in: None,
+                raw: String::new(),
+                error: None,
+            })),
+        });
+
+        // Live V2 intent on the exact same historical records: never emits legacy helper wording,
+        // strips `prompt_version` from wire JSON, and omits Claude's V1 bound reasoning.
+        let mut v2_params = json!({"model": "claude-sonnet-5-6"});
+        skein::prompts::PromptVersion::stamp_live(&mut v2_params);
+        let v2_body = journal::request(api, url, Some("sys"), &v2_params, &records).unwrap();
+        let v2_json: Value = serde_json::from_slice(&v2_body).unwrap();
+        assert!(
+            v2_json.get("prompt_version").is_none(),
+            "prompt_version must never appear on the wire"
+        );
+        let v2_text = String::from_utf8(v2_body.clone()).unwrap();
+        assert!(
+            v2_text.contains("<subagent name=\\\"a\\\">")
+                && !v2_text.contains("<helper")
+                && !v2_text.contains("without a word")
+                && !v2_text.contains("They brought nothing back")
+                && v2_text.contains("URLs provided by the user")
+                && v2_text.contains("the file changes from"),
+            "{api:?} V2 must use live wording: {v2_text}"
+        );
+        if api == Api::Chat {
+            assert!(
+                !v2_text.contains("sig-v1"),
+                "Claude bound reasoning from V1 must be omitted when upgrading to V2"
+            );
+        }
+        if api == Api::ClaudeCode {
+            assert!(
+                v2_text.contains("Conversation history follows."),
+                "{v2_text}"
+            );
+        }
+
+        // Unsupported prompt_version must fail closed rather than falling back to V1 or V2.
+        let bad_params = json!({"model": "claude-sonnet-5-6", "prompt_version": 99});
+        let err = journal::request(api, url, Some("sys"), &bad_params, &records)
+            .expect_err("unsupported prompt_version must fail closed");
+        assert!(err.contains("unsupported prompt_version"), "{err}");
+
+        // Restore prefix for next transport check.
+        records.truncate(v1_index);
+    }
+}

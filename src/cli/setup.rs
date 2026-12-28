@@ -247,14 +247,14 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
             all.extend(chatgpt_routes);
         }
         let mut role = json!({"routes": all, "view": {"read": ["."]},
-            "system_prompt": "Answer from the files, and cite the file and line for each claim. If the directory has an AGENTS.md, read it first.",
+            "system_prompt": skein::prompts::roles::DEFAULT_LOOK_PROMPT,
             "limits": {"max_requests": 20, "max_tool_calls": 40, "max_wall_seconds": 600}});
         if !sandbox::SANDBOX_AVAILABLE {
             write_stdout(
                 "On this system, Skein currently supports conversation only, because sandboxing is not implemented.\n",
             )?;
             role = json!({"routes": role["routes"], "view": null,
-                "system_prompt": "You cannot access files. Answer from the information in the question, and say what other information you need."});
+                "system_prompt": skein::prompts::roles::DEFAULT_LOOK_NO_SANDBOX_PROMPT});
         }
         write_new(&config, "roles/look.json", &role)?;
     }
@@ -277,7 +277,7 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
                 }
             }
             let role = json!({"routes": routes, "view": {"read": read, "write": ["."], "timeout_seconds": 300},
-                "system_prompt": "Implement the requested change in the files, without unrelated modifications. If the directory has an AGENTS.md, read it first. Read a file before you change it, and review the result. Build and test it if that is possible without network access. At the end, report what you changed and what you could not verify.",
+                "system_prompt": skein::prompts::roles::DEFAULT_EDIT_PROMPT,
                 "limits": {"max_requests": 40, "max_tool_calls": 80, "max_wall_seconds": 1800}});
             write_new(&config, "roles/edit.json", &role)?;
         }

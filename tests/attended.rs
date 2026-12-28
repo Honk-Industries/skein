@@ -2417,7 +2417,7 @@ fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
     let body = m.body(1);
     let first = body["messages"][1]["content"].as_str().unwrap();
     assert!(
-        first.contains("from Skein") && first.ends_with("to make room: a.png]"),
+        first.contains("from Skein") && first.ends_with("to free context: a.png]"),
         "{}",
         &first[first.len() - 200..]
     );

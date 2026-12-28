@@ -1583,7 +1583,7 @@ fn automatic_shortening_applies_only_to_subagents_or_enabled_routes() {
         .map(|m| m["content"].as_str().unwrap())
         .collect();
     assert!(
-        outputs[0].contains("Skein has left them out to make room"),
+        outputs[0].contains("omitted by Skein to free context"),
         "{}",
         outputs[0]
     );
