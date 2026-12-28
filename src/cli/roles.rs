@@ -52,7 +52,7 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             let first = role.files.first().filter(|_| role.from != From::Skein);
             // The version of this document. The list of roles below is a separate document with its own version.
             let page = json!({"skein_role": 3, "name": name, "facts": facts, "prompt": prompt, "file": first,
-                "settings": settings(&config, name, &role), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
+                "settings": settings(&config, name, &role, &here), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
             return write_stdout(&format!("{page}\n"))
                 .map(|()| 0)
                 .map_err(Fail::from);
@@ -79,10 +79,61 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
         let default_role = role::default_role(&config, &here);
         let one = |(role, name): &(Result<Role, String>, String)| {
             let ok = role.as_ref().ok();
-            json!({"name": single_line(name), "about": ok.map(|r| single_line(&r.summary(&config, &here))), "trouble": role.as_ref().err().map(|e| single_line(plain(e))),
-                "project": ok.is_some_and(|r| r.from == From::Project), "for": ok.and_then(purpose),
-                "blocked_reason": ok.and_then(|r| r.blocked_reason(&config, &here)).map(|e| single_line(&e).to_string()), "default": name == default_role,
-                "reach": ok.map(|r| single_line(&brief_reach(r))), "files": ok.map(Files::of), "web": ok.is_some_and(Role::subagents_can_go_online)})
+            let mut row = json!({
+                "name": single_line(name),
+                "about": ok.map(|r| single_line(&r.summary(&config, &here))),
+                "trouble": role.as_ref().err().map(|e| single_line(plain(e))),
+                "project": ok.is_some_and(|r| r.from == From::Project),
+                "for": ok.and_then(purpose),
+                "blocked_reason": ok.and_then(|r| r.blocked_reason(&config, &here)).map(|e| single_line(&e).to_string()),
+                "default": name == default_role,
+                "reach": ok.map(|r| single_line(&brief_reach(r))),
+                "files": ok.map(Files::of),
+                "web": ok.is_some_and(Role::subagents_can_go_online),
+            });
+            if let Some(r) = ok {
+                let obj = row.as_object_mut().expect("role row is an object");
+                obj.insert("source".into(), json!(r.source_label()));
+                if let Some(like) = &r.like {
+                    obj.insert("inherits".into(), json!(like));
+                }
+                if !r.routes.is_empty() {
+                    obj.insert("routes".into(), json!(r.routes));
+                }
+                if let Some(pref) = &r.preferred_model {
+                    obj.insert("preferred_model".into(), json!(pref));
+                }
+                if !r.delegate_roles.is_empty() {
+                    obj.insert("delegate_roles".into(), json!(r.delegate_roles));
+                    obj.insert("auto_delegate".into(), json!(r.auto_delegate));
+                }
+                if !r.allow_project_roles.is_empty() {
+                    obj.insert("allow_project_roles".into(), json!(r.allow_project_roles));
+                }
+                let shadowed: Vec<String> = role::precedence_layers(&config, name, &here)
+                    .into_iter()
+                    .filter(|l| !l.active)
+                    .map(|l| {
+                        let kind = match l.from {
+                            From::User => "user",
+                            From::Project => "project",
+                            From::Skein => "built-in",
+                        };
+                        match l.note {
+                            Some(note) => format!("{kind} ({note})"),
+                            None => kind.into(),
+                        }
+                    })
+                    .collect();
+                if !shadowed.is_empty() {
+                    obj.insert("precedence_shadowed".into(), json!(shadowed));
+                }
+                let delegatable_by = leads_allowing(&config, name, &all, &here);
+                if !delegatable_by.is_empty() {
+                    obj.insert("delegatable_by".into(), json!(delegatable_by));
+                }
+            }
+            row
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
         return write_stdout(&format!("{}\n", json!({"skein_role": 1, "roles": rows})))
@@ -104,10 +155,37 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
     Ok(0)
 }
 
+/// Lead roles that currently allow delegating to `target` (respecting project-role opt-in).
+fn leads_allowing(
+    config: &Path,
+    target: &str,
+    all: &[(Result<Role, String>, String)],
+    here: &Path,
+) -> Vec<String> {
+    let mut leads = Vec::new();
+    for (lead_res, lead_name) in all {
+        if lead_name == target {
+            continue;
+        }
+        let Ok(lead) = lead_res else { continue };
+        if !lead.delegate_roles.iter().any(|r| r == target) {
+            continue;
+        }
+        let offers = role::settings(config, lead_name, None, here)
+            .map(|(c, _)| c.subagents)
+            .unwrap_or_default();
+        if role::evaluate_specialist(config, lead, &offers, target, here).is_ok() {
+            leads.push(lead_name.clone());
+        }
+    }
+    leads
+}
+
 /// The effective properties of a new thread in this role and directory, which can differ from the role's
 /// file.
 fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
+    let mut errors = Vec::new();
     out.extend(role.about.as_ref().map(|a| {
         (
             "for",
@@ -126,15 +204,66 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         .join(", ");
     out.push((
         "from",
-        [role.origin(), files]
+        [role.origin(), files.clone()]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(": "),
     ));
+    let source_desc = if files.is_empty() {
+        role.source_label().to_string()
+    } else {
+        format!("{} ({files})", role.source_label())
+    };
+    out.push(("source", source_desc));
+    let layers = role::precedence_layers(config, name, here);
+    let shadowed: Vec<String> = layers
+        .iter()
+        .filter(|l| !l.active)
+        .map(|l| {
+            let kind = match l.from {
+                From::User => "user",
+                From::Project => "project",
+                From::Skein => "built-in",
+            };
+            let paths = l
+                .files
+                .iter()
+                .map(|p| short(p))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let loc = if paths.is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind} {paths}")
+            };
+            match &l.note {
+                Some(note) => format!("{loc}: {note}"),
+                None => loc,
+            }
+        })
+        .collect();
+    let prec_desc = if shadowed.is_empty() {
+        format!("{} (order: user > project > built-in)", role.source_label())
+    } else {
+        format!(
+            "{} (order: user > project > built-in; {})",
+            role.source_label(),
+            shadowed.join("; ")
+        )
+    };
+    out.push(("precedence", prec_desc));
+    out.push((
+        "inherits",
+        match &role.like {
+            Some(parent) => format!("{parent} (permission source)"),
+            None => "none (defines own routes)".into(),
+        },
+    ));
     let mut known: Option<RunConfig> = None;
     let mut spends = false;
     let mut routes = Vec::new();
+    let default_route = role.default_route().map(str::to_string);
     for route in &role.routes {
         let read = role::settings(config, name, Some(route), here);
         let read = read.and_then(|(c, _)| find_files(&c.route).map(|()| c));
@@ -148,12 +277,16 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 }
                 words
             }
-            Err(e) => format!(
-                "not usable: {}",
-                plain(&route_problem(&config.join("routes"), route, e))
-            ),
+            Err(e) => {
+                let reason = plain(&route_problem(&config.join("routes"), route, e)).to_string();
+                errors.push(format!("route {route}: {reason}"));
+                format!("not usable: {reason}")
+            }
         };
-        let first = if routes.is_empty() {
+        let is_default = default_route.as_deref() == Some(route.as_str());
+        let first = if is_default && role.preferred_model.as_deref() == Some(route.as_str()) {
+            " · preferred (default)"
+        } else if is_default {
             " · the default"
         } else {
             ""
@@ -163,6 +296,9 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     let Some(cfg) = known else {
         out.push(("files", role.reach()));
         out.extend(routes);
+        if !errors.is_empty() {
+            out.push(("errors", errors.join("; ")));
+        }
         return out;
     };
     match &cfg.view {
@@ -180,11 +316,13 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                         .collect::<Vec<_>>(),
                 ),
             ));
-            let blocked = role
-                .blocked_reason(config, here)
-                .map_or(String::new(), |why| {
-                    format!("not available here: {why}; otherwise ")
-                });
+            let blocked_why = role.blocked_reason(config, here);
+            if let Some(why) = &blocked_why {
+                errors.push(format!("directory blocked: {why}"));
+            }
+            let blocked = blocked_why.map_or(String::new(), |why| {
+                format!("not available here: {why}; otherwise ")
+            });
             out.push((
                 "commands",
                 format!(
@@ -208,11 +346,14 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         "a turn",
         format!("{turn} or {} minutes", limits.max_wall_seconds.div_ceil(60)),
     ));
-    if role.can_start_subagents() {
-        // The subagents available with the default route. With another route, that route is available as well.
-        let of_first = role::settings(config, name, None, here)
+    let of_first = if role.can_start_subagents() {
+        role::settings(config, name, None, here)
             .map(|(c, _)| c.subagents)
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if role.can_start_subagents() {
         let on = of_first
             .iter()
             .map(|o| o.route.as_str())
@@ -223,12 +364,54 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             match on.is_empty() || limits.max_subagent_requests == 0 {
                 true => "none".into(),
                 false => format!(
-                    "on {on}, {} requests per turn in total",
-                    limits.max_subagent_requests
+                    "on {on}, {} requests per turn in total, max concurrency {}",
+                    limits.max_subagent_requests, limits.max_subagent_concurrency
                 ),
             },
         ));
     }
+    // Delegation policy and specialist eligibility (both as a lead and as a specialist).
+    let mut deleg_parts = Vec::new();
+    if role.delegate_roles.is_empty() {
+        deleg_parts.push("no specialist roles enabled (inherits lead role only)".to_string());
+    } else {
+        let mode = if role.auto_delegate {
+            "automatic selection enabled"
+        } else {
+            "manual only (-w / /with; automatic model selection disabled)"
+        };
+        deleg_parts.push(mode.to_string());
+        let mut eligible = Vec::new();
+        for spec_name in &role.delegate_roles {
+            match role::evaluate_specialist(config, role, &of_first, spec_name, here) {
+                Ok(offer) => eligible.push(format!("{}: {}", offer.role, offer.summary)),
+                Err(why) => {
+                    errors.push(format!("delegate role {spec_name}: {why}"));
+                    eligible.push(format!("{spec_name}: ineligible ({why})"));
+                }
+            }
+        }
+        if !eligible.is_empty() {
+            deleg_parts.push(format!("specialists: {}", eligible.join(" | ")));
+        }
+        if !role.allow_project_roles.is_empty() {
+            deleg_parts.push(format!(
+                "project role opt-ins: {}",
+                role.allow_project_roles.join(", ")
+            ));
+        }
+    }
+    let all_roles: Vec<_> = role::all(config, here)
+        .into_iter()
+        .map(|n| (role::open(config, &n, here), n))
+        .collect();
+    let leads = leads_allowing(config, name, &all_roles, here);
+    if !leads.is_empty() {
+        deleg_parts.push(format!("delegatable by: {}", leads.join(", ")));
+    } else if role.from == From::Project {
+        deleg_parts.push("not opted in for delegation (project role requires explicit allow_project_roles opt-in)".to_string());
+    }
+    out.push(("delegation", deleg_parts.join(" · ")));
     out.push((
         "the web",
         match cfg.web {
@@ -252,6 +435,15 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             None => "none".into(),
         },
     ));
+    if !role.mcp.is_empty() {
+        out.push(("mcp", role.mcp.join(", ")));
+    }
+    if !role.tools.is_empty() {
+        out.push(("tools", role.tools.join(", ")));
+    }
+    if role.clarify {
+        out.push(("clarify", "on (ask_user enabled)".into()));
+    }
     if spends || cfg.search.is_some() {
         let stop = cfg
             .stop
@@ -264,6 +456,9 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 stop.0, stop.1
             ),
         ));
+    }
+    if !errors.is_empty() {
+        out.push(("errors", errors.join("; ")));
     }
     out
 }
@@ -342,7 +537,7 @@ fn services(config: &Path) -> Vec<String> {
 /// The settings that can be changed without an editor, in display order, with their current values and the
 /// available choices. `many` marks settings that accept several values, which are toggled individually. In each
 /// choice, `sets` is the value for `skein role -s KEY=VALUE`, or null if the choice can't be made.
-fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
+fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     let (view, limits, stop, subagents) = role.parts();
     let mut out = Vec::new();
     let mut row = |group: &str,
@@ -355,7 +550,13 @@ fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
             .into_iter()
             .map(|(v, description, on)| json!({"value": v, "description": single_line(&description), "on": on}))
             .collect();
-        let many = ["routes", "subagents"].contains(&key);
+        let many = [
+            "routes",
+            "subagents",
+            "delegate_roles",
+            "allow_project_roles",
+        ]
+        .contains(&key);
         out.push(
             json!({"group": group, "key": key, "label": label, "about": about, "is": single_line(&is), "choices": all, "many": many}),
         );
@@ -507,6 +708,89 @@ fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
             is,
             all,
         );
+        let available_roles = role::all(config, cwd);
+        let mut specialist_choices = vec![(
+            to_text("none"),
+            to_text("subagents inherit the lead role only"),
+            role.delegate_roles.is_empty(),
+        )];
+        for role_name in &available_roles {
+            let desc = match role::open(config, role_name, cwd) {
+                Ok(r) => {
+                    let src = r.source_label();
+                    match purpose(&r) {
+                        Some(p) => format!("[{src}] {p}"),
+                        None => format!("[{src}] {}", r.reach()),
+                    }
+                }
+                Err(e) => format!("not usable: {}", plain(&e)),
+            };
+            let on = role.delegate_roles.contains(role_name);
+            specialist_choices.push((role_name.clone(), desc, on));
+        }
+        let deleg_is = if role.delegate_roles.is_empty() {
+            to_text("none")
+        } else {
+            role.delegate_roles.join(", ")
+        };
+        row(
+            "Delegation",
+            "delegate_roles",
+            "Specialist roles",
+            "Specialist roles this lead may delegate to. Effective permissions, routes, and limits are always the intersection of lead and specialist.",
+            deleg_is,
+            specialist_choices,
+        );
+        if !role.delegate_roles.is_empty() {
+            row(
+                "Delegation",
+                "auto_delegate",
+                "Auto-select role",
+                "Whether the model may automatically choose among allowed specialist roles. Turn off to allow specialist selection only via -w / /with.",
+                to_text(if role.auto_delegate { "on" } else { "off" }),
+                vec![
+                    (
+                        to_text("on"),
+                        to_text("lead model may choose among eligible specialist roles"),
+                        role.auto_delegate,
+                    ),
+                    (
+                        to_text("off"),
+                        to_text("only the user (-w / /with) may select specialist roles"),
+                        !role.auto_delegate,
+                    ),
+                ],
+            );
+            let mut proj_choices = vec![(
+                to_text("none"),
+                to_text("do not allow project-defined roles for delegation"),
+                role.allow_project_roles.is_empty(),
+            )];
+            for role_name in &role.delegate_roles {
+                let on = role.allow_project_roles.contains(role_name);
+                let desc = match role::open(config, role_name, cwd) {
+                    Ok(r) if r.from == From::Project => {
+                        "project-defined role in .skein/roles (explicit opt-in required)".into()
+                    }
+                    Ok(r) => format!("currently {} role", r.source_label()),
+                    Err(_) => "not currently defined".into(),
+                };
+                proj_choices.push((role_name.clone(), desc, on));
+            }
+            let proj_is = if role.allow_project_roles.is_empty() {
+                to_text("none")
+            } else {
+                role.allow_project_roles.join(", ")
+            };
+            row(
+                "Delegation",
+                "allow_project_roles",
+                "Project opt-in",
+                "Project-defined roles (.skein/roles) explicitly opted in for delegation. Required before delegating to any project role.",
+                proj_is,
+                proj_choices,
+            );
+        }
     }
     // The current value is always included.
     let numbers = |of: &[u64], now: u64, unit: &str| -> Vec<(String, String, bool)> {
@@ -550,6 +834,20 @@ fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
             limits.max_tool_calls.into(),
             &[20, 40, 80, 200, 500],
             "commands",
+        );
+    }
+    if role.can_start_subagents() {
+        row(
+            "Turn limits",
+            "concurrency",
+            "Subagent concurrency",
+            "Maximum number of subagents allowed to run simultaneously (1 to 8).",
+            format!("{}", limits.max_subagent_concurrency),
+            numbers(
+                &[1, 2, 4, 8],
+                limits.max_subagent_concurrency.into(),
+                "concurrent",
+            ),
         );
     }
     if role
@@ -607,8 +905,8 @@ fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
 }
 
 /// The settings of a role for its page, including the effect of each choice and of a reset.
-fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
-    let mut out = setting_rows(config, role);
+fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
+    let mut out = setting_rows(config, role, here);
     // Mark the choices that would extend the role's permissions. This is determined by comparing the
     // resulting roles, not inferred from the setting.
     let own = fs::read_to_string(config.join(format!("roles/{name}.json")));
@@ -657,7 +955,7 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
             .and_then(|t| role::preview(config, name, &t, None).ok());
         row["reset"] = match default {
             Some(then) => {
-                let is = setting_rows(config, &then)
+                let is = setting_rows(config, &then, here)
                     .iter()
                     .find(|x| x["key"] == row["key"])
                     .map_or(Value::Null, |x| x["is"].clone());
@@ -672,7 +970,10 @@ fn settings(config: &Path, name: &str, role: &Role) -> Vec<Value> {
 /// The complete value of a setting after one of its values was turned on or off. `None` if that would leave a
 /// role without models.
 fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
-    let alone = |v: &str| key == "subagents" && ["auto", "none"].contains(&v);
+    let alone = |v: &str| {
+        (key == "subagents" && ["auto", "none"].contains(&v))
+            || (["delegate_roles", "allow_project_roles"].contains(&key) && v == "none")
+    };
     if alone(value) {
         return Some(value.to_string());
     }
@@ -688,7 +989,7 @@ fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
     }
     match (all.is_empty(), key) {
         (false, _) => Some(all.join(",")),
-        (true, "subagents") => Some("none".into()),
+        (true, "subagents" | "delegate_roles" | "allow_project_roles") => Some("none".into()),
         (true, _) => None,
     }
 }
@@ -776,6 +1077,33 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
             added_tools.join(", ")
         ));
     }
+    let added_delegates: Vec<&str> = new
+        .delegate_roles
+        .iter()
+        .filter(|name| !old.delegate_roles.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_delegates.is_empty() {
+        out.push(format!(
+            "lead can delegate to specialist roles: {}",
+            added_delegates.join(", ")
+        ));
+    }
+    if new.auto_delegate && !old.auto_delegate && !new.delegate_roles.is_empty() {
+        out.push("lead model can automatically select allowed specialist roles".into());
+    }
+    let added_proj_roles: Vec<&str> = new
+        .allow_project_roles
+        .iter()
+        .filter(|name| !old.allow_project_roles.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_proj_roles.is_empty() {
+        out.push(format!(
+            "project-defined roles opted in for delegation: {}",
+            added_proj_roles.join(", ")
+        ));
+    }
     if let Some(n) = new
         .search
         .as_ref()
@@ -801,9 +1129,8 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         ));
     }
     if let Some(n) = new
-        .routes
-        .first()
-        .filter(|n| old.routes.first() != Some(n) && paid(n))
+        .default_route()
+        .filter(|n| old.default_route() != Some(*n) && paid(&n.to_string()))
     {
         out.push(format!("{n}, which is metered, becomes the default model"));
     }
@@ -854,6 +1181,12 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         limits.max_searches.into(),
         "searches",
     );
+    if limits.max_subagent_concurrency > was.max_subagent_concurrency {
+        out.push(format!(
+            "up to {} subagents can run concurrently instead of {}",
+            limits.max_subagent_concurrency, was.max_subagent_concurrency
+        ));
+    }
     // An amount that can't be read allows nothing.
     let picos = |s: &str| skein::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
     let more = |a: &str, b: &str| picos(b) > picos(a);
@@ -1046,6 +1379,14 @@ fn with_setting(
             all.insert(0, first);
             ("routes".into(), json!(all))
         }
+        "preferred_model" if value == "default" => ("preferred_model".into(), Value::Null),
+        "preferred_model" => {
+            let all: Vec<String> = serde_json::from_value(now("routes")).unwrap_or_default();
+            if !all.iter().any(|n| n == value) {
+                return Err(format!("{value:?} is not one of its models"));
+            }
+            ("preferred_model".into(), json!(value))
+        }
         "effort" if value == "default" => ("effort".into(), Value::Null),
         "effort" if EFFORTS.contains(&value) => ("effort".into(), json!(value)),
         "effort" => return Err(format!("effort must be default, {}, not {value:?}", EFFORTS.join(", "))),
@@ -1055,6 +1396,23 @@ fn with_setting(
                 "auto" => Value::Null,
                 "none" => json!([]),
                 _ => json!(list(value)),
+            },
+        ),
+        "delegate_roles" => (
+            "delegate_roles".into(),
+            if value == "none" {
+                json!([])
+            } else {
+                json!(list(value))
+            },
+        ),
+        "auto_delegate" => ("auto_delegate".into(), json!(on()?)),
+        "allow_project_roles" => (
+            "allow_project_roles".into(),
+            if value == "none" {
+                json!([])
+            } else {
+                json!(list(value))
             },
         ),
         "web" | "search" if !SANDBOX_AVAILABLE && value != "off" => {
@@ -1084,13 +1442,14 @@ fn with_setting(
         "minutes" => part("limits", "max_wall_seconds", json!(count()?.saturating_mul(60))),
         "requests" => part("limits", "max_requests", json!(count()?)),
         "commands" => part("limits", "max_tool_calls", json!(count()?)),
+        "concurrency" => part("limits", "max_subagent_concurrency", json!(count()?)),
         "warn" => part("stop", "warn_usd", json!(value)),
         "stop" => part("stop", "stop_usd", json!(value)),
         "about" => ("about".into(), json!(value)),
         _ => {
             return Err(format!(
-                "unknown setting {key:?}; valid settings are files, web, clarify, mcp, tools, search, routes, default, effort, subagents, minutes, \
-                 requests, commands, warn, stop and about"
+                "unknown setting {key:?}; valid settings are files, web, clarify, mcp, tools, search, routes, default, preferred_model, effort, subagents, delegate_roles, auto_delegate, allow_project_roles, minutes, \
+                 requests, commands, concurrency, warn, stop and about"
             ))
         }
     };
@@ -1107,9 +1466,21 @@ fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<Str
         "minutes" => ("limits", Some("max_wall_seconds")),
         "requests" => ("limits", Some("max_requests")),
         "commands" => ("limits", Some("max_tool_calls")),
+        "concurrency" => ("limits", Some("max_subagent_concurrency")),
         "warn" => ("stop", Some("warn_usd")),
         "stop" => ("stop", Some("stop_usd")),
-        "web" | "clarify" | "mcp" | "tools" | "search" | "routes" | "effort" | "subagents"
+        "web"
+        | "clarify"
+        | "mcp"
+        | "tools"
+        | "search"
+        | "routes"
+        | "preferred_model"
+        | "effort"
+        | "subagents"
+        | "delegate_roles"
+        | "auto_delegate"
+        | "allow_project_roles"
         | "about" => (key, None),
         "default" => ("routes", None),
         _ => return Err(format!("unknown setting {key:?}")),

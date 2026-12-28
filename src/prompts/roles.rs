@@ -9,8 +9,9 @@ pub(crate) const DEFAULT_LOOK_ROLE: &str = "look";
 
 /// Built-in role definitions: `(name, default_settings_json, markdown_prompt)`.
 /// A user-defined role with the same name takes precedence.
-pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 5] = [
+pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 7] = [
     ("audit", None, include_str!("roles/audit.md")),
+    ("debug", None, include_str!("roles/debug.md")),
     ("plan", None, include_str!("roles/plan.md")),
     ("research", None, include_str!("roles/research.md")),
     ("review", None, include_str!("roles/review.md")),
@@ -19,6 +20,7 @@ pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 5] = [
         Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"),
         include_str!("roles/talk.md"),
     ),
+    ("test", None, include_str!("roles/test.md")),
 ];
 
 /// Initial `system_prompt` written once into `~/.config/skein/roles/look.json` on platforms

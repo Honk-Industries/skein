@@ -1194,9 +1194,11 @@ pub fn execute(
                                         // pages.
                                         page_cache = Some(Arc::new(PageCache::open(dir)?));
                                     }
+                                    let max_concurrency = limits.max_subagent_concurrency as usize;
                                     let mut run = || {
                                         let began = Instant::now();
-                                        let (done, requests, sent) = subagents::send(&jobs);
+                                        let (done, requests, sent) =
+                                            subagents::send(&jobs, max_concurrency);
                                         took = began.elapsed();
                                         of_subagents += requests;
                                         searches += sent;

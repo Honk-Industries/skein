@@ -76,6 +76,14 @@ pub(crate) fn delegate_model_description(models_list: &str) -> String {
     )
 }
 
+pub(crate) fn delegate_role_description(specialists_list: &str) -> String {
+    format!(
+        "Optional specialist role explicitly allowed by the user. Omit to inherit the lead's role. \
+         Permissions, routes, and limits are bounded by the intersection of the lead and specialist. \
+         A continued subagent keeps its role. Eligible specialists: {specialists_list}"
+    )
+}
+
 pub(crate) const DELEGATE_EFFORT_DESCRIPTION: &str =
     "Reasoning effort. Omit it unless the task needs more or less than usual.";
 

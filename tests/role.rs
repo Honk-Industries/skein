@@ -1191,7 +1191,7 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     assert_eq!(is("", "default"), ["talk"]);
     assert_eq!(
         is("", "blocked_reason"),
-        ["edit", "look", "audit", "plan", "research", "review"]
+        ["edit", "look", "audit", "debug", "plan", "research", "review", "test"]
     );
     assert_eq!(
         (is("work", "default"), is("work", "blocked_reason")),
@@ -1471,5 +1471,180 @@ fn json_settings_can_be_edited_directly() {
         !o.status.success() && read("theirs.json").is_err(),
         "{}",
         err(&o)
+    );
+}
+
+#[test]
+fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency() {
+    let home = Home::new();
+    for (what, value) in [
+        ("preferred_model", json!("plain")),
+        ("delegate_roles", json!(["review"])),
+        ("auto_delegate", json!(true)),
+        ("allow_project_roles", json!(["notes"])),
+    ] {
+        home.project(
+            "sly.json",
+            &json!({"like": "look", what: value}).to_string(),
+        );
+        let out = home.skein(&["role", "sly"]);
+        assert!(
+            !out.status.success()
+                && err(&out).contains(&format!("a project role can't set {what:?}")),
+            "{what}: {}",
+            err(&out)
+        );
+    }
+    home.user_config(
+        "roles/look.json",
+        &json!({
+            "routes": ["deep", "plain"],
+            "system_prompt": "Look.",
+            "view": {"read": ["."]},
+            "limits": {"max_subagent_concurrency": 3}
+        })
+        .to_string(),
+    );
+    home.project(
+        "sly.json",
+        &json!({"like": "look", "limits": {"max_subagent_concurrency": 8}}).to_string(),
+    );
+    let clamped = home.cfg("sly").limits.unwrap();
+    assert_eq!(clamped.max_subagent_concurrency, 3);
+    home.project(
+        "sly.json",
+        &json!({"like": "look", "limits": {"max_subagent_concurrency": 1}}).to_string(),
+    );
+    assert_eq!(home.cfg("sly").limits.unwrap().max_subagent_concurrency, 1);
+}
+
+#[test]
+fn role_discovery_reports_source_precedence_inheritance_delegation_and_errors() {
+    let home = Home::new();
+    // Create a project role and a user specialist with preferred_model and effort.
+    home.project(
+        "arch.md",
+        "# Skein architecture reviewer\n\nCheck invariants.",
+    );
+    home.project(
+        "review.md",
+        "# Shadowed project review\n\nProject override.",
+    );
+    home.user_config(
+        "roles/rust.json",
+        &json!({
+            "like": "look",
+            "about": "Rust systems specialist",
+            "preferred_model": "plain",
+            "effort": "high",
+            "limits": {"max_requests": 8, "max_subagent_concurrency": 2}
+        })
+        .to_string(),
+    );
+    // Configure delegation on `look` without project opt-in for `arch`, plus an invalid role.
+    let set = home.skein(&[
+        "role",
+        "-s",
+        "delegate_roles=rust,arch,missing-spec",
+        "-s",
+        "concurrency=4",
+        "look",
+    ]);
+    assert!(set.status.success(), "{}", err(&set));
+
+    let page_out = home.skein(&["role", "-j", "look"]);
+    assert!(page_out.status.success(), "{}", err(&page_out));
+    let page: Value = serde_json::from_slice(&page_out.stdout).unwrap();
+    assert_eq!(page["skein_role"], 3);
+    let fact = |key: &str| -> String {
+        page["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0] == key)
+            .map(|row| row[1].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(fact("source").starts_with("user"), "{}", fact("source"));
+    assert!(
+        fact("precedence").contains("user > project > built-in"),
+        "{}",
+        fact("precedence")
+    );
+    assert!(
+        fact("inherits").contains("none (defines own routes)"),
+        "{}",
+        fact("inherits")
+    );
+    assert!(
+        fact("subagents").contains("max concurrency 4"),
+        "{}",
+        fact("subagents")
+    );
+    let deleg = fact("delegation");
+    assert!(deleg.contains("automatic selection enabled"), "{deleg}");
+    assert!(deleg.contains("rust: Rust systems specialist"), "{deleg}");
+    assert!(
+        deleg.contains("arch: ineligible (project role requires explicit opt-in"),
+        "{deleg}"
+    );
+    assert!(deleg.contains("missing-spec: ineligible"), "{deleg}");
+    let errs = fact("errors");
+    assert!(errs.contains("delegate role arch"), "{errs}");
+    assert!(errs.contains("delegate role missing-spec"), "{errs}");
+
+    // Built-in `review` shadowed by `.skein/roles/review.md` shows precedence cleanly.
+    let rev_out = home.skein(&["role", "-j", "review"]);
+    assert!(rev_out.status.success(), "{}", err(&rev_out));
+    let rev: Value = serde_json::from_slice(&rev_out.stdout).unwrap();
+    let rev_facts = rev["facts"].as_array().unwrap();
+    let prec = rev_facts.iter().find(|r| r[0] == "precedence").unwrap()[1]
+        .as_str()
+        .unwrap();
+    assert!(
+        prec.contains("project") && prec.contains("built-in: shadowed"),
+        "{prec}"
+    );
+
+    // List view includes additive source, inheritance, preferred_model, and delegatable_by fields.
+    let list_out = home.skein(&["role", "-j"]);
+    assert!(list_out.status.success(), "{}", err(&list_out));
+    let list: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let rust_row = list["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "rust")
+        .unwrap();
+    assert_eq!(rust_row["source"], "user");
+    assert_eq!(rust_row["inherits"], "look");
+    assert_eq!(rust_row["preferred_model"], "plain");
+    assert!(
+        rust_row["delegatable_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "look"),
+        "{rust_row}"
+    );
+
+    // Adding delegation permissions is flagged by `adds_permissions` in settings.
+    let look_settings = page["settings"].as_array().unwrap();
+    let delegate_setting = look_settings
+        .iter()
+        .find(|s| s["key"] == "delegate_roles")
+        .unwrap();
+    let debug_choice = delegate_setting["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["value"] == "debug")
+        .unwrap();
+    assert!(
+        debug_choice["adds_permissions"]
+            .as_str()
+            .is_some_and(|s| s.contains("delegate to specialist roles: debug")),
+        "{debug_choice}"
     );
 }

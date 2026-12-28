@@ -953,8 +953,13 @@ pub(crate) fn role_details(role: &crate::event::RolePage, width: usize) -> Vec<R
             out.extend(labelled(if i == 0 { what } else { "" }, is, S::Dim, width));
         }
     };
+    known("source", role_facts(role, "source"));
+    known("precedence", role_facts(role, "precedence"));
+    known("inherits", role_facts(role, "inherits"));
     known("models", role_facts(role, "model"));
     known("commands", role_facts(role, "commands"));
+    known("delegation", role_facts(role, "delegation"));
+    known("errors", role_facts(role, "errors"));
     known("from", role_facts(role, "from"));
     if !role.followers.is_empty() {
         known("inherited by", vec![role.followers.join(", ")]);

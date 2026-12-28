@@ -11,7 +11,7 @@
 
 use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig,
-    StopConfig, ViewConfig,
+    SpecialistOffer, StopConfig, ViewConfig,
 };
 use crate::events::{self, reworded};
 use crate::provider::models::subscription_model;
@@ -37,13 +37,26 @@ struct RoleFile {
     /// A description for the user. It is not sent to the model.
     #[serde(default)]
     about: Option<String>,
-    /// The names of the routes this role can use. The first is the default.
+    /// The names of the routes this role can use. The first is the default unless `preferred_model` is set.
     #[serde(default)]
     routes: Option<Vec<String>>,
+    /// Optional preferred route within `routes` (must be listed in `routes`).
+    #[serde(default)]
+    preferred_model: Option<String>,
     /// The routes the model can use for subagents. The default is the thread's own route and all routes that
     /// are not metered. An empty list disables subagents.
     #[serde(default)]
     subagents: Option<Vec<String>>,
+    /// Specialist role names that this lead role is explicitly allowed to delegate to.
+    #[serde(default)]
+    delegate_roles: Option<Vec<String>>,
+    /// Whether the model may automatically choose among `delegate_roles`. Defaults to true when
+    /// `delegate_roles` is non-empty; set false to allow only explicit user selection (`-w`).
+    #[serde(default)]
+    auto_delegate: Option<bool>,
+    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for delegation.
+    #[serde(default)]
+    allow_project_roles: Option<Vec<String>>,
     /// Whether subagents can read public web pages. Such subagents have no access to the user's files.
     #[serde(default)]
     web: Option<bool>,
@@ -119,8 +132,12 @@ pub struct Role {
     pub files: Vec<PathBuf>,
     pub about: Option<String>,
     pub routes: Vec<String>,
+    pub preferred_model: Option<String>,
     pub effort: Option<String>,
     subagents: Option<Vec<String>>,
+    pub delegate_roles: Vec<String>,
+    pub auto_delegate: bool,
+    pub allow_project_roles: Vec<String>,
     pub web: bool,
     pub search: Option<String>,
     pub clarify: bool,
@@ -133,7 +150,7 @@ pub struct Role {
 }
 
 /// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes precedence.
-const BUILT_IN: [(&str, Option<&str>, &str); 5] = crate::prompts::roles::BUILT_IN_ROLES;
+const BUILT_IN: [(&str, Option<&str>, &str); 7] = crate::prompts::roles::BUILT_IN_ROLES;
 /// The role for conversation. It has no file access, so it works in any directory.
 pub const TALK: &str = crate::prompts::roles::TALK_ROLE;
 /// The roles used when the user names none. A project can't override them.
@@ -582,7 +599,11 @@ fn build(
         };
         if let Some(what) = [
             "routes",
+            "preferred_model",
             "subagents",
+            "delegate_roles",
+            "auto_delegate",
+            "allow_project_roles",
             "web",
             "search",
             "clarify",
@@ -635,6 +656,22 @@ fn build(
         )));
     }
     let mut file = merge_settings(&base, settings.as_deref().unwrap_or("{}")).map_err(bad)?;
+    if own.routes.is_some() {
+        let own_routes = file.routes.as_deref().unwrap_or(&[]);
+        if own.subagents.is_none() {
+            if let Some(sub) = &mut file.subagents {
+                sub.retain(|r| own_routes.contains(r));
+            }
+        }
+        if own.preferred_model.is_none()
+            && file
+                .preferred_model
+                .as_ref()
+                .is_some_and(|p| !own_routes.contains(p))
+        {
+            file.preferred_model = None;
+        }
+    }
     if from != From::User {
         let (own, most) = (
             file.limits.take().unwrap_or_default(),
@@ -646,6 +683,9 @@ fn build(
             max_wall_seconds: own.max_wall_seconds.min(most.max_wall_seconds),
             max_subagent_requests: own.max_subagent_requests.min(most.max_subagent_requests),
             max_searches: own.max_searches.min(most.max_searches),
+            max_subagent_concurrency: own
+                .max_subagent_concurrency
+                .min(most.max_subagent_concurrency),
         });
     }
     // A prompt written for a role with file access doesn't suit a conversation without it.
@@ -682,14 +722,20 @@ fn whole(
     like: Option<String>,
     files: Vec<PathBuf>,
 ) -> Role {
+    let delegate_roles = file.delegate_roles.unwrap_or_default();
+    let auto_delegate = file.auto_delegate.unwrap_or(!delegate_roles.is_empty());
     Role {
         from,
         like,
         files,
         about,
         routes: file.routes.unwrap_or_default(),
+        preferred_model: file.preferred_model,
         effort: file.effort,
         subagents: file.subagents,
+        delegate_roles,
+        auto_delegate,
+        allow_project_roles: file.allow_project_roles.unwrap_or_default(),
         web: file.web.unwrap_or(false),
         search: file.search,
         clarify: file.clarify.unwrap_or(false),
@@ -777,12 +823,126 @@ pub fn all(config: &Path, here: &Path) -> Vec<String> {
     all
 }
 
+/// One candidate definition layer for a role name, in precedence order (user > project > built-in).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleSourceLayer {
+    pub from: From,
+    pub active: bool,
+    pub files: Vec<PathBuf>,
+    pub note: Option<String>,
+}
+
+/// Inspect all definition layers for `name` (user, project, built-in) in precedence order.
+pub fn precedence_layers(config: &Path, name: &str, here: &Path) -> Vec<RoleSourceLayer> {
+    if check_name("role", name).is_err() {
+        return Vec::new();
+    }
+    let mut layers = Vec::new();
+    let mut has_active = false;
+    let own = config.join("roles");
+    let has_user_files = ["json", "md"]
+        .into_iter()
+        .map(|ext| own.join(format!("{name}.{ext}")))
+        .filter(|p| p.symlink_metadata().is_ok())
+        .collect::<Vec<_>>();
+    if !has_user_files.is_empty() {
+        layers.push(RoleSourceLayer {
+            from: From::User,
+            active: true,
+            files: has_user_files,
+            note: None,
+        });
+        has_active = true;
+    }
+    if let Some(proj) = project(here) {
+        let proj_files = ["json", "md"]
+            .into_iter()
+            .map(|ext| proj.join(format!("{name}.{ext}")))
+            .filter(|p| p.symlink_metadata().is_ok())
+            .collect::<Vec<_>>();
+        if !proj_files.is_empty() {
+            let blocked_default = DEFAULT_ROLES.contains(&name);
+            let active = !has_active && !blocked_default;
+            let note = if blocked_default {
+                Some("ignored: projects cannot override default roles look and talk".into())
+            } else if has_active {
+                Some("shadowed by your role".into())
+            } else {
+                None
+            };
+            if active {
+                has_active = true;
+            }
+            layers.push(RoleSourceLayer {
+                from: From::Project,
+                active,
+                files: proj_files,
+                note,
+            });
+        }
+    }
+    if BUILT_IN.iter().any(|s| s.0 == name) && own.join(format!("{PLAIN}.json")).exists() {
+        let active = !has_active;
+        let note = if has_active {
+            Some("shadowed by higher-precedence role".into())
+        } else {
+            None
+        };
+        layers.push(RoleSourceLayer {
+            from: From::Skein,
+            active,
+            files: Vec::new(),
+            note,
+        });
+    }
+    layers
+}
+
 /// The names of the routes a role can use, in order of preference.
 pub fn routes(config: &Path, role: &str, here: &Path) -> Result<Vec<String>, String> {
     open(config, role, here).map(|r| r.routes)
 }
 
+/// Compute the intersection of two lists of canonical directory paths.
+/// A path is retained when it is equal to or nested inside a directory permitted by the other set.
+pub fn intersect_canonical_paths(parent: &[String], specialist: &[String]) -> Vec<String> {
+    let covers = |allowed: &[String], candidate: &str| {
+        let cand_path = Path::new(candidate);
+        allowed
+            .iter()
+            .any(|dir| cand_path.starts_with(Path::new(dir)))
+    };
+    let mut out = Vec::new();
+    for path in parent {
+        if covers(specialist, path) && !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    for path in specialist {
+        if covers(parent, path) && !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
 impl Role {
+    /// The preferred default route for this role: `preferred_model` if set, otherwise `routes[0]`.
+    pub fn default_route(&self) -> Option<&str> {
+        self.preferred_model
+            .as_deref()
+            .or_else(|| self.routes.first().map(String::as_str))
+    }
+
+    /// Source label for human and structured display.
+    pub fn source_label(&self) -> &'static str {
+        match self.from {
+            From::User => "user",
+            From::Project => "project",
+            From::Skein => "built-in",
+        }
+    }
+
     /// Where the role is defined and which role it inherits from.
     pub fn origin(&self) -> String {
         match (self.origin_of(), &self.like) {
@@ -1053,6 +1213,202 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
     all.filter_map(one).collect()
 }
 
+/// Evaluate whether a named specialist role can be delegated to by `lead` under `lead_subagent_routes`,
+/// returning either the resolved `SpecialistOffer` (intersection of parent permissions, specialist
+/// restrictions, and user delegation policy) or a concise human-readable reason why it is ineligible.
+pub fn evaluate_specialist(
+    folder: &Path,
+    lead: &Role,
+    lead_subagent_routes: &[Offer],
+    specialist_name: &str,
+    here: &Path,
+) -> Result<SpecialistOffer, String> {
+    let spec = open(folder, specialist_name, here).map_err(|e| events::plain(&e).to_string())?;
+    if spec.from == From::Project
+        && !lead
+            .allow_project_roles
+            .iter()
+            .any(|n| n == specialist_name)
+    {
+        return Err(format!(
+            "project role requires explicit opt-in (allow_project_roles={specialist_name})"
+        ));
+    }
+    if let Some(pref) = &spec.preferred_model {
+        if !spec.routes.contains(pref) {
+            return Err(format!(
+                "preferred_model {pref:?} is not one of its allowed routes"
+            ));
+        }
+    }
+    // Eligible routes are the intersection of parent-allowed subagent routes and specialist-allowed routes.
+    let mut eligible_routes = Vec::new();
+    let preferred_in_spec = spec.default_route().map(str::to_string);
+    if let Some(pref) = &preferred_in_spec {
+        if lead_subagent_routes.iter().any(|o| o.route == *pref)
+            && spec.routes.contains(pref)
+            && !eligible_routes.contains(pref)
+        {
+            eligible_routes.push(pref.clone());
+        }
+    }
+    for route_name in &spec.routes {
+        if lead_subagent_routes.iter().any(|o| o.route == *route_name)
+            && !eligible_routes.contains(route_name)
+        {
+            eligible_routes.push(route_name.clone());
+        }
+    }
+    if eligible_routes.is_empty() {
+        return Err("shares no allowed subagent routes with this lead".to_string());
+    }
+    let preferred_route = preferred_in_spec
+        .filter(|p| eligible_routes.contains(p))
+        .or_else(|| eligible_routes.first().cloned());
+
+    let lead_view = lead.view(here).ok().flatten();
+    let spec_view = spec.view(here).ok().flatten();
+    let (can_read, can_write) = match (&lead_view, &spec_view) {
+        (Some(lv), Some(sv)) => {
+            let can_read = !lv.read.is_empty() && !sv.read.is_empty();
+            let can_write = !lv.write.is_empty() && !sv.write.is_empty();
+            (can_read, can_write)
+        }
+        _ => (false, false),
+    };
+    let web = SANDBOX_AVAILABLE && lead.web && spec.web;
+    let search = SANDBOX_AVAILABLE && lead.search.is_some() && lead.search == spec.search;
+    if !can_read && !web && !search {
+        return Err("has no file, web, or search capabilities permitted by both roles".to_string());
+    }
+
+    let lead_limits = lead.limits.clone().unwrap_or_default();
+    let spec_limits = spec.limits.clone().unwrap_or_default();
+    let max_requests = lead_limits.max_requests.min(spec_limits.max_requests);
+    let max_tool_calls = lead_limits.max_tool_calls.min(spec_limits.max_tool_calls);
+    let max_wall_seconds = lead_limits
+        .max_wall_seconds
+        .min(spec_limits.max_wall_seconds);
+    let max_concurrency = lead_limits
+        .max_subagent_concurrency
+        .min(spec_limits.max_subagent_concurrency);
+
+    let purpose = spec
+        .about
+        .clone()
+        .or_else(|| {
+            spec.system_prompt.as_deref().map(|p| {
+                p.trim()
+                    .split_inclusive(['.', '\n'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            })
+        })
+        .unwrap_or_default();
+    let purpose = if spec.from == From::Project && !purpose.is_empty() {
+        format!("“{}”", purpose.replace(['“', '”'], "'"))
+    } else {
+        purpose
+    };
+    let access = match (can_read, can_write, web, search) {
+        (true, true, true, true) => "read/write, web, search",
+        (true, true, true, false) => "read/write, web",
+        (true, true, false, true) => "read/write, search",
+        (true, true, false, false) => "read/write (single-writer)",
+        (true, false, true, true) => "read-only, web, search",
+        (true, false, true, false) => "read-only, web",
+        (true, false, false, true) => "read-only, search",
+        (true, false, false, false) => "read-only",
+        (false, _, true, true) => "web and search only",
+        (false, _, true, false) => "web only",
+        (false, _, false, true) => "search only",
+        (false, _, false, false) => "none",
+    };
+    let route_briefs: Vec<String> = eligible_routes
+        .iter()
+        .map(|name| {
+            let details = route_file(folder, name).map(|r| {
+                let cost = match (r.billing, &r.price) {
+                    (Billing::Metered, Some(p)) => p.for_models(),
+                    (Billing::Metered, None) => {
+                        crate::prompts::tools::METERED_MODEL_OFFER_LABEL.into()
+                    }
+                    (Billing::Local, _) => crate::prompts::tools::LOCAL_MODEL_OFFER_LABEL.into(),
+                    (Billing::Subscription, _) => "plan".into(),
+                };
+                format!("{}, {cost}", r.model)
+            });
+            let is_pref = preferred_route.as_deref() == Some(name.as_str());
+            let mark = if is_pref && eligible_routes.len() > 1 {
+                "*"
+            } else {
+                ""
+            };
+            match details {
+                Some(d) => format!("{name}{mark} ({d})"),
+                None => format!("{name}{mark}"),
+            }
+        })
+        .collect();
+    let effort_part = spec.effort.as_deref().map(|e| format!("effort: {e}"));
+    let limits_part = format!(
+        "limits: <= {max_requests} req, <= {max_tool_calls} cmd, <= {max_wall_seconds}s, concurrency {max_concurrency}"
+    );
+    let mut parts = Vec::new();
+    if !purpose.is_empty() {
+        parts.push(purpose);
+    }
+    parts.push(format!("authority: {access}"));
+    parts.push(format!("routes: {}", route_briefs.join(", ")));
+    if let Some(ep) = effort_part {
+        parts.push(ep);
+    }
+    parts.push(limits_part);
+
+    Ok(SpecialistOffer {
+        role: specialist_name.to_string(),
+        summary: parts.join("; "),
+        routes: eligible_routes,
+        preferred_route,
+        preferred_effort: spec.effort,
+        can_read,
+        can_write,
+        web,
+        search,
+        max_requests,
+        max_tool_calls,
+        max_wall_seconds,
+        max_concurrency,
+    })
+}
+
+/// Build the eligible specialist offers for a lead role when automatic specialist delegation is enabled.
+pub fn specialist_offers(
+    folder: &Path,
+    lead: &Role,
+    lead_subagent_routes: &[Offer],
+    here: &Path,
+) -> Vec<SpecialistOffer> {
+    if !lead.can_start_subagents() || !lead.auto_delegate || lead_subagent_routes.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for spec_name in &lead.delegate_roles {
+        if seen.contains(spec_name) {
+            continue;
+        }
+        seen.push(spec_name.clone());
+        if let Ok(offer) = evaluate_specialist(folder, lead, lead_subagent_routes, spec_name, here)
+        {
+            out.push(offer);
+        }
+    }
+    out
+}
+
 /// The context size of a route's model, if known.
 pub fn context_limit(folder: &Path, route: &str) -> Option<u64> {
     route_file(folder, route)?.context_tokens
@@ -1076,9 +1432,26 @@ fn settings_of(
     route: Option<&str>,
     here: &Path,
 ) -> Result<(RunConfig, String), String> {
+    if let Some(pref) = &file.preferred_model {
+        if !file.routes.contains(pref) {
+            return Err(format!(
+                "role {role:?}: \"preferred_model\" names {pref:?}, which is not one of its routes"
+            ));
+        }
+    }
+    for spec_name in &file.delegate_roles {
+        check_name("delegate_roles", spec_name).map_err(|e| format!("role {role:?}: {e}"))?;
+    }
+    for proj_name in &file.allow_project_roles {
+        check_name("allow_project_roles", proj_name).map_err(|e| format!("role {role:?}: {e}"))?;
+        if !file.delegate_roles.contains(proj_name) {
+            return Err(format!(
+                "role {role:?}: \"allow_project_roles\" contains {proj_name:?}, which is not in \"delegate_roles\""
+            ));
+        }
+    }
     let first = file
-        .routes
-        .first()
+        .default_route()
         .ok_or_else(|| format!("role {role:?} doesn't name any routes"))?;
     let route_name = match route {
         Some(name) if file.routes.iter().any(|r| r == name) => name,
@@ -1109,6 +1482,7 @@ fn settings_of(
     } else {
         Vec::new()
     };
+    let specialists = specialist_offers(folder, &file, &subagents, here);
     if let Some(stop) = &file.stop {
         stop.amounts().map_err(|e| format!("role {role:?}: {e}"))?;
     }
@@ -1132,6 +1506,10 @@ fn settings_of(
         web: file.web && !subagents.is_empty(),
         search: search.filter(|_| !subagents.is_empty()),
         subagents,
+        specialists,
+        delegate_roles: file.delegate_roles,
+        auto_delegate: file.auto_delegate,
+        allow_project_roles: file.allow_project_roles,
         subagent: false,
         pages: None,
         clarify: file.clarify,

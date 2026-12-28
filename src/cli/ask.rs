@@ -314,25 +314,102 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         }
         .into());
     }
-    let all = role::routes(config, role, Path::new(&settled.terms.folder))?;
-    let named: Vec<_> = order.with.iter().map(|w| subagents::named(w)).collect();
-    if !order.pictures.is_empty() && named.iter().any(|(_, task)| task.is_none()) {
+    let here = Path::new(&settled.terms.folder);
+    let all = role::routes(config, role, here)?;
+    let specs: Vec<_> = order
+        .with
+        .iter()
+        .map(|w| subagents::parse_user_spec(w))
+        .collect();
+    if !order.pictures.is_empty() && specs.iter().any(|s| s.task.is_none()) {
         return Err(
-            "subagents don't receive images; give each one its own task (-w ROUTE:TASK)".into(),
+            "subagents don't receive images; give each one its own task (-w ROUTE:TASK or -w @ROLE:TASK)"
+                .into(),
         );
     }
-    match named
-        .iter()
-        .map(|n| n.0)
-        .find(|m| !all.iter().any(|r| r == m))
-    {
-        Some(m) => Err(format!(
-            "role {role:?} doesn't allow route {m:?}; allowed routes: {}",
-            all.join(", ")
-        )
-        .into()),
-        None => Ok(()),
+    for spec in specs {
+        let mut eligible_routes = all.clone();
+        let mut spec_default_route: Option<String> = None;
+        if let Some(spec_role_name) = spec.role {
+            check_name("role", spec_role_name)?;
+            let spec_role = role::open(config, spec_role_name, here)?;
+            if spec_role.from == role::From::Project
+                && !settled
+                    .cfg
+                    .allow_project_roles
+                    .iter()
+                    .any(|r| r == spec_role_name)
+            {
+                return Err(Fail::from(format!(
+                    "project_role_not_opted_in: project role {spec_role_name:?} requires explicit opt-in in allow_project_roles"
+                ))
+                .hint(format!(
+                    "skein role -s delegate_roles={spec_role_name} -s allow_project_roles={spec_role_name} {role}"
+                )));
+            }
+            if spec_role.parts().0.is_none() {
+                return Err(
+                    format!("specialist role {spec_role_name:?} has no file access").into(),
+                );
+            }
+            eligible_routes.retain(|r| spec_role.routes.contains(r));
+            if eligible_routes.is_empty() {
+                return Err(format!(
+                    "specialist role {spec_role_name:?} shares no allowed routes with role {role:?}"
+                )
+                .into());
+            }
+            spec_default_route = spec_role
+                .default_route()
+                .filter(|r| eligible_routes.iter().any(|e| e == r))
+                .map(str::to_string);
+        }
+        let chosen_route = match spec.route {
+            Some(route_name) => {
+                if !eligible_routes.iter().any(|r| r == route_name) {
+                    return Err(match spec.role {
+                        Some(spec_role) => format!(
+                            "route {route_name:?} is not permitted by both role {role:?} and specialist role {spec_role:?}; eligible routes: {}",
+                            eligible_routes.join(", ")
+                        ),
+                        None => format!(
+                            "role {role:?} doesn't allow route {route_name:?}; allowed routes: {}",
+                            all.join(", ")
+                        ),
+                    }
+                    .into());
+                }
+                route_name.to_string()
+            }
+            None => spec_default_route
+                .or_else(|| {
+                    eligible_routes
+                        .iter()
+                        .find(|r| *r == &settled.terms.route.name)
+                        .cloned()
+                })
+                .or_else(|| eligible_routes.first().cloned())
+                .ok_or_else(|| format!("role {role:?} has no eligible subagent routes"))?,
+        };
+        if let Some(effort) = spec.effort {
+            let route_cfg = role::route_file(config, &chosen_route)
+                .ok_or_else(|| format!("route {chosen_route:?} doesn't exist or can't be read"))?;
+            let levels = route_cfg.levels();
+            if !levels.iter().any(|l| l == effort) {
+                return Err(match levels.as_slice() {
+                    [] => format!(
+                        "route {chosen_route:?} doesn't list the efforts its model supports, so {effort:?} can't be pinned"
+                    ),
+                    some => format!(
+                        "route {chosen_route:?} supports effort {}, not {effort:?}",
+                        some.join(", ")
+                    ),
+                }
+                .into());
+            }
+        }
     }
+    Ok(())
 }
 
 /// The new provider, if the thread was sent to other providers but never to this one.
@@ -419,6 +496,7 @@ fn make_folder(role: &str, name: &str) -> Result<(ThreadLocation, bool), Fail> {
     Ok((
         ThreadLocation {
             role: role.to_string(),
+            lead_role: None,
             name: name.to_string(),
             dir,
             path: None,
@@ -438,6 +516,7 @@ fn subagent_location(job: Option<&SubagentJob>) -> Result<ThreadLocation, Fail> 
     made.map_err(|e| format!("create {}: {e}", dir.display()))?;
     Ok(ThreadLocation {
         role: job.role.clone(),
+        lead_role: (!job.lead_role.is_empty()).then(|| job.lead_role.clone()),
         name: subagents::qualified_name(&dir),
         dir,
         path: None,
@@ -551,11 +630,14 @@ fn run_turn(
 ) -> Result<bool, Fail> {
     reject_private_input(p.settled.cfg.pages.is_some(), order)?;
     if let Some(e) = &order.job {
-        // A subagent is limited to what remains of its lead's limits.
+        // A subagent is limited to the intersection of its role limits and what remains of its lead's limits.
         let limits = p.settled.cfg.limits.get_or_insert_default();
         limits.max_requests = limits.max_requests.min(e.requests);
+        if let Some(tool_calls) = e.tool_calls {
+            limits.max_tool_calls = limits.max_tool_calls.min(tool_calls);
+        }
         limits.max_wall_seconds = limits.max_wall_seconds.min(e.seconds);
-        limits.max_searches = e.searches;
+        limits.max_searches = limits.max_searches.min(e.searches);
         if let Some(view) = &mut p.settled.cfg.view {
             view.held = true;
         }
@@ -1229,10 +1311,43 @@ pub fn run_subagent() -> Result<i32, Fail> {
     follow::end_with(job.pid)?;
     let (lead, _) = journal::read(&job.lead)?;
     let sender = lead.terms().ok_or("the lead has no recorded permissions")?;
+    let lead_role = if !job.lead_role.is_empty() {
+        job.lead_role.clone()
+    } else {
+        lead.role().unwrap_or(&job.role).to_string()
+    };
+    let config = home()?.join(".config/skein");
+    let sender_folder = Path::new(&sender.folder);
+    // Re-verify delegation policy inside the child process (defense-in-depth against config drift).
+    if job.role != lead_role {
+        let lead_cfg = role::open(&config, &lead_role, sender_folder)?;
+        let spec_cfg = role::open(&config, &job.role, sender_folder)?;
+        if !job.by_user {
+            if !lead_cfg.auto_delegate {
+                return Err("role_selection_disabled: automatic specialist role selection is disabled for this role".into());
+            }
+            if !lead_cfg.delegate_roles.iter().any(|r| r == &job.role) {
+                return Err(format!(
+                    "role_not_allowed: role {:?} is not allowed for delegation by role {:?}",
+                    job.role, lead_role
+                )
+                .into());
+            }
+        }
+        if spec_cfg.from == role::From::Project
+            && !lead_cfg.allow_project_roles.iter().any(|r| r == &job.role)
+        {
+            return Err(format!(
+                "project_role_not_opted_in: project role {:?} requires explicit user opt-in in allow_project_roles",
+                job.role
+            )
+            .into());
+        }
+    }
     let dir = subagents::subagent_directory(&job.lead, &job.name);
     let is_new = !dir.join(journal::FILE).is_file();
     let order = Order {
-        thread: (!is_new).then(|| format!("{}:{}", job.role, subagents::qualified_name(&dir))),
+        thread: (!is_new).then(|| format!("{lead_role}:{}", subagents::qualified_name(&dir))),
         role: Some(job.role.clone()),
         route: job.route.clone(),
         effort: job.effort.clone(),
@@ -1241,14 +1356,100 @@ pub fn run_subagent() -> Result<i32, Fail> {
         by: Some(Speaker::Lead),
         piped: job.given.clone(),
         accept_unknown_cost: job.accept_unknown_cost,
-        job: Some(job),
+        job: Some(job.clone()),
         ..Order::default()
     };
-    let turn_plan = plan(&order)?;
-    // A subagent never gets more access than its lead, even if the settings have changed.
+    let mut turn_plan = plan(&order)?;
+    // Enforce the intersection of parent permissions and specialist restrictions.
+    if let Ok(lead_role_cfg) = role::open(&config, &lead_role, sender_folder) {
+        let (lead_view, lead_limits, lead_stop, _) = lead_role_cfg.parts();
+        if !lead_role_cfg
+            .routes
+            .contains(&turn_plan.settled.terms.route.name)
+        {
+            return Err(format!(
+                "route {:?} is not authorized by lead role {:?}",
+                turn_plan.settled.terms.route.name, lead_role
+            )
+            .into());
+        }
+        if !job.by_user {
+            let lead_allowed_subagent = match lead_role_cfg.parts().3 {
+                Some(explicit) => explicit.contains(&turn_plan.settled.terms.route.name),
+                None => {
+                    turn_plan.settled.terms.route.name == sender.route.name
+                        || !turn_plan.settled.cfg.spends_money()
+                }
+            };
+            if !lead_allowed_subagent {
+                return Err(format!(
+                    "route {:?} is not authorized for subagents by lead role {:?}",
+                    turn_plan.settled.terms.route.name, lead_role
+                )
+                .into());
+            }
+        }
+        if let Some(view) = &mut turn_plan.settled.cfg.view {
+            if job.role != lead_role {
+                let intersected_reads = role::intersect_canonical_paths(&sender.reads, &view.read);
+                if intersected_reads.is_empty() {
+                    return Err(
+                        "specialist role shares no readable directories with the lead".into(),
+                    );
+                }
+                let intersected_writes = if job.changes {
+                    let w = role::intersect_canonical_paths(&sender.writes, &view.write);
+                    if w.is_empty() {
+                        return Err(
+                            "specialist role shares no writable directories with the lead".into(),
+                        );
+                    }
+                    w
+                } else {
+                    Vec::new()
+                };
+                view.read = intersected_reads.clone();
+                view.write = intersected_writes.clone();
+                turn_plan.settled.terms.reads = intersected_reads;
+                turn_plan.settled.terms.writes = intersected_writes;
+            }
+            if let Some(lv) = lead_view {
+                view.timeout_seconds = view.timeout_seconds.min(lv.timeout_seconds);
+                view.max_output_bytes = view.max_output_bytes.min(lv.max_output_bytes);
+            }
+        }
+        // Intersect turn limits with lead role limits as well.
+        let limits = turn_plan.settled.cfg.limits.get_or_insert_default();
+        limits.max_requests = limits.max_requests.min(lead_limits.max_requests);
+        limits.max_tool_calls = limits.max_tool_calls.min(lead_limits.max_tool_calls);
+        limits.max_wall_seconds = limits.max_wall_seconds.min(lead_limits.max_wall_seconds);
+        limits.max_searches = limits.max_searches.min(lead_limits.max_searches);
+        // Tighter spending threshold wins so a specialist can never raise the shared stop line.
+        if let Some(spec_stop) = &mut turn_plan.settled.cfg.stop {
+            if let (Ok((lw, ls)), Ok((sw, ss))) = (lead_stop.amounts(), spec_stop.amounts()) {
+                if lw < sw {
+                    spec_stop.warn_usd = lead_stop.warn_usd.clone();
+                }
+                if ls < ss {
+                    spec_stop.stop_usd = lead_stop.stop_usd.clone();
+                }
+                if let Ok((fw, fs)) = spec_stop.amounts() {
+                    if fw > fs {
+                        spec_stop.warn_usd = spec_stop.stop_usd.clone();
+                    }
+                }
+            }
+        }
+    }
+    // Final invariant check: a subagent never gets more access than its lead, even if settings changed.
     let own = &turn_plan.settled.terms;
-    if own.reads.iter().any(|r| !sender.reads.contains(r))
-        || own.writes.iter().any(|w| !sender.writes.contains(w))
+    let covered = |allowed: &[String], path: &str| {
+        allowed
+            .iter()
+            .any(|dir| Path::new(path).starts_with(Path::new(dir)))
+    };
+    if own.reads.iter().any(|r| !covered(&sender.reads, r))
+        || own.writes.iter().any(|w| !covered(&sender.writes, w))
     {
         return Err("the role now allows more access than the lead has".into());
     }
@@ -2317,7 +2518,8 @@ pub fn name(g: &Arguments) -> Result<i32, Fail> {
     for directory in subagents::subagent_dirs(&location.dir) {
         let subagent_name = subagents::qualified_name(&directory);
         let location = ThreadLocation {
-            role: location.role.clone(),
+            role: journal::read_role(&directory).unwrap_or_else(|| location.role.clone()),
+            lead_role: Some(location.role.clone()),
             name: subagent_name,
             dir: directory.clone(),
             path: None,

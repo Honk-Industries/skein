@@ -191,6 +191,62 @@ pub(crate) fn subagent_no_completed_answer(name: &str) -> String {
     format!("subagent {name:?} did not produce a completed answer")
 }
 
+pub(crate) fn subagent_role_selection_disabled() -> String {
+    "role_selection_disabled: automatic specialist role selection is disabled for this role".into()
+}
+
+pub(crate) fn subagent_role_not_allowed(role: &str, allowed: &str) -> String {
+    if allowed.is_empty() {
+        format!("role_not_allowed: role {role:?} is not allowed for delegation by this role")
+    } else {
+        format!(
+            "role_not_allowed: role {role:?} is not allowed for delegation; allowed specialist roles: {allowed}"
+        )
+    }
+}
+
+pub(crate) fn subagent_project_role_not_opted_in(role: &str) -> String {
+    format!(
+        "project_role_not_opted_in: project role {role:?} requires explicit user opt-in in allow_project_roles"
+    )
+}
+
+pub(crate) fn subagent_role_mismatch(name: &str, existing_role: &str) -> String {
+    format!(
+        "subagent {name:?} uses role {existing_role:?}; existing threads retain their role, so use a new subagent name"
+    )
+}
+
+pub(crate) fn subagent_specialist_read_only(role: &str) -> String {
+    format!("specialist role {role:?} is read-only and cannot modify files")
+}
+
+pub(crate) fn subagent_specialist_no_files(role: &str) -> String {
+    format!("specialist role {role:?} has no file access")
+}
+
+pub(crate) fn subagent_specialist_web_disabled(role: &str) -> String {
+    format!("specialist role {role:?} does not allow web access")
+}
+
+pub(crate) fn subagent_specialist_search_mismatch(role: &str) -> String {
+    format!("specialist role {role:?} does not authorize this search service")
+}
+
+pub(crate) fn subagent_specialist_no_common_route(role: &str) -> String {
+    format!("specialist role {role:?} shares no allowed subagent routes with the lead")
+}
+
+pub(crate) fn subagent_specialist_route_disallowed(
+    role: &str,
+    route: &str,
+    allowed: &str,
+) -> String {
+    format!(
+        "route {route:?} is not permitted by both the lead and specialist role {role:?}; eligible routes: {allowed}"
+    )
+}
+
 // ---- Web retrieval errors & notices (web.rs) ----
 
 pub(crate) const WEB_URL_SCHEME_UNSUPPORTED: &str = "only http:// and https:// URLs are supported";

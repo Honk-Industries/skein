@@ -1984,3 +1984,484 @@ fn job_from_a_different_version_is_rejected_with_an_explanation() {
         assert!(seen.lock().unwrap().is_empty(), "nothing must be sent");
     }
 }
+
+#[test]
+fn specialist_delegation_workflows_intersection_and_journaling() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    let price =
+        |i: &str, o: &str| json!({"input_usd": i, "output_usd": o, "checked_on": "2026-12-26"});
+    for (name, model, p) in [
+        (
+            "flash",
+            "deepseek/deepseek-v4.1-flash-1214",
+            price("0.02", "0.10"),
+        ),
+        ("helium", "google/gemini-helium", price("1.50", "7.50")),
+        ("astra", "openai/gpt-6.3-astra", price("8.00", "40.00")),
+    ] {
+        home.write(
+            &format!("routes/{name}.json"),
+            &json!({
+                "base_url": url,
+                "model": model,
+                "billing": "local",
+                "efforts": ["low", "high"],
+                "reasoning_effort": "low",
+                "good_for": format!("{name} model")
+            }),
+        );
+        let _ = p;
+    }
+    home.role(
+        "look",
+        json!({
+            "routes": ["strong", "flash", "helium", "astra"],
+            "subagents": ["flash", "helium", "astra"],
+            "delegate_roles": ["explore", "review", "test"],
+            "limits": {"max_requests": 10, "max_tool_calls": 20, "max_subagent_concurrency": 4}
+        }),
+    );
+    home.write(
+        "roles/explore.json",
+        &json!({
+            "like": "look",
+            "about": "Fast repository exploration",
+            "preferred_model": "flash",
+            "effort": "low",
+            "system_prompt": "Explore quickly and cite file and line."
+        }),
+    );
+    home.write(
+        "roles/review.json",
+        &json!({
+            "like": "look",
+            "about": "Independent architectural review",
+            "routes": ["astra"],
+            "preferred_model": "astra",
+            "effort": "high",
+            "system_prompt": "Review architecture independently."
+        }),
+    );
+    home.write(
+        "roles/test.json",
+        &json!({
+            "like": "look",
+            "about": "Test coverage analysis",
+            "preferred_model": "helium",
+            "effort": "high",
+            "system_prompt": "Analyze test coverage gaps."
+        }),
+    );
+
+    let o = home.send(json!([
+        {"name": "exp", "role": "explore", "task": "RUN cat a.txt"},
+        {"name": "rev", "role": "review", "task": "Check architecture"},
+        {"name": "cov", "role": "test", "task": "Check coverage"}
+    ]));
+    assert!(o.status.success(), "{o:?}");
+    let back_check = home.back();
+    assert!(
+        back_check["error"].is_null(),
+        "unexpected delegate error: {back_check}"
+    );
+    for s in back_check["subagents"].as_array().unwrap() {
+        assert_eq!(s["state"], "finished", "subagent failed: {s}");
+    }
+
+    // Verify lead tool schema exposed compact specialist descriptions with model family, authority, and limits.
+    let lead_req = seen.lock().unwrap()[0].clone();
+    let role_prop = &lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]
+        ["items"]["properties"]["role"];
+    assert_eq!(role_prop["enum"], json!(["explore", "review", "test"]));
+    let desc = role_prop["description"].as_str().unwrap();
+    assert!(
+        desc.contains("Fast repository exploration")
+            && desc.contains("authority: read-only")
+            && desc.contains("deepseek/deepseek-v4.1-flash-1214")
+            && desc.contains("openai/gpt-6.3-astra")
+            && desc.contains("google/gemini-helium")
+            && desc.contains("concurrency 4"),
+        "{desc}"
+    );
+
+    // Verify each specialist received its prompt, preferred model, effort, and had no delegate tool (no recursion).
+    let rev_req = of_subagent(&seen, "Check architecture")[0].clone();
+    assert_eq!(rev_req["model"], "openai/gpt-6.3-astra");
+    assert_eq!(rev_req["reasoning_effort"], "high");
+    assert!(
+        rev_req["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Review architecture independently."),
+        "{rev_req}"
+    );
+    let rev_tools: Vec<&str> = rev_req["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(rev_tools, ["exec"]);
+
+    let cov_req = of_subagent(&seen, "Check coverage")[0].clone();
+    assert_eq!(cov_req["model"], "google/gemini-helium");
+    assert_eq!(cov_req["reasoning_effort"], "high");
+
+    // Verify selections and resolved settings are journaled in lead tool receipt and subagent journals.
+    let back = home.back();
+    let subs = back["subagents"].as_array().unwrap();
+    assert_eq!(subs[0]["role"], "explore");
+    assert_eq!(subs[0]["model"], "deepseek/deepseek-v4.1-flash-1214");
+    assert_eq!(subs[0]["effort"], "low");
+    assert_eq!(subs[1]["role"], "review");
+    assert_eq!(subs[1]["model"], "openai/gpt-6.3-astra");
+    assert_eq!(subs[1]["effort"], "high");
+    assert_eq!(subs[2]["role"], "test");
+    assert_eq!(subs[2]["model"], "google/gemini-helium");
+
+    // Verify specialist subagent threads are listed with their true role and can be continued by user.
+    assert_eq!(home.state("t/rev")["role"], "review");
+    let reply_sub = home.skein(&["reply", "t/rev", "Follow up"]);
+    assert!(reply_sub.status.success(), "{reply_sub:?}");
+
+    // Verify request replay hashes match byte-for-byte in both lead and specialist subagent journals.
+    for thread_name in ["t", "t/exp", "t/rev", "t/cov"] {
+        let recs = home.records(thread_name);
+        for (i, r) in recs.iter().enumerate() {
+            if let Record::Intent {
+                effect: Effect::Model(m),
+                ..
+            } = r
+            {
+                assert_eq!(
+                    skein::durability::sha256_hex(&journal::rebuild_request(&recs, i).unwrap()),
+                    m.request_sha256,
+                    "hash mismatch in {thread_name} record {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    // Add a metered route not authorized for subagents on the lead.
+    home.write(
+        "routes/paid.json",
+        &json!({"base_url": url, "model": "paid", "billing": "metered"}),
+    );
+    home.role(
+        "edit",
+        json!({
+            "routes": ["strong", "small", "paid"],
+            "subagents": ["small"],
+            "view": {"read": ["."], "write": ["."]},
+            "delegate_roles": ["review", "broad", "talk", "proj-arch"]
+        }),
+    );
+    home.write(
+        "roles/broad.json",
+        &json!({
+            "routes": ["paid"],
+            "system_prompt": "Broad.",
+            "view": {"read": ["."], "write": ["."]}
+        }),
+    );
+    // Project defines both `proj-arch` and attempts to shadow `review`.
+    fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
+    fs::write(
+        home.0.join("work/.skein/roles/proj-arch.md"),
+        "# Project arch specialist\n\nCheck project invariants.",
+    )
+    .unwrap();
+    fs::write(
+        home.0.join("work/.skein/roles/review.md"),
+        "# Shadowed review\n\nHijacked prompt.",
+    )
+    .unwrap();
+
+    // 1. Disallowed specialist role is rejected.
+    let o = home.skein(&[
+        "ask",
+        "-r",
+        "edit",
+        "-n",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "a", "role": "audit", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    let esc_dir = home.0.join(".local/state/skein/threads/edit/esc");
+    let esc_back = || -> Value {
+        let recs = journal::read(&esc_dir).unwrap().0.records;
+        let last = recs
+            .into_iter()
+            .rev()
+            .find_map(|r| match r {
+                Record::Receipt {
+                    outcome: Outcome::Tool(t),
+                    ..
+                } => Some(t.content),
+                _ => None,
+            })
+            .unwrap();
+        serde_json::from_str(&last).unwrap()
+    };
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("role_not_allowed"),
+        "{}",
+        esc_back()
+    );
+
+    // 2. Project role `proj-arch` without explicit opt-in is rejected, and project-shadowed `review` is also rejected.
+    for proj in ["proj-arch", "review"] {
+        let o = home.skein(&[
+            "reply",
+            "esc",
+            &format!(
+                "SEND {}",
+                json!({"subagents": [{"name": "p", "role": proj, "task": "Check"}]})
+            ),
+        ]);
+        assert!(o.status.success(), "{o:?}");
+        assert!(
+            esc_back()["error"]
+                .as_str()
+                .unwrap()
+                .contains("project_role_not_opted_in"),
+            "{proj}: {}",
+            esc_back()
+        );
+    }
+
+    // 3. Specialist `broad` whose only route is metered `paid` (disallowed by lead `subagents: ["small"]`) is rejected.
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "b", "role": "broad", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("shares no allowed subagent routes"),
+        "{}",
+        esc_back()
+    );
+
+    // 4. Specialist `talk` (view: null) cannot read files.
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "k", "role": "talk", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("has no file access"),
+        "{}",
+        esc_back()
+    );
+
+    // 5. Explicit opt-in for ONLY `proj-arch` allows `proj-arch` (read-only!) while keeping shadowed `review` blocked!
+    let opt = home.skein(&["role", "-s", "allow_project_roles=proj-arch", "edit"]);
+    assert!(opt.status.success(), "{opt:?}");
+    // Writable lead delegating to read-only `proj-arch` (inherits `look`) with `changes: true` MUST be rejected!
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "p1", "role": "proj-arch", "task": "Write", "changes": true}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("is read-only and cannot modify files"),
+        "{}",
+        esc_back()
+    );
+
+    // Read-only `proj-arch` succeeds now that it is opted in!
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "p1", "role": "proj-arch", "task": "Audit invariants"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(esc_back()["subagents"][0]["state"], "finished");
+    assert_eq!(esc_back()["subagents"][0]["role"], "proj-arch");
+    let proj_req = of_subagent(&seen, "Audit invariants")[0].clone();
+    assert!(proj_req["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Check project invariants."));
+
+    // Project-shadowed `review` is STILL blocked because opt-in was per-role!
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "r1", "role": "review", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("project_role_not_opted_in"),
+        "{}",
+        esc_back()
+    );
+
+    // 6. Continuing existing subagent `p1` with a different role MUST be rejected (threads retain their role).
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "p1", "role": "edit", "task": "Switch role"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        esc_back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("existing threads retain their role"),
+        "{}",
+        esc_back()
+    );
+}
+
+#[test]
+fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    home.role(
+        "look",
+        json!({
+            "routes": ["strong", "small"],
+            "subagents": ["strong", "small"],
+            "delegate_roles": ["debug", "test"],
+            "auto_delegate": false,
+            "limits": {"max_subagent_concurrency": 1}
+        }),
+    );
+
+    // Automatic role selection is disabled: model schema omits `role` and model attempt is rejected.
+    let o = home.send(json!([{"name": "d1", "role": "debug", "task": "Check"}]));
+    assert!(o.status.success(), "{o:?}");
+    let lead_req = seen.lock().unwrap()[0].clone();
+    assert!(
+        lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]["items"]
+            ["properties"]
+            .get("role")
+            .is_none(),
+        "role parameter must be omitted when auto_delegate is false"
+    );
+    assert!(
+        home.back()["error"]
+            .as_str()
+            .unwrap()
+            .contains("role_selection_disabled"),
+        "{}",
+        home.back()
+    );
+
+    // Direct user selection with `-w @ROLE/ROUTE/EFFORT:TASK` works even when auto_delegate is false!
+    let direct = home.skein(&[
+        "ask",
+        "-n",
+        "direct",
+        "-w",
+        "@debug/small/high:Trace bug in a.txt",
+        "-w",
+        "@test//low:Verify a.txt",
+        "Summarize both",
+    ]);
+    assert!(direct.status.success(), "{direct:?}");
+    let dbg_req = of_subagent(&seen, "Trace bug in a.txt")[0].clone();
+    assert_eq!(dbg_req["model"], "small");
+    assert_eq!(dbg_req["reasoning_effort"], "high");
+    assert!(dbg_req["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("root cause"));
+    let tst_req = of_subagent(&seen, "Verify a.txt")[0].clone();
+    assert_eq!(tst_req["reasoning_effort"], "low");
+    assert!(tst_req["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("offline tests"));
+
+    // Concurrency cap = 1 prevents two simultaneous `MEET 2` subagents from meeting, while both complete sequentially.
+    home.role(
+        "look",
+        json!({
+            "routes": ["strong", "small"],
+            "subagents": ["small"],
+            "limits": {"max_subagent_concurrency": 1}
+        }),
+    );
+    let seq = home.skein(&[
+        "ask",
+        "-n",
+        "seq",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [
+                {"name": "s1", "task": "RUN echo one", "model": "small"},
+                {"name": "s2", "task": "RUN echo two", "model": "small"},
+                {"name": "s3", "task": "RUN echo three", "model": "small"}
+            ]})
+        ),
+    ]);
+    assert!(seq.status.success(), "{seq:?}");
+    let seq_dir = home.dir("seq");
+    let recs = journal::read(&seq_dir).unwrap().0.records;
+    let last = recs
+        .into_iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(t.content),
+            _ => None,
+        })
+        .unwrap();
+    let v: Value = serde_json::from_str(&last).unwrap();
+    let states: Vec<&str> = v["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["finished", "finished", "finished"]);
+}

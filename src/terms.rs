@@ -165,8 +165,16 @@ fn resolve_settings(
 ) -> Result<(RunConfig, String), String> {
     let (mut cfg, route) = settings(config, role, route, Path::new(here))?;
     if let Some(may) = subagent {
-        // Subagents can't start subagents.
-        (cfg.subagent, cfg.subagents) = (true, Vec::new());
+        // Subagents can't start subagents or delegate to other roles.
+        cfg.subagent = true;
+        cfg.subagents.clear();
+        cfg.specialists.clear();
+        cfg.delegate_roles.clear();
+        cfg.auto_delegate = false;
+        cfg.allow_project_roles.clear();
+        cfg.clarify = false;
+        cfg.mcp.clear();
+        cfg.custom_tools.clear();
         if let Some(view) = cfg.view.as_mut().filter(|_| may != Subagent::Changes) {
             view.write.clear();
         }

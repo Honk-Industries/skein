@@ -1320,6 +1320,21 @@ pub fn read(dir: &Path) -> Result<(Thread, Tail), String> {
     Ok((reader.thread, tail))
 }
 
+/// Read only the role recorded in the opening frame of a thread, without reading the full journal.
+pub fn read_role(dir: &Path) -> Option<String> {
+    let mut file = plain_file(&dir.join(FILE), OpenOptions::new().read(true)).ok()?;
+    let mut buf = vec![0u8; 4096];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    let (frames, _, _) = frame::parse_after(&LAYOUT, &buf, 0, frame::GENESIS);
+    let first = frames.first()?;
+    let stored: Stored = serde_json::from_slice(first.payload).ok()?;
+    match stored.record {
+        Record::Open { role, .. } => role,
+        _ => None,
+    }
+}
+
 /// Reads a thread, and then only the records added since.
 pub struct Reader {
     dir: PathBuf,

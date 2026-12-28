@@ -19,6 +19,8 @@ pub fn is_interactive() -> bool {
 pub struct ThreadLocation {
     /// Empty for a thread without a role.
     pub role: String,
+    /// For a subagent thread, the role directory of its lead (used for `lead_role:lead/subagent` resolution).
+    pub lead_role: Option<String>,
     pub name: String,
     pub dir: PathBuf,
     /// The path, if the thread is stored outside the usual directory.
@@ -42,7 +44,8 @@ impl ThreadLocation {
         if same_name <= 1 {
             self.name.clone()
         } else {
-            format!("{}:{}", self.role, self.name)
+            let prefix = self.lead_role.as_deref().unwrap_or(&self.role);
+            format!("{prefix}:{}", self.name)
         }
     }
 
@@ -115,6 +118,7 @@ pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
             }
             locations.push(ThreadLocation {
                 role: role.clone(),
+                lead_role: None,
                 name,
                 dir: dir.clone(),
                 path: None,
@@ -125,8 +129,10 @@ pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
                 if !subagent_dir.join(journal::FILE).is_file() {
                     continue;
                 }
+                let sub_role = journal::read_role(&subagent_dir).unwrap_or_else(|| role.clone());
                 locations.push(ThreadLocation {
-                    role: role.clone(),
+                    role: sub_role,
+                    lead_role: Some(role.clone()),
                     name: subagents::qualified_name(&subagent_dir),
                     lead_dir: subagents::lead(&subagent_dir).map(Path::to_path_buf),
                     dir: subagent_dir,
@@ -148,8 +154,10 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
         Some((role, bare)) => (Some(role), bare),
         None => (None, name),
     };
-    let role_matches =
-        |location: &ThreadLocation| role_filter.is_none_or(|role| location.role == role);
+    let role_matches = |location: &ThreadLocation| {
+        role_filter
+            .is_none_or(|role| location.role == role || location.lead_role.as_deref() == Some(role))
+    };
 
     let mut subagent_matches = false;
     for location in &matches {
@@ -182,6 +190,7 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
         let lead_dir = subagents::lead(&dir).map(Path::to_path_buf);
         return Ok(ThreadLocation {
             role: role.unwrap_or_default(),
+            lead_role: None,
             name,
             dir,
             path: Some(path),

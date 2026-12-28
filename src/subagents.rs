@@ -109,6 +109,8 @@ pub struct Assignment {
     pub name: String,
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -140,9 +142,11 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     // Without file access, subagents can only be used for the web.
     let files = cfg.view.is_some();
     let limits = cfg.limits.clone().unwrap_or_default();
+    let has_specialists = !cfg.specialists.is_empty();
     // Models tend to choose subagents of their own kind, even for reading files.
+    // When specialist roles are offered, `model` stays optional so a specialist's preferred route can apply.
     let mut needed = vec!["name", "task"];
-    needed.extend((names.len() > 1).then_some("model"));
+    needed.extend((names.len() > 1 && !has_specialists).then_some("model"));
     // Required because the lead omitted it in two of three runs with a real model.
     needed.extend(cfg.web.then_some("web"));
     needed.extend(cfg.search.as_ref().map(|_| "search"));
@@ -153,6 +157,19 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
         "effort": {"type": "string", "description": crate::prompts::tools::DELEGATE_EFFORT_DESCRIPTION},
         "give": {"type": "array", "items": {"type": "string"}, "description": crate::prompts::tools::DELEGATE_GIVE_DESCRIPTION}
     });
+    if has_specialists {
+        let role_names: Vec<&str> = cfg.specialists.iter().map(|s| s.role.as_str()).collect();
+        let role_summaries: Vec<String> = cfg
+            .specialists
+            .iter()
+            .map(|s| format!("{}: {}", s.role, s.summary))
+            .collect();
+        one["role"] = json!({
+            "type": "string",
+            "enum": role_names,
+            "description": crate::prompts::tools::delegate_role_description(&role_summaries.join(". "))
+        });
+    }
     if writes {
         one["changes"] = json!({"type": "boolean", "description": crate::prompts::tools::DELEGATE_CHANGES_DESCRIPTION});
     }
@@ -184,7 +201,53 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     }))
 }
 
-/// Parse a subagent given by the user: a route, optionally followed by a colon and a task.
+/// Parsed user `-w` / `/with` specification.
+///
+/// Supported forms:
+/// - `ROUTE[:TASK]`
+/// - `ROUTE/EFFORT[:TASK]`
+/// - `@ROLE[:TASK]`
+/// - `@ROLE/ROUTE[:TASK]`
+/// - `@ROLE/ROUTE/EFFORT[:TASK]`
+/// - `@ROLE//EFFORT[:TASK]`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSubagentSpec<'a> {
+    pub role: Option<&'a str>,
+    pub route: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub task: Option<&'a str>,
+}
+
+/// Parse a user `-w` / `/with` argument into optional specialist role, route override, effort override, and task.
+pub fn parse_user_spec(one: &str) -> UserSubagentSpec<'_> {
+    let (head, tail) = one.split_once(':').unwrap_or((one, ""));
+    let head = head.trim();
+    let task = Some(tail.trim()).filter(|t| !t.is_empty());
+    if let Some(rest) = head.strip_prefix('@') {
+        let mut parts = rest.splitn(3, '/');
+        let role = parts.next().map(str::trim).filter(|s| !s.is_empty());
+        let route = parts.next().map(str::trim).filter(|s| !s.is_empty());
+        let effort = parts.next().map(str::trim).filter(|s| !s.is_empty());
+        UserSubagentSpec {
+            role,
+            route,
+            effort,
+            task,
+        }
+    } else {
+        let mut parts = head.splitn(2, '/');
+        let route = parts.next().map(str::trim).filter(|s| !s.is_empty());
+        let effort = parts.next().map(str::trim).filter(|s| !s.is_empty());
+        UserSubagentSpec {
+            role: None,
+            route,
+            effort,
+            task,
+        }
+    }
+}
+
+/// Parse a subagent given by the user: a target spec, optionally followed by a colon and a task.
 pub fn named(one: &str) -> (&str, Option<&str>) {
     let (route, task) = one.split_once(':').unwrap_or((one, ""));
     (route.trim(), Some(task.trim()).filter(|t| !t.is_empty()))
@@ -221,32 +284,34 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
         }
     }
     let mut out: Vec<Assignment> = Vec::new();
-    for (route, task) in with.iter().map(|w| named(w)) {
-        // Name the subagent after its route, if that name is free or belongs to a subagent that can continue with
-        // this task.
+    for spec in with.iter().map(|w| parse_user_spec(w)) {
+        let base_label = spec.role.or(spec.route).unwrap_or("subagent");
+        // Name the subagent after its role or route, if that name is free or belongs to a subagent that can
+        // continue with this task.
         let fits = |name: &String| {
             let there = subagent_directory(dir, name);
-            let own = || {
-                journal::read(&there)
-                    .ok()
-                    .and_then(|(t, _)| t.terms().cloned())
-            };
+            let existing = journal::read(&there).ok().map(|(t, _)| t);
             name != USER
                 && !out.iter().any(|a| a.name == *name)
                 && (!there.exists()
-                    || own().is_some_and(|t| {
-                        t.route.name == route && t.writes.is_empty() && !t.outside()
+                    || existing.is_some_and(|t| {
+                        let role_ok = spec.role.is_none_or(|r| t.role() == Some(r));
+                        t.terms().is_some_and(|terms| {
+                            let route_ok = spec.route.is_none_or(|r| terms.route.name == r);
+                            role_ok && route_ok && terms.writes.is_empty() && !terms.outside()
+                        })
                     }))
         };
-        let short: String = route.chars().take(MAX_ROUTE_NAME).collect();
+        let short: String = base_label.chars().take(MAX_ROUTE_NAME).collect();
         let names = std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}")));
         let name = names.into_iter().find(fits).unwrap_or(short);
         out.push(Assignment {
             name,
-            task: task.unwrap_or(question).to_string(),
-            model: Some(route.to_string()),
-            effort: None,
-            give: if task.is_none() && piped.is_some() {
+            task: spec.task.unwrap_or(question).to_string(),
+            role: spec.role.map(str::to_string),
+            model: spec.route.map(str::to_string),
+            effort: spec.effort.map(str::to_string),
+            give: if spec.task.is_none() && piped.is_some() {
                 vec![USER.to_string()]
             } else {
                 Vec::new()
@@ -343,7 +408,11 @@ pub struct SubagentJob {
     /// The directory and process ID of the lead.
     pub lead: PathBuf,
     pub pid: u32,
+    /// The subagent's resolved role (either the lead's role or an authorized specialist role).
     pub role: String,
+    /// The lead's own role name, used to enforce the parent-specialist permission intersection.
+    #[serde(default)]
+    pub lead_role: String,
     pub name: String,
     pub task: String,
     pub given: Option<String>,
@@ -361,8 +430,17 @@ pub struct SubagentJob {
     #[serde(default)]
     pub searches: u32,
     pub requests: u32,
+    /// Optional intersected command limit (`min(lead, specialist)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u32>,
+    /// Optional intersected per-role concurrency cap (`min(lead, specialist)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
     pub seconds: u64,
     pub accept_unknown_cost: bool,
+    /// Whether this subagent was explicitly requested by the user via `-w` / `/with`.
+    #[serde(default)]
+    pub by_user: bool,
 }
 
 /// The lead and its remaining limits.
@@ -406,8 +484,14 @@ pub struct SubagentResult {
     /// The number of searches sent.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub searches: u32,
+    /// The resolved role of the subagent, recorded for auditability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     #[serde(default)]
     pub model: String,
+    /// The resolved reasoning effort of the subagent, if configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default)]
     pub requests: u32,
     #[serde(default)]
@@ -542,7 +626,9 @@ impl Lead<'_> {
             .thread
             .terms()
             .ok_or("this thread has no recorded terms")?;
-        let role = self.thread.role().ok_or("this thread has no role")?;
+        let lead_role = self.thread.role().ok_or("this thread has no role")?;
+        let config_dir = self.cfg.config_dir.as_deref();
+        let here = Path::new(&terms.folder);
         let mut prepared: Vec<SubagentJob> = Vec::new();
         for job in assignments {
             let uses_web = job.web == Some(true);
@@ -579,7 +665,11 @@ impl Lead<'_> {
                     ));
                 }
             }
-            let route_allowed = |route_name: &String| {
+            let requested_role = job.role.clone().filter(|r| !r.is_empty());
+            if let Some(spec_name) = &requested_role {
+                check_name("role", spec_name)?;
+            }
+            let parent_route_allowed = |route_name: &String| {
                 self.by_user
                     || self
                         .cfg
@@ -587,11 +677,54 @@ impl Lead<'_> {
                         .iter()
                         .any(|entry| entry.route == *route_name)
             };
+            let mut job_role = lead_role.to_string();
+            let mut job_requests = requests;
+            let mut job_tool_calls: Option<u32> = None;
+            let mut job_seconds = seconds;
+            let mut job_searches = if uses_search { searches_each } else { 0 };
+            let mut job_concurrency: Option<u32> = Some(limits.max_subagent_concurrency);
             let route = if dir.join(journal::FILE).is_file() {
                 let (existing, _) = journal::read(&dir)?;
                 let existing_terms = existing
                     .terms()
                     .ok_or_else(|| errors::subagent_cannot_continue(&job.name))?;
+                let existing_role = existing.role().unwrap_or(lead_role);
+                if let Some(spec_name) = &requested_role {
+                    if spec_name != existing_role {
+                        return Err(errors::subagent_role_mismatch(&job.name, existing_role));
+                    }
+                }
+                job_role = existing_role.to_string();
+                if job_role != lead_role {
+                    if let Some(cfg_dir) = config_dir {
+                        if let Ok(spec) = crate::role::open(cfg_dir, &job_role, here) {
+                            if spec.from == crate::role::From::Project
+                                && !self.cfg.allow_project_roles.iter().any(|r| r == &job_role)
+                            {
+                                return Err(errors::subagent_project_role_not_opted_in(&job_role));
+                            }
+                            if !spec.routes.contains(&existing_terms.route.name) {
+                                return Err(errors::subagent_route_disallowed(
+                                    &job.name,
+                                    &existing_terms.route.name,
+                                ));
+                            }
+                            let spec_limits = spec.parts().1;
+                            job_requests = job_requests.min(spec_limits.max_requests);
+                            job_tool_calls =
+                                Some(limits.max_tool_calls.min(spec_limits.max_tool_calls));
+                            job_seconds = job_seconds.min(spec_limits.max_wall_seconds);
+                            if uses_search {
+                                job_searches = job_searches.min(spec_limits.max_searches);
+                            }
+                            job_concurrency = Some(
+                                limits
+                                    .max_subagent_concurrency
+                                    .min(spec_limits.max_subagent_concurrency),
+                            );
+                        }
+                    }
+                }
                 if job
                     .model
                     .as_ref()
@@ -627,7 +760,7 @@ impl Lead<'_> {
                         job.changes,
                     ));
                 }
-                if !route_allowed(&existing_terms.route.name) {
+                if !parent_route_allowed(&existing_terms.route.name) {
                     return Err(errors::subagent_route_disallowed(
                         &job.name,
                         &existing_terms.route.name,
@@ -639,28 +772,150 @@ impl Lead<'_> {
                     return Err(errors::SUBAGENT_NO_USER_URLS.into());
                 }
                 let requested_route = job.model.clone().filter(|model| !model.is_empty());
-                if let Some(other) = requested_route
-                    .as_ref()
-                    .filter(|route_name| !route_allowed(route_name))
-                {
-                    let allowed: Vec<&str> = self
-                        .cfg
-                        .subagents
-                        .iter()
-                        .map(|entry| entry.route.as_str())
-                        .collect();
-                    return Err(errors::subagent_unknown_route(other, &allowed.join(", ")));
+                if let Some(spec_name) = &requested_role {
+                    // Enforce user delegation policy: models may choose only roles explicitly allowed
+                    // by the user when automatic specialist delegation is enabled.
+                    if !self.by_user {
+                        if !self.cfg.auto_delegate {
+                            return Err(errors::subagent_role_selection_disabled());
+                        }
+                        if !self.cfg.delegate_roles.iter().any(|r| r == spec_name) {
+                            let allowed: Vec<&str> = self
+                                .cfg
+                                .specialists
+                                .iter()
+                                .map(|s| s.role.as_str())
+                                .collect();
+                            return Err(errors::subagent_role_not_allowed(
+                                spec_name,
+                                &allowed.join(", "),
+                            ));
+                        }
+                    }
+                    let cfg_dir = config_dir.ok_or("configuration directory is unavailable")?;
+                    let spec = crate::role::open(cfg_dir, spec_name, here)?;
+                    if spec.from == crate::role::From::Project
+                        && !self.cfg.allow_project_roles.iter().any(|r| r == spec_name)
+                    {
+                        return Err(errors::subagent_project_role_not_opted_in(spec_name));
+                    }
+                    let (spec_view, spec_limits, _, _) = spec.parts();
+                    if !is_online && spec_view.is_none() {
+                        return Err(errors::subagent_specialist_no_files(spec_name));
+                    }
+                    if job.changes && spec_view.is_none_or(|v| v.write.is_empty()) {
+                        return Err(errors::subagent_specialist_read_only(spec_name));
+                    }
+                    if uses_web && !spec.web {
+                        return Err(errors::subagent_specialist_web_disabled(spec_name));
+                    }
+                    if uses_search
+                        && spec.search.as_deref()
+                            != self.cfg.search.as_ref().map(|s| s.name.as_str())
+                    {
+                        return Err(errors::subagent_specialist_search_mismatch(spec_name));
+                    }
+                    // Route intersection: must be allowed by BOTH parent delegation policy AND specialist role.
+                    let parent_routes: Vec<String> = if self.by_user {
+                        crate::role::routes(cfg_dir, lead_role, here)?
+                    } else {
+                        self.cfg
+                            .subagents
+                            .iter()
+                            .map(|entry| entry.route.clone())
+                            .collect()
+                    };
+                    let mut eligible_routes = Vec::new();
+                    if let Some(pref) = spec.default_route() {
+                        let pref_s = pref.to_string();
+                        if parent_routes.contains(&pref_s) && spec.routes.contains(&pref_s) {
+                            eligible_routes.push(pref_s);
+                        }
+                    }
+                    for r in &spec.routes {
+                        if parent_routes.contains(r) && !eligible_routes.contains(r) {
+                            eligible_routes.push(r.clone());
+                        }
+                    }
+                    if eligible_routes.is_empty() {
+                        return Err(errors::subagent_specialist_no_common_route(spec_name));
+                    }
+                    let chosen_route = if let Some(req) = requested_route {
+                        if !eligible_routes.contains(&req) {
+                            return Err(errors::subagent_specialist_route_disallowed(
+                                spec_name,
+                                &req,
+                                &eligible_routes.join(", "),
+                            ));
+                        }
+                        req
+                    } else {
+                        spec.default_route()
+                            .filter(|p| eligible_routes.iter().any(|r| r == p))
+                            .map(str::to_string)
+                            .or_else(|| {
+                                eligible_routes
+                                    .iter()
+                                    .find(|r| *r == &terms.route.name)
+                                    .cloned()
+                            })
+                            .or_else(|| eligible_routes.first().cloned())
+                            .ok_or_else(|| errors::subagent_specialist_no_common_route(spec_name))?
+                    };
+                    job_role = spec_name.clone();
+                    job_requests = job_requests.min(spec_limits.max_requests);
+                    if job_requests < MIN_REQUESTS {
+                        return Err(errors::subagent_role_max_requests_too_low(
+                            &crate::engine::counted(job_requests.into(), "request"),
+                            MIN_REQUESTS,
+                        ));
+                    }
+                    job_tool_calls = Some(limits.max_tool_calls.min(spec_limits.max_tool_calls));
+                    job_seconds = job_seconds.min(spec_limits.max_wall_seconds);
+                    if job_seconds < MIN_SECONDS {
+                        return Err(errors::SUBAGENT_TIME_EXHAUSTED.into());
+                    }
+                    if uses_search {
+                        job_searches = job_searches.min(spec_limits.max_searches);
+                        if job_searches == 0 {
+                            return Err(errors::subagent_search_limit_insufficient(
+                                0,
+                                &crate::spend::searches(spec_limits.max_searches),
+                                searching_count,
+                            ));
+                        }
+                    }
+                    job_concurrency = Some(
+                        limits
+                            .max_subagent_concurrency
+                            .min(spec_limits.max_subagent_concurrency),
+                    );
+                    Some(chosen_route)
+                } else {
+                    if let Some(other) = requested_route
+                        .as_ref()
+                        .filter(|route_name| !parent_route_allowed(route_name))
+                    {
+                        let allowed: Vec<&str> = self
+                            .cfg
+                            .subagents
+                            .iter()
+                            .map(|entry| entry.route.as_str())
+                            .collect();
+                        return Err(errors::subagent_unknown_route(other, &allowed.join(", ")));
+                    }
+                    let lead_route = Some(&terms.route.name)
+                        .filter(|route_name| parent_route_allowed(route_name));
+                    requested_route.or(lead_route
+                        .or(self.cfg.subagents.first().map(|entry| &entry.route))
+                        .cloned())
                 }
-                let lead_route =
-                    Some(&terms.route.name).filter(|route_name| route_allowed(route_name));
-                requested_route.or(lead_route
-                    .or(self.cfg.subagents.first().map(|entry| &entry.route))
-                    .cloned())
             };
             prepared.push(SubagentJob {
                 lead: self.dir.to_path_buf(),
                 pid: std::process::id(),
-                role: role.to_string(),
+                role: job_role,
+                lead_role: lead_role.to_string(),
                 given: self.quoted_material(&job.give, is_online)?,
                 name: job.name,
                 task: job.task,
@@ -674,10 +929,13 @@ impl Lead<'_> {
                     Vec::new()
                 },
                 search: uses_search,
-                searches: if uses_search { searches_each } else { 0 },
-                requests,
-                seconds,
+                searches: job_searches,
+                requests: job_requests,
+                tool_calls: job_tool_calls,
+                max_concurrency: job_concurrency,
+                seconds: job_seconds,
                 accept_unknown_cost: self.accept_unknown_cost,
+                by_user: self.by_user,
             });
         }
         Ok(prepared)
@@ -772,16 +1030,21 @@ struct Sent<'a> {
     dir: PathBuf,
     /// The number of records before the subagent was started.
     before: usize,
-    child: Result<Child, String>,
+    /// `None` while waiting for a concurrency slot.
+    child: Option<Result<Child, String>>,
     code: Option<i32>,
 }
 
 impl Sent<'_> {
     fn signal(&self, signal: libc::c_int) {
         // The process has not been reaped yet, so its ID can't have been reused.
-        if let (Ok(child), None) = (&self.child, self.code) {
+        if let (Some(Ok(child)), None) = (&self.child, self.code) {
             unsafe { libc::kill(child.id() as libc::pid_t, signal) };
         }
+    }
+
+    fn is_running(&self) -> bool {
+        self.child.is_some() && self.code.is_none()
     }
 }
 
@@ -829,9 +1092,11 @@ fn start(job: &SubagentJob) -> Result<Child, String> {
     Ok(child)
 }
 
-/// Start the subagents and wait for all of them. Also returns the number of requests and searches they made.
-pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
+/// Start the subagents subject to concurrency limits and wait for all of them.
+/// Also returns the number of requests and searches they made.
+pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u32) {
     let began = Instant::now();
+    let batch_limit = max_concurrency.clamp(1, MAX_SUBAGENTS);
     let records = |dir: &Path| journal::read(dir).map_or(0, |(t, _)| t.records.len());
     let mut all: Vec<Sent> = jobs
         .iter()
@@ -841,7 +1106,7 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
                 job,
                 before: records(&dir),
                 dir,
-                child: start(job),
+                child: None,
                 code: None,
             }
         })
@@ -850,15 +1115,68 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
         Duration::from_secs(jobs.iter().map(|job| job.seconds).max().unwrap_or(0) + 10);
     let mut asked: Option<Instant> = None;
     loop {
-        for sent in all.iter_mut().filter(|sent| sent.code.is_none()) {
-            sent.code = match &mut sent.child {
-                Ok(child) => match child.try_wait() {
+        // Launch queued jobs up to `batch_limit` and each job's per-role concurrency cap.
+        if asked.is_none() && !is_cancelled() && began.elapsed() < wait_limit {
+            for idx in 0..all.len() {
+                if all[idx].child.is_some() || all[idx].code.is_some() {
+                    continue;
+                }
+                let active_total = all.iter().filter(|s| s.is_running()).count();
+                if active_total >= batch_limit {
+                    break;
+                }
+                let role_cap = all[idx]
+                    .job
+                    .max_concurrency
+                    .map_or(batch_limit, |c| (c as usize).clamp(1, batch_limit));
+                let active_role = all
+                    .iter()
+                    .filter(|s| s.is_running() && s.job.role == all[idx].job.role)
+                    .count();
+                if active_role >= role_cap {
+                    continue;
+                }
+                let started = start(all[idx].job);
+                let failed = started.is_err();
+                all[idx].child = Some(started);
+                if failed {
+                    all[idx].code = Some(-1);
+                }
+            }
+        } else {
+            // Never launch new queued subagents after cancellation or timeout.
+            for sent in &mut all {
+                if sent.child.is_none() && sent.code.is_none() {
+                    sent.code = Some(-1);
+                }
+            }
+        }
+        let mut newly_finished = false;
+        for sent in all
+            .iter_mut()
+            .filter(|sent| sent.child.is_some() && sent.code.is_none())
+        {
+            sent.code = match sent.child.as_mut() {
+                Some(Ok(child)) => match child.try_wait() {
                     Ok(None) => None,
-                    Ok(Some(status)) => Some(status.code().unwrap_or(-1)),
-                    Err(_) => Some(-1),
+                    Ok(Some(status)) => {
+                        newly_finished = true;
+                        Some(status.code().unwrap_or(-1))
+                    }
+                    Err(_) => {
+                        newly_finished = true;
+                        Some(-1)
+                    }
                 },
-                Err(_) => Some(-1),
+                _ => {
+                    newly_finished = true;
+                    Some(-1)
+                }
             };
+        }
+        if newly_finished && all.iter().any(|s| s.child.is_none() && s.code.is_none()) {
+            // Immediately fill newly freed concurrency slots before sleeping.
+            continue;
         }
         if all.iter().all(|sent| sent.code.is_some()) {
             break;
@@ -867,7 +1185,10 @@ pub fn send(jobs: &[SubagentJob]) -> (ToolResult, u32, u32) {
         let over = began.elapsed() >= wait_limit;
         match asked {
             None if is_cancelled() || over => {
-                for sent in &all {
+                for sent in &mut all {
+                    if sent.child.is_none() && sent.code.is_none() {
+                        sent.code = Some(-1);
+                    }
                     sent.signal(libc::SIGTERM);
                 }
                 asked = Some(Instant::now());
@@ -948,13 +1269,16 @@ fn result(sent: &mut Sent) -> SubagentResult {
         sources: Vec::new(),
         searched: Vec::new(),
         searches: 0,
+        role: Some(sent.job.role.clone()),
         model: String::new(),
+        effort: None,
         requests: 0,
         cost: String::new(),
     };
     match &mut sent.child {
-        Err(error) => said.clone_from(error),
-        Ok(child) => {
+        None => said.push_str(crate::prompts::errors::EXEC_STOPPED_BEFORE_RUN),
+        Some(Err(error)) => said.clone_from(error),
+        Some(Ok(child)) => {
             if let Some(stderr) = child.stderr.take() {
                 let _ = stderr.take(4096).read_to_string(&mut said);
             }
@@ -989,9 +1313,11 @@ fn result(sent: &mut Sent) -> SubagentResult {
         back.why = Some(said);
         return back;
     }
+    back.role = thread.role().map(str::to_string).or(back.role);
     back.model = thread
         .terms()
         .map_or(String::new(), |terms| terms.route.model.clone());
+    back.effort = thread.terms().and_then(|terms| terms.route.effort.clone());
     back.requests = new
         .iter()
         .filter(|record| {

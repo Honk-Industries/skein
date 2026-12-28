@@ -37,6 +37,25 @@ pub struct Offer {
     pub words: String,
 }
 
+/// An eligible specialist role that a lead may select for a subagent, with its compact description
+/// and resolved intersection bounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialistOffer {
+    pub role: String,
+    pub summary: String,
+    pub routes: Vec<String>,
+    pub preferred_route: Option<String>,
+    pub preferred_effort: Option<String>,
+    pub can_read: bool,
+    pub can_write: bool,
+    pub web: bool,
+    pub search: bool,
+    pub max_requests: u32,
+    pub max_tool_calls: u32,
+    pub max_wall_seconds: u64,
+    pub max_concurrency: u32,
+}
+
 /// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the provider's
 /// API key is.
 #[derive(Debug, Clone, Deserialize)]
@@ -162,6 +181,9 @@ pub struct RunLimitsConfig {
     /// Max searches of all subagents together in one run (default 40; 0..=500).
     #[serde(default = "default_max_searches")]
     pub max_searches: u32,
+    /// Max subagents running simultaneously in one batch (default 8; 1..=8).
+    #[serde(default = "default_max_subagent_concurrency")]
+    pub max_subagent_concurrency: u32,
 }
 
 impl Default for RunLimitsConfig {
@@ -172,6 +194,7 @@ impl Default for RunLimitsConfig {
             max_wall_seconds: default_max_wall_seconds(),
             max_subagent_requests: default_max_subagent_requests(),
             max_searches: default_max_searches(),
+            max_subagent_concurrency: default_max_subagent_concurrency(),
         }
     }
 }
@@ -194,6 +217,10 @@ fn default_max_subagent_requests() -> u32 {
 
 fn default_max_searches() -> u32 {
     40
+}
+
+fn default_max_subagent_concurrency() -> u32 {
+    8
 }
 
 /// How a route is billed. Always configured explicitly, never inferred.
@@ -732,6 +759,12 @@ impl SkeinConfig {
                 return Err(format!(
                     "limits.max_searches out of bounds (0..=500): {}",
                     lim.max_searches
+                ));
+            }
+            if lim.max_subagent_concurrency == 0 || lim.max_subagent_concurrency > 8 {
+                return Err(format!(
+                    "limits.max_subagent_concurrency out of bounds (1..=8): {}",
+                    lim.max_subagent_concurrency
                 ));
             }
         }

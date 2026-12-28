@@ -106,7 +106,10 @@ tests/subagents.rs, tests/subscription.rs, app/tests/real.py
   or remove file access. It MUST NOT introduce other changes.
 - Projects MUST NOT override the default look and talk roles.
 - A thread MUST retain its role. Changing roles requires a fork.
-- Models MUST NOT select roles.
+- Models MUST NOT select roles, except that a lead MAY select a subagent role
+  that the user has explicitly allowed for delegation. Existing threads retain
+  their roles. Only the user's own roles and delegation policy grant authority;
+  project roles require explicit user opt-in for delegation.
 - Skein MUST NOT substitute a different role for one named by the user.
 - A role MUST use only its configured routes.
 - Routes MUST NOT fall back to other routes.

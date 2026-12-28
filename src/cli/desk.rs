@@ -279,7 +279,8 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
             continue;
         }
         all.push(ThreadLocation {
-            role: location.role.clone(),
+            role: journal::read_role(&directory).unwrap_or_else(|| location.role.clone()),
+            lead_role: Some(location.role.clone()),
             name: subagents::qualified_name(&directory),
             lead_dir: subagents::lead(&directory).map(Path::to_path_buf),
             dir: directory,
