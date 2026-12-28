@@ -174,6 +174,7 @@ All of these were in the code or its documentation.
 | `From::Him` | `From::User` |
 | `like_his`, a boolean | `reuse_settings` |
 | `Ear`, which implements `Listener` | `AnswerListener` |
+| "The knot.", later "The knot at the end of a turn." | "Display the turn summary." |
 | `hearken` | `start_follower` |
 | `PATIENCE`, 60 seconds | `MAX_RETRY_DELAY` |
 | `Errand` | `HelperJob` |

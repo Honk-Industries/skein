@@ -55,7 +55,7 @@ fn p(s: S, t: impl Into<String>) -> (S, String) {
     (s, t.into())
 }
 
-/// The symbol of a thread. A finished one is shown as a knot in the color of the thread.
+/// The symbol of a thread. While it is working or finished, it has the color of the thread.
 fn mark(a: &Agent) -> (S, String) {
     let s = if matches!(a.state, State::Finished | State::Working) { S::Yarn(a.color) } else { state_style(&a.state) };
     p(s, a.state.mark())
@@ -507,7 +507,7 @@ pub fn entry_rows(a: &Agent, idx: usize, w: usize) -> Vec<Row> {
             if turn.into_iter().any(|(_, e)| matches!(e, Entry::Tool { sent, .. } if !sent.is_empty())) {
                 t += " · excluding helper usage";
             }
-            // The knot at the end of a turn.
+            // Display the turn summary.
             for (i, r) in wrap_row(&vec![p(S::Dim, t)], w - 2).into_iter().enumerate() {
                 out.push([vec![p(S::Yarn(a.color), if i == 0 { "● " } else { "  " })], r].concat());
             }
