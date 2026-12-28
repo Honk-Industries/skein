@@ -511,7 +511,7 @@ fn setting_rows(config: &Path, role: &Role) -> Vec<Value> {
             key,
             label,
             "A turn ends when it reaches this limit. /retry continues it. You can type any other number.",
-            format!("after {now} {unit}"),
+            format!("{now} {unit}"),
             numbers(of, now, unit),
         );
     };

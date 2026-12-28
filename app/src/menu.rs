@@ -177,7 +177,7 @@ impl Menu {
         let mut head = vec![(S::Bold, format!("{title} ")), (S::Dim, "› ".into())];
         let at = row_width(&head) + width(&typed);
         let invite = if self.items.len() > 6 {
-            "type to find"
+            "type to search"
         } else {
             ""
         };

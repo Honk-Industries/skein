@@ -389,7 +389,7 @@ impl App {
                 ],
                 group: match group {
                     0 => "Your favorites".into(),
-                    1 => "Lately".into(),
+                    1 => "Recently used".into(),
                     2 => format!("Allowed by role {role}"),
                     _ => format!("Not allowed by role {role} yet"),
                 },

@@ -228,7 +228,7 @@ def paging():
     n = re.search(r"1 of (\d+)", t.screen())
     ok("/ searches while the query is typed", n and int(n[1]) > 2 and "ulimit" in t.screen().split("\n/ ")[0], t.screen())
     t.key("Escape")
-    ok("Esc ends the search and restores the position", top(t) != "" and "n N next" not in t.screen() and "/ find" in t.screen(), t.screen())
+    ok("Esc ends the search and restores the position", top(t) != "" and "n N next" not in t.screen() and "/ search" in t.screen(), t.screen())
     first = top(t)
     t.key("/")
     t.type("ulimit")
@@ -277,7 +277,8 @@ def paging():
     ok("help also finds words in the descriptions", re.search(r"(?m)^› /model", t.screen()) and "/archive" not in t.screen(), t.screen())
     t.key("Enter", wait=0.3)
     ok("Enter in help writes the command without running it", re.search(r"(?m)^model for|^Model for|^% /model", t.screen()), t.screen())
-    t.key("Escape", "C-u", "Left", wait=0.3)
+    t.key("Escape", wait=0.3)
+    t.key("C-u", "Left", wait=0.3)
     ok("← on an empty line opens the list", "Enter opens exec-limit" in t.screen() and t.on_page(), t.screen())
     # The list: filtering by name works as in other menus.
     t.key("G", "g", "j", "j", "k", wait=0.2)

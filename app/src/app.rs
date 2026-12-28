@@ -1782,7 +1782,7 @@ impl App {
         match self.place() {
             Place::Desk => t.extend([
                 (OPEN, "n new".to_string()),
-                (MORE, "/ find".into()),
+                (MORE, "/ search".into()),
                 (MORE, "q quit".into()),
             ]),
             Place::Role(..) if !self.typing() => {
@@ -1811,7 +1811,7 @@ impl App {
                     if self.stack.last().is_some_and(|s| s.search_text.is_some()) {
                         "n N next"
                     } else {
-                        "/ find"
+                        "/ search"
                     }
                     .into(),
                 ));
