@@ -25,7 +25,9 @@ In an earlier version, letters were typed on every page. Users who are familiar 
 
 The arrow keys and Enter work the same way on every page. Source files are displayed, and edited only in the user's editor.
 
-All selections use the same menu: models, efforts, roles, role settings, providers and earlier messages.
+All selections use the same menu: models, efforts, roles, role settings, providers, earlier messages and help. Help was a page with several columns until it listed about 65 entries, too many to read. It is now filtered by typing, and starts with the entries for the current page.
+
+The input line and the status are at the bottom of the window, also after a short conversation. An earlier version placed them below the last printed line, so they moved with every message. The application asks the terminal for the cursor position to find out how many rows are empty. These rows are redrawn together with the input line and don't become part of the scrollback, unless the window is made smaller. If a terminal doesn't answer, the input line follows the text.
 
 ## Links
 

@@ -2738,7 +2738,10 @@ impl App {
             Key::Down => self.move_vertically(1),
             // Earlier output is in the terminal's scrollback, and the complete conversation is available as a
             // page.
-            Key::PageUp if matches!(self.place(), Place::Talk(_)) => {
+            // Many laptops have no Page Up key. On pages, Ctrl-B scrolls up too.
+            Key::PageUp | Key::Ctrl('b')
+                if matches!(self.place(), Place::Talk(_)) && (empty || k == Key::PageUp) =>
+            {
                 if let Some(w) = self.place().who().map(str::to_string) {
                     self.go(Place::All(w));
                     self.settle_selection();

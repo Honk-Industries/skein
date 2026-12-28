@@ -209,6 +209,9 @@ def paging():
             return []
     top = lambda t: t.screen().split("\n")[0]
     t = T(100, 30, "open exec-limit")
+    t.key("C-b", wait=0.3)
+    ok("Ctrl-B on an empty line opens the conversation as a page", t.on_page() and " above · " in t.screen(), t.screen())
+    t.key("q", wait=0.3)
     t.key("PageUp", wait=0.3)
     ok("PageUp in a conversation opens its scrollable page", t.on_page() and " above · " in t.screen() and "i write" in t.screen(), t.screen())
     # As in a pager.
