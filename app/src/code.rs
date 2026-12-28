@@ -26,6 +26,9 @@ struct Root {
     files: OnceLock<Folder>,
 }
 
+// Process-wide file caches. Lock ordering invariant: `KNOWN` may be held while acquiring `ROOTS`
+// (inside `is_here`), so callers must never acquire `KNOWN` while holding `ROOTS`. Poisoned locks
+// recover their inner state because these caches hold read-only snapshots of local paths.
 static ROOTS: Mutex<Vec<Arc<Root>>> = Mutex::new(Vec::new());
 
 /// Resolve paths relative to this directory from now on, which is that of the open conversation. If it isn't
@@ -161,7 +164,7 @@ pub fn refs(text: &str) -> Vec<Ref> {
     refs_in(text, |_| false)
 }
 
-/// Also returns files that don't exist here if `known` returns true for them.
+/// Find file references in `text`, including paths that do not exist locally when `known` accepts them.
 pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
     let mut out: Vec<Ref> = Vec::new();
     for (reference, _) in refs_at(text, known) {

@@ -1,5 +1,8 @@
+//! Conversation layout: turns, questions, tool steps, and scrollback rows.
+
 use super::*;
 
+/// The first paragraph, verbatim. Skein never writes its own summaries.
 pub(crate) fn first_words(text: &str) -> String {
     let mut parts = text.split("\n\n").map(str::trim);
     let first = parts.clone().next().unwrap_or("");

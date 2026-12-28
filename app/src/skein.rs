@@ -83,7 +83,8 @@ struct Follower {
 }
 
 impl Drop for Follower {
-    /// Stops following the thread. Its work continues.
+    /// Stop following the thread without disturbing its engine. Killing and reaping `child` closes its
+    /// stdout pipe, which causes the detached reader thread to observe EOF and exit cleanly.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -753,25 +754,36 @@ impl Skein {
 
     /// Check whether a thread that the user left has ended. Its process reports the state and exits.
     fn check_left_threads(&mut self) {
-        let ended = &mut self.ended;
-        self.away.retain_mut(|(f, state)| loop {
-            match f.received.try_recv() {
-                Ok(Ok(v)) => {
-                    if let Some(state_text) = v["state"].as_str().filter(|_| v["event"] == "state")
-                    {
-                        state_text.clone_into(state);
+        let mut still_away = Vec::with_capacity(self.away.len());
+        for (follower, mut state) in self.away.drain(..) {
+            let mut active = true;
+            loop {
+                match follower.received.try_recv() {
+                    Ok(Ok(value)) => {
+                        if value["event"] == "state" {
+                            if let Some(state_text) = value["state"].as_str() {
+                                state_text.clone_into(&mut state);
+                            }
+                        }
                     }
-                }
-                Err(TryRecvError::Empty) => return true,
-                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                    // Only the lead is informed when a subagent ends.
-                    if !f.subagent && ["finished", "failed", "stopped"].contains(&state.as_str()) {
-                        ended.push((f.name.clone(), state.clone()));
+                    Err(TryRecvError::Empty) => break,
+                    Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                        // Only the lead is informed when a subagent ends.
+                        if !follower.subagent
+                            && ["finished", "failed", "stopped"].contains(&state.as_str())
+                        {
+                            self.ended.push((follower.name.clone(), state.clone()));
+                        }
+                        active = false;
+                        break;
                     }
-                    return false;
                 }
             }
-        });
+            if active {
+                still_away.push((follower, state));
+            }
+        }
+        self.away = still_away;
     }
 
     /// The provider and price displayed to the user, which the engine compares with the current ones.

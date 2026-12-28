@@ -126,8 +126,9 @@ def check_core_loc(src_dir: Path) -> dict[str, Any]:
     total_physical = 0
     total_code = 0
 
+    repo_root = src_dir.parent
     for rs in sorted(src_dir.rglob("*.rs")):
-        rel = rs.relative_to(REPO_ROOT).as_posix()
+        rel = rs.relative_to(repo_root).as_posix()
         lines = rs.read_text(encoding="utf-8").splitlines()
         phys = len(lines)
         code = sum(

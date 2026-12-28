@@ -4,7 +4,7 @@
 //! this takes very little time and no additional space. If the files are on another volume, the copies need
 //! space, so their size is limited, and the remaining files can't be restored. Differences found after a
 //! command are stored in the thread, with the contents before and after. What can be changed is determined
-//! only by the sandbox (`exec`), not by this module.
+//! only by the sandbox (`sandbox`), not by this module.
 //!
 //! Not covered: files ignored by Git, files whose names mark them as secret, and empty directories. Threads
 //! take turns running commands in a directory, so their changes are kept apart. Changes made by other
@@ -867,11 +867,13 @@ pub fn run_and_record<T>(
         journal.append(Record::NotCopied { files, bytes })?;
     }
     // Used for recovery if Skein is killed: the command starts now, not when it was requested.
-    let list = journal
+    if let Some(list_file) = journal
         .dir()
         .map(|d| d.join(COPIES).join(LIST))
-        .and_then(|l| fs::File::options().write(true).open(l).ok());
-    let _ = list.map(|l| l.set_modified(std::time::SystemTime::now()));
+        .and_then(|l| fs::File::options().write(true).open(l).ok())
+    {
+        let _ = list_file.set_modified(std::time::SystemTime::now());
+    }
     let (done, doubt) = run();
     // The command has run, so errors from here on don't affect its result.
     let trouble = before

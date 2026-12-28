@@ -1,3 +1,5 @@
+//! Command dispatch, Enter/Tab action resolution, and dynamic hint generation.
+
 use super::*;
 
 impl App {
@@ -74,10 +76,10 @@ impl App {
                 .stack
                 .last()
                 .and_then(|s| s.sel.clone())
-                .filter(|toolbar| !matches!(toolbar, Target::Line(_)));
+                .filter(|target| !matches!(target, Target::Line(_)));
             return match (sel, agent) {
-                (Some(toolbar), _) => {
-                    let what = match &toolbar {
+                (Some(target), _) => {
+                    let what = match &target {
                         Target::Talk(w) => format!(
                             "Enter opens {}",
                             self.m.get(w).map_or(w.as_str(), |agent| &agent.name)
@@ -87,7 +89,7 @@ impl App {
                         Target::Code(path, line, end, by) => {
                             view::describe_reference(agent, path, *line, *end, *by)
                         }
-                        Target::Link(_, toolbar) => match &**toolbar {
+                        Target::Link(_, inner) => match &**inner {
                             Target::Code(path, line, end, by) => {
                                 view::describe_reference(agent, path, *line, *end, *by)
                             }
@@ -97,16 +99,16 @@ impl App {
                         },
                         Target::Page(_, file, line, _) => view::opens_page(file, *line),
                         Target::Detail(_) => "Enter opens the output".into(),
-                        Target::At(..) => "Enter opens it".into(),
-                        Target::Turn(_) => "Enter opens it".into(),
-                        Target::Line(_) => "Enter opens it".into(),
+                        Target::At(..) | Target::Turn(_) | Target::Line(_) => {
+                            "Enter opens it".into()
+                        }
                         Target::Set(_) => "Enter change".into(),
                         Target::Edit(_) => "Enter open in your editor".into(),
                         Target::Undo => {
                             "Enter restores the files to their state before this change".into()
                         }
                     };
-                    (EnterAction::Navigate(toolbar), self.hint_line(&what))
+                    (EnterAction::Navigate(target), self.hint_line(&what))
                 }
                 (None, _) => match view::last_conversation_here(&self.m)
                     .filter(|_| *self.destination() == Destination::Start)
@@ -161,9 +163,10 @@ impl App {
         };
         if let Some(question) = &agent.ask {
             if line.bytes().all(|b| b.is_ascii_digit()) {
-                let count: usize = line.parse().unwrap_or(0);
-                let Some((name, effect)) =
-                    count.checked_sub(1).and_then(|i| question.choices.get(i))
+                let choice_number: usize = line.parse().unwrap_or(0);
+                let Some((name, effect)) = choice_number
+                    .checked_sub(1)
+                    .and_then(|i| question.choices.get(i))
                 else {
                     return (
                         EnterAction::Nothing,
@@ -197,12 +200,12 @@ impl App {
                 }
                 let act = Act::Answer {
                     id: question.id.clone(),
-                    pick: Some(count - 1),
+                    pick: Some(choice_number - 1),
                     words: String::new(),
                 };
                 return (
                     EnterAction::Act(act),
-                    format!("Enter answers {count}, {name}: {effect}"),
+                    format!("Enter answers {choice_number}, {name}: {effect}"),
                 );
             }
             let act = Act::Answer {
@@ -318,7 +321,7 @@ impl App {
                     .m
                     .subagents(w)
                     .iter()
-                    .any(|height| height.busy() || height.ask.is_some()) =>
+                    .any(|subagent| subagent.busy() || subagent.ask.is_some()) =>
             {
                 toolbar.push((OPEN, "→ subagents".into()));
                 toolbar.push((MORE, "Ctrl-C stop".into()));
@@ -352,10 +355,10 @@ impl App {
                     self.stack.last().and_then(|s| s.sel.as_ref()),
                     Some(Target::Line(_))
                 );
-                if let (Some(agent), Some((count, _))) =
+                if let (Some(agent), Some((line_number, _))) =
                     (self.m.get(w), self.marked().filter(|_| at_line))
                 {
-                    if !view::about_line(agent, path, count).is_empty() {
+                    if !view::about_line(agent, path, line_number).is_empty() {
                         toolbar.push((OPEN, "→ where this was mentioned".into()));
                     }
                 }
@@ -441,7 +444,7 @@ impl App {
         toolbar.push((HELP, "? help".into()));
         let room = self.room().saturating_sub(
             self.as_of()
-                .map_or(0, |toolbar| display_width(&toolbar) + 2),
+                .map_or(0, |timestamp| display_width(&timestamp) + 2),
         );
         loop {
             let line = toolbar
@@ -506,7 +509,7 @@ impl App {
             .iter()
             .position(|agent| agent.who == top)
             .unwrap_or(0);
-        let destination = |agent: &Agent| {
+        let list_position = |agent: &Agent| {
             self.m
                 .agents
                 .iter()
@@ -517,9 +520,9 @@ impl App {
         let mut asks: Vec<&&Agent> = all.iter().filter(|agent| agent.who != here).collect();
         asks.sort_by_key(|agent| {
             if top.is_empty() {
-                destination(agent)
+                list_position(agent)
             } else {
-                (destination(agent) + count - at) % count
+                (list_position(agent) + count - at) % count
             }
         });
         asks.into_iter().map(|agent| agent.who.clone()).collect()
@@ -555,8 +558,8 @@ impl App {
                 .is_some_and(|s| Some(&s.0) == full_question(agent).as_ref())
     }
 
-    /// Track the position of the question as the destination scrolls: `lines` were printed, and `live` rows are
-    /// displayed below. Rows that scrolled off the destination don't return when the number of rows below
+    /// Track the position of the question as the screen scrolls: `lines` were printed, and `live` rows are
+    /// displayed below. Rows that scrolled off the screen don't return when the number of rows below
     /// decreases.
     pub(super) fn track_question_scroll(&mut self, lines: usize, live: usize) {
         let height = self.term.h;
@@ -567,7 +570,7 @@ impl App {
             .filter(|(_, count)| count + live <= height);
     }
 
-    /// Whether part of a question that is longer than the destination has not been displayed yet.
+    /// Whether part of a question that is longer than the screen has not been displayed yet.
     pub(super) fn has_unread_rows(&self) -> bool {
         let Destination::Question(w) = self.destination() else {
             return false;
@@ -619,22 +622,21 @@ impl App {
             .iter()
             .map(|v| near(v))
             .min()
-            .filter(|&count| count <= word.chars().count() / 3)?;
+            .filter(|&distance| distance <= word.chars().count() / 3)?;
         let mut fits = verbs.iter().filter(|v| near(v) == least);
-        fits.next()
-            .filter(|_| fits.next().is_none())
-            .map(|v| v.name)
+        let first = fits.next()?;
+        fits.next().is_none().then_some(first.name)
     }
 
     pub(super) fn command(&self, rest: &str, here: Option<&Agent>) -> (EnterAction, String) {
-        let no = |toolbar: &str| (EnterAction::Nothing, toolbar.to_string());
+        let no = |message: &str| (EnterAction::Nothing, message.to_string());
         let (word, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         let args = args.trim();
-        if let (Ok(count), Some(agent)) = (word.parse::<usize>(), here) {
-            return match view::detail(agent, count) {
+        if let (Ok(output_number), Some(agent)) = (word.parse::<usize>(), here) {
+            return match view::detail(agent, output_number) {
                 Some(i) => (
                     EnterAction::Show(Destination::Detail(agent.who.clone(), i)),
-                    format!("Enter shows the output of number {count}"),
+                    format!("Enter shows the output of number {output_number}"),
                 ),
                 None => no("There is no output with that number here."),
             };
@@ -675,8 +677,8 @@ impl App {
         // The thread to which a command applies: the named, open or selected one.
         let named = || -> Result<&Agent, (EnterAction, String)> {
             if !args.is_empty() {
-                if let Some(height) = here.filter(|_| !args.contains('/')) {
-                    let top = height.who.split('/').next().unwrap_or("");
+                if let Some(current) = here.filter(|_| !args.contains('/')) {
+                    let top = current.who.split('/').next().unwrap_or("");
                     if let Some(agent) = self.m.get(&format!("{top}/{args}")) {
                         return Ok(agent);
                     }
@@ -710,7 +712,7 @@ impl App {
             "new" => self.start(args),
             "show" => {
                 let agent = which!();
-                if here.is_some_and(|height| height.who == agent.who) {
+                if here.is_some_and(|current| current.who == agent.who) {
                     return (
                         EnterAction::Show(Destination::All(agent.who.clone())),
                         format!("Enter shows {} from the beginning", agent.name),
@@ -744,22 +746,22 @@ impl App {
                 }
                 let with: Vec<String> = names
                     .split(',')
-                    .filter(|count| !count.is_empty())
+                    .filter(|name| !name.is_empty())
                     .map(str::to_string)
                     .collect();
                 let all = self.routes("");
-                if let Some(count) = with
+                if let Some(name) = with
                     .iter()
-                    .find(|count| !all.is_empty() && !all.iter().any(|r| r.name == **count))
+                    .find(|name| !all.is_empty() && !all.iter().any(|r| r.name == **name))
                 {
-                    return no(&format!("This role doesn't allow a model named {count}."));
+                    return no(&format!("This role doesn't allow a model named {name}."));
                 }
-                if let Some((count, why)) = all
+                if let Some((name, why)) = all
                     .iter()
                     .filter(|r| with.contains(&r.name))
                     .find_map(|r| Some((&r.name, r.trouble.as_ref()?)))
                 {
-                    return no(&format!("{count} is not usable: {why}"));
+                    return no(&format!("{name} is not usable: {why}"));
                 }
                 let first = with.join(" and ");
                 let text = words.trim().to_string();
@@ -803,11 +805,11 @@ impl App {
                 None => no("Open the thread first."),
             },
             "unsend" => match here.and_then(|agent| agent.pending.last()) {
-                Some((_, toolbar, _)) => (
+                Some((_, message, _)) => (
                     EnterAction::Unsend,
                     format!(
                         "Enter withdraws: {}",
-                        cut(&crate::text::one_line(toolbar), 60)
+                        cut(&crate::text::one_line(message), 60)
                     ),
                 ),
                 None => no("There are no unread messages."),
@@ -941,10 +943,10 @@ impl App {
                     None => more.to_string(),
                 };
                 match self.chosen(&found).and_then(|i| found.get(i)) {
-                    Some((row, toolbar)) => {
+                    Some((row, target)) => {
                         let name = row.get(1).map_or("", |x| x.1.trim());
                         (
-                            EnterAction::Navigate(toolbar.clone()),
+                            EnterAction::Navigate(target.clone()),
                             format!(
                                 "Enter opens {name}{}{more}",
                                 if found.len() > 1 {
@@ -1055,7 +1057,7 @@ impl App {
                 }
                 if agent.away {
                     return (
-                        EnterAction::PutBack(agent.who.clone()),
+                        EnterAction::Nothing,
                         format!("{} is already archived.", agent.name),
                     );
                 }
@@ -1142,18 +1144,18 @@ impl App {
             },
             24,
         );
-        let taken = |count: &str| {
+        let taken = |candidate: &str| {
             self.m
                 .agents
                 .iter()
-                .any(|agent| agent.name == count || agent.who == count)
+                .any(|agent| agent.name == candidate || agent.who == candidate)
         };
         if !taken(&base) {
             return base;
         }
         (2..)
             .map(|i| format!("{base}-{i}"))
-            .find(|count| !taken(count))
+            .find(|candidate| !taken(candidate))
             .unwrap_or(base)
     }
 }

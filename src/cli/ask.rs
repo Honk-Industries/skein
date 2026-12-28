@@ -1187,7 +1187,7 @@ pub fn unsend(g: &Arguments) -> Result<i32, Fail> {
 
 /// The main function of a subagent process. The lead reads the result from the subagent's journal; only a failure
 /// to start is reported here. The subagent ends when its lead does.
-pub fn help() -> Result<i32, Fail> {
+pub fn run_subagent() -> Result<i32, Fail> {
     install_signal_handlers();
     let mut raw = Vec::new();
     std::io::stdin()

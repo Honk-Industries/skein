@@ -1,3 +1,5 @@
+//! Detail pages: command output, status bar, context separator, costs, statistics, diff, and role views.
+
 use super::*;
 
 pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
@@ -65,7 +67,7 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
                     && r.line == r.end
             };
             let target_for = |reference: &Ref| {
-                let near = [n.checked_sub(1), Some(n + 1)]
+                let mut near = [n.checked_sub(1), Some(n + 1)]
                     .into_iter()
                     .flatten()
                     .filter_map(|i| out.get(i));
@@ -73,7 +75,7 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
                     true => {
                         lists
                             && crate::cited::plain(l) == reference.path
-                            && !near.into_iter().any(|line| crate::cited::is_cut(line))
+                            && !near.any(|line| crate::cited::is_cut(line))
                     }
                     false => {
                         own(reference)
@@ -92,7 +94,9 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
             };
             for mut line in linked_rows(row, agent, width - 2, target_for) {
                 line.row.insert(0, p(S::Plain, "  "));
-                line.links.iter_mut().for_each(|x| x.0 += 1);
+                for link in &mut line.links {
+                    link.0 += 1;
+                }
                 page.push(line);
             }
         }
@@ -1034,7 +1038,9 @@ pub fn cost_page(model: &Model, agent: &Agent, width: usize) -> Page {
         );
     }
     let (mut theirs, sent) = (Spend::default(), model.subagents(&agent.who));
-    sent.iter().for_each(|x| theirs.add(&x.spend));
+    for subagent in &sent {
+        theirs.add(&subagent.spend);
+    }
     if !sent.is_empty() {
         say(
             "Subagents",
@@ -1133,14 +1139,15 @@ pub(crate) fn commands(model: &Model, agent: &Agent) -> Option<String> {
 /// Screen rows next to others, starting at column `at`.
 pub fn columns(left: Vec<Row>, right: Vec<Row>, at: usize) -> Vec<Row> {
     let count = left.len().max(right.len());
-    let (mut left, mut right) = (left.into_iter(), right.into_iter());
-    let row = |_| {
-        let mut row = left.next().unwrap_or_default();
-        if let Some(more) = right.next().filter(|r| !r.is_empty()) {
+    let (mut left_rows, mut right_rows) = (left.into_iter(), right.into_iter());
+    let mut combined = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut row = left_rows.next().unwrap_or_default();
+        if let Some(more) = right_rows.next().filter(|r| !r.is_empty()) {
             row.push(p(S::Plain, " ".repeat(at.saturating_sub(row_width(&row)))));
             row.extend(more);
         }
-        row
-    };
-    (0..count).map(row).collect()
+        combined.push(row);
+    }
+    combined
 }

@@ -1,4 +1,11 @@
 //! OpenAI-compatible Chat Completions request and response handling.
+//!
+//! Invariants and provider quirks handled here:
+//! - Message rendering is byte-exact for `request_sha256` and prompt-cache prefix stability.
+//! - Reasoning blocks are returned only to the model that produced them (DeepSeek `reasoning_content`,
+//!   Anthropic contiguous reasoning blocks, OpenRouter `reasoning_details`).
+//! - Metered billing distinguishes provider-reported cost, verified zero cost, BYOK charges, and unknown cost;
+//!   missing or unverified amounts are never coerced to zero.
 
 use super::http::{keep_first, optional_str, parse_tool_calls_value, reply_object};
 use super::{ModelReply, ReplyStatus, ToolCall};

@@ -620,18 +620,24 @@ impl Model {
                 );
             }
             Ev::Files { id, all } => {
-                let step = agent.entries.iter_mut().rev().find_map(|(_, e)| match e {
-                    Entry::Tool { id: i, files, .. } if i == id => Some(files),
+                if let Some(files) = agent.entries.iter_mut().rev().find_map(|(_, entry)| match entry {
+                    Entry::Tool {
+                        id: tool_id, files, ..
+                    } if tool_id == id => Some(files),
                     _ => None,
-                });
-                step.into_iter().for_each(|files| files.clone_from(all));
+                }) {
+                    files.clone_from(all);
+                }
             }
             Ev::Sent { id, all } => {
-                let step = agent.entries.iter_mut().rev().find_map(|(_, entry)| match entry {
-                    Entry::Tool { id: tool_id, sent, .. } if tool_id == id => Some(sent),
+                if let Some(sent) = agent.entries.iter_mut().rev().find_map(|(_, entry)| match entry {
+                    Entry::Tool {
+                        id: tool_id, sent, ..
+                    } if tool_id == id => Some(sent),
                     _ => None,
-                });
-                step.into_iter().for_each(|sent| sent.clone_from(all));
+                }) {
+                    sent.clone_from(all);
+                }
             }
             Ev::ToolEnd {
                 id,
@@ -681,8 +687,8 @@ impl Model {
                 agent.partial = None;
                 // Cache usage is displayed only if the cache has been used.
                 let part = tin
-                    .filter(|requests| *requests > 0)
-                    .and_then(|count| Some((*cached)?.min(count) * 100 / count));
+                    .filter(|input_tokens| *input_tokens > 0)
+                    .and_then(|input_tokens| Some((*cached)?.min(input_tokens) * 100 / input_tokens));
                 if tin.is_some() {
                     agent.cache = part.filter(|percent| *percent > 0 || agent.cache.is_some());
                 }

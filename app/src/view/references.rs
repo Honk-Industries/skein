@@ -1,3 +1,5 @@
+//! Source file views, cited-line matching, web-page reader, and reference linking.
+
 use super::*;
 
 // ---- references ----
@@ -416,29 +418,35 @@ pub(crate) fn pages_read(
             ));
         }
     }
-    for pair in pages.iter().flat_map(|p| said.iter().map(move |t| (t, p))) {
-        check_quotes(pair.0, agent, own, pair.1, &mut found);
+    if let Some(pages) = pages {
+        for answer in &said {
+            check_quotes(answer, agent, own, pages, &mut found);
+        }
     }
-    let mut once = std::collections::HashSet::new();
-    wrong.retain(|t| once.insert(t.clone()));
-    loose.retain(|t| once.insert(t.clone()));
+    let mut seen_warnings = std::collections::HashSet::new();
+    wrong.retain(|warning| seen_warnings.insert(warning.clone()));
+    loose.retain(|warning| seen_warnings.insert(warning.clone()));
     let total = found.len() + wrong.len() + loose.len();
-    for (what, words, to) in found.into_iter().filter(|_| all) {
-        link(page, wrap_row(&vec![p(S::Bold, what)], width), to);
-        put(page, prose(&words, S::Dim, 2, width));
-    }
-    for (name, t) in steps_of(agent)
-        .filter(|_| all)
-        .flat_map(|s| s.wrong.iter().map(|t| (&s.name, t)))
-    {
-        put(page, prose(&format!("{name} names {t}."), S::Bad, 0, width));
-    }
-    for target in wrong.iter().filter(|_| all) {
-        put(page, prose(target, S::Bad, 0, width));
-    }
-    // Such an address may still be valid, for example if it was provided by the user.
-    for target in loose.iter().filter(|_| all) {
-        put(page, prose(target, S::Plain, 0, width));
+    if all {
+        for (what, words, to) in found {
+            link(page, wrap_row(&vec![p(S::Bold, what)], width), to);
+            put(page, prose(&words, S::Dim, 2, width));
+        }
+        for step in steps_of(agent) {
+            for warning in &step.wrong {
+                put(
+                    page,
+                    prose(&format!("{} names {warning}.", step.name), S::Bad, 0, width),
+                );
+            }
+        }
+        for warning in &wrong {
+            put(page, prose(warning, S::Bad, 0, width));
+        }
+        // Such an address may still be valid, for example if it was provided by the user.
+        for warning in &loose {
+            put(page, prose(warning, S::Plain, 0, width));
+        }
     }
     total
 }
@@ -1220,7 +1228,7 @@ pub(crate) fn link_references(page: &mut Page, agent: &Agent, from: &[usize]) {
 }
 
 /// A row that isn't part of an answer, wrapped, with links to its references. They are determined before
-/// wrapping, because a truncated name could refer to something else. `place`: the target of a reference.
+/// wrapping, because a truncated name could refer to something else. `target_for`: resolves each reference.
 pub(crate) fn linked_rows(
     row: Row,
     agent: &Agent,
@@ -1247,30 +1255,31 @@ pub(crate) fn linked_rows(
         }
         whole.push((s, t[done..].to_string()));
     }
-    let (mut to, mut left) = (to.into_iter(), 0);
-    let rows = wrap_row(&whole, width).into_iter().enumerate();
-    rows.map(|(i, row)| {
+    let mut pending_links = to.into_iter();
+    let mut remaining_bytes = 0usize;
+    let mut lines = Vec::new();
+    for (i, row) in wrap_row(&whole, width).into_iter().enumerate() {
         let mut line = Line {
             tail: i > 0,
             ..Line::default()
         };
-        for (n, (s, t)) in row.iter().enumerate() {
-            if !matches!(s, S::Link(_)) {
+        for (span_index, (style, text)) in row.iter().enumerate() {
+            if !matches!(style, S::Link(_)) {
                 continue;
             }
             // The rest of a name that started in the previous row.
-            if left == 0 {
-                if let Some((len, target)) = to.next() {
-                    left = len;
-                    line.links.push((n, target));
+            if remaining_bytes == 0 {
+                if let Some((len, target)) = pending_links.next() {
+                    remaining_bytes = len;
+                    line.links.push((span_index, target));
                 }
             }
-            left = left.saturating_sub(t.len());
+            remaining_bytes = remaining_bytes.saturating_sub(text.len());
         }
         line.row = row;
-        line
-    })
-    .collect()
+        lines.push(line);
+    }
+    lines
 }
 
 /// A source file. A vertical line marks the lines to which this conversation refers, at their current

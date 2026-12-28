@@ -572,23 +572,19 @@ impl Route {
     /// The differences from `old`, setting by setting.
     pub fn changes(&self, old: &Self) -> String {
         let all = |r: &Self| {
-            let whole = serde_json::to_value(r)
+            let mut fields = serde_json::to_value(r)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
-            let (beside, mut all): (Map<_, _>, Map<_, _>) =
-                whole.into_iter().partition(|(name, _)| name == "settings");
-            all.remove("effort_pinned");
+            let settings = fields.remove("settings");
+            fields.remove("effort_pinned");
             // Threads that predate this field can't be compared by it.
             if old.settings.is_some() {
-                all.extend(
-                    beside
-                        .into_iter()
-                        .filter_map(|(_, v)| v.as_object().cloned())
-                        .flatten(),
-                );
+                if let Some(Value::Object(extra)) = settings {
+                    fields.extend(extra);
+                }
             }
-            all
+            fields
         };
         let (was, is) = (all(old), all(self));
         let words = |v: Option<&Value>| match v {

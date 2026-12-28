@@ -83,8 +83,7 @@ impl Destination {
         }
     }
 
-    /// Update the name of a renamed thread.
-    fn rename(&mut self, old: &str, new: &str) {
+    fn who_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Talk(w)
             | Self::Subagents(w)
@@ -100,15 +99,20 @@ impl Destination {
             | Self::Page(w, ..)
             | Self::Turns(w)
             | Self::Lines(w, ..)
-            | Self::Turn(w, _) => {
-                if let Some(rest) = w
-                    .strip_prefix(old)
-                    .filter(|r| r.is_empty() || r.starts_with('/'))
-                {
-                    *w = format!("{new}{rest}");
-                }
+            | Self::Turn(w, _) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Update the name of a renamed thread.
+    fn rename(&mut self, old: &str, new: &str) {
+        if let Some(who) = self.who_mut() {
+            if let Some(rest) = who
+                .strip_prefix(old)
+                .filter(|r| r.is_empty() || r.starts_with('/'))
+            {
+                *who = format!("{new}{rest}");
             }
-            _ => {}
         }
     }
 }
@@ -274,13 +278,12 @@ enum EnterAction {
     Unsend,
     Copy(String),
     Leave,
-    /// Display the question again and keep the typed text.
+    /// Display the question of the named thread again and keep the typed text.
     Look(String),
     Menu(MenuKind),
     Honk,
     Dogs,
     Goose,
-    PutBack(String),
 }
 
 impl EnterAction {
@@ -349,10 +352,9 @@ pub struct App {
     history: Vec<String>,
     /// The last text that was cut, and the state of the line afterwards. Consecutive cuts are combined.
     cut: (String, Editor),
-    /// The number of entries of each conversation in the scrollback, and the number of rows printed of the
-    /// response being received.
+    /// The number of entries of each conversation already printed to scrollback.
     printed: HashMap<String, usize>,
-    /// The amount of text printed. The number of rows depends on the width.
+    /// Byte length of the streamed response prefix already printed to scrollback.
     streamed: usize,
     unfinished: Vec<Row>,
     last_thread: Option<String>,
@@ -367,8 +369,8 @@ pub struct App {
     selected_index: Option<usize>,
     /// The selected search result, regardless of its current position in the list.
     selected_result: Option<Target>,
-    /// The question that is completely visible on the destination, and the number of rows printed since its first
-    /// one. `None` once any of its rows has scrolled off the destination.
+    /// The question that is completely visible on the screen, and the number of rows printed since its first
+    /// one. `None` once any of its rows has scrolled off the screen.
     visible_question: Option<(String, usize)>,
     hint: String,
     hint_moved: Ms,
@@ -528,7 +530,7 @@ impl App {
                     let was = self.scroll_anchor();
                     self.term.resized();
                     self.restore_scroll_anchor(was);
-                    // All positions on the destination have changed.
+                    // All positions on the screen have changed.
                     self.visible_question = None;
                     self.question_rows_shown.clear();
                 }
@@ -696,8 +698,8 @@ impl App {
             self.saved_drafts.insert(new.to_string(), k);
         }
         self.printed.remove(old);
-        if let Some(name) = printed {
-            self.printed.insert(new.to_string(), name);
+        if let Some(printed_count) = printed {
+            self.printed.insert(new.to_string(), printed_count);
         }
         if self.last_thread.as_deref() == Some(old) {
             self.last_thread = Some(new.to_string());
@@ -707,25 +709,25 @@ impl App {
     /// Save drafts after every key press, so that nothing is lost however the program ends. A command isn't a
     /// draft. The text it covers is restored afterwards.
     fn keep_drafts(&mut self) {
-        for (who, error) in &mut self.drafts {
+        for (who, editor) in &mut self.drafts {
             let (kept, covered) = self.saved_drafts.entry(who.clone()).or_default();
             // While the user navigates the input history, the draft is the text they had started before.
-            if error.history_index > 0 && !error.saved_text.is_empty() {
-                if error.saved_text != *kept {
-                    match self.world.keep_draft(who, &error.saved_text) {
-                        Ok(()) => kept.clone_from(&error.saved_text),
+            if editor.history_index > 0 && !editor.saved_text.is_empty() {
+                if editor.saved_text != *kept {
+                    match self.world.keep_draft(who, &editor.saved_text) {
+                        Ok(()) => kept.clone_from(&editor.saved_text),
                         Err(why) => self.note = Some(why),
                     }
                 }
                 continue;
             }
-            if picture::is_command(&error.text) {
+            if picture::is_command(&editor.text) {
                 *covered = true;
-            } else if std::mem::take(covered) && error.text.is_empty() {
-                error.set(kept);
-            } else if error.text != *kept {
-                match self.world.keep_draft(who, &error.text) {
-                    Ok(()) => kept.clone_from(&error.text),
+            } else if std::mem::take(covered) && editor.text.is_empty() {
+                editor.set(kept);
+            } else if editor.text != *kept {
+                match self.world.keep_draft(who, &editor.text) {
+                    Ok(()) => kept.clone_from(&editor.text),
                     Err(why) => self.note = Some(why),
                 }
             }

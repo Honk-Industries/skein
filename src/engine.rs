@@ -639,8 +639,10 @@ pub fn execute(
         (Some(_), None) => return Err("a stored thread requires an anchor directory".to_string()),
         (None, _) => None,
     };
-    // Web subagents use a directory with their downloaded pages instead of the user's files. Variables are
-    // dropped in reverse order of declaration, so this one must be declared here.
+    // Web subagents use a directory with their downloaded pages instead of the user's files.
+    // Drop order is load-bearing: `folder` must drop before `page_cache` (reverse declaration order)
+    // so the private temp directory is removed while the shared `web/` lock is still held, before
+    // `PageCache::drop` sweeps `web/`.
     let mut page_cache = None;
     let mut folder = None;
     if cfg.pages.is_some() {
@@ -729,8 +731,9 @@ pub fn execute(
         offers,
         ..
     } = extras;
-    // This lock identifies the worker to processes that follow or stop it. It is declared before the journal,
-    // so that it is released after it.
+    // This lock identifies the worker to processes that follow or stop it. Drop order is load-bearing:
+    // `live` must be declared before `journal` so `writer.lock` releases first; otherwise a follower or
+    // `ask_to_stop` could observe `writer.lock` held with no `live` holder and fail to stop the worker.
     let attended = live.is_some();
     let live = match (live, stored_thread) {
         (Some(kept), Some((dir, _))) => {

@@ -302,7 +302,8 @@ pub(super) fn suggested_command(word: &str) -> Option<&'static str> {
                 .iter()
                 .map(|c| c.name)
                 .filter(|name| word.len() > 2 && near(name));
-            return fits.next().filter(|_| fits.next().is_none());
+            let first = fits.next()?;
+            return fits.next().is_none().then_some(first);
         }
     };
     Some(name)

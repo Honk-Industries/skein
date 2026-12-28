@@ -278,8 +278,8 @@ fn read_spent(file: &Path) -> Result<Calls, String> {
     let mut all: Calls =
         serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     // Versions before 2026-12-28 identified searches only by this name, which no model has.
-    for calls in all.values_mut() {
-        for call in calls.iter_mut() {
+    for entry in all.values_mut() {
+        if let Some(call) = entry.as_mut() {
             if call.by_subagent.is_none() {
                 call.search |= call.model == SEARCH;
             }

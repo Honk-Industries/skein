@@ -101,6 +101,9 @@ pub fn private_folder(folder: &Path) -> Result<(), Fail> {
 }
 
 /// Replace or add one value in the text of a settings file, leaving everything else unchanged.
+///
+/// Uses zero-copy `&RawValue` borrowing to compute the exact byte offset of the existing value in `text`,
+/// then verifies the edited text parses back to the exact expected JSON object before returning.
 pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     let words = serde_json::to_string_pretty(new)
@@ -119,6 +122,8 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
 }
 
 /// Remove one value from the text of a settings file, leaving everything else unchanged.
+///
+/// Relies on zero-copy `&RawValue` byte offsets within `text` and verifies the result by JSON round-trip.
 pub fn without_value(text: &str, name: &str) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     let Some(old) = all.get(name) else {

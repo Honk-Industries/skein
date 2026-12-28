@@ -1,8 +1,8 @@
 //! The journal: the append-only record of a thread and the only authority on its state.
 //!
 //! An intent is written before an action and a receipt after it. An assistant message is the receipt of a
-//! model call. Everything else is derived: the conversation sent to the model (`render`), the next step
-//! (`next`) and the actions without a receipt.
+//! model call. Everything else is derived: the conversation sent to the model (`turns_for` / `provider::chat`),
+//! the next step (`next`) and the actions without a receipt.
 //!
 //! Every record contains the time it was written. Records from older versions have no time, and none is
 //! invented for them.

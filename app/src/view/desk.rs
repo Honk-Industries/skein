@@ -1,3 +1,5 @@
+//! Thread list (desk), start page, subagent overview, and global jump/search views.
+
 use super::*;
 
 /// The number of rows at the top of the list that are always visible.
@@ -323,16 +325,20 @@ pub(crate) fn folder_groups<'a>(model: &'a Model, unfolded: &[String]) -> Vec<Fo
             .iter_mut()
             .filter(|x| !x.here && !unfolded.iter().any(|f| f == x.folder.unwrap_or("")))
         {
-            let (n, mut i) = (group.shown.len(), 0);
+            let total = group.shown.len();
             // If only one thread would be hidden, display it instead of the row that says so.
-            if n == MAX_COLLAPSED + 1 {
+            if total == MAX_COLLAPSED + 1 {
                 continue;
             }
-            group.shown.retain(|a| {
-                i += 1;
-                i + MAX_COLLAPSED > n || model.is_busy(&a.who) || !model.asks_of(&a.who).is_empty()
-            });
-            group.older = n - group.shown.len();
+            let mut kept = Vec::with_capacity(total);
+            for (index, agent) in std::mem::take(&mut group.shown).into_iter().enumerate() {
+                let is_recent = index + 1 + MAX_COLLAPSED > total;
+                if is_recent || model.is_busy(&agent.who) || !model.asks_of(&agent.who).is_empty() {
+                    kept.push(agent);
+                }
+            }
+            group.older = total - kept.len();
+            group.shown = kept;
         }
     }
     out
@@ -494,7 +500,9 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
         p(S::YarnBold(agent.color), agent.name.clone()),
     ];
     let mut sum = Spend::default();
-    all.iter().for_each(|x| sum.add(&x.spend));
+    for subagent in &all {
+        sum.add(&subagent.spend);
+    }
     put(&mut page, spread(title, vec![p(S::Dim, cost(&sum))], width));
     let mut row = vec![p(S::Plain, "  ")];
     row.extend(state_counts(&all));
@@ -541,19 +549,21 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
             let last = steps_of(agent)
                 .filter(|s| s.name == x.short() && !x.busy())
                 .last();
-            for (file, url) in last.iter().filter(|_| most > 1).flat_map(|s| &s.sources) {
-                let what = if url.is_empty() {
-                    "search result"
-                } else {
-                    url.trim_start_matches("https://")
-                };
-                rows.push(vec![p(S::Dim, cut(&format!("{file}  {what}"), w))]);
+            if let Some(last_step) = last {
+                if most > 1 {
+                    for (file, url) in &last_step.sources {
+                        let what = if url.is_empty() {
+                            "search result"
+                        } else {
+                            url.trim_start_matches("https://")
+                        };
+                        rows.push(vec![p(S::Dim, cut(&format!("{file}  {what}"), w))]);
+                    }
+                }
+                for warning in &last_step.wrong {
+                    rows.push(vec![p(S::Bad, cut(warning, w))]);
+                }
             }
-            rows.extend(
-                last.into_iter()
-                    .flat_map(|s| &s.wrong)
-                    .map(|t| vec![p(S::Bad, cut(t, w))]),
-            );
             rows
         };
         if width >= WIDE {

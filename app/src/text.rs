@@ -27,7 +27,7 @@ pub enum S {
     YarnBold(u8),
     /// A reference that can be opened.
     Link(u8),
-    /// One character that displays two pixels, one above the other. 0 is transparent.
+    /// A half-block character that renders two vertical pixels (`0` is transparent).
     Pixel(u8, u8),
 }
 
@@ -45,7 +45,8 @@ pub fn yarn_pair(yarn: u8) -> (u8, u8) {
 
 pub type Row = Vec<(S, String)>;
 
-/// Whether inline code is colored. Otherwise, its backticks are displayed.
+/// Whether inline code is colored instead of shown with backticks. Set by `TextStyle::detect` when the
+/// terminal opens and read by `inline`.
 static TINTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -350,8 +351,9 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
     for (space, word) in words {
         let word_width = row_width(&word);
         if w + word_width <= max {
-            word.iter()
-                .for_each(|(style, text)| add(&mut line, *style, text));
+            for (style, text) in &word {
+                add(&mut line, *style, text);
+            }
             w += word_width;
         } else if space {
             out.push(std::mem::take(&mut line));
@@ -369,15 +371,14 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
             let mut rest = all.as_slice();
             while !rest.is_empty() {
                 let mut room = max - w;
-                let fits = rest
-                    .iter()
-                    .take_while(|c| {
-                        c.2 <= room && {
-                            room -= c.2;
-                            true
-                        }
-                    })
-                    .count();
+                let mut fits = 0;
+                for cluster in rest {
+                    if cluster.2 > room {
+                        break;
+                    }
+                    room -= cluster.2;
+                    fits += 1;
+                }
                 // Prefer to split after a punctuation mark in the last third rather than within a name.
                 let mark = |c: &(S, &str, usize)| "/.,:;(=&?|".contains(c.1);
                 let at = rest[..fits].iter().rposition(mark).map_or(0, |i| i + 1);
@@ -386,10 +387,10 @@ pub fn wrap_row(row: &Row, max: usize) -> Vec<Row> {
                 } else {
                     fits.max(usize::from(w == 0))
                 };
-                rest[..take].iter().for_each(|(s, g, gw)| {
-                    add(&mut line, *s, g);
-                    w += gw;
-                });
+                for (style, grapheme, grapheme_width) in &rest[..take] {
+                    add(&mut line, *style, grapheme);
+                    w += grapheme_width;
+                }
                 rest = &rest[take..];
                 if !rest.is_empty() {
                     out.push(std::mem::take(&mut line));
@@ -655,7 +656,7 @@ fn table(mut rows: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
         let word = |cell: &String| {
             inline(cell, base)
                 .iter()
-                .flat_map(|character| character.1.split_whitespace())
+                .flat_map(|span| span.1.split_whitespace())
                 .map(display_width)
                 .max()
         };
@@ -679,8 +680,12 @@ fn table(mut rows: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
     }
     let mut out: Vec<Row> = Vec::new();
     if columns > 0 && wide.iter().sum::<usize>() + gaps <= room {
-        for (column, row) in rows.iter().enumerate() {
-            let style = if headed && column == 0 { S::Bold } else { base };
+        for (row_index, row) in rows.iter().enumerate() {
+            let style = if headed && row_index == 0 {
+                S::Bold
+            } else {
+                base
+            };
             let cell = |position: usize| {
                 wrap_row(
                     &inline(row.get(position).map_or("", String::as_str), style),

@@ -283,7 +283,7 @@ fn walk(time: Ms, from: isize, to: isize, takes: Ms) -> isize {
     from + (to - from) * time.min(takes) as isize / takes.max(1) as isize
 }
 
-/// `t`: since they came. `awake`: since somebody came back, if somebody did. `day` picks one of
+/// `time`: since they came. `awake`: since somebody came back, if somebody did. `day` picks one of
 /// three endings: they curl up together; the same, once Frank has bothered Wayne; or Frank, having
 /// bothered Wayne, sleeps on his back.
 pub fn scene(time: Ms, awake: Option<Ms>, width: usize, yarn: u8, day: u64) -> Look {

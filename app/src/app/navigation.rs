@@ -1,3 +1,5 @@
+//! Page stack navigation, data loading, breadcrumb formatting, and citation tracking.
+
 use super::*;
 
 impl App {
@@ -136,6 +138,7 @@ impl App {
                             view::answer_citing_page(agent, turn, who, file).unwrap_or_default(),
                         )
                     });
+                    // Stashed for `go` to take when constructing the pushed `Frame`.
                     self.next_web_page = view::Read::of(&what, &text, (*line, *end), near);
                 }
                 Err(error) => {
@@ -363,26 +366,26 @@ impl App {
 
     /// Open the page that was last left with "back".
     pub(super) fn go_forward(&mut self) {
-        let Some(destination) = self.forward.pop() else {
+        let Some(frame) = self.forward.pop() else {
             self.note = Some("There is no next page.".into());
             return;
         };
-        let thread_exists = destination
+        let thread_exists = frame
             .destination
             .who()
             .is_none_or(|who| self.m.get(who).is_some());
-        if !thread_exists || !self.load_page(&destination.destination) {
+        if !thread_exists || !self.load_page(&frame.destination) {
             self.forward.clear();
             self.note
                 .get_or_insert("The next page is no longer available.".into());
             return;
         }
         if let (Destination::Desk, Some(from)) =
-            (self.destination().clone(), destination.destination.who())
+            (self.destination().clone(), frame.destination.who())
         {
             self.previous_destination = Some(Destination::Talk(from.to_string()));
         }
-        self.stack.push(destination);
+        self.stack.push(frame);
         self.use_thread_folder();
         self.show_selected();
     }
@@ -430,7 +433,7 @@ impl App {
             });
         }
         out.iter()
-            .map(|frame| clean(frame))
+            .map(|label| clean(label))
             .collect::<Vec<_>>()
             .join(" › ")
     }
@@ -440,15 +443,16 @@ impl App {
             Target::Talk(who) => {
                 // Open the result of a subagent as a page, so that its references can be followed immediately.
                 // The conversation of any other thread is opened to continue it.
-                let last = who.contains('/').then(|| {
+                let last_turn = if who.contains('/') {
                     self.load_page(&Destination::Talk(who.clone()));
-                    let agent = self
-                        .m
+                    self.m
                         .get(&who)
-                        .filter(|agent| !agent.busy() && agent.ask.is_none())?;
-                    agent.turns().last().copied()
-                });
-                self.go(match last.flatten() {
+                        .filter(|agent| !agent.busy() && agent.ask.is_none())
+                        .and_then(|agent| agent.turns().last().copied())
+                } else {
+                    None
+                };
+                self.go(match last_turn {
                     Some(turn) => Destination::Turn(who, turn),
                     None => Destination::Talk(who),
                 });
@@ -571,6 +575,8 @@ impl App {
         }
     }
 
+    /// Pre-populate a `Frame` with line selection, mark and citation metadata before calling `go`.
+    /// `go` sees the pushed frame at the top of `self.stack` and reuses it after loading and scrolling.
     pub(super) fn open_file(
         &mut self,
         who: String,
@@ -604,7 +610,10 @@ impl App {
         let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        let Some((from, mark)) = frame.initial_selection.filter(|frame| frame.0 != to) else {
+        let Some((from, mark)) = frame
+            .initial_selection
+            .filter(|selection| selection.0 != to)
+        else {
             return;
         };
         let new = mark.map(|_| end);

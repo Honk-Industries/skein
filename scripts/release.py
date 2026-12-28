@@ -67,7 +67,7 @@ def build(target):
             "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(f"--remap-path-prefix={a}={b}" for a, b in reversed(places)),
             "CFLAGS": " ".join(f"-ffile-prefix-map={a}={b}" for a, b in reversed(places)),
             "CARGO_TARGET_DIR": str(room / "target"),
-            # The paths of the C sources, for a debugger.
+            # Strip debuginfo so C dependencies' unremapped source paths are not embedded in the binary.
             "CARGO_PROFILE_RELEASE_STRIP": "debuginfo",
             "SOURCE_DATE_EPOCH": when,
             "ZERO_AR_DATE": "1",
@@ -77,7 +77,8 @@ def build(target):
         for name, (data, _) in files.items():
             if str(Path.home()).encode() in data or str(room).encode() in data:
                 sys.exit(f"release: {name} contains the path of its build directory")
-        put = lambda place, file, mode=0o644: files.__setitem__(place, ((tree / file).read_bytes(), mode))
+        def put(place, file, mode=0o644):
+            files[place] = ((tree / file).read_bytes(), mode)
         put("bin/skein-login", "chatgpt-login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
         manual, mode = files["share/man/man1/skein.1"]
@@ -216,7 +217,13 @@ def check(archive):
         (home / ".config/skein/routes/here.json").write_text('{"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}')
         (home / ".config/skein/roles/mine.json").write_text('{"routes": ["here"]}')
         skein("ask", "-r", "mine", "-n", "old", "Is anybody there?")
-        user_files = lambda: {str(p.relative_to(home)): p.read_bytes() for d in (".config/skein", ".local/state/skein") for p in (home / d).rglob("*") if p.is_file()}
+        def user_files():
+            return {
+                str(p.relative_to(home)): p.read_bytes()
+                for d in (".config/skein", ".local/state/skein")
+                for p in (home / d).rglob("*")
+                if p.is_file()
+            }
         before = user_files()
         ok("a question is recorded even if the request fails", any("threads/mine/old" in f for f in before), list(before))
         install()

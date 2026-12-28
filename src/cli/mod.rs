@@ -35,7 +35,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         // Used by Skein to start a subagent. The job is read from standard input.
         // Leads that were started before an upgrade still use the earlier name.
-        Some("--subagent" | "--helper") => ask::help(),
+        Some("--subagent" | "--helper") => ask::run_subagent(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),
             None if word.starts_with('-') => {

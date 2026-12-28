@@ -99,15 +99,16 @@ pub struct Live {
 impl Live {
     /// `file` is `None` if the work can't be followed by other processes.
     pub fn begin(file: Option<&Arc<File>>, effect: &str, key: Option<&str>, api: Api) -> Self {
-        let file = file
-            .filter(|f| {
-                f.set_len(0)
-                    .and_then(|()| writeln!(&***f, "{effect}"))
-                    .is_ok()
-            })
-            .cloned();
+        let mut live_file = None;
+        if let Some(handle) = file {
+            let cleared = handle.set_len(0);
+            let wrote = cleared.and_then(|()| writeln!(&**handle, "{effect}"));
+            if wrote.is_ok() {
+                live_file = Some(Arc::clone(handle));
+            }
+        }
         Self {
-            file,
+            file: live_file,
             text: Arc::default(),
             key: key.filter(|k| !k.is_empty()).map(str::to_string),
             written: 0,
@@ -463,9 +464,12 @@ impl Waiter {
         // Following doesn't require the process ID. Without it, `wait` uses a timeout.
         let worker = worker(dir).unwrap_or(None);
         if worker != self.worker {
-            // If the process has already exited, no event will be reported, so the worker is determined
-            // again.
-            self.worker = worker.filter(|&p| self.queue.process(p) == Ok(true));
+            // If the process has already exited, no event will be reported, so clear `self.worker` and
+            // let the fallback timeout re-check.
+            self.worker = match worker {
+                Some(pid) if self.queue.process(pid) == Ok(true) => Some(pid),
+                _ => None,
+            };
         }
         Ok(())
     }

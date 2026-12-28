@@ -338,7 +338,7 @@ pub struct MeteredRouteOptions<'a> {
     pub checked_on: &'a str,
 }
 
-/// Additional request fields for a new OpenRouter route.
+/// Build a complete metered OpenRouter route JSON document for `model` pinned to `tag`.
 pub fn build_metered_route(
     base: &str,
     key: &Value,

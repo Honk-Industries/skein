@@ -136,13 +136,13 @@ fn row(
         Some(_) => None,
     };
     let context = skein::context_usage::of_thread(thread);
-    let was = thread.terms().map(|thread| &thread.route);
-    let file = thread.terms().and_then(|thread| {
+    let recorded_route = thread.terms().map(|terms| &terms.route);
+    let configured_route = thread.terms().and_then(|terms| {
         route_in(
             &home().ok()?.join(".config/skein"),
-            &thread.route.name,
+            &terms.route.name,
             &location.role,
-            Path::new(&thread.folder),
+            Path::new(&terms.folder),
         )
     });
     let resume = if idle {
@@ -157,9 +157,9 @@ fn row(
         "role": location.role,
         "subagent": location.subagent,
         // The name of the route, if recorded.
-        "route": was.map(|record| &record.name),
+        "route": recorded_route.map(|route| &route.name),
         "away": is_archived(&location.dir, thread),
-        "folder": thread.terms().map(|thread| &thread.folder),
+        "folder": thread.terms().map(|terms| &terms.folder),
         "state": state,
         "detail": detail,
         "asked": asked.map(|a| a.0),
@@ -173,19 +173,19 @@ fn row(
         "resend": thread.last_call_unanswered(),
         // The provider that will receive the next message, if it hasn't received this thread before.
         "new_provider": thread.terms().and_then(|terms| new_provider(thread, &terms.route)),
-        "new_price": file.as_ref().and_then(|record| new_price(thread, record)),
+        "new_price": configured_route.as_ref().and_then(|route| new_price(thread, route)),
         // Changes to the route file that the user has to accept.
-        "new_route": was.zip(file.as_ref()).and_then(|(record, now)| Some(json!({"name": record.name, "changes": record.changed(now)?}))),
+        "new_route": recorded_route.zip(configured_route.as_ref()).and_then(|(recorded, current)| Some(json!({"name": recorded.name, "changes": recorded.changed(current)?}))),
         "effort_used": events::effort_used(thread),
         "context_measured": context.measured,
         "context_estimated": context.estimated,
-        "context_limit": file.as_ref().and_then(|record| record.context_tokens),
+        "context_limit": configured_route.as_ref().and_then(|route| route.context_tokens),
         // The option required to continue: `-C` or `--accept-unknown-cost`.
         "needs": needs,
         // Messages that have not been read yet.
         "waiting": waiting.collect::<Vec<_>>(),
-        "resume_command": resume.map(|record| record.command(location)),
-        // What that command does: `retry` or `shorten`.
+        "resume_command": resume.map(|action| action.command(location)),
+        // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
     })
 }
@@ -382,17 +382,22 @@ fn all() -> Result<Vec<Value>, String> {
     // List subagents after their lead.
     let began: HashMap<String, Option<u64>> = rows
         .iter()
-        .map(|r| (r["name"].to_string(), r["began_unix_ms"].as_u64()))
+        .filter_map(|row| {
+            Some((
+                row["name"].as_str()?.to_string(),
+                row["began_unix_ms"].as_u64(),
+            ))
+        })
         .collect();
-    rows.sort_by_cached_key(|r| {
-        let name = r["name"].as_str().unwrap_or("");
+    rows.sort_by_cached_key(|row| {
+        let name = row["name"].as_str().unwrap_or("");
         let top = name.split('/').next().unwrap_or("").to_string();
-        let first = began.get(&json!(top).to_string()).copied().flatten();
+        let first = began.get(&top).copied().flatten();
         (
             first,
             top,
             name.contains('/'),
-            r["began_unix_ms"].as_u64(),
+            row["began_unix_ms"].as_u64(),
             name.to_string(),
         )
     });

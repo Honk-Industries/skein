@@ -5,9 +5,7 @@ use super::args::Arguments;
 use super::error::Fail;
 use super::output::{single_line, write_stderr, write_stdout};
 use super::prompt;
-use super::threads::{
-    date_days_before, is_interactive, thread_locations, thread_sites, ThreadLocation,
-};
+use super::threads::{date_days_before, is_interactive, thread_sites};
 use serde_json::{json, Value};
 use skein::accounting::{self, Call, Sum, UNDATED};
 use skein::journal::{Outcome, Record, Thread};
@@ -230,12 +228,11 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
         .flatten()
         .filter_map(|c| Some((c.usage?.tokens_out?, c)))
         .max_by_key(|(n, _)| *n);
-    let stored = thread_locations()?;
     let name = |dir: &PathBuf| {
-        stored
+        sites
             .iter()
-            .find(|p| p.dir == *dir)
-            .map(ThreadLocation::command_argument)
+            .find(|site| site.dir == *dir)
+            .map(|site| site.command_name.clone())
     };
     let most_time = threads
         .iter()

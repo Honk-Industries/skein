@@ -1,3 +1,5 @@
+//! Keyboard dispatch, vertical movement, selection, scroll anchoring, and Enter/Tab handling.
+
 use super::*;
 
 impl App {
@@ -343,14 +345,15 @@ impl App {
             };
             if let Some((from, end)) = to {
                 let mut width = 0;
-                editor.at = from
-                    + clusters(&editor.text[from..end])
-                        .take_while(|character| {
-                            width += character.1;
-                            width <= col
-                        })
-                        .map(|character| character.0.len())
-                        .sum::<usize>();
+                let mut offset = 0;
+                for (grapheme, grapheme_width) in clusters(&editor.text[from..end]) {
+                    width += grapheme_width;
+                    if width > col {
+                        break;
+                    }
+                    offset += grapheme.len();
+                }
+                editor.at = from + offset;
             }
             return;
         }
@@ -478,8 +481,8 @@ impl App {
             Destination::Code(..) if height > 8 => {
                 2 + self
                     .cited()
-                    .map_or(0, |character| {
-                        view::cite_rows(&character, self.m.now, self.term.w).len()
+                    .map_or(0, |citation| {
+                        view::cite_rows(&citation, self.m.now, self.term.w).len()
                     })
                     .min(height / 2)
             }
@@ -525,7 +528,7 @@ impl App {
     }
 
     /// The selected entry or, if it isn't visible, the scroll offset. Also returns its position on the
-    /// destination.
+    /// screen.
     pub(super) fn scroll_anchor(&self) -> Option<(Result<Target, usize>, usize)> {
         let (page, frame) = (self.page()?, self.stack.last()?);
         let height = self.body_height();
@@ -563,11 +566,16 @@ impl App {
             Err(0) => Some(0),
             Err(n) => {
                 let mut left = *n;
-                page.iter().position(|l| {
-                    let past = left < count_characters(l).max(1);
-                    left = left.saturating_sub(count_characters(l));
-                    past
-                })
+                let mut found = None;
+                for (row_index, line) in page.iter().enumerate() {
+                    let chars = count_characters(line);
+                    if left < chars.max(1) {
+                        found = Some(row_index);
+                        break;
+                    }
+                    left = left.saturating_sub(chars);
+                }
+                found
             }
         };
         let down = down.min(self.body_height().saturating_sub(1));
@@ -717,11 +725,11 @@ impl App {
             }
             return Ok(());
         }
-        if let Some(v) = line
+        if let Some(verb) = line
             .strip_prefix("/search ")
-            .and_then(|target| self.is_command(target))
+            .and_then(|query| self.is_command(query))
         {
-            self.editor().set(&format!("/{v}"));
+            self.editor().set(&format!("/{verb}"));
             return Ok(());
         }
         if let Some((verb, part)) = line.split_once(' ').filter(|_| picture::is_command(&line)) {
@@ -792,7 +800,7 @@ impl App {
                 if !picture::is_command(&line)
                     || ["/with ", "/queue ", "/new "]
                         .iter()
-                        .any(|character| line.starts_with(character))
+                        .any(|prefix| line.starts_with(prefix))
                 {
                     app.history.push(line.clone());
                 }
@@ -801,7 +809,7 @@ impl App {
             }
         };
         match what {
-            EnterAction::Nothing | EnterAction::NoThread | EnterAction::PutBack(_) => {
+            EnterAction::Nothing | EnterAction::NoThread => {
                 if !line.is_empty() {
                     self.note = Some(hint);
                 }
@@ -845,7 +853,7 @@ impl App {
                     _ => false,
                 };
                 let away = matches!(act, Act::PutAway { .. } | Act::Remove { .. });
-                let act_kind = matches!(act, Act::Answer { pick: Some(_), .. }).then_some(true);
+                let is_choice_answer = matches!(act, Act::Answer { pick: Some(_), .. });
                 let Some(did) = self.act(act) else {
                     return Ok(false);
                 };
@@ -855,7 +863,7 @@ impl App {
                 } else {
                     None
                 };
-                if matches!(act_kind, Some(true)) && !stale {
+                if is_choice_answer && !stale {
                     let left = self.m.asks().len();
                     self.note = (left == 0).then(|| {
                         "That was the last question. Nothing needs your attention now.".to_string()
@@ -900,7 +908,7 @@ impl App {
                     self.term.bell();
                 }
             }
-            EnterAction::Look(text) => self.go(Destination::Question(text)),
+            EnterAction::Look(who) => self.go(Destination::Question(who)),
             EnterAction::Menu(what) => {
                 *self.editor() = Editor::default();
                 self.focus_page();
@@ -920,10 +928,10 @@ impl App {
                 done(self);
                 self.goose.here = !self.goose.here;
                 // If the setting can't be saved, the hint would be incorrect.
-                if let Err(editor) = goose::keep(self.goose.here) {
+                if let Err(error) = goose::keep(self.goose.here) {
                     let so = if self.goose.here { "back" } else { "away" };
                     self.note = Some(format!(
-                        "Gossamer is {so}, but only until you quit: {editor}"
+                        "Gossamer is {so}, but only until you quit: {error}"
                     ));
                 }
             }

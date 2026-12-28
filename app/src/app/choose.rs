@@ -80,14 +80,14 @@ impl App {
                         route.name
                     ));
                 }
-                let one = |(level, note, counts): (String, String, bool)| {
+                let one = |(level, note, is_active): (String, String, bool)| {
                     let words = match level.as_str() {
                         UNPINNED => format!("as set in the route: {note}"),
                         _ => note,
                     };
                     Item {
                         cols: vec![words],
-                        now: counts,
+                        now: is_active,
                         ..item(&level)
                     }
                 };
@@ -219,8 +219,8 @@ impl App {
                     )],
                     ..item(WHOLE)
                 }];
-                all.extend(self.fork_points.iter().rev().map(|p| {
-                    let text = crate::text::one_line(&p.text).to_string();
+                for point in self.fork_points.iter().rev() {
+                    let text = crate::text::one_line(&point.text);
                     let mut about = vec![(
                         S::Plain,
                         "Enter continues in a copy that ends before this message, and puts the message into the input \
@@ -228,7 +228,7 @@ impl App {
                          the spending threshold of the copy."
                             .to_string(),
                     )];
-                    if p.files_changed_since {
+                    if point.files_changed_since {
                         about.push((
                             S::Need,
                             format!(
@@ -237,27 +237,29 @@ impl App {
                             ),
                         ));
                     }
-                    if p.attachments > 0 {
+                    if point.attachments > 0 {
                         about.push((
                             S::Need,
                             "Its attachments are not included in the input line.".into(),
                         ));
                     }
-                    if p.requests_subagents {
+                    if point.requests_subagents {
                         about.push((
                             S::Need,
                             "It requested subagents with /with, which is not included in the input line.".into(),
                         ));
                     }
-                    Item {
-                        id: p.number.to_string(),
+                    all.push(Item {
+                        id: point.number.to_string(),
                         name: cut(&text, 400),
-                        cols: vec![p.at.map_or(String::new(), |at| view::clock(at, self.m.now))],
+                        cols: vec![point
+                            .at
+                            .map_or(String::new(), |at| view::clock(at, self.m.now))],
                         group: "Copy only what precedes a message".into(),
                         about,
                         ..Item::default()
-                    }
-                }));
+                    });
+                }
                 let mut menu = Menu::new(what.clone(), format!("Fork {name}"), all);
                 menu.keys = vec!["Enter selects", "Esc closes"];
                 Ok(menu)
@@ -268,7 +270,7 @@ impl App {
                     .into_iter()
                     .rev()
                     .map(|t| {
-                        let line = crate::text::one_line(&t).to_string();
+                        let line = crate::text::one_line(&t);
                         Item {
                             id: t,
                             about: vec![(S::Plain, cut(&line, 400))],
@@ -319,7 +321,7 @@ impl App {
             .into_iter()
             .chain(self.disallowed_models.iter().cloned())
             .collect();
-        let destination = |c: &Choice| match () {
+        let sort_rank = |c: &Choice| match () {
             () if kept.contains(&c.name) => (0, kept.iter().position(|n| *n == c.name)),
             () if recent.iter().take(3).any(|n| *n == c.name) => {
                 (1, recent.iter().position(|n| *n == c.name))
@@ -327,7 +329,7 @@ impl App {
             () if c.add.is_none() => (2, None),
             () => (3, None),
         };
-        let mut all: Vec<(_, Choice)> = all.into_iter().map(|c| (destination(&c), c)).collect();
+        let mut all: Vec<(_, Choice)> = all.into_iter().map(|c| (sort_rank(&c), c)).collect();
         all.sort_by_key(|x| x.0);
         let role = match self.model_of() {
             Some(a) => self.world.role_of(&a.who).unwrap_or_default(),
@@ -638,16 +640,15 @@ impl App {
             return Ok(false);
         };
         let what = menu.what.clone();
-        let typed = |menu: &mut Menu, text: String| menu.type_in(text);
         match key {
             Key::Text(text) => {
                 let text = menu.text.clone() + &text;
-                typed(menu, text);
+                menu.type_in(text);
                 self.as_typed();
             }
             Key::Paste(text) => {
                 let text = menu.text.clone() + text.lines().next().unwrap_or("");
-                typed(menu, text);
+                menu.type_in(text);
                 self.as_typed();
             }
             Key::Backspace | Key::CutWordLeft | Key::Ctrl('w' | 'u') => {
@@ -659,7 +660,7 @@ impl App {
                     _ => editor.word_back(),
                 };
                 let text = menu.text[..position].to_string();
-                typed(menu, text);
+                menu.type_in(text);
                 self.as_typed();
             }
             Key::Up | Key::Ctrl('p' | 'k') => menu.go(-1),
@@ -673,9 +674,9 @@ impl App {
             Key::Right => menu.turn(1),
             Key::Tab => match &what {
                 MenuKind::Model => {
-                    if let Some(index) = menu.marked_mut().filter(|index| !index.opens_menu) {
-                        index.mark = !index.mark;
-                        let (name, on) = (index.id.clone(), index.mark);
+                    if let Some(entry) = menu.marked_mut().filter(|entry| !entry.opens_menu) {
+                        entry.mark = !entry.mark;
+                        let (name, on) = (entry.id.clone(), entry.mark);
                         self.note = self.world.favor(&name, on).err();
                     }
                 }
@@ -690,17 +691,13 @@ impl App {
             Key::Ctrl('o') if what == MenuKind::Model => {
                 let id = menu
                     .marked()
-                    .map(|index| index.id.clone())
+                    .map(|entry| entry.id.clone())
                     .unwrap_or_default();
-                let all = self
+                let mut all = self
                     .routes("")
                     .into_iter()
                     .chain(self.disallowed_models.iter().cloned());
-                match all
-                    .into_iter()
-                    .find(|c| c.name == id)
-                    .filter(|c| c.model.contains('/'))
-                {
+                match all.find(|c| c.name == id).filter(|c| c.model.contains('/')) {
                     Some(c) => self.choose(MenuKind::Providers(c.model), ""),
                     None => {
                         self.note = Some("Only models at OpenRouter have several providers.".into())
@@ -708,11 +705,11 @@ impl App {
                 }
             }
             Key::Ctrl('g') if what == MenuKind::Role => {
-                let marked = menu.marked().map(|index| {
-                    if index.opens_menu {
+                let marked = menu.marked().map(|entry| {
+                    if entry.opens_menu {
                         menu.text.trim().to_string()
                     } else {
-                        index.id.clone()
+                        entry.id.clone()
                     }
                 });
                 if let Some(name) = marked.filter(|n| !n.is_empty()) {
@@ -802,7 +799,7 @@ impl App {
                     .and_then(|c| c.levels.iter().find(|l| l.2))
                     .map(|l| l.0.clone());
                 let level = i.levels.get(i.level).cloned();
-                // The displayed effort is the one that will be used, even if a different one was pinned.
+                // Use the displayed effort even if a different level was previously pinned.
                 let as_it_is = |l: &String| {
                     own.as_ref().is_some_and(|c| !c.only_effort) && was.as_ref() == Some(l)
                 };

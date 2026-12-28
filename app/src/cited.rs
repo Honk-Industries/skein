@@ -17,7 +17,7 @@ pub type Seen = BTreeMap<usize, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CitationStatus {
-    /// The same text was found, moved by this number of lines.
+    /// Matching text was found, shifted by this signed line delta from the cited line.
     Here(isize),
     /// The text no longer exists in the file.
     Changed,
@@ -660,17 +660,17 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
     let mut before = vec![vec![false; m]; n];
     for line in 0..n {
         let mut earlier = line == 0;
-        for column in 0..m {
-            before[line][column] = (earlier && begins(line, column))
-                || (line > 0 && before[line - 1][column] && goes_on(line, column));
-            earlier |= line > 0 && before[line - 1][column];
+        for part in 0..m {
+            before[line][part] = (earlier && begins(line, part))
+                || (line > 0 && before[line - 1][part] && goes_on(line, part));
+            earlier |= line > 0 && before[line - 1][part];
         }
     }
     let mut after = vec![true; m];
     for line in (0..n).rev() {
         let of: HashSet<&str> = (0..m)
-            .filter(|&column| before[line][column] && after[column])
-            .map(|column| nl[column].0)
+            .filter(|&part| before[line][part] && after[part])
+            .map(|part| nl[part].0)
             .collect();
         match of.iter().next() {
             Some(file) if of.len() == 1 => {
@@ -681,9 +681,9 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
         }
         if line > 0 {
             let next: Vec<bool> = (0..m)
-                .map(|column| {
-                    (after[column] && goes_on(line, column))
-                        || (column + 1..m).any(|later| after[later] && begins(line, later))
+                .map(|part| {
+                    (after[part] && goes_on(line, part))
+                        || (part + 1..m).any(|later| after[later] && begins(line, later))
                 })
                 .collect();
             after = next;

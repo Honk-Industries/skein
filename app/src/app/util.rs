@@ -1,3 +1,5 @@
+//! Helper functions for search matching, row styling, clipboard output, and completion.
+
 use super::*;
 
 /// The number of characters, which doesn't depend on wrapping.
@@ -38,22 +40,25 @@ pub(super) fn full_question(agent: &Agent) -> Option<String> {
     agent.ask.as_ref().map(|q| format!("{} {q:?}", agent.who))
 }
 
-/// Destination Gossamer on the left and text on the right.
+/// Place Gossamer on the left and text on the right.
 pub(super) fn next_to_goose(mut goose: Vec<Row>, words: Vec<Row>) -> Vec<Row> {
-    goose
-        .iter_mut()
-        .for_each(|row| row.truncate(goose::WIDE + 1));
+    for row in &mut goose {
+        row.truncate(goose::WIDE + 1);
+    }
     view::columns(goose, words, goose::WIDE + 3)
 }
 
 /// The ranges in each row that match the search text, including matches that continue in the next row.
 pub(super) fn find_matches(rows: &[&view::Line], words: &str) -> Vec<Vec<std::ops::Range<usize>>> {
-    let small = |l: &&view::Line| {
-        let text: String = l.row.iter().map(|x| x.1.as_str()).collect();
+    let small = |line: &&view::Line| {
+        let text: String = line.row.iter().map(|span| span.1.as_str()).collect();
         // The length of some letters changes with their case, and the positions would then be wrong.
-        Some(text.to_lowercase())
-            .filter(|style| style.len() == text.len())
-            .unwrap_or_default()
+        let lowered = text.to_lowercase();
+        if lowered.len() == text.len() {
+            lowered
+        } else {
+            String::new()
+        }
     };
     let texts: Vec<String> = rows.iter().map(small).collect();
     let mut hits: Vec<Vec<_>> = texts
@@ -64,7 +69,7 @@ pub(super) fn find_matches(rows: &[&view::Line], words: &str) -> Vec<Vec<std::op
                 .collect()
         })
         .collect();
-    for (value, pair) in texts.windows(2).enumerate() {
+    for (row_index, pair) in texts.windows(2).enumerate() {
         let (above, below) = (pair[0].trim_end(), pair[1].trim_start());
         for (index, _) in words.match_indices(' ') {
             let (start, rest) = (&words[..index], &words[index + 1..]);
@@ -74,8 +79,8 @@ pub(super) fn find_matches(rows: &[&view::Line], words: &str) -> Vec<Vec<std::op
                 && below.starts_with(rest)
             {
                 let at = pair[1].len() - below.len();
-                hits[value].push(above.len() - start.len()..above.len());
-                hits[value + 1].push(at..at + rest.len());
+                hits[row_index].push(above.len() - start.len()..above.len());
+                hits[row_index + 1].push(at..at + rest.len());
             }
         }
     }
@@ -145,12 +150,12 @@ pub(super) fn copy(text: &str) -> String {
                 .stdin(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .spawn();
-            if let Ok(mut character) = child {
-                let ok = character
+            if let Ok(mut process) = child {
+                let wrote = process
                     .stdin
                     .take()
-                    .is_some_and(|mut index| index.write_all(text.as_bytes()).is_ok());
-                if ok && character.wait().is_ok_and(|style| style.success()) {
+                    .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+                if wrote && process.wait().is_ok_and(|status| status.success()) {
                     return "Copied.".into();
                 }
             }
@@ -159,12 +164,12 @@ pub(super) fn copy(text: &str) -> String {
     // Not all terminals support this, and there is no way to detect it.
     const B: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
-    for character in text.as_bytes().chunks(3) {
-        let value = (character[0] as u32) << 16
-            | (*character.get(1).unwrap_or(&0) as u32) << 8
-            | *character.get(2).unwrap_or(&0) as u32;
+    for chunk in text.as_bytes().chunks(3) {
+        let value = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         for index in 0..4 {
-            out.push(if index <= character.len() {
+            out.push(if index <= chunk.len() {
                 B[(value >> (18 - 6 * index)) as usize & 63] as char
             } else {
                 '='

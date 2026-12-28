@@ -783,21 +783,21 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     {
         out.push(format!("{n}, which is metered, becomes the default model"));
     }
-    let mut helps: Vec<String> = Vec::new();
+    let mut paid_subagent_routes: Vec<String> = Vec::new();
     for own in new.routes.iter().filter(|n| old.routes.contains(n)) {
         let before = old.paid_subagents(config, own);
-        helps.extend(
+        paid_subagent_routes.extend(
             new.paid_subagents(config, own)
                 .into_iter()
                 .filter(|n| !before.contains(n)),
         );
     }
-    helps.sort();
-    helps.dedup();
-    if !helps.is_empty() {
+    paid_subagent_routes.sort();
+    paid_subagent_routes.dedup();
+    if !paid_subagent_routes.is_empty() {
         out.push(format!(
             "subagents can use {}, which is metered",
-            helps.join(", ")
+            paid_subagent_routes.join(", ")
         ));
     }
     let mut longer = |now: u64, then: u64, unit: &str| {

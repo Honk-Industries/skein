@@ -284,8 +284,7 @@ impl PriceConfig {
 }
 
 /// The text in which older versions of Skein stored request charges and conditional prices. It exists in route
-/// files and journals, so this format must never change. It is used to recognize and compare such data, and to
-/// describe prices to a model (`PriceConfig::for_models`).
+/// files and journals, so this format must never change. It is used to recognize and compare such data.
 mod legacy {
     use super::{amount, per_request, weekdays, PriceConfig, WEEK};
 

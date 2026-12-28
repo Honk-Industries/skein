@@ -242,6 +242,11 @@ pub(crate) fn run_group(
 
     let mut output = Output::default();
     let watched = watch(&mut out, pid, limit, &mut output, max_output, cancelled);
+    // Teardown order is load-bearing:
+    // 1. `end_leader` stops the leader without reaping so its PID cannot be recycled while inspecting peers.
+    // 2. `mark.others` collects CPU/RSS from detached children before `group.kill` terminates them.
+    // 3. `group.kill` kills the process group, then `group.reap` collects the leader's status and `rusage`.
+    // 4. `mark.end_all` kills any remaining processes carrying the session Mach mark.
     group.end_leader();
     let others = mark.others(pid);
     group.kill();
@@ -387,7 +392,7 @@ impl Mark {
 }
 
 /// Add the resource usage of the leader, including processes it waited for, and that of all others. One of
-/// these is the subagent process of `exec::START`. If there are more, peak memory usage is unknown.
+/// these is the watchdog subshell of `macos::START`. If there are more, peak memory usage is unknown.
 fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used {
     let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
     #[allow(deprecated)] // The other way is one more dependency.

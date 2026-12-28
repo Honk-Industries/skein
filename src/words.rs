@@ -286,11 +286,10 @@ fn forms(word: &str) -> Vec<String> {
             out.extend([stem.to_string(), format!("{stem}e")]);
             // For doubled consonants, as in `running`.
             let mut letters = stem.chars().rev();
-            if letters.next().is_some_and(|l| letters.next() == Some(l)) {
-                out.push(
-                    stem[..stem.len() - stem.chars().next_back().map_or(0, char::len_utf8)]
-                        .to_string(),
-                );
+            if let (Some(last), Some(prev)) = (letters.next(), letters.next()) {
+                if last == prev {
+                    out.push(stem[..stem.len() - last.len_utf8()].to_string());
+                }
             }
         }
     }

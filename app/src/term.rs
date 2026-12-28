@@ -8,6 +8,9 @@ use std::os::fd::RawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+// Process-wide terminal state: only one `Term` instance exists per process. `SAVED` is written once
+// during `Term::open` before raw mode or panic/signal hooks are installed, and read on shutdown or
+// panic. `on_signal` performs only async-signal-safe atomic stores and a single-byte self-pipe write.
 static PIPE: AtomicI32 = AtomicI32::new(-1);
 static RESIZED: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
@@ -193,6 +196,9 @@ impl Term {
         }
     }
 
+    /// Restore the terminal cleanly. Ordering matters: leave the alternate screen and erase the live
+    /// area while still in raw mode, flush `UNDO`, and drain pending cursor-position replies (`\x1b[6n]`)
+    /// *before* calling `raw(false)`, otherwise late DSR replies would echo into the user's shell.
     pub fn close(&mut self) {
         if !std::mem::take(&mut self.open) {
             return;
@@ -256,7 +262,9 @@ impl Term {
     /// The position of the updated rows on the screen is no longer known.
     fn moved(&mut self) {
         self.above = None;
-        self.position_requests.iter_mut().for_each(|r| *r = None);
+        for request in &mut self.position_requests {
+            *request = None;
+        }
     }
 
     /// The terminal reported the row of the cursor, counted from 1.
@@ -599,14 +607,14 @@ impl Term {
             // If there isn't enough space, the terminal scrolls.
             self.above = Some(self.h.saturating_sub(live.len()).min(above + lines.len()));
         }
-        let text: Vec<String> = live
-            .iter()
-            .map(|request| self.look.paint(request))
-            .collect();
+        let text: Vec<String> = live.iter().map(|row| self.look.paint(row)).collect();
         if lines.is_empty() && text == self.live_text && cursor == self.cursor {
             self.flush();
             return;
         }
+        // Wrap redraws in synchronized-update (DEC 2026) with the cursor hidden; if lines are appended
+        // or the live height changed, invalidate any in-flight DSR (`\x1b[6n]`) queries before moving
+        // the cursor so stale replies cannot miscompute `above`.
         self.out += "\x1b[?2026h\x1b[?25l";
         if lines.is_empty() && self.live_text.len() == text.len() {
             // The layout is unchanged, so update only rows that have changed.
@@ -621,9 +629,9 @@ impl Term {
             }
         } else {
             // A reply to an earlier request no longer applies.
-            self.position_requests
-                .iter_mut()
-                .for_each(|request| *request = None);
+            for request in &mut self.position_requests {
+                *request = None;
+            }
             self.erase_live();
             for line in lines {
                 let painted = self.look.paint(line);

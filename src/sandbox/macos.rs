@@ -106,6 +106,11 @@ impl View {
         } else {
             String::new()
         };
+        // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these sections:
+        // 1. `{git_config}` must sit between `{folders}` and `TMP` so `TMP` stays exempt from the ENOENT deny.
+        // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folders}`, `TMP`, and `{changes}` so
+        //    protected files and Skein directories override every read/write grant above.
+        // 3. `{page_rules}` must come last so web-subagent binary restrictions override `BASE`.
         format!(
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))

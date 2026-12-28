@@ -1,3 +1,5 @@
+//! `World` trait implementation backed by the real `skein` CLI executable.
+
 use super::*;
 
 impl World for Skein {

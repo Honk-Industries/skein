@@ -169,7 +169,7 @@ impl Menu {
         }
     }
 
-    /// The menu in at most `h` rows, and the cursor position after the filter text.
+    /// The menu in at most `height` rows, and the cursor position after the filter text.
     pub fn rows(
         &self,
         width: usize,

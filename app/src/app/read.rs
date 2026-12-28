@@ -145,7 +145,7 @@ impl App {
     fn available_keys(&self) -> String {
         match self.destination() {
             Destination::Desk => "n new thread · / search · : command · ? all keys".into(),
-            previous if previous.who().is_some() => {
+            current if current.who().is_some() => {
                 "i write to the thread · / search · : command · ? all keys".into()
             }
             _ => "i write · / search · : command · ? all keys".into(),
@@ -176,13 +176,13 @@ impl App {
             }
             // Convert the search text to a command, as in a conversation.
             Key::Tab => {
-                if let Some(v) = self
+                if let Some(verb) = self
                     .page_search
                     .as_ref()
-                    .and_then(|frame| self.is_command(&frame.text))
+                    .and_then(|search| self.is_command(&search.text))
                 {
                     self.cancel_search();
-                    self.focus_input(&format!("/{v}"));
+                    self.focus_input(&format!("/{verb}"));
                 }
                 return;
             }
@@ -275,11 +275,12 @@ impl App {
                 .saturating_sub((height / 3).max(pin))
                 .min(page.len().saturating_sub(height));
         }
-        if let Some(text) = page.get(at).and_then(|l| {
-            l.to.clone()
-                .or_else(|| l.links.first().map(|x| x.1.clone()))
+        if let Some(target) = page.get(at).and_then(|line| {
+            line.to
+                .clone()
+                .or_else(|| line.links.first().map(|link| link.1.clone()))
         }) {
-            frame.sel = Some(text);
+            frame.sel = Some(target);
         }
     }
 
@@ -290,7 +291,7 @@ impl App {
             .stack
             .last()
             .and_then(|frame| frame.current_match_row)
-            .and_then(|height| hits.iter().position(|r| *r == height));
+            .and_then(|row_index| hits.iter().position(|row| *row == row_index));
         let how = match (seek.text.trim().is_empty(), at) {
             (true, _) => {
                 "Search this page · Esc goes back · Ctrl-F searches everywhere".to_string()

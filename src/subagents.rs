@@ -955,10 +955,9 @@ fn result(sent: &mut Sent) -> SubagentResult {
     match &mut sent.child {
         Err(error) => said.clone_from(error),
         Ok(child) => {
-            let _ = child
-                .stderr
-                .take()
-                .map(|error| error.take(4096).read_to_string(&mut said));
+            if let Some(stderr) = child.stderr.take() {
+                let _ = stderr.take(4096).read_to_string(&mut said);
+            }
         }
     }
     // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating system.
@@ -992,7 +991,7 @@ fn result(sent: &mut Sent) -> SubagentResult {
     }
     back.model = thread
         .terms()
-        .map_or(String::new(), |thread| thread.route.model.clone());
+        .map_or(String::new(), |terms| terms.route.model.clone());
     back.requests = new
         .iter()
         .filter(|record| {
@@ -1005,9 +1004,10 @@ fn result(sent: &mut Sent) -> SubagentResult {
             )
         })
         .count() as u32;
-    back.cost = cost(new, &thread);
+    let new_spend = Spend::of_records(new, &thread).unwrap_or_default();
+    back.cost = format_cost(&new_spend, new, &thread);
     back.searched = search::sent_queries(new);
-    back.searches = Spend::of_records(new, &thread).map_or(0, |sent| sent.searches);
+    back.searches = new_spend.searches;
     let ending = events::ending(&thread);
     back.state = ending.state.into();
     // The text is read by the model, for which "you" would refer to itself.
@@ -1023,18 +1023,20 @@ fn result(sent: &mut Sent) -> SubagentResult {
         } if !model.text.trim().is_empty() => Some(model.text.trim()),
         _ => None,
     });
-    if thread.terms().is_some_and(|thread| thread.outside()) {
+    if thread.terms().is_some_and(|terms| terms.outside()) {
         back.outside = true;
         back.sources = last.map_or(Vec::new(), |l| web::sources(l, &thread.records));
     }
-    let words = last.map(|text| {
+    let words = if let Some(text) = last {
         let mut end = text.len().min(MAX_ANSWER_BYTES);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         back.omitted_bytes = (end < text.len()).then_some((text.len() - end) as u64);
-        text[..end].to_string()
-    });
+        Some(text[..end].to_string())
+    } else {
+        None
+    };
     if ending.state == "finished" {
         back.answer = words;
     } else {
@@ -1044,8 +1046,7 @@ fn result(sent: &mut Sent) -> SubagentResult {
 }
 
 /// The cost of these records only. Costs that were not reported remain unknown.
-fn cost(new: &[Record], thread: &Thread) -> String {
-    let spend = Spend::of_records(new, thread).unwrap_or_default();
+fn format_cost(spend: &Spend, new: &[Record], thread: &Thread) -> String {
     let mut parts = Vec::new();
     if !spend.settled.is_zero() {
         parts.push(spend.settled.to_string());
@@ -1073,7 +1074,7 @@ fn cost(new: &[Record], thread: &Thread) -> String {
     if parts.is_empty() {
         let plan = thread
             .terms()
-            .is_some_and(|thread| thread.route.billing == crate::config::Billing::Subscription);
+            .is_some_and(|terms| terms.route.billing == crate::config::Billing::Subscription);
         parts.push(if plan { "on a plan" } else { "$0" }.into());
     }
     parts.extend(searches);

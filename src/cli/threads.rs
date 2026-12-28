@@ -51,20 +51,29 @@ impl ThreadLocation {
         Ok(self.display_name_among(&locations))
     }
 
-    /// The name as an argument for a command line.
-    pub fn command_argument(&self) -> String {
+    /// Resolve the thread's unambiguous CLI argument (explicit path or display name among `locations`),
+    /// quoting it for a shell if it contains special characters.
+    pub fn resolve_thread_argument(&self, locations: &[ThreadLocation]) -> String {
         let word = match &self.path {
             Some(path) => path.clone(),
-            None => match self.display_name() {
-                Ok(name) => name,
-                Err(_) => self.name.clone(),
-            },
+            None => self.display_name_among(locations),
         };
         let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
         if word.chars().all(is_plain) {
             word
         } else {
             format!("'{}'", word.replace('\'', "'\\''"))
+        }
+    }
+
+    /// The name as an argument for a command line.
+    pub fn command_argument(&self) -> String {
+        match &self.path {
+            Some(_) => self.resolve_thread_argument(&[]),
+            None => match thread_locations() {
+                Ok(locations) => self.resolve_thread_argument(&locations),
+                Err(_) => self.resolve_thread_argument(&[]),
+            },
         }
     }
 }
@@ -225,11 +234,11 @@ pub use skein::time::{date_days_before, format_time, today_date};
 /// The stored threads in the form used by the accounting scan.
 pub fn thread_sites() -> Result<Vec<skein::accounting::ThreadSite>, String> {
     let locations = thread_locations()?;
-    let mut sites = Vec::new();
+    let mut sites = Vec::with_capacity(locations.len());
     for location in &locations {
         sites.push(skein::accounting::ThreadSite {
             dir: location.dir.clone(),
-            command_name: location.command_argument(),
+            command_name: location.resolve_thread_argument(&locations),
             subagent: location.subagent,
             lead_dir: location.lead_dir.clone(),
         });

@@ -252,7 +252,6 @@ pub fn dur(ms: Ms) -> String {
 mod desk;
 mod pages;
 mod references;
-/// The first paragraph, verbatim. Skein never writes its own summaries.
 mod thread;
 
 pub use desk::*;

@@ -1,3 +1,5 @@
+//! Rendering of conversations, pages, command palettes, status lines, and menus.
+
 use super::*;
 
 impl App {
@@ -150,15 +152,14 @@ impl App {
                 ];
                 let mut rows = vec![if i == pick { selected(row, false) } else { row }];
                 // Never truncated, because the provider and billing are essential for the decision.
-                let about = vec![(
-                    if r.trouble.is_some() { S::Bad } else { S::Dim },
-                    clean(&r.about).replace('\n', " "),
-                )];
-                for row in wrap_row(&about, self.term.w.saturating_sub(5))
-                    .into_iter()
-                    .filter(|_| !r.about.is_empty())
-                {
-                    rows.push([vec![(S::Plain, "    ".to_string())], row].concat());
+                if !r.about.is_empty() {
+                    let about = vec![(
+                        if r.trouble.is_some() { S::Bad } else { S::Dim },
+                        clean(&r.about).replace('\n', " "),
+                    )];
+                    for row in wrap_row(&about, self.term.w.saturating_sub(5)) {
+                        rows.push([vec![(S::Plain, "    ".to_string())], row].concat());
+                    }
                 }
                 all.push(rows);
             }
@@ -582,6 +583,7 @@ impl App {
     }
 
     pub(super) fn paint(&mut self) {
+        // Pre-draw phase: resolve the active folder, citation movement, selection, and hint before painting.
         self.use_thread_folder();
         self.follow_moved_citation();
         self.settle_selection();
@@ -611,12 +613,12 @@ impl App {
         }
         self.m.now = now();
         match self.destination().clone() {
-            Destination::Talk(width) => self.paint_talk(&width),
+            Destination::Talk(who) => self.paint_talk(&who),
             Destination::Start => self.paint_start(),
             _ => self.paint_page(),
         }
         self.scroll_status.clear();
-        // Only entries that have been displayed can be selected.
+        // Post-draw phase: record what was actually displayed so Enter can only confirm a visible menu item.
         let (width, height) = (self.term.w, self.menu_room());
         if let Some(menu) = self.menus.last_mut() {
             menu.confirmation_shown.1 = menu.confirmation_fits(width, height);
@@ -686,8 +688,8 @@ impl App {
             .iter()
             .chain(page.iter().skip(scroll + pin).take(height - pin))
             .collect();
-        let hits = words.as_ref().map(|who| find_matches(&shown, who));
-        for (count, line) in shown.into_iter().enumerate() {
+        let hits = words.as_ref().map(|query| find_matches(&shown, query));
+        for (row_index, line) in shown.into_iter().enumerate() {
             let mut row = line.row.clone();
             for (index, target) in &line.links {
                 if Some(target) == sel.as_ref() {
@@ -695,7 +697,7 @@ impl App {
                 }
             }
             if let Some(hits) = &hits {
-                row = highlight_matches(row, &hits[count]);
+                row = highlight_matches(row, &hits[row_index]);
             }
             if line.to.is_some() && line.to == sel && !line.tail {
                 row = selected(row, matches!(sel, Some(Target::Line(_))));
@@ -997,8 +999,10 @@ impl App {
         if self.separator_shows_context() && (agent.busy() || !agent.pending.is_empty()) {
             live.push(Row::new());
         }
-        // Count the rows as displayed at this width.
-        let after = lines.split_off(asks.as_ref().map_or(0, |agent| agent.1));
+        // Count the rows as displayed at this width. Question scroll visibility is checked twice: once after
+        // the status area above the input line and again after computing `bottom`, because a tall palette or
+        // status line can push the question off the top of the screen and change the Enter hint.
+        let after = lines.split_off(asks.as_ref().map_or(0, |ask| ask.1));
         let within = |rows: Vec<Row>| {
             rows.into_iter()
                 .flat_map(|r| crate::text::within(r, width))
@@ -1016,7 +1020,7 @@ impl App {
         let (mut bottom, mut cur) = self.bottom();
         self.track_question_scroll(0, above + bottom.len());
         if self.hint != self.available_action(false).1 {
-            // These rows push the question off the destination, so update the hint.
+            // These rows push the question off the screen, so update the hint.
             self.settle_hint();
             (bottom, cur) = self.bottom();
         }
