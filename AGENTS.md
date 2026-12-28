@@ -16,6 +16,17 @@ Read DESIGN.md before changing behavior. Its guarantees are binding. Its archite
 - Prefer the simplest implementation that satisfies the requirements.
 - Let actual use justify further development.
 
+## Code style
+
+- Prefer explicit loops over complicated iterator chains.
+- Use iterators for simple filtering, transformation and collection.
+- Use named intermediate variables when they clarify an expression.
+- Prefer straightforward control flow and explicit error handling.
+- Avoid deeply nested expressions and unnecessary abstraction.
+- Avoid combining branching, mutation and side effects in iterator chains.
+- Follow the repository's rustfmt configuration.
+- Prioritize readability and maintainability over concision.
+
 ## Authorization
 
 Ask the owner before:
