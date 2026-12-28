@@ -2,8 +2,9 @@
 //!
 //! Invariants and provider quirks handled here:
 //! - Message rendering is byte-exact for `request_sha256` and prompt-cache prefix stability.
-//! - Reasoning blocks are returned only to the model that produced them (DeepSeek `reasoning_content`,
-//!   Anthropic contiguous reasoning blocks, OpenRouter `reasoning_details`).
+//! - Reasoning blocks are returned only when the configured `params["model"]` matches the model name that
+//!   produced them (DeepSeek `reasoning_content`, Anthropic contiguous reasoning blocks, OpenRouter
+//!   `reasoning_details`).
 //! - Metered billing distinguishes provider-reported cost, verified zero cost, BYOK charges, and unknown cost;
 //!   missing or unverified amounts are never coerced to zero.
 

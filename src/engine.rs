@@ -731,9 +731,9 @@ pub fn execute(
         offers,
         ..
     } = extras;
-    // This lock identifies the worker to processes that follow or stop it. Drop order is load-bearing:
-    // `live` must be declared before `journal` so `writer.lock` releases first; otherwise a follower or
-    // `ask_to_stop` could observe `writer.lock` held with no `live` holder and fail to stop the worker.
+    // Acquire the `live` lock before opening the journal, and keep the owning `Arc<File>` in the caller's
+    // `OnceCell` so it outlives the local `journal` (`writer.lock`). Otherwise a follower or `ask_to_stop`
+    // could observe `writer.lock` held with no `live` holder and fail to stop the worker.
     let attended = live.is_some();
     let live = match (live, stored_thread) {
         (Some(kept), Some((dir, _))) => {
