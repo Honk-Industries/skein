@@ -550,7 +550,7 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
 // ---- skein search ----
 
 fn contains_case_insensitive(line: &str, wanted_lower: &str, wanted_ascii: bool) -> bool {
-    if wanted_ascii {
+    if wanted_ascii && line.is_ascii() {
         let needle = wanted_lower.as_bytes();
         if needle.is_empty() {
             return true;
@@ -577,72 +577,78 @@ pub fn search(g: &Arguments) -> Result<i32, Fail> {
         .collect();
     let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
     let wanted_ref = wanted.as_str();
-    let results: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
-        let parts = items.chunks(items.len().div_ceil(worker_count).max(1));
-        let handles: Vec<_> = parts
-            .map(|part| {
-                s.spawn(move || {
-                    let mut out = Vec::with_capacity(part.len());
-                    for (location, name) in part {
-                        let mut warnings = Vec::new();
-                        let thread = match journal::read(&location.dir) {
-                            Ok((thread, tail)) => {
-                                if let Some(detail) = tail_problem(&tail)
-                                    .filter(|_| journal::in_use(&location.dir) != Ok(true))
-                                {
-                                    warnings.push(format!(
-                                        "only part of {name} was searched: {detail}"
-                                    ));
-                                }
-                                thread
-                            }
-                            Err(error) => {
-                                warnings.push(format!("can't search {name}: {error}"));
-                                out.push((String::new(), warnings));
-                                continue;
-                            }
-                        };
-                        let (mut teller, mut hits) = (EventBuilder::default(), String::new());
-                        for event in thread
-                            .records
-                            .iter()
-                            .flat_map(|record| teller.events_of(record))
-                        {
-                            let texts = match &event {
-                                Event::Said { text, piped, .. } => [*text, piped.unwrap_or("")],
-                                Event::Reply { text, .. } => [*text, ""],
-                                Event::Tool { argument, .. } => {
-                                    [argument.as_deref().unwrap_or(""), ""]
-                                }
-                                Event::ToolEnd { output, .. } => [output.as_str(), ""],
-                                Event::Failed { why, .. } => [&**why, ""],
-                                _ => continue,
-                            };
-                            for line in texts.iter().flat_map(|text| text.lines()).filter(|line| {
-                                contains_case_insensitive(line, wanted_ref, wanted_ascii)
-                            }) {
-                                hits += &format!("{name}: {}\n", sanitize_text(line.trim()));
-                            }
-                        }
-                        out.push((hits, warnings));
-                    }
-                    out
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
     let mut found = false;
-    for (hits, warnings) in results {
-        for warn in warnings {
-            eprintln!("{}", Fail::from(warn));
-        }
-        if !hits.is_empty() {
-            found = true;
-            write_stdout(&hits)?;
+    // Process in bounded batches so peak memory stays bounded even for broad queries across large stores.
+    const BATCH: usize = 64;
+    for batch in items.chunks(BATCH) {
+        let results: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
+            let parts = batch.chunks(batch.len().div_ceil(worker_count).max(1));
+            let handles: Vec<_> = parts
+                .map(|part| {
+                    s.spawn(move || {
+                        let mut out = Vec::with_capacity(part.len());
+                        for (location, name) in part {
+                            let mut warnings = Vec::new();
+                            let thread = match journal::read(&location.dir) {
+                                Ok((thread, tail)) => {
+                                    if let Some(detail) = tail_problem(&tail)
+                                        .filter(|_| journal::in_use(&location.dir) != Ok(true))
+                                    {
+                                        warnings.push(format!(
+                                            "only part of {name} was searched: {detail}"
+                                        ));
+                                    }
+                                    thread
+                                }
+                                Err(error) => {
+                                    warnings.push(format!("can't search {name}: {error}"));
+                                    out.push((String::new(), warnings));
+                                    continue;
+                                }
+                            };
+                            let (mut teller, mut hits) = (EventBuilder::default(), String::new());
+                            for event in thread
+                                .records
+                                .iter()
+                                .flat_map(|record| teller.events_of(record))
+                            {
+                                let texts = match &event {
+                                    Event::Said { text, piped, .. } => [*text, piped.unwrap_or("")],
+                                    Event::Reply { text, .. } => [*text, ""],
+                                    Event::Tool { argument, .. } => {
+                                        [argument.as_deref().unwrap_or(""), ""]
+                                    }
+                                    Event::ToolEnd { output, .. } => [output.as_str(), ""],
+                                    Event::Failed { why, .. } => [&**why, ""],
+                                    _ => continue,
+                                };
+                                for line in
+                                    texts.iter().flat_map(|text| text.lines()).filter(|line| {
+                                        contains_case_insensitive(line, wanted_ref, wanted_ascii)
+                                    })
+                                {
+                                    hits += &format!("{name}: {}\n", sanitize_text(line.trim()));
+                                }
+                            }
+                            out.push((hits, warnings));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        for (hits, warnings) in results {
+            for warn in warnings {
+                eprintln!("{}", Fail::from(warn));
+            }
+            if !hits.is_empty() {
+                found = true;
+                write_stdout(&hits)?;
+            }
         }
     }
     Ok(i32::from(!found))

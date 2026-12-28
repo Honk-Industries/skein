@@ -328,7 +328,19 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         );
     }
     for spec in specs {
-        let mut eligible_routes = all.clone();
+        // Explicit route naming (`-w paid` or `-w @role/paid`) authorizes any route of the lead role;
+        // implicit route selection (`-w @role` without `/route`) must stay within the lead's subagent
+        // route policy so metered routes are never picked implicitly.
+        let mut eligible_routes: Vec<String> = if spec.route.is_some() {
+            all.clone()
+        } else {
+            settled
+                .cfg
+                .subagents
+                .iter()
+                .map(|o| o.route.clone())
+                .collect()
+        };
         let mut spec_default_route: Option<String> = None;
         if let Some(spec_role_name) = spec.role {
             check_name("role", spec_role_name)?;
@@ -355,7 +367,7 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
             eligible_routes.retain(|r| spec_role.routes.contains(r));
             if eligible_routes.is_empty() {
                 return Err(format!(
-                    "specialist role {spec_role_name:?} shares no allowed routes with role {role:?}"
+                    "specialist role {spec_role_name:?} shares no allowed subagent routes with role {role:?} (name an explicit route with -w @{spec_role_name}/ROUTE if permitted)"
                 )
                 .into());
             }
@@ -1360,83 +1372,87 @@ pub fn run_subagent() -> Result<i32, Fail> {
         ..Order::default()
     };
     let mut turn_plan = plan(&order)?;
-    // Enforce the intersection of parent permissions and specialist restrictions.
-    if let Ok(lead_role_cfg) = role::open(&config, &lead_role, sender_folder) {
-        let (lead_view, lead_limits, lead_stop, _) = lead_role_cfg.parts();
-        if !lead_role_cfg
-            .routes
-            .contains(&turn_plan.settled.terms.route.name)
-        {
+    // Enforce the intersection of parent permissions and specialist restrictions (fail closed if lead role is unreadable).
+    let lead_role_cfg = role::open(&config, &lead_role, sender_folder)?;
+    let (lead_view, lead_limits, lead_stop, _) = lead_role_cfg.parts();
+    if !lead_role_cfg
+        .routes
+        .contains(&turn_plan.settled.terms.route.name)
+    {
+        return Err(format!(
+            "route {:?} is not authorized by lead role {:?}",
+            turn_plan.settled.terms.route.name, lead_role
+        )
+        .into());
+    }
+    if !job.route_explicit {
+        let lead_allowed_subagent = match lead_role_cfg.parts().3 {
+            Some(explicit) => explicit.contains(&turn_plan.settled.terms.route.name),
+            None => {
+                turn_plan.settled.terms.route.name == sender.route.name
+                    || !turn_plan.settled.cfg.spends_money()
+            }
+        };
+        if !lead_allowed_subagent {
             return Err(format!(
-                "route {:?} is not authorized by lead role {:?}",
+                "route {:?} is not authorized for subagents by lead role {:?}",
                 turn_plan.settled.terms.route.name, lead_role
             )
             .into());
         }
-        if !job.by_user {
-            let lead_allowed_subagent = match lead_role_cfg.parts().3 {
-                Some(explicit) => explicit.contains(&turn_plan.settled.terms.route.name),
-                None => {
-                    turn_plan.settled.terms.route.name == sender.route.name
-                        || !turn_plan.settled.cfg.spends_money()
-                }
-            };
-            if !lead_allowed_subagent {
-                return Err(format!(
-                    "route {:?} is not authorized for subagents by lead role {:?}",
-                    turn_plan.settled.terms.route.name, lead_role
-                )
-                .into());
+    }
+    if let Some(view) = &mut turn_plan.settled.cfg.view {
+        if job.role != lead_role {
+            let intersected_reads = role::intersect_canonical_paths(&sender.reads, &view.read);
+            if intersected_reads.is_empty() {
+                return Err("specialist role shares no readable directories with the lead".into());
             }
-        }
-        if let Some(view) = &mut turn_plan.settled.cfg.view {
-            if job.role != lead_role {
-                let intersected_reads = role::intersect_canonical_paths(&sender.reads, &view.read);
-                if intersected_reads.is_empty() {
+            let intersected_writes = if job.changes {
+                let w = role::intersect_canonical_paths(&sender.writes, &view.write);
+                if w.is_empty() {
                     return Err(
-                        "specialist role shares no readable directories with the lead".into(),
+                        "specialist role shares no writable directories with the lead".into(),
                     );
                 }
-                let intersected_writes = if job.changes {
-                    let w = role::intersect_canonical_paths(&sender.writes, &view.write);
-                    if w.is_empty() {
-                        return Err(
-                            "specialist role shares no writable directories with the lead".into(),
-                        );
-                    }
-                    w
-                } else {
-                    Vec::new()
-                };
-                view.read = intersected_reads.clone();
-                view.write = intersected_writes.clone();
-                turn_plan.settled.terms.reads = intersected_reads;
-                turn_plan.settled.terms.writes = intersected_writes;
-            }
-            if let Some(lv) = lead_view {
-                view.timeout_seconds = view.timeout_seconds.min(lv.timeout_seconds);
-                view.max_output_bytes = view.max_output_bytes.min(lv.max_output_bytes);
-            }
+                w
+            } else {
+                Vec::new()
+            };
+            view.read = intersected_reads.clone();
+            view.write = intersected_writes.clone();
+            turn_plan.settled.terms.reads = intersected_reads;
+            turn_plan.settled.terms.writes = intersected_writes;
         }
-        // Intersect turn limits with lead role limits as well.
-        let limits = turn_plan.settled.cfg.limits.get_or_insert_default();
-        limits.max_requests = limits.max_requests.min(lead_limits.max_requests);
-        limits.max_tool_calls = limits.max_tool_calls.min(lead_limits.max_tool_calls);
-        limits.max_wall_seconds = limits.max_wall_seconds.min(lead_limits.max_wall_seconds);
-        limits.max_searches = limits.max_searches.min(lead_limits.max_searches);
-        // Tighter spending threshold wins so a specialist can never raise the shared stop line.
-        if let Some(spec_stop) = &mut turn_plan.settled.cfg.stop {
-            if let (Ok((lw, ls)), Ok((sw, ss))) = (lead_stop.amounts(), spec_stop.amounts()) {
-                if lw < sw {
-                    spec_stop.warn_usd = lead_stop.warn_usd.clone();
-                }
-                if ls < ss {
-                    spec_stop.stop_usd = lead_stop.stop_usd.clone();
-                }
-                if let Ok((fw, fs)) = spec_stop.amounts() {
-                    if fw > fs {
-                        spec_stop.warn_usd = spec_stop.stop_usd.clone();
-                    }
+        if let Some(lv) = lead_view {
+            view.timeout_seconds = view.timeout_seconds.min(lv.timeout_seconds);
+            view.max_output_bytes = view.max_output_bytes.min(lv.max_output_bytes);
+        }
+    }
+    // Online subagents also inherit tightened timeout/output bounds from the lead's view.
+    if let (Some(pages), Some(lv)) = (&mut turn_plan.settled.cfg.pages, lead_view) {
+        pages.timeout_seconds = pages.timeout_seconds.min(lv.timeout_seconds);
+        pages.max_output_bytes = pages.max_output_bytes.min(lv.max_output_bytes);
+    }
+    // Intersect turn limits with lead role limits as well.
+    let limits = turn_plan.settled.cfg.limits.get_or_insert_default();
+    limits.max_requests = limits.max_requests.min(lead_limits.max_requests);
+    limits.max_tool_calls = limits.max_tool_calls.min(lead_limits.max_tool_calls);
+    limits.max_wall_seconds = limits.max_wall_seconds.min(lead_limits.max_wall_seconds);
+    limits.max_searches = limits.max_searches.min(lead_limits.max_searches);
+    // Tighter spending threshold wins so a specialist can never raise the shared stop line
+    // (materialize default stop first when the specialist has no explicit `stop` field).
+    if turn_plan.settled.cfg.spends_money() || turn_plan.settled.cfg.search.is_some() {
+        let spec_stop = turn_plan.settled.cfg.stop.get_or_insert_default();
+        if let (Ok((lw, ls)), Ok((sw, ss))) = (lead_stop.amounts(), spec_stop.amounts()) {
+            if lw < sw {
+                spec_stop.warn_usd = lead_stop.warn_usd.clone();
+            }
+            if ls < ss {
+                spec_stop.stop_usd = lead_stop.stop_usd.clone();
+            }
+            if let Ok((fw, fs)) = spec_stop.amounts() {
+                if fw > fs {
+                    spec_stop.warn_usd = spec_stop.stop_usd.clone();
                 }
             }
         }
@@ -1740,17 +1756,51 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     }
 }
 
-/// The terms for the copy of a subagent in another role: limited to what both the original and the new role
-/// allow. `moved` is the directory of the lead's copy, if it differs from that of the original.
-fn subagent_terms(t: &Thread, role: &str, moved: Option<&Path>) -> Result<Terms, String> {
+/// The role and terms for the copy of a subagent when its lead is forked to `new_lead_role`:
+/// limited to what both the subagent's own role and the new lead role allow.
+fn subagent_terms(
+    t: &Thread,
+    orig_lead_role: &str,
+    new_lead_role: &str,
+    moved: Option<&Path>,
+) -> Result<(String, Terms), String> {
     let old = t.terms().ok_or("it has no recorded permissions")?;
     let config = home()?.join(".config/skein");
     let folder = moved.unwrap_or(Path::new(&old.folder));
-    let routes = role::routes(&config, role, folder)?;
-    let route = if routes.contains(&old.route.name) {
+    let sub_role = t.role().unwrap_or(orig_lead_role);
+    let is_specialist = sub_role != orig_lead_role;
+    let target_role = if is_specialist {
+        sub_role
+    } else {
+        new_lead_role
+    };
+    let lead_routes = role::routes(&config, new_lead_role, folder)?;
+    let eligible_routes: Vec<String> = if is_specialist {
+        let new_lead = role::open(&config, new_lead_role, folder)?;
+        let spec = role::open(&config, sub_role, folder)?;
+        if spec.from == role::From::Project
+            && !new_lead.allow_project_roles.iter().any(|r| r == sub_role)
+        {
+            return Err(format!(
+                "project specialist role {sub_role:?} is not opted in on role {new_lead_role:?}"
+            ));
+        }
+        lead_routes
+            .into_iter()
+            .filter(|r| spec.routes.contains(r))
+            .collect()
+    } else {
+        lead_routes
+    };
+    if eligible_routes.is_empty() {
+        return Err(format!(
+            "specialist role {sub_role:?} shares no allowed routes with role {new_lead_role:?}"
+        ));
+    }
+    let route = if eligible_routes.contains(&old.route.name) {
         Some(&old.route.name)
     } else {
-        routes.first()
+        eligible_routes.first()
     };
     let requested = TermChanges {
         route: route.map(String::as_str),
@@ -1758,14 +1808,28 @@ fn subagent_terms(t: &Thread, role: &str, moved: Option<&Path>) -> Result<Terms,
         subagent: Some(Subagent::of(old)),
         ..TermChanges::default()
     };
-    Ok(Terms::next(Some(old), &config, role, requested, folder)?.terms)
+    let mut settled = Terms::next(Some(old), &config, target_role, requested, folder)?.terms;
+    // Intersect specialist view with the new lead role's view so forking never widens file access.
+    if is_specialist && !settled.outside() {
+        let lead_settled = Terms::first(&config, new_lead_role, TermChanges::default(), folder)?;
+        let reads = role::intersect_canonical_paths(&lead_settled.terms.reads, &settled.reads);
+        if reads.is_empty() && !settled.reads.is_empty() {
+            return Err(format!(
+                "specialist role {sub_role:?} shares no readable directories with role {new_lead_role:?}"
+            ));
+        }
+        let writes = role::intersect_canonical_paths(&lead_settled.terms.writes, &settled.writes);
+        settled.reads = reads;
+        settled.writes = writes;
+    }
+    Ok((target_role.to_string(), settled))
 }
 
 /// The copy of a subagent, prepared before anything is written.
 struct SubagentCopy {
     name: String,
     from: PathBuf,
-    terms: Option<Terms>,
+    role_and_terms: Option<(String, Terms)>,
     part: Option<Part>,
 }
 
@@ -2039,14 +2103,14 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
         };
         let subagent_thread = read_undamaged(&dir)
             .map_err(|error| format!("subagent {name} can't be copied: {error}"))?;
-        let terms = new_role
-            .map(|role| subagent_terms(&subagent_thread, role, moved.as_deref()))
+        let role_and_terms = new_role
+            .map(|new_r| subagent_terms(&subagent_thread, role, new_r, moved.as_deref()))
             .transpose();
-        match terms {
-            Ok(terms) => copies.push(SubagentCopy {
+        match role_and_terms {
+            Ok(role_and_terms) => copies.push(SubagentCopy {
                 name,
                 from: dir,
-                terms,
+                role_and_terms,
                 part: own,
             }),
             Err(e) => {
@@ -2079,7 +2143,10 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
                 .mode(0o700)
                 .create(&to)
                 .map_err(|e| e.to_string())?;
-            let new = new_role.zip(sub.terms);
+            let new = sub
+                .role_and_terms
+                .as_ref()
+                .map(|(r, t)| (r.as_str(), t.clone()));
             Journal::fork(&sub.from, &to, new, sub.part)
                 .map_err(|e| format!("subagent {} can't be copied: {e}", sub.name))?;
         }

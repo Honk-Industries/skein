@@ -449,6 +449,9 @@ pub struct SubagentJob {
     /// Whether this subagent was explicitly requested by the user via `-w` / `/with`.
     #[serde(default)]
     pub by_user: bool,
+    /// Whether the user explicitly named the route in `-w` / `/with` (e.g. `-w paid` or `-w @role/paid`).
+    #[serde(default)]
+    pub route_explicit: bool,
 }
 
 /// The lead and its remaining limits.
@@ -691,6 +694,7 @@ impl Lead<'_> {
             let mut job_seconds = seconds;
             let mut job_searches = if uses_search { searches_each } else { 0 };
             let mut job_concurrency: Option<u32> = Some(limits.max_subagent_concurrency);
+            let route_explicit = self.by_user && job.model.as_ref().is_some_and(|m| !m.is_empty());
             let route = if dir.join(journal::FILE).is_file() {
                 let (existing, _) = journal::read(&dir)?;
                 let existing_terms = existing
@@ -823,8 +827,12 @@ impl Lead<'_> {
                     {
                         return Err(errors::subagent_specialist_search_mismatch(spec_name));
                     }
-                    // Route intersection: must be allowed by BOTH parent delegation policy AND specialist role.
-                    let parent_routes: Vec<String> = if self.by_user {
+                    // Route intersection:
+                    // - If the user explicitly named a route (`-w @role/route`), any route in BOTH lead and
+                    //   specialist `routes` is permitted.
+                    // - Otherwise (model delegation OR `-w @role` without explicit `/route`), routes MUST be
+                    //   authorized by the lead's subagent policy so metered routes are never picked implicitly.
+                    let parent_routes: Vec<String> = if route_explicit {
                         crate::role::routes(cfg_dir, lead_role, here)?
                     } else {
                         self.cfg
@@ -944,6 +952,7 @@ impl Lead<'_> {
                 seconds: job_seconds,
                 accept_unknown_cost: self.accept_unknown_cost,
                 by_user: self.by_user,
+                route_explicit,
             });
         }
         Ok(prepared)

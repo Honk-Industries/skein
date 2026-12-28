@@ -1368,7 +1368,12 @@ def conversing(url):
     Model.replies[:] = [{"command": "ls"}, "Seen."]
     t.type("What is here?")
     t.key("Enter", wait=0)
-    ok("the copy has file access", t.until("Seen\\.") and Model.bodies[-1]["messages"][0]["content"] == "Look.", Model.bodies[-1])
+    ok(
+        "the copy has file access",
+        t.until("Seen\\.")
+            and Model.bodies[-1]["messages"][0]["content"].startswith("Look."),
+        Model.bodies[-1],
+    )
     t.close()
     shutil.rmtree(h.dir)
 

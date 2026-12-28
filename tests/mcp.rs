@@ -727,6 +727,15 @@ for line in sys.stdin:
         err.contains("can't determine which files contain keys"),
         "must fail closed when route config is unreadable: {err}"
     );
+    // Dangling symlink in place of `routes` must also fail closed (not treated as absent).
+    fs::remove_dir_all(cfg_dir.join("routes")).unwrap();
+    std::os::unix::fs::symlink(cfg_dir.join("missing-target"), cfg_dir.join("routes")).unwrap();
+    let sym_err = skein::mcp::discover_tools(&cfg_dir, "escape").unwrap_err();
+    assert!(
+        sym_err.contains("can't determine which files contain keys")
+            || sym_err.contains("no such file"),
+        "must fail closed on dangling routes symlink: {sym_err}"
+    );
 }
 
 #[cfg(target_os = "macos")]

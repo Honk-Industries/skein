@@ -295,17 +295,22 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
     Ok(all)
 }
 
-/// Like [`keys`], but returns an empty list only if the `routes` directory does not exist yet.
-/// Any unreadable or malformed route/search configuration file still fails closed.
+/// Like [`keys`], but returns an empty list only if the `routes` directory is genuinely absent
+/// (`ErrorKind::NotFound`). Any metadata error (`EACCES`, dangling symlink, etc.) or unreadable
+/// route/search configuration file fails closed.
 pub(crate) fn keys_if_present(config: &Path) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
-    let routes = config.join("routes");
-    if routes.exists() {
-        all.extend(keys_in(&routes)?);
-    }
-    let search = config.join("search");
-    if search.exists() {
-        all.extend(keys_in(&search)?);
+    for dir in [config.join("routes"), config.join("search")] {
+        match fs::symlink_metadata(&dir) {
+            Ok(_) => all.extend(keys_in(&dir)?),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "can't determine which files contain keys: {}: {e}",
+                    short(&dir)
+                ));
+            }
+        }
     }
     Ok(all)
 }
@@ -1289,10 +1294,24 @@ pub fn evaluate_specialist(
 
     let lead_view = lead.view(here).ok().flatten();
     let spec_view = spec.view(here).ok().flatten();
+    let canonicalize_list = |paths: &[String]| -> Vec<String> {
+        paths
+            .iter()
+            .filter_map(|p| {
+                fs::canonicalize(p)
+                    .ok()
+                    .and_then(|c| crate::sandbox::plain_path(&c).ok())
+            })
+            .collect()
+    };
     let (can_read, can_write) = match (&lead_view, &spec_view) {
         (Some(lv), Some(sv)) => {
-            let can_read = !lv.read.is_empty() && !sv.read.is_empty();
-            let can_write = !lv.write.is_empty() && !sv.write.is_empty();
+            let l_reads = canonicalize_list(&lv.read);
+            let s_reads = canonicalize_list(&sv.read);
+            let can_read = !intersect_canonical_paths(&l_reads, &s_reads).is_empty();
+            let l_writes = canonicalize_list(&lv.write);
+            let s_writes = canonicalize_list(&sv.write);
+            let can_write = can_read && !intersect_canonical_paths(&l_writes, &s_writes).is_empty();
             (can_read, can_write)
         }
         _ => (false, false),

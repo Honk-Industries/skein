@@ -2465,3 +2465,94 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         .collect();
     assert_eq!(states, ["finished", "finished", "finished"]);
 }
+
+#[test]
+fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() {
+    let (url, _seen) = serve();
+    let home = Home::new(&url);
+    home.write(
+        "routes/paid.json",
+        &json!({"base_url": url, "model": "paid", "billing": "metered"}),
+    );
+    home.role(
+        "edit",
+        json!({
+            "routes": ["strong", "small", "paid"],
+            "subagents": ["small"],
+            "view": {"read": ["."], "write": ["."]},
+            "delegate_roles": ["paid-only", "review"],
+            "stop": {"warn_usd": "0.005", "stop_usd": "0.005"}
+        }),
+    );
+    home.write(
+        "roles/paid-only.json",
+        &json!({
+            "routes": ["paid"],
+            "preferred_model": "paid",
+            "system_prompt": "Paid only.",
+            "view": {"read": ["."]}
+        }),
+    );
+
+    // 1. `-w @paid-only` WITHOUT explicit `/paid` MUST NOT implicitly pick metered `paid` disallowed by lead `subagents: ["small"]`!
+    let implicit = home.skein(&[
+        "ask",
+        "-r",
+        "edit",
+        "-n",
+        "imp",
+        "-w",
+        "@paid-only:Check",
+        "Hi",
+    ]);
+    assert!(
+        !implicit.status.success()
+            && text(&implicit.stderr).contains("shares no allowed subagent routes"),
+        "{implicit:?}"
+    );
+
+    // 2. Specialist with `routes: ["small"]` forked to a new role whose routes are `["strong"]` only MUST NOT escalate to `strong`!
+    home.write(
+        "roles/small-only.json",
+        &json!({
+            "like": "look",
+            "routes": ["small"],
+            "system_prompt": "Small only."
+        }),
+    );
+    home.role(
+        "edit",
+        json!({
+            "routes": ["strong", "small"],
+            "subagents": ["small"],
+            "view": {"read": ["."], "write": ["."]},
+            "delegate_roles": ["small-only"]
+        }),
+    );
+    home.role(
+        "strong-only",
+        json!({
+            "routes": ["strong"],
+            "view": {"read": ["."]}
+        }),
+    );
+    let o = home.skein(&[
+        "ask",
+        "-r",
+        "edit",
+        "-n",
+        "fk",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "s", "role": "small-only", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    let fk = home.skein(&["fork", "-r", "strong-only", "fk"]);
+    assert!(fk.status.success(), "{fk:?}");
+    // Subagent `s` must NOT be copied onto `strong` because `small-only` only allows `small`!
+    assert!(
+        text(&fk.stderr).contains("subagent s was not copied"),
+        "{fk:?}"
+    );
+}

@@ -386,6 +386,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub(crate) struct ProcessGroupGuard {
     pid: Option<libc::pid_t>,
     pgid: libc::pid_t,
+    reaped: bool,
     stdin: Option<File>,
     stdout: Option<File>,
     stderr: Option<File>,
@@ -439,6 +440,10 @@ impl ProcessGroupGuard {
     /// process group (`SIGTERM`, then `SIGKILL`), reap the leader, and sweep any `setsid()`-detached
     /// descendants carrying the session sandbox mark.
     pub(crate) fn shutdown_and_reap(&mut self) {
+        if self.reaped {
+            return;
+        }
+        self.reaped = true;
         drop(self.stdin.take());
         let mut leader_exited = self.pid.is_none();
         if !leader_exited {
@@ -520,8 +525,11 @@ fn is_script_interpreter(command: &str) -> bool {
 }
 
 /// Find the script-file argument passed to a script interpreter, skipping leading flags and known
-/// option values (such as `python3 -W ignore /path/to/server.py` or `node --require mod /path/to/srv.js`).
-fn first_interpreter_script_arg(args: &[String]) -> Option<&str> {
+/// option values (such as `python3 -W ignore /path/to/server.py`, `ruby -I lib /path/server.rb`, or
+/// `node --require mod /path/to/srv.js`).
+fn first_interpreter_script_arg<'a>(command: &str, args: &'a [String]) -> Option<&'a str> {
+    let base = command.rsplit('/').next().unwrap_or(command);
+    let i_takes_arg = matches!(base, "ruby" | "perl");
     let mut skip_next = false;
     for arg in args {
         if skip_next {
@@ -531,14 +539,15 @@ fn first_interpreter_script_arg(args: &[String]) -> Option<&str> {
         if arg == "--" {
             continue;
         }
+        if arg == "-I" {
+            skip_next = i_takes_arg;
+            continue;
+        }
         if matches!(
             arg.as_str(),
-            "-W" | "-X" | "-r" | "--require" | "--import" | "-I" | "-C"
+            "-W" | "-X" | "-r" | "--require" | "--import" | "-C"
         ) {
-            skip_next = matches!(
-                arg.as_str(),
-                "-W" | "-X" | "-r" | "--require" | "--import" | "-C"
-            );
+            skip_next = true;
             continue;
         }
         if arg.starts_with('-') {
@@ -601,7 +610,7 @@ pub(crate) fn spawn_confined_stdio(
         };
         allow_file(command);
         if is_script_interpreter(command) {
-            if let Some(script_arg) = first_interpreter_script_arg(args) {
+            if let Some(script_arg) = first_interpreter_script_arg(command, args) {
                 allow_file(script_arg);
             }
         }
@@ -648,6 +657,7 @@ pub(crate) fn spawn_confined_stdio(
         Ok(ProcessGroupGuard {
             pid: Some(child.pid),
             pgid: child.pid,
+            reaped: false,
             stdin: child.stdin,
             stdout: child.stdout,
             stderr: child.stderr,
