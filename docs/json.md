@@ -156,7 +156,7 @@ The event bodies are:
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
-| `reply` | `id: string`, `ms: integer`, `text: string`, `cost: Cost`, `tokens_in: integer\|null`, `tokens_cached: integer\|null`, `tokens_cache_written: integer\|null`, `tokens_out: integer\|null`, `context_measured: integer\|null`, `context_estimated: integer`, `effort_used: string\|null`, `differs: string\|null` |
+| `reply` | `id: string`, `ms: integer`, `text: string`, `cost: Cost`, `tokens_in: integer\|null`, `tokens_cached: integer\|null`, `tokens_cache_written: integer\|null`, `tokens_out: integer\|null`, `context_measured: integer\|null`, `context_estimated: integer`, `effort_used: string\|null`, `differs: string\|null`, `[differs_kind: "mismatch"\|"info"]` when `differs` is non-null |
 | `tool` | `id: string`, `name: string`, `argument: string\|null`, `[subagents: array<Assignment>]` when non-empty |
 | `tool_end` | `id: string`, `ms: integer`, `ok: boolean`, `used: Used\|null`, `end: string`, `output: string`, `omitted_bytes: integer`, `[stopped: true]`, `[exit_code: integer]`, `[subagents: array<Returned>]` when non-empty |
 | `search` | `by: string`, `price: integer\|string` (pico-dollars) |
@@ -176,6 +176,10 @@ The event bodies are:
 | `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
 
+`differs_kind` classifies a non-null `differs` value on `reply` (omitted when `differs` is null). `"mismatch"` means that a requested
+effort or service tier differed from what the provider reported. `"info"` means that no service tier
+was requested and the provider reported a non-default service tier, such as `flex`.
+
 Nested event objects:
 
 - `Origin`: `thread: string`, `records: integer`, `[not_copied: Spend]`.
@@ -187,12 +191,16 @@ Nested event objects:
 - `ChangedFile`: `path: string`, `how: "new"|"gone"|"changed"`, `added: integer`, `removed: integer`,
   `patch: string`.
 - `Returned`: `name: string`, `state: string`, `[role: string]`, `model: string`, `[effort: string]`,
-  `requests: integer`, `cost: string`,
+  `requests: integer`, `cost: string`, `[duration_ms: integer]`,
   `[why: string]`, `[answer: string]`, `[unfinished: string]`, `[omitted_bytes: integer]`,
   `[outside: true]`, `[sources: array<string>]`, `[searched: array<string>]`, `[searches: integer]`,
   `[cited: array<Cited>]`.
 - `Cited`: each key is optional and omitted when null: `[file: string]`, `[address: string]`,
   `[wrong: string]`.
+
+The optional `duration_ms` field on `Returned` reports the elapsed wall-clock time in milliseconds
+from process launch to observed exit for a started subagent, and is omitted when a queued or
+rejected subagent never starts.
 
 An event line with an unknown `event` or `v` is rejected as a whole. Unknown additional fields are
 ignored.
