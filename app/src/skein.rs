@@ -1062,8 +1062,8 @@ fn read(program: &Path, name: &str) -> Result<Assignment, String> {
     conversation(ask(program, &["show", "-j", name])?)
 }
 
-/// Read multiple conversations in a single `skein show -j <names...>` process, invoking `on_each`
-/// as each thread's final `state` (or `error`) line arrives.
+/// Read multiple conversations in a single `skein show -j --batch <names...>` process, invoking
+/// `on_each` as each thread's final `state`, `error`, or legacy `skein_export` line arrives.
 fn stream_batch(
     program: &Path,
     names: &[String],
@@ -1076,9 +1076,10 @@ fn stream_batch(
         let _ = on_each(&names[0], read(program, &names[0]));
         return Ok(());
     }
-    let mut args = Vec::with_capacity(names.len() + 2);
+    let mut args = Vec::with_capacity(names.len() + 3);
     args.push("show");
     args.push("-j");
+    args.push("--batch");
     for name in names {
         args.push(name.as_str());
     }
@@ -1090,6 +1091,17 @@ fn stream_batch(
         .spawn()
         .map_err(|e| not_started(program, &e).error)?;
     let out = child.stdout.take().ok_or("no stdout")?;
+    // Ensure the child is always killed and reaped on early `?` returns so no zombie leaks.
+    struct ChildGuard(Option<Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    let mut guard = ChildGuard(Some(child));
     let mut current: Vec<Value> = Vec::new();
     let mut index = 0usize;
     let mut stopped = false;
@@ -1099,8 +1111,19 @@ fn stream_batch(
             continue;
         }
         let value: Value = serde_json::from_slice(&raw)
-            .map_err(|e| format!("`skein show -j` returned invalid output: {e}"))?;
-        if value["event"] == "error" && current.is_empty() {
+            .map_err(|e| format!("`skein show -j --batch` returned invalid output: {e}"))?;
+        if value.get("skein_export").is_some() {
+            current.clear();
+            let requested = names.get(index).map(String::as_str).unwrap_or("");
+            index += 1;
+            if !on_each(requested, Err(OTHER_VERSION.to_string())) {
+                stopped = true;
+                break;
+            }
+            continue;
+        }
+        if value["event"] == "error" {
+            current.clear();
             let requested = names
                 .get(index)
                 .map(String::as_str)
@@ -1128,12 +1151,20 @@ fn stream_batch(
             }
         }
     }
+    let mut child = guard.0.take().expect("child still owned");
     if stopped {
         let _ = child.kill();
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !stopped && !output.status.success() {
-        return Err(Failure::of(&output.stderr).error);
+    if !stopped {
+        if !output.status.success() {
+            return Err(Failure::of(&output.stderr).error);
+        }
+        if !current.is_empty() || index < names.len() {
+            return Err(
+                "`skein show -j --batch` ended before reporting all requested threads".into(),
+            );
+        }
     }
     Ok(())
 }

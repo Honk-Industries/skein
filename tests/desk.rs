@@ -2032,7 +2032,7 @@ fn show_json_batches_multiple_threads_in_one_invocation() {
     drop(h.thread("look", "first", vec![say("alpha")]));
     drop(h.thread("look", "second", vec![say("beta")]));
 
-    let o = h.skein(&["show", "-j", "first", "missing-thread", "second"]);
+    let o = h.skein(&["show", "-j", "--batch", "first", "missing-thread", "second"]);
     assert!(o.status.success(), "{o:?}");
     let lines: Vec<Value> = String::from_utf8(o.stdout)
         .unwrap()
@@ -2051,4 +2051,9 @@ fn show_json_batches_multiple_threads_in_one_invocation() {
         .collect();
     assert_eq!(states, vec!["first", "second"]);
     assert_eq!(errors, vec!["missing-thread"]);
+
+    // Without --batch, `skein show -j <thread> <page>` preserves its error behavior.
+    let bad = h.skein(&["show", "-j", "first", "1.txt"]);
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("can't be combined with a page"));
 }

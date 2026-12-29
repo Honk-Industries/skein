@@ -308,8 +308,9 @@ fn has_git_ancestor(folder: &Path) -> bool {
         .any(|dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
-/// Walk a non-Git directory directly in Rust, skipping `.git`, detecting `CACHEDIR.TAG`
-/// regenerable directories, and enforcing `MAX_FILES_WITHOUT_GIT` without spawning `find` or `git`.
+/// Walk a non-Git directory directly in Rust, skipping `.git` and hidden/secret entries,
+/// detecting `CACHEDIR.TAG` regenerable directories, and enforcing `MAX_FILES_WITHOUT_GIT`
+/// without spawning `find` or `git`.
 fn walk_plain_dir(
     root: &Path,
     tracked: &BTreeMap<String, (Stamp, u64)>,
@@ -321,8 +322,10 @@ fn walk_plain_dir(
     let mut stack = vec![root.to_path_buf()];
     let mut count = 0usize;
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if dir == root => return Err(format!("can't list the files in {root_str}")),
+            Err(_) => continue,
         };
         let mut subdirs = Vec::new();
         let mut dir_files = Vec::new();
@@ -336,6 +339,9 @@ fn walk_plain_dir(
                 continue;
             };
             let path = entry.path();
+            if is_hidden(&path) {
+                continue;
+            }
             if ft.is_dir() {
                 subdirs.push(path);
             } else if ft.is_file() || ft.is_symlink() {
@@ -348,7 +354,11 @@ fn walk_plain_dir(
         // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable unless files
         // inside it are already tracked (preventing a command from hiding changes to tracked files).
         if has_cache_tag {
-            let dir_prefix = format!("{}/", dir.to_string_lossy().trim_end_matches('/'));
+            let spelled_dir = disk
+                .spelled(&dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?
+                .unwrap_or(dir);
+            let dir_prefix = format!("{}/", spelled_dir.to_string_lossy().trim_end_matches('/'));
             let already_followed = tracked
                 .range(dir_prefix.clone()..)
                 .next()
@@ -405,9 +415,13 @@ impl Before {
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
     /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-        const GIT_LIST: &str =
-            "git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
-                                git ls-files -oiz --exclude-standard --directory 2>/dev/null";
+        // Exit 78 unambiguously signals that the directory is not a Git work tree (for example,
+        // an empty `.git` entry or a `.git` ancestor outside the sandbox view); any other failure
+        // (timeout, signal, corrupt index) fails closed instead of falling back to plain walking.
+        const GIT_LIST: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
+                                git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
+                                git ls-files -oiz --exclude-standard --directory 2>/dev/null; \
+                                else exit 78; fi";
         let (mut files, mut ignored) = (BTreeSet::new(), BTreeSet::new());
         let mut folders = self.list.folders.clone();
         while let Some(folder) = folders.pop() {
@@ -430,8 +444,7 @@ impl Before {
             if done.output.omitted() > 0 {
                 return Err(format!("can't list the files in {folder}"));
             }
-            if done.end != End::Exited(0) {
-                // `.git` existed in an ancestor but was not a valid Git repository; walk directly.
+            if done.end == End::Exited(78) {
                 walk_plain_dir(
                     Path::new(&folder),
                     &self.list.files,
@@ -440,6 +453,9 @@ impl Before {
                     &mut ignored,
                 )?;
                 continue;
+            }
+            if done.end != End::Exited(0) {
+                return Err(format!("can't list the files in {folder}"));
             }
             let text = done.output.text();
             let mut is_ignored = false;

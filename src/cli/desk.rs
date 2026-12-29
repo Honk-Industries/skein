@@ -942,14 +942,15 @@ fn await_subagent(name: &str) {
 }
 
 pub fn show(g: &Arguments) -> Result<i32, Fail> {
-    let (on, data) = (g.has_flag("-f"), g.has_flag("-j"));
-    if g.operands.len() > 1 {
-        if data && !on && !g.has_flag("-l") {
-            return show_batch_json(&g.operands);
+    let (on, data, batch) = (g.has_flag("-f"), g.has_flag("-j"), g.has_flag("--batch"));
+    if batch {
+        if !data || on || g.has_flag("-l") {
+            return Err("--batch requires -j without -f or -l".into());
         }
-        if g.operands.len() > 2 {
-            return Err(Fail::from("show takes a thread and a page").hint("skein show -h"));
-        }
+        return show_batch_json(&g.operands);
+    }
+    if g.operands.len() > 2 {
+        return Err(Fail::from("show takes a thread and a page").hint("skein show -h"));
     }
     if on {
         await_subagent(&g.operands[0]);

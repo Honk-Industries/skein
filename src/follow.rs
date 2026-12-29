@@ -8,7 +8,7 @@
 //! system wakes them.
 
 use crate::credential::begun;
-use crate::durability::{hold, holder, is_held_here, own_file, plain_file, PosixLock};
+use crate::durability::{held_here, hold_path, holder, own_file, plain_file, PosixLock};
 use crate::events::{Event, EventBuilder, Failure};
 use crate::frame::Tail;
 use crate::interrupt::is_cancelled;
@@ -41,18 +41,21 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// released afterwards, so that a writer that can be stopped can always be identified. Closing *any*
 /// descriptor of this file in the process releases the lock, so the file is opened only here, shared, and
 /// never opened or duplicated again.
-pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
+fn attend_mode(dir: &Path, briefly: bool) -> Result<Arc<PosixLock>, String> {
     let open = || {
-        let file = own_file(
+        let lock = hold_path(
             &dir.join(LIVE),
             OpenOptions::new()
                 .read(true)
                 .append(true)
                 .create(true)
                 .mode(0o600),
+            briefly,
         )?;
-        let lock = hold(file)?;
         lock.set_len(0)?;
+        if briefly {
+            (&*lock).write_all(BRIEFLY)?;
+        }
         Ok(lock)
     };
     open()
@@ -63,13 +66,13 @@ pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
         })
 }
 
+pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
+    attend_mode(dir, false)
+}
+
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<PosixLock>, String> {
-    let file = attend(dir)?;
-    (&**file)
-        .write_all(BRIEFLY)
-        .map_err(|error| format!("live_not_writable: {LIVE}: {error}"))?;
-    Ok(file)
+    attend_mode(dir, true)
 }
 
 const BRIEFLY: &[u8] = b"-";
@@ -78,8 +81,8 @@ const BRIEFLY: &[u8] = b"-";
 pub fn reads_notes(dir: &Path) -> bool {
     let path = dir.join(LIVE);
     // Never open/close a `live` file locked by this process (would drop POSIX fcntl lock).
-    if is_held_here(&path) {
-        return true;
+    if let Some(briefly) = held_here(&path) {
+        return !briefly;
     }
     let briefly = || std::fs::read(&path).is_ok_and(|b| b == BRIEFLY);
     matches!(worker(dir), Ok(Some(_))) && !briefly()
@@ -655,31 +658,42 @@ mod tests {
         let held = attend(&dir).unwrap();
         let own_pid = std::process::id() as libc::pid_t;
 
-        // Calling worker(), at_work(), and reads_notes() from the locking process must not
-        // open/close `live` or drop the POSIX fcntl lock.
+        // Calling worker(), at_work(), reads_notes(), or re-entrant attend() from the locking
+        // process must not open/close `live` or drop the POSIX fcntl lock.
         assert_eq!(worker(&dir).unwrap(), Some(own_pid));
         assert!(at_work(&dir).unwrap());
         assert!(reads_notes(&dir));
+        assert_eq!(attend(&dir).unwrap_err(), journal::OTHER_WRITER);
 
         // Verify from a separate child process that the OS still sees our exclusive lock.
         let live_path = dir.join(LIVE);
-        let status = std::process::Command::new("/usr/bin/python3")
-            .args([
-                "-c",
-                "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); \
-                 fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)",
-            ])
-            .arg(&live_path)
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
+        let child_can_lock = || {
+            std::process::Command::new("/usr/bin/python3")
+                .args([
+                    "-c",
+                    "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); \
+                     fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+                ])
+                .arg(&live_path)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
         assert!(
-            !status.success(),
-            "child process unexpectedly acquired fcntl lock after in-process worker() checks"
+            !child_can_lock(),
+            "child process unexpectedly acquired fcntl lock after in-process checks"
         );
 
         drop(held);
         assert_eq!(worker(&dir).unwrap(), None);
+
+        // `attend_briefly()` must report `reads_notes() == false` while holding the OS lock.
+        let brief = attend_briefly(&dir).unwrap();
+        assert_eq!(worker(&dir).unwrap(), Some(own_pid));
+        assert!(!reads_notes(&dir));
+        assert!(!child_can_lock());
+        drop(brief);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -322,12 +322,13 @@ fn serialize_stamped(at: Option<u64>, record: &Record) -> Result<Vec<u8>, serde_
 }
 
 /// Deserialize a `{at?, ...record}` frame without `#[serde(flatten)]` outer `Content` buffering.
-/// Fast-paths canonical `{"at":<u64>,...}` and unstamped records; falls back to `Map` extraction
-/// for arbitrary key ordering or whitespace.
+/// Fast-paths canonical `{"at":<u64>,...}` and unstamped records; falls back to duplicate-checked
+/// `Map` extraction for arbitrary key ordering or whitespace.
 fn deserialize_stamped(bytes: &[u8]) -> Result<(Option<u64>, Record), String> {
     if let Some(rest) = bytes.strip_prefix(b"{\"at\":") {
         let digits_end = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        if digits_end > 0 && rest.get(digits_end) == Some(&b',') {
+        let valid_number = digits_end > 0 && (digits_end == 1 || rest[0] != b'0');
+        if valid_number && rest.get(digits_end) == Some(&b',') {
             if let Ok(ms) = std::str::from_utf8(&rest[..digits_end])
                 .expect("ASCII digits are valid UTF-8")
                 .parse::<u64>()
@@ -341,8 +342,10 @@ fn deserialize_stamped(bytes: &[u8]) -> Result<(Option<u64>, Record), String> {
     } else if let Ok(record) = serde_json::from_slice::<Record>(bytes) {
         return Ok((None, record));
     }
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    crate::config::validate_no_duplicate_json_keys(text)?;
     let mut map: serde_json::Map<String, Value> =
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        serde_json::from_str(text).map_err(|e| e.to_string())?;
     let at = match map.remove("at") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -1920,5 +1923,10 @@ mod tests {
 
         let bad_at = br#"{"kind":"say","text":"hello","by":"owner","at":"nope"}"#;
         assert!(deserialize_stamped(bad_at).is_err());
+
+        // Reject RFC 8259 leading zeros and duplicate keys in both stamped and unstamped frames.
+        assert!(deserialize_stamped(br#"{"at":0123,"kind":"say","text":"hello"}"#).is_err());
+        assert!(deserialize_stamped(br#"{"kind":"say","text":"a","text":"b"}"#).is_err());
+        assert!(deserialize_stamped(br#"{"at":"bad","at":1,"kind":"say","text":"hi"}"#).is_err());
     }
 }
