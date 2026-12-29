@@ -302,8 +302,9 @@ struct Found {
 
 /// Whether `folder` has a `.git` entry inside `roots` (or an unreadable/broken `.git` that must
 /// fail closed). Returns `false` only on positive evidence of no in-view repository: every
-/// ancestor inside `roots` lacks `.git`, or `.git` is a valid worktree/submodule `gitdir:` pointer
-/// whose target directory (containing `HEAD`) lives outside `roots` and is unreadable in the view.
+/// ancestor inside `roots` lacks `.git`, contains only an empty `.git` directory, or has a valid
+/// worktree/submodule `gitdir:` pointer whose target directory (containing `HEAD`) is outside
+/// `roots` and unreadable in the view.
 fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
     let in_roots = |p: &Path| roots.iter().any(|root| p.starts_with(root));
     for dir in folder.ancestors().take_while(|d| in_roots(d)) {
@@ -319,7 +320,13 @@ fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
             // Any other error (e.g. EACCES) cannot be treated as a non-repository: fail closed.
             Err(_) => return true,
         };
-        if meta.file_type().is_file() {
+        if meta.file_type().is_dir() {
+            // An empty `.git` directory is not a repository; a non-empty or unreadable one must
+            // go through Git so corrupt repositories fail closed.
+            if fs::read_dir(&dot_git).is_ok_and(|mut entries| entries.next().is_none()) {
+                continue;
+            }
+        } else if meta.file_type().is_file() {
             if let Ok(content) = fs::read_to_string(&dot_git) {
                 if let Some(raw) = content
                     .lines()

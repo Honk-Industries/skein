@@ -2036,7 +2036,7 @@ fn corrupt_git_repository_fails_closed_without_falling_back_to_plain_walk() {
     );
     assert_eq!(home2.read("a.txt"), "0\n");
 
-    // 3. Valid linked Git worktree whose gitdir lies outside the write view must still work.
+    // 3. Valid linked Git worktree whose gitdir is outside the write view must still work.
     let (url3, _) = serve(vec![runs("echo 1 > wt.txt"), says("done")]);
     let home3 = Home::new(&url3);
     let main_repo = home3.0.join("main-repo");
