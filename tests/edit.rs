@@ -1993,3 +1993,46 @@ fn copy_of_a_part_includes_later_undos_of_its_changes() {
     let events = home.skein(&["show", "-j", copy.trim()]).1;
     assert!(!events.contains("\"undone\""), "{events}");
 }
+
+#[test]
+fn corrupt_git_repository_fails_closed_without_falling_back_to_plain_walk() {
+    // 1. Corrupt `.git/HEAD`: Git exits 128; Skein must fail closed, preserve Git's error,
+    //    and never fall back to walking ignored files.
+    let (url, _) = serve(vec![runs("echo 1 > tracked.txt"), says("done")]);
+    let home = Home::new(&url);
+    home.git();
+    home.put(".gitignore", "ignored.out\n");
+    home.put("tracked.txt", "0\n");
+    home.put("ignored.out", "secret-build-artifact\n");
+    home.put(".git/HEAD", "not-a-valid-ref\n");
+
+    let (code, _, err) = home.skein(&["ask", "-r", "edit", "-n", "corrupt", "go"]);
+    assert_eq!(
+        code, 0,
+        "turn completes by returning tool error to model: {err}"
+    );
+    let tool_err = home.skein(&["show", "-j", "corrupt"]).1;
+    assert!(
+        tool_err.contains("can't list the files") && tool_err.contains("fatal:"),
+        "expected fail-closed Git error preserved in tool result, got: {tool_err}"
+    );
+    assert_eq!(
+        home.read("tracked.txt"),
+        "0\n",
+        "command must not have run when pre-command Git listing failed"
+    );
+
+    // 2. Broken `.git` gitdir file: must also fail closed and preserve the Git error.
+    let (url2, _) = serve(vec![runs("echo 1 > a.txt"), says("done")]);
+    let home2 = Home::new(&url2);
+    home2.put("a.txt", "0\n");
+    home2.put(".git", "gitdir: /nonexistent/repo\n");
+    let (code2, _, err2) = home2.skein(&["ask", "-r", "edit", "-n", "badgitfile", "go"]);
+    assert_eq!(code2, 0, "{err2}");
+    let tool_err2 = home2.skein(&["show", "-j", "badgitfile"]).1;
+    assert!(
+        tool_err2.contains("can't list the files") && tool_err2.contains("fatal:"),
+        "expected fail-closed error for broken .git file, got: {tool_err2}"
+    );
+    assert_eq!(home2.read("a.txt"), "0\n");
+}

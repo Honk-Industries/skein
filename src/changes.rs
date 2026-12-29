@@ -300,11 +300,12 @@ struct Found {
     lost: Vec<String>,
 }
 
-/// Whether `folder` or any ancestor contains a `.git` entry. Used to skip spawning a sandboxed
-/// `git` subprocess altogether for plain directories outside Git repositories.
-fn has_git_ancestor(folder: &Path) -> bool {
+/// Whether `folder` or any ancestor inside the view `roots` contains a `.git` entry.
+/// Absence of any `.git` entry inside the view is positive evidence of a non-repository.
+fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
     folder
         .ancestors()
+        .take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
         .any(|dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
@@ -415,17 +416,14 @@ impl Before {
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
     /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-        // Exit 78 unambiguously signals that the directory is not a Git work tree (for example,
-        // an empty `.git` entry or a `.git` ancestor outside the sandbox view); any other failure
-        // (timeout, signal, corrupt index) fails closed instead of falling back to plain walking.
-        const GIT_LIST: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
-                                git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
-                                git ls-files -oiz --exclude-standard --directory 2>/dev/null; \
-                                else exit 78; fi";
+        const GIT_LIST: &str =
+            "(LC_ALL=C git ls-files -coz --exclude-standard 2>\"$TMPDIR/git.err\" && printf '//\\0' && \
+             LC_ALL=C git ls-files -oiz --exclude-standard --directory 2>>\"$TMPDIR/git.err\") || \
+             { rc=$?; printf '\\n'; cat \"$TMPDIR/git.err\"; exit $rc; }";
         let (mut files, mut ignored) = (BTreeSet::new(), BTreeSet::new());
         let mut folders = self.list.folders.clone();
         while let Some(folder) = folders.pop() {
-            if !has_git_ancestor(Path::new(&folder)) {
+            if !has_git_in_view(Path::new(&folder), &self.list.folders) {
                 walk_plain_dir(
                     Path::new(&folder),
                     &self.list.files,
@@ -441,21 +439,17 @@ impl Before {
                 Duration::from_secs(60),
                 never,
             )?;
-            if done.output.omitted() > 0 {
-                return Err(format!("can't list the files in {folder}"));
-            }
-            if done.end == End::Exited(78) {
-                walk_plain_dir(
-                    Path::new(&folder),
-                    &self.list.files,
-                    disk,
-                    &mut files,
-                    &mut ignored,
-                )?;
-                continue;
-            }
-            if done.end != End::Exited(0) {
-                return Err(format!("can't list the files in {folder}"));
+            if done.end != End::Exited(0) || done.output.omitted() > 0 {
+                let text = done.output.text();
+                let detail = text
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.contains('\0'));
+                return Err(match detail {
+                    Some(msg) => format!("can't list the files in {folder}: {msg}"),
+                    None => format!("can't list the files in {folder}"),
+                });
             }
             let text = done.output.text();
             let mut is_ignored = false;
