@@ -682,8 +682,29 @@ fn list_has_machine_readable_output() {
         "{all}"
     );
     assert!(
-        lines[1].starts_with("longer  stopped   20") && lines[1].ends_with("  second"),
+        lines[1].starts_with("longer  stopped   20")
+            && lines[1].ends_with("  second  — the thread ended before there was an answer"),
         "{all}"
+    );
+}
+
+#[test]
+fn list_includes_a_failure_reason() {
+    let h = Home::new();
+    drop(h.thread(
+        "look",
+        "broken",
+        vec![
+            say("fix the build"),
+            request("a"),
+            reply("a", ReplyStatus::Refused, "", vec![], Some("HTTP 503")),
+        ],
+    ));
+    let out = String::from_utf8(h.skein(&["list"]).stdout).unwrap();
+    let line = out.lines().next().unwrap_or_default();
+    assert!(
+        line.contains("failed") && line.ends_with("fix the build  — HTTP 503"),
+        "{out}"
     );
 }
 

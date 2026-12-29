@@ -13,6 +13,7 @@ use skein::terms::{Route, Terms};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
+use skein_shared::text::{display_width, truncate_width};
 pub use skein_shared::text::{sanitize_text, single_line};
 
 /// The first line of a text, shortened.
@@ -22,6 +23,41 @@ fn line(text: &str) -> String {
     let short: String = single_line(first).chars().take(100).collect();
     let cut = short.len() < single_line(text).len();
     short + if cut { " …" } else { "" }
+}
+
+/// One line of text, shortened to a display width while preserving its spacing.
+fn clip_line(text: &str, max: usize) -> String {
+    let clean = text.trim_end();
+    if display_width(clean) <= max {
+        return clean.to_string();
+    }
+    truncate_width(clean, max)
+}
+
+/// Format an exec command for display, preserving multiple lines so shell syntax stays readable.
+fn format_exec_command(text: &str) -> Vec<String> {
+    let without_cr = text.replace('\r', "");
+    let cleaned = sanitize_text(&without_cr).replace('\t', "    ");
+    let mut lines: Vec<String> = cleaned.split('\n').map(str::to_string).collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return vec!["$ ".to_string()];
+    }
+    if lines.len() == 1 {
+        return vec![format!("$ {}", clip_line(&lines[0], 100))];
+    }
+    let mut out = Vec::new();
+    out.push(format!("$ {}", clip_line(&lines[0], 100)));
+    let shown = lines.len().min(4);
+    for line in &lines[1..shown] {
+        out.push(format!("  {}", clip_line(line, 100)));
+    }
+    if lines.len() > 4 {
+        out.push(format!("  … (+{} more lines)", lines.len() - 4));
+    }
+    out
 }
 
 /// Print one of Skein's own lines.
@@ -119,7 +155,7 @@ pub struct TerminalOutput {
     cached: Count,
     output: Count,
     /// The current command, as displayed.
-    command: String,
+    command: Vec<String>,
     /// The model's most recent text, until it is known whether it is the answer.
     words: String,
     /// The part of it that has already been displayed.
@@ -217,15 +253,15 @@ impl TerminalOutput {
                     eprintln!("  model: {}", line(&self.words));
                 }
                 self.words.clear();
-                let what = argument.as_deref().map(line).unwrap_or_default();
-                self.command = if *name == "exec" {
-                    format!("$ {what}")
+                if *name == "exec" {
+                    self.command = format_exec_command(argument.as_deref().unwrap_or(""));
                 } else {
-                    format!("> {} {what}", line(name))
-                };
+                    let what = argument.as_deref().map(line).unwrap_or_default();
+                    self.command = vec![format!("> {} {what}", line(name))];
+                }
                 if !subagents.is_empty() {
                     // Print the names, so that the user can view or stop a subagent while it is working.
-                    self.command = String::new();
+                    self.command.clear();
                     for subagent in subagents {
                         write_stderr(&format!(
                             "> {}  {}",
@@ -250,8 +286,13 @@ impl TerminalOutput {
                             line(&subagent.cost)
                         ),
                     };
+                    let duration = match subagent.duration_ms {
+                        Some(ms) if ms >= 1000 => format!(" · {:.1} s", ms as f64 / 1000.0),
+                        Some(ms) => format!(" · {ms} ms"),
+                        None => String::new(),
+                    };
                     write_stderr(&format!(
-                        "    {} {}{why}{took}",
+                        "    {} {}{why}{took}{duration}",
                         self.named(&subagent.name),
                         line(&subagent.state)
                     ));
@@ -416,8 +457,8 @@ impl TerminalOutput {
 
     /// Print the command above its result.
     fn name_command(&mut self) {
-        if !self.command.is_empty() {
-            write_stderr(&std::mem::take(&mut self.command));
+        for line in std::mem::take(&mut self.command) {
+            write_stderr(&line);
         }
     }
 

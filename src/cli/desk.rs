@@ -24,6 +24,7 @@ use skein::role::{check_name, context_limit, route_in};
 use skein::spend::Spend;
 use skein::subagents;
 use skein::v1;
+use skein_shared::text::{display_width, pad_right, truncate_width};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, IsTerminal, StdoutLock, Write};
@@ -535,16 +536,31 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
     let text = |r: &Value, k: &str| single_line(r[k].as_str().unwrap_or(""));
     let wide = rows
         .iter()
-        .map(|r| text(r, "name").len())
+        .map(|r| display_width(&text(r, "name")))
         .max()
         .unwrap_or(0);
     let lines = rows.iter().map(|r| {
+        let name = text(r, "name");
+        let state = text(r, "state");
+        let asked = text(r, "asked");
+        let reason = match state.as_str() {
+            "failed" | "damaged" | "stopped" | "unknown" => r["detail"]
+                .as_str()
+                .filter(|detail| !detail.is_empty())
+                .map(|detail| truncate_width(&single_line(detail), 80)),
+            _ => None,
+        };
+        let asked_column = match reason {
+            Some(reason) if asked.is_empty() => reason,
+            Some(reason) => format!("{asked}  — {reason}"),
+            None => asked,
+        };
         let line = format!(
-            "{:wide$}  {:8}  {}  {}",
-            text(r, "name"),
-            text(r, "state"),
+            "{}  {:8}  {}  {}",
+            pad_right(&name, wide),
+            state,
             format_time(r["changed_unix_ms"].as_u64().unwrap_or(0)),
-            text(r, "asked")
+            asked_column
         );
         line.trim_end().to_string() + "\n"
     });

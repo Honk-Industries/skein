@@ -13,6 +13,7 @@ use skein::mcp::{
 };
 use skein::role::check_name;
 use skein::tools::{self, CustomToolConfig};
+use skein_shared::text::{display_width, pad_right};
 use std::path::Path;
 
 /// `skein mcp [-j] [list | show NAME | add [--approve] [--timeout S] NAME COMMAND [ARG...] | discover NAME | approve NAME | revoke NAME | rm NAME]`
@@ -240,6 +241,18 @@ fn list_mcp(config_dir: &Path, here: &Path, as_json: bool) -> Result<i32, Fail> 
     if servers.is_empty() {
         write_stdout("No external MCP servers configured.\nAdd one with: skein mcp add NAME COMMAND [ARG...]\n")?;
     } else {
+        let name_width = servers
+            .iter()
+            .map(|(name, _)| display_width(name))
+            .max()
+            .unwrap_or(0)
+            .max(18);
+        let status_width = servers
+            .iter()
+            .map(|(_, cfg)| if cfg.approved { 8 } else { 10 })
+            .max()
+            .unwrap_or(0)
+            .max(10);
         for (name, cfg) in &servers {
             let status = if cfg.approved {
                 "approved"
@@ -247,7 +260,9 @@ fn list_mcp(config_dir: &Path, here: &Path, as_json: bool) -> Result<i32, Fail> 
                 "unapproved"
             };
             write_stdout(&format!(
-                "{name:18}  {status:10}  {} tool(s)  {}\n",
+                "{}  {}  {} tool(s)  {}\n",
+                pad_right(name, name_width),
+                pad_right(status, status_width),
                 cfg.tools.len(),
                 single_line(&cfg.command),
             ))?;

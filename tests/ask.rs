@@ -1226,17 +1226,33 @@ fn provider_deviations_are_reported_and_unsupported_settings_rejected() {
                 .stderr,
         )
     };
+    let last_kind = || -> Option<Value> {
+        let thread = journal::read(&home.thread("x")).unwrap().0;
+        let mut teller = skein::events::EventBuilder::default();
+        let mut last = Value::Null;
+        for record in &thread.records {
+            for event in teller.events_of(record) {
+                let value = serde_json::to_value(&event).unwrap();
+                if value["event"] == "reply" {
+                    last = value;
+                }
+            }
+        }
+        last.as_object().unwrap().get("differs_kind").cloned()
+    };
     let err = text(&home.skein(&["ask", "-n", "x", "hi"]).stderr);
     assert!(err.contains(" · flex tier · "), "{err}");
     assert!(
         err.contains("the flex tier was requested, but the provider reports default"),
         "{err}"
     );
+    assert_eq!(last_kind(), Some(json!("mismatch")));
     let err = reply(&[]);
     assert!(
         !err.contains("reports") && seen.lock().unwrap()[1]["service_tier"] == "flex",
         "{err}"
     );
+    assert_eq!(last_kind(), None);
     // A different tier has a different price, so the thread continues only after confirmation.
     route(json!({}));
     assert!(reply(&[]).contains("has changed since") && seen.lock().unwrap().len() == 2);
@@ -1245,9 +1261,11 @@ fn provider_deviations_are_reported_and_unsupported_settings_rejected() {
         err.contains("no tier was requested, but the provider reports priority"),
         "{err}"
     );
+    assert_eq!(last_kind(), Some(json!("info")));
     assert!(seen.lock().unwrap()[2].get("service_tier").is_none());
     // If the provider reports nothing, no value is claimed.
     assert!(!reply(&[]).contains("reports"));
+    assert_eq!(last_kind(), None);
 
     for (more, why) in [
         (
@@ -2625,7 +2643,7 @@ fn role_without_file_access_gets_no_exec_tool() {
     );
     home.write("roles/torn.json", &json!({"routes": ["mock"], "tools": {}}));
     let all = run(&["role"]).1;
-    assert!(all.starts_with("look      can read this directory · mock · Look.\ntalk      no file access · other, mock · Talk.\ntorn      not usable: "), "{all}");
+    assert!(all.starts_with("look      can read this directory · mock · Look.\ntalk      no file access · other (+1 more) · Talk.\ntorn      not usable: "), "{all}");
     // The routes are those of the role.
     assert!(run(&["model"]).1.starts_with("* mock"));
     assert!(run(&["model", "-r", "talk"])

@@ -21,6 +21,7 @@ use skein::provider::models::{
 use skein::provider::openrouter::{self, context_size, default_request_fields, price, Listed};
 use skein::provider::responses;
 use skein::role::{self, check_name, plain, short};
+use skein_shared::text::{display_width, pad_right};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,12 +120,12 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
         let text = |model: &Value, key: &str| model[key].as_str().unwrap_or("").to_string();
         let mut wide = 0;
         for model in &found {
-            wide = wide.max(text(model, "name").len());
+            wide = wide.max(display_width(&text(model, "name")));
         }
         for model in &found {
             write_stdout(&format!(
-                "{:wide$}  {}\n",
-                text(model, "name"),
+                "{}  {}\n",
+                pad_right(&text(model, "name"), wide),
                 text(model, "about")
             ))?;
         }
@@ -331,7 +332,12 @@ fn describe_route(routes: &Path, name: &str) -> String {
 /// List all providers of a model. Nothing is written.
 fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     let tag = |e: &Value| single_line(e["tag"].as_str().unwrap_or("?")).to_string();
-    let wide = listed.all.iter().map(|e| tag(e).len()).max().unwrap_or(0);
+    let wide = listed
+        .all
+        .iter()
+        .map(|e| display_width(&tag(e)))
+        .max()
+        .unwrap_or(0);
     if json {
         let one = |e: &Value| {
             let price = price(e, &today_date()).map_or_else(|e| e, |p| p.brief());
@@ -366,8 +372,8 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
             None => String::new(),
         };
         write_stdout(&format!(
-            "{:wide$}  {}{less}\n",
-            tag(entry),
+            "{}  {}{less}\n",
+            pad_right(&tag(entry), wide),
             single_line(&price_text)
         ))?;
     }

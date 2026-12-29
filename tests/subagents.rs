@@ -290,6 +290,21 @@ fn subagents_run_concurrently_and_return_only_answers() {
     ]));
     assert!(o.status.success(), "{o:?}");
     let back = home.back();
+    let shown = home.skein(&["show", "-j", "t"]);
+    let events: Vec<Value> = text(&shown.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let tool_end = events
+        .iter()
+        .find(|event| event["event"] == "tool_end")
+        .unwrap();
+    for subagent in tool_end["subagents"].as_array().unwrap() {
+        assert!(
+            subagent["duration_ms"].as_u64().is_some(),
+            "completed subagent must report elapsed time: {tool_end}"
+        );
+    }
     let states: Vec<_> = back["subagents"]
         .as_array()
         .unwrap()

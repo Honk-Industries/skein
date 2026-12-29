@@ -11,6 +11,7 @@ use skein::accounting::{self, Call, Sum, UNDATED};
 use skein::journal::{Outcome, Record, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
 use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
+use skein_shared::text::{display_width, pad_left, pad_right};
 use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -400,7 +401,7 @@ fn aligned_with_model_column<const N: usize>(
         .map(|col| {
             table
                 .iter()
-                .map(|row| row[col].chars().count())
+                .map(|row| display_width(&row[col]))
                 .max()
                 .unwrap_or(0)
         })
@@ -410,9 +411,9 @@ fn aligned_with_model_column<const N: usize>(
         let mut cells = Vec::with_capacity(N);
         for (col, (cell, width)) in row.iter().zip(&widths).enumerate() {
             let formatted = if col < left {
-                format!("{cell:width$}")
+                pad_right(cell, *width)
             } else {
-                format!("{cell:>width$}")
+                pad_left(cell, *width)
             };
             let rendered = if row_index > 0 && model_col == Some(col) {
                 paint_model_text(

@@ -20,7 +20,7 @@ use crate::provider::{ModelReply, ReplyStatus};
 use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
 use crate::{search, web};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -48,6 +48,16 @@ pub enum Cost {
     Zero,
     NotMetered,
     Unknown,
+}
+
+/// Whether a provider deviation is a mismatch with the request or information about an unrequested default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviationKind {
+    /// A requested effort or service tier differed from what the provider reported.
+    Mismatch,
+    /// No tier was requested, and the provider reported non-default metadata (such as `flex`).
+    Info,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -128,6 +138,9 @@ pub enum Event<'a> {
         effort_used: Option<String>,
         /// Deviations from the request, as reported by the provider.
         differs: Option<String>,
+        /// Whether a deviation is a mismatch or information about an unrequested tier.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        differs_kind: Option<DeviationKind>,
     },
     Tool {
         id: &'a str,
@@ -446,17 +459,21 @@ pub struct EventBuilder {
 fn deviations(
     wanted: &(Option<String>, Option<String>),
     m: &ModelReply,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<DeviationKind>) {
     let same = |t: &str| match t {
         "fast" => "priority".to_string(),
         "standard" => "default".to_string(),
         t => t.to_string(),
     };
     let (mut used, mut differs) = (None, Vec::new());
+    let (mut mismatch, mut info) = (false, false);
     match (&wanted.0, &m.response_effort) {
-        (Some(asked), Some(says)) if asked != says => differs.push(format!(
-            "effort {asked} was requested, but the provider reports {says}"
-        )),
+        (Some(asked), Some(says)) if asked != says => {
+            mismatch = true;
+            differs.push(format!(
+                "effort {asked} was requested, but the provider reports {says}"
+            ));
+        }
         (None, Some(says)) => used = Some(says.clone()),
         _ => {}
     }
@@ -464,15 +481,32 @@ fn deviations(
         wanted.1.as_deref().map(same),
         m.response_tier.as_deref().map(same),
     ) {
-        (Some(asked), Some(says)) if asked != says => differs.push(format!(
-            "the {asked} tier was requested, but the provider reports {says}"
-        )),
-        (None, Some(says)) if says != "default" && says != "auto" => differs.push(format!(
-            "no tier was requested, but the provider reports {says}"
-        )),
+        (Some(asked), Some(says)) if asked != says => {
+            mismatch = true;
+            differs.push(format!(
+                "the {asked} tier was requested, but the provider reports {says}"
+            ));
+        }
+        (None, Some(says)) if says != "default" && says != "auto" => {
+            info = true;
+            differs.push(format!(
+                "no tier was requested, but the provider reports {says}"
+            ));
+        }
         _ => {}
     }
-    (used, (!differs.is_empty()).then(|| differs.join("; ")))
+    let kind = if mismatch {
+        Some(DeviationKind::Mismatch)
+    } else if info {
+        Some(DeviationKind::Info)
+    } else {
+        None
+    };
+    (
+        used,
+        (!differs.is_empty()).then(|| differs.join("; ")),
+        kind,
+    )
 }
 
 impl EventBuilder {
@@ -808,7 +842,7 @@ impl EventBuilder {
             Outcome::Model(m) => {
                 // A request that was never sent used no tokens.
                 let count = |n: Option<u64>| n.or((m.status == ReplyStatus::NotSent).then_some(0));
-                let (used, differs) = deviations(&self.requested, m);
+                let (used, differs, differs_kind) = deviations(&self.requested, m);
                 self.effort_used.clone_from(&used);
                 out.push(Event::Reply {
                     id,
@@ -823,6 +857,7 @@ impl EventBuilder {
                     context_estimated: self.context.estimated,
                     effort_used: used,
                     differs,
+                    differs_kind,
                 });
                 if let Some(seconds) = m.again_in {
                     let http = m.http_status.map_or(String::new(), |s| format!("HTTP {s}"));

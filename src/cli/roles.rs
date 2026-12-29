@@ -16,6 +16,7 @@ use skein::role::{self, check_name, reach, short, From, Role, PLAIN};
 use skein::run::RunConfig;
 use skein::sandbox::SANDBOX_AVAILABLE;
 use skein::terms::Route;
+use skein_shared::text::{display_width, pad_right, truncate_width};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -57,19 +58,51 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
                 .map(|()| 0)
                 .map_err(Fail::from);
         }
+        let has_shadowed = role::precedence_layers(&config, name, &here)
+            .iter()
+            .any(|layer| !layer.active);
+        let mut display_rows: Vec<(&'static str, String)> = Vec::new();
         for (what, is) in rows {
-            write_stdout(&format!("{what:9}{}\n", single_line(&is)))?;
+            match what {
+                "from" => continue,
+                "precedence" if !has_shadowed => continue,
+                "inherits" if role.like.is_none() => continue,
+                "errors" => {
+                    let mut kept = Vec::new();
+                    for part in is.split("; ") {
+                        if !part.starts_with("route ") {
+                            kept.push(part);
+                        }
+                    }
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    display_rows.push((what, kept.join("; ")));
+                }
+                _ => display_rows.push((what, is)),
+            }
+        }
+        let label_w = display_rows
+            .iter()
+            .map(|(what, _)| display_width(what))
+            .max()
+            .unwrap_or(9)
+            .max(9);
+        for (what, is) in display_rows {
+            write_stdout(&format!(
+                "{}  {}\n",
+                pad_right(what, label_w),
+                single_line(&is)
+            ))?;
         }
         let prompt = role
             .system_prompt
             .map_or("no prompt".into(), |t| output::sanitize_text(&t));
-        return write_stdout(&format!(
-            "{:9}{}\n",
-            "prompt",
-            prompt.replace('\n', "\n         ")
-        ))
-        .map(|()| 0)
-        .map_err(Fail::from);
+        let indent = " ".repeat(label_w + 2);
+        let prompt = prompt.replace('\n', &format!("\n{indent}"));
+        return write_stdout(&format!("{}  {}\n", pad_right("prompt", label_w), prompt))
+            .map(|()| 0)
+            .map_err(Fail::from);
     }
     let all: Vec<_> = role::all(&config, &here)
         .into_iter()
@@ -140,19 +173,63 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             .map(|()| 0)
             .map_err(Fail::from);
     }
-    let wide = all.iter().map(|(_, name)| name.len()).max().unwrap_or(0);
+    let name_width = all
+        .iter()
+        .map(|(_, name)| display_width(&single_line(name)))
+        .max()
+        .unwrap_or(0);
+    let width = terminal_width();
     for (role, name) in &all {
-        let what = role.as_ref().map_or_else(
-            |e| format!("not usable: {}", plain(e)),
-            |r| r.summary(&config, &here),
-        );
+        let text = match role {
+            Ok(r) => {
+                let access = match r.blocked_reason(&config, &here) {
+                    Some(why) => {
+                        let why = why
+                            .strip_prefix("can't determine which files contain keys: ")
+                            .unwrap_or(&why);
+                        format!("{}, not here: {why}", brief_reach(r))
+                    }
+                    None => r.reach(),
+                };
+                let routes = match r.routes.len() {
+                    0 => "no routes".to_string(),
+                    1 => r.routes[0].clone(),
+                    n => format!(
+                        "{} (+{} more)",
+                        r.default_route().unwrap_or(r.routes[0].as_str()),
+                        n - 1
+                    ),
+                };
+                let mut parts = vec![access, routes];
+                if let Some(about) = purpose(r) {
+                    parts.push(about);
+                }
+                parts.join(" · ")
+            }
+            Err(e) => format!("not usable: {}", plain(e)),
+        };
+        let name_text = single_line(name);
+        let available = width.saturating_sub(name_width + 2).max(20);
+        let what = truncate_width(&single_line(&text), available);
         write_stdout(&format!(
-            "{:wide$}  {}\n",
-            single_line(name),
-            single_line(&what)
+            "{}  {}\n",
+            pad_right(&name_text, name_width),
+            what
         ))?;
     }
     Ok(0)
+}
+
+/// The width that list output should try to stay within.
+fn terminal_width() -> usize {
+    // SAFETY: `libc::winsize` is a plain-old-data C struct and `TIOCGWINSZ` writes into it.
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+    if ok == 0 && size.ws_col > 0 {
+        (size.ws_col as usize).max(80)
+    } else {
+        100
+    }
 }
 
 /// Lead roles that currently allow delegating to `target` (respecting project-role opt-in).

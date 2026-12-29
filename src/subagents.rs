@@ -507,6 +507,9 @@ pub struct SubagentResult {
     pub requests: u32,
     #[serde(default)]
     pub cost: String,
+    /// How long the subagent ran, when it was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -1058,6 +1061,8 @@ struct Sent<'a> {
     /// `None` while waiting for a concurrency slot.
     child: Option<Result<Child, String>>,
     code: Option<i32>,
+    began: Option<Instant>,
+    duration_ms: Option<u64>,
 }
 
 impl Sent<'_> {
@@ -1070,6 +1075,12 @@ impl Sent<'_> {
 
     fn is_running(&self) -> bool {
         self.child.is_some() && self.code.is_none()
+    }
+
+    fn record_duration(&mut self) {
+        if self.duration_ms.is_none() {
+            self.duration_ms = self.began.map(|t| t.elapsed().as_millis() as u64);
+        }
     }
 }
 
@@ -1133,6 +1144,8 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
                 dir,
                 child: None,
                 code: None,
+                began: None,
+                duration_ms: None,
             }
         })
         .collect();
@@ -1163,6 +1176,9 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
                 }
                 let started = start(all[idx].job);
                 let failed = started.is_err();
+                if !failed {
+                    all[idx].began = Some(Instant::now());
+                }
                 all[idx].child = Some(started);
                 if failed {
                     all[idx].code = Some(-1);
@@ -1181,7 +1197,7 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
             .iter_mut()
             .filter(|sent| sent.child.is_some() && sent.code.is_none())
         {
-            sent.code = match sent.child.as_mut() {
+            let code = match sent.child.as_mut() {
                 Some(Ok(child)) => match child.try_wait() {
                     Ok(None) => None,
                     Ok(Some(status)) => {
@@ -1198,6 +1214,10 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
                     Some(-1)
                 }
             };
+            if let Some(code) = code {
+                sent.record_duration();
+                sent.code = Some(code);
+            }
         }
         if newly_finished && all.iter().any(|s| s.child.is_none() && s.code.is_none()) {
             // Immediately fill newly freed concurrency slots before sleeping.
@@ -1282,6 +1302,7 @@ const NOT_SENT: &str = "not sent";
 
 /// Determine the result from the subagent's journal. Its error output is used only if nothing was recorded.
 fn result(sent: &mut Sent) -> SubagentResult {
+    sent.record_duration();
     let mut said = String::new();
     let mut back = SubagentResult {
         name: sent.job.name.clone(),
@@ -1299,6 +1320,7 @@ fn result(sent: &mut Sent) -> SubagentResult {
         effort: None,
         requests: 0,
         cost: String::new(),
+        duration_ms: sent.duration_ms,
     };
     match &mut sent.child {
         None => said.push_str(crate::prompts::errors::EXEC_STOPPED_BEFORE_RUN),

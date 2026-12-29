@@ -1518,6 +1518,54 @@ fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency(
     assert_eq!(home.cfg("sly").limits.unwrap().max_subagent_concurrency, 1);
 }
 
+/// Human role output must keep labels and values on separate columns and omit repetitive route errors.
+#[test]
+fn human_role_output_has_clear_columns_and_concise_list_lines() {
+    let home = Home::new();
+    let out = String::from_utf8(home.skein(&["role", "look"]).stdout).unwrap();
+    for line in out.lines().filter(|line| !line.is_empty()) {
+        assert!(!line.starts_with(' '), "prompt continuation: {line:?}");
+        assert!(line.contains("  "), "label/value collision: {line:?}");
+        for collision in ["precedencebuilt-in", "delegationno", "subagentsnone"] {
+            assert!(!line.contains(collision), "{collision}: {line:?}");
+        }
+    }
+    assert!(
+        out.lines().all(|line| !line.starts_with("precedence")),
+        "precedence is redundant without shadowing: {out}"
+    );
+    assert!(
+        out.lines().all(|line| !line.starts_with("from")),
+        "from is redundant with source: {out}"
+    );
+
+    // A broken route is shown once in its model row, not repeated in an errors wall.
+    home.user_config(
+        "roles/broken.json",
+        &json!({"routes": ["missing"], "system_prompt": "Broken."}).to_string(),
+    );
+    let out = String::from_utf8(home.skein(&["role", "broken"]).stdout).unwrap();
+    assert_eq!(out.matches("not usable: ").count(), 1, "{out}");
+    assert!(out.lines().all(|line| !line.starts_with("errors")), "{out}");
+
+    let list = String::from_utf8(home.skein(&["role"]).stdout).unwrap();
+    for line in list.lines().filter(|line| !line.is_empty()) {
+        assert!(line.contains("  "), "label/value collision: {line:?}");
+        for collision in ["precedencebuilt-in", "delegationno", "subagentsnone"] {
+            assert!(!line.contains(collision), "{collision}: {line:?}");
+        }
+        assert!(
+            skein_shared::text::display_width(line) <= 100,
+            "list line is too long: {line:?}"
+        );
+    }
+    assert!(
+        list.lines()
+            .any(|line| line.starts_with("look ") && line.contains("· deep (+1 more) ·")),
+        "{list}"
+    );
+}
+
 #[test]
 fn role_discovery_reports_source_precedence_inheritance_delegation_and_errors() {
     let home = Home::new();
