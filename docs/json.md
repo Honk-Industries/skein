@@ -125,6 +125,7 @@ complete suggested command or null.
 | `waiting` | `array<QueuedNote>` | required |
 | `resume_command` | `string`\|`null` | required |
 | `resume_action` | `string`: `retry` or `shorten`\|`null` | required |
+| `[failure]` | `Failure` (see below) | optional (omitted when no structured failure applies) |
 | `[ask]` | `object{id: string, kind: "choice"\|"permission", title: string, facts: array<[string, string]>, choices: array<[string, string]>, waits: string}` | optional (omitted when no question is open) |
 
 `QueuedNote` fields:
@@ -159,6 +160,11 @@ a `state` event. Common envelope fields:
 `object{kind: "settled", picos: integer|string}` (non-negative pico-dollars), or
 `object{kind: "zero"}` / `object{kind: "not_metered"}` / `object{kind: "unknown"}`.
 `Speaker` is `owner`, `piped` or `lead`. `Reason` is `owner`, `limit` or `broke_off`.
+`Failure` is a tagged object (`category`) kept separate from delivery and billing classification:
+- `{"category": "process", "detail": string, ["signal": integer], ["signal_name": string], ["exit_code": integer], ["stderr": string]}`
+- `{"category": "transport", "phase": "dns"|"connect"|"tls"|"timeout"|"read"|"io", "detail": string, ["host": string]}`
+- `{"category": "provider", "detail": string, ["http_status": integer], ["provider": string], ["model": string], ["request_id": string]}`
+- `{"category": "storage", "kind": "journal_corrupt"|"journal_torn"|"journal_write"|"lock_busy"|"lock_io", "detail": string}`
 
 The event bodies are:
 
@@ -180,8 +186,8 @@ The event bodies are:
 | `busy` | `why: string`, `seconds: integer` |
 | `renewed` | no additional fields |
 | `lost` | `id: string`, `cost: Cost\|null`, `why: string` |
-| `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed local preflight before anything was sent |
-| `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
+| `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed local preflight before anything was sent, `[failure: Failure]` when classified |
+| `stopped` | `reason: Reason`, `by_user: boolean`, `why: string`, `[failure: Failure]` when process or transport failure evidence is available |
 | `finished` | no additional fields |
 | `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
 | `answered` | `id: string`, `[choice: integer]` (1-based option number), `text: string`, `[granted: string]` |
