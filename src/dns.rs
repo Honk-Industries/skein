@@ -106,8 +106,9 @@ mod macos {
     const K_FLAGS_RETURN_INTERMEDIATES: u32 = 0x1000;
     const K_FLAGS_TIMEOUT: u32 = 0x10000;
     const K_PROTO_BOTH: u32 = 0x1 | 0x2; // IPv4 | IPv6
-    /// `<dns_sd.h>` reserves `0xfffffffb..=0xffffffff` for pseudo-interface sentinels.
-    const K_IFACE_SENTINEL_MIN: u32 = 0xffff_fffb;
+    /// `<dns_sd.h>` reserves `0xfffffffb..=0xffffffff` for pseudo-interface sentinels; use
+    /// `0xfffffff0` to keep headroom for any future downward-allocated sentinels.
+    const K_IFACE_SENTINEL_MIN: u32 = 0xffff_fff0;
     const K_ERR_NO_SUCH_RECORD: i32 = -65554;
     const K_ERR_SERVICE_NOT_RUNNING: i32 = -65563;
     const K_ERR_TIMEOUT: i32 = -65568;
@@ -192,29 +193,30 @@ mod macos {
     ) {
         let state = &mut *(*(context as *const UnsafeCell<State>)).get();
         state.more_coming = (flags & K_FLAGS_MORE_COMING) != 0;
-        let sa = (!address.is_null()).then(|| std::ptr::read_unaligned(address));
 
         match err {
-            K_ERR_NO_SUCH_RECORD => match sa.map(|s| s.sa_family as i32) {
-                Some(libc::AF_INET) => state.done_v4 = true,
-                Some(libc::AF_INET6) => state.done_v6 = true,
-                _ => (state.done_v4, state.done_v6) = (true, true),
-            },
+            K_ERR_NO_SUCH_RECORD => {
+                let fam = (!address.is_null())
+                    .then(|| std::ptr::read(std::ptr::addr_of!((*address).sa_family)) as i32);
+                match fam {
+                    Some(libc::AF_INET) => state.done_v4 = true,
+                    Some(libc::AF_INET6) => state.done_v6 = true,
+                    _ => (state.done_v4, state.done_v6) = (true, true),
+                }
+            }
             K_ERR_TIMEOUT => (state.timed_out, state.done_v4, state.done_v6) = (true, true, true),
             code if code != 0 => state.fatal_error = code,
-            _ if (flags & K_FLAGS_ADD) == 0 => {}
-            _ => match sa {
-                Some(s)
-                    if s.sa_family as i32 == libc::AF_INET
-                        && (s.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in>() =>
+            _ if (flags & K_FLAGS_ADD) == 0 || address.is_null() => {}
+            _ => {
+                let sa_len = std::ptr::read(std::ptr::addr_of!((*address).sa_len)) as usize;
+                let sa_family = std::ptr::read(std::ptr::addr_of!((*address).sa_family)) as i32;
+                if sa_family == libc::AF_INET && sa_len >= std::mem::size_of::<libc::sockaddr_in>()
                 {
                     let sin = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in>());
                     let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
                     state.record(SocketAddr::new(IpAddr::V4(ip), state.port));
-                }
-                Some(s)
-                    if s.sa_family as i32 == libc::AF_INET6
-                        && (s.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in6>() =>
+                } else if sa_family == libc::AF_INET6
+                    && sa_len >= std::mem::size_of::<libc::sockaddr_in6>()
                 {
                     let sin6 = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in6>());
                     let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
@@ -228,8 +230,7 @@ mod macos {
                     };
                     state.record(SocketAddr::V6(SocketAddrV6::new(ip, state.port, 0, scope)));
                 }
-                _ => {}
-            },
+            }
         }
     }
 

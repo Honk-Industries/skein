@@ -2035,4 +2035,45 @@ fn corrupt_git_repository_fails_closed_without_falling_back_to_plain_walk() {
         "expected fail-closed error for broken .git file, got: {tool_err2}"
     );
     assert_eq!(home2.read("a.txt"), "0\n");
+
+    // 3. Valid linked Git worktree whose gitdir lies outside the write view must still work.
+    let (url3, _) = serve(vec![runs("echo 1 > wt.txt"), says("done")]);
+    let home3 = Home::new(&url3);
+    let main_repo = home3.0.join("main-repo");
+    fs::create_dir_all(&main_repo).unwrap();
+    let run_git = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&main_repo, &["init", "-q"]);
+    fs::write(main_repo.join("wt.txt"), "0\n").unwrap();
+    run_git(&main_repo, &["add", "wt.txt"]);
+    run_git(&main_repo, &["commit", "-q", "-m", "init"]);
+    let wt_dir = home3.work("");
+    fs::remove_dir_all(&wt_dir).unwrap();
+    run_git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    let (code3, _, err3) = home3.skein(&["ask", "-r", "edit", "-n", "linked", "go"]);
+    assert!(
+        code3 == 0 && err3.contains("changed wt.txt +1 -1"),
+        "linked Git worktree should remain editable: {err3}"
+    );
+    assert_eq!(home3.read("wt.txt"), "1\n");
 }

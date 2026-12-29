@@ -127,31 +127,35 @@ fn conflicting_lock(
     }
 }
 
-/// Inodes (`(dev, ino) -> briefly`) currently locked with POSIX `fcntl(F_SETLK)` by this process.
-/// Serializes in-process lock acquisition and `holder()` checks via `symlink_metadata()` before
-/// opening any path so this process can never open-and-close its own locked inode.
-static HELD_POSIX_LOCKS: Mutex<BTreeMap<(u64, u64), bool>> = Mutex::new(BTreeMap::new());
+/// Inodes (`(dev, ino) -> (owner_fd, briefly)`) currently locked with POSIX `fcntl(F_SETLK)` by
+/// this process. Serializes in-process lock acquisition, drop, and `holder()` checks via
+/// `symlink_metadata()` before opening any path so this process never drops its own POSIX lock.
+static HELD_POSIX_LOCKS: Mutex<BTreeMap<(u64, u64), (libc::c_int, bool)>> =
+    Mutex::new(BTreeMap::new());
 
 /// A file held under a process-scoped POSIX `fcntl(F_SETLK)` write lock.
 #[derive(Debug)]
 pub struct PosixLock {
-    file: File,
+    file: Option<File>,
     id: (u64, u64),
 }
 
 impl Deref for PosixLock {
     type Target = File;
     fn deref(&self) -> &File {
-        &self.file
+        self.file
+            .as_ref()
+            .expect("PosixLock descriptor is only taken in Drop")
     }
 }
 
 impl Drop for PosixLock {
     fn drop(&mut self) {
-        HELD_POSIX_LOCKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.id);
+        let mut held = HELD_POSIX_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        // Close the descriptor while holding `HELD_POSIX_LOCKS` so another thread cannot acquire
+        // a lock on the same inode before `close()` runs (which would drop its POSIX record lock).
+        drop(self.file.take());
+        held.remove(&self.id);
     }
 }
 
@@ -166,7 +170,7 @@ pub fn held_here(path: &Path) -> Option<bool> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&id)
-        .copied()
+        .map(|&(_, briefly)| briefly)
 }
 
 /// Open `path` and acquire its POSIX `fcntl(F_SETLK)` lock, rejecting re-entrant acquisition.
@@ -178,14 +182,21 @@ pub fn hold_path(path: &Path, how: &mut OpenOptions, briefly: bool) -> io::Resul
     let file = own_file(path, how)?;
     let meta = file.metadata()?;
     let id = (meta.dev(), meta.ino());
-    if held.contains_key(&id) {
+    if let Some(&(owner_fd, _)) = held.get(&id) {
+        // Closing `file` drops POSIX record locks on `id`; re-assert on `owner_fd` under the mutex.
+        drop(file);
+        unsafe { libc::fcntl(owner_fd, libc::F_SETLK, &whole()) };
         return Err(io::Error::from_raw_os_error(libc::EAGAIN));
     }
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &whole()) } != 0 {
+    let fd = file.as_raw_fd();
+    if unsafe { libc::fcntl(fd, libc::F_SETLK, &whole()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    held.insert(id, briefly);
-    Ok(PosixLock { file, id })
+    held.insert(id, (fd, briefly));
+    Ok(PosixLock {
+        file: Some(file),
+        id,
+    })
 }
 
 /// The process holding the `fcntl` lock on `path`. Safe to call from the locking process itself.

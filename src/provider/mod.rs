@@ -441,10 +441,15 @@ mod tests {
         );
         assistant.reasoning_content = Some("thinking".into());
         assistant.reasoning_details = vec![json!({"type": "reasoning.text", "text": "step"})];
+        // Populate all 7 fields on a single message to lock in every adjacent key's alphabetical order.
+        let mut all_fields = assistant.clone();
+        all_fields.name = Some("exec".into());
+        all_fields.tool_call_id = Some("call_0".into());
         let messages = vec![
             ChatMessage::text("system", "Be brief."),
             ChatMessage::text("user", "hi"),
             assistant,
+            all_fields,
             ChatMessage::tool_result("call_1", "exec", r#"{"output":"ok"}"#),
         ];
         let params = json!({"model": "m", "stream": true, "temperature": 0});

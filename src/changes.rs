@@ -300,13 +300,67 @@ struct Found {
     lost: Vec<String>,
 }
 
-/// Whether `folder` or any ancestor inside the view `roots` contains a `.git` entry.
-/// Absence of any `.git` entry inside the view is positive evidence of a non-repository.
+/// Whether `folder` has a `.git` entry inside `roots` (or an unreadable/broken `.git` that must
+/// fail closed). Returns `false` only on positive evidence of no in-view repository: every
+/// ancestor inside `roots` lacks `.git`, or `.git` is a valid worktree/submodule `gitdir:` pointer
+/// whose target directory (containing `HEAD`) lives outside `roots` and is unreadable in the view.
 fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
-    folder
-        .ancestors()
-        .take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
-        .any(|dir| dir.join(".git").symlink_metadata().is_ok())
+    let in_roots = |p: &Path| roots.iter().any(|root| p.starts_with(root));
+    for dir in folder.ancestors().take_while(|d| in_roots(d)) {
+        let dot_git = dir.join(".git");
+        let meta = match dot_git.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(libc::ENOTDIR) =>
+            {
+                continue;
+            }
+            // Any other error (e.g. EACCES) cannot be treated as a non-repository: fail closed.
+            Err(_) => return true,
+        };
+        if meta.file_type().is_file() {
+            if let Ok(content) = fs::read_to_string(&dot_git) {
+                if let Some(raw) = content
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("gitdir:"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Ok(canon) = fs::canonicalize(dir.join(raw)) {
+                        if !in_roots(&canon) && canon.join("HEAD").is_file() {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Extract a concise diagnostic line from failed `git ls-files` / `cd` output, looking only after
+/// `marker` when present so filenames containing newlines are never mistaken for stderr.
+fn git_error_detail<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let section = match text.rsplit_once(marker) {
+        Some((_, after)) => after,
+        None => text,
+    };
+    let mut first = None;
+    for line in section.lines().map(str::trim) {
+        if line.is_empty() || line.contains('\0') {
+            continue;
+        }
+        if line.starts_with("fatal:") || line.starts_with("error:") {
+            return Some(line);
+        }
+        if first.is_none() {
+            first = Some(line);
+        }
+    }
+    first
 }
 
 fn spelled_string(disk: &mut Disk, path: PathBuf) -> Result<String, String> {
@@ -417,10 +471,11 @@ impl Before {
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
     /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+        const ERR_MARK: &str = "---SKEIN-GIT-ERR---";
         const GIT_LIST: &str =
-            "(LC_ALL=C git ls-files -coz --exclude-standard 2>\"$TMPDIR/git.err\" && printf '//\\0' && \
+            "{ (LC_ALL=C git ls-files -coz --exclude-standard 2>\"$TMPDIR/git.err\" && printf '//\\0' && \
              LC_ALL=C git ls-files -oiz --exclude-standard --directory 2>>\"$TMPDIR/git.err\") || \
-             { rc=$?; printf '\\n'; cat \"$TMPDIR/git.err\"; exit $rc; }";
+             { rc=$?; printf '\\n---SKEIN-GIT-ERR---\\n'; [ -s \"$TMPDIR/git.err\" ] && cat \"$TMPDIR/git.err\"; exit $rc; }; }";
         let (mut files, mut ignored) = (BTreeSet::new(), BTreeSet::new());
         let mut folders = self.list.folders.clone();
         while let Some(folder) = folders.pop() {
@@ -440,17 +495,31 @@ impl Before {
                 Duration::from_secs(60),
                 never,
             )?;
-            if done.end != End::Exited(0) || done.output.omitted() > 0 {
-                let text = done.output.text();
-                let detail = text
-                    .lines()
-                    .rev()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty() && !l.contains('\0'));
-                return Err(match detail {
-                    Some(msg) => format!("can't list the files in {folder}: {msg}"),
-                    None => format!("can't list the files in {folder}"),
-                });
+            if done.output.omitted() > 0 {
+                return Err(format!(
+                    "can't list the files in {folder}: file list exceeded output limit"
+                ));
+            }
+            match done.end {
+                End::Exited(0) => {}
+                End::TimedOut => {
+                    return Err(format!("can't list the files in {folder}: timed out"));
+                }
+                End::Cancelled => {
+                    return Err(format!("can't list the files in {folder}: cancelled"));
+                }
+                End::Signalled(sig) => {
+                    return Err(format!(
+                        "can't list the files in {folder}: terminated by signal {sig}"
+                    ));
+                }
+                End::Exited(_) => {
+                    let text = done.output.text();
+                    return Err(match git_error_detail(&text, ERR_MARK) {
+                        Some(msg) => format!("can't list the files in {folder}: {msg}"),
+                        None => format!("can't list the files in {folder}"),
+                    });
+                }
             }
             let text = done.output.text();
             let mut is_ignored = false;
@@ -1448,4 +1517,30 @@ fn restore_file(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
     };
     made.and_then(|()| fs::rename(&new, path))
         .inspect_err(|_| drop(fs::remove_file(&new)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_error_detail_prefers_fatal_after_marker_and_ignores_filenames() {
+        let marker = "---SKEIN-GIT-ERR---";
+        // Filename with embedded newline before the marker must never be reported as stderr.
+        let output = "bad\nname\0//\0\n---SKEIN-GIT-ERR---\nfatal: detected dubious ownership\nhint: run git config\n";
+        assert_eq!(
+            git_error_detail(output, marker),
+            Some("fatal: detected dubious ownership")
+        );
+        // Empty stderr after marker returns None rather than scraping filenames before the marker.
+        assert_eq!(
+            git_error_detail("a\nb\0\n---SKEIN-GIT-ERR---\n", marker),
+            None
+        );
+        // `cd` failure without marker reports the shell diagnostic directly.
+        assert_eq!(
+            git_error_detail("cd: no such file or directory: /missing\n", marker),
+            Some("cd: no such file or directory: /missing")
+        );
+    }
 }
