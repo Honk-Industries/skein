@@ -90,6 +90,7 @@ fn local_terms() -> Terms {
         mcp: vec![],
         tools: vec![],
         origin: None,
+        view_notice: None,
         route: Route {
             name: "mock".into(),
             base_url: "http://127.0.0.1:1".into(),
@@ -862,16 +863,24 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
             ("followers", "array"),
             ("user", "boolean"),
             ("project", "boolean"),
+            ("inherits", "string|null"),
+            ("prompt_source", "string"),
         ],
         "skein_role page",
     );
     assert_eq!(role["skein_role"], 3);
+    check_enum(
+        &role["prompt_source"],
+        &["project", "user", "built-in"],
+        "skein_role.prompt_source",
+    );
     for fact in role["facts"].as_array().unwrap() {
         let fact = fact.as_array().unwrap();
         assert_eq!(fact.len(), 2);
         check_type(&fact[0], "string", "role fact label");
         check_type(&fact[1], "string", "role fact value");
     }
+    let mut saw_search = false;
     for (index, setting) in role["settings"].as_array().unwrap().iter().enumerate() {
         let what = format!("role.settings[{index}]");
         check_fields(
@@ -888,6 +897,17 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
             ],
             &what,
         );
+        if setting["key"] == "search" {
+            saw_search = true;
+            assert_eq!(setting["label"], "Web search");
+            assert_eq!(setting["is"], "not configured");
+            assert_eq!(setting["choices"], json!([]));
+            assert!(setting["reset"].is_null(), "{setting}");
+        }
+        if setting["key"] == "default" {
+            assert_eq!(setting["group"], "Lead & Models");
+            assert_eq!(setting["label"], "Lead model");
+        }
         for (choice_index, choice) in setting["choices"].as_array().unwrap().iter().enumerate() {
             check_fields(
                 choice,
@@ -900,6 +920,20 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
                 ],
                 &format!("{what}.choices[{choice_index}]"),
             );
+            if let Some(removes) = choice.get("removes_from") {
+                check_type(
+                    removes,
+                    "array",
+                    &format!("{what}.choices[{choice_index}].removes_from"),
+                );
+                for item in removes.as_array().unwrap() {
+                    check_type(
+                        item,
+                        "string",
+                        &format!("{what}.choices[{choice_index}].removes_from[]"),
+                    );
+                }
+            }
         }
         if let Some(reset) = setting["reset"].as_object() {
             check_fields(
@@ -909,6 +943,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
             );
         }
     }
+    assert!(saw_search, "role settings always include Web search");
 
     let model = home.data(&["model", "-j"]);
     check_fields(

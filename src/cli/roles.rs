@@ -25,8 +25,12 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let changes = g.values_of("-s");
-    if g.has_flag("-e") && !changes.is_empty() {
-        return Err(Fail::from("-e and -s can't be combined").hint("skein role -h"));
+    let prune = g.has_flag("--prune");
+    let preview = g.has_flag("--preview");
+    if g.has_flag("-e") && (!changes.is_empty() || prune || preview) {
+        return Err(
+            Fail::from("-e can't be combined with -s, --prune or --preview").hint("skein role -h"),
+        );
     }
     if let (Some(name), true) = (g.operands.first(), g.has_flag("-e")) {
         if g.has_flag("-j") {
@@ -36,12 +40,15 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
     }
     if let (Some(name), true) = (
         g.operands.first(),
-        !changes.is_empty() || g.value("-r").is_some(),
+        !changes.is_empty() || g.value("-r").is_some() || prune || preview,
     ) {
-        return set(&config, name, g.value("-r"), changes, &here);
+        return set(&config, name, g.value("-r"), changes, &here, prune, preview);
     }
-    if g.has_flag("-e") || g.value("-r").is_some() || !changes.is_empty() {
-        return Err(Fail::from("-e, -r and -s require the name of a role").hint("skein role -h"));
+    if g.has_flag("-e") || g.value("-r").is_some() || !changes.is_empty() || prune || preview {
+        return Err(
+            Fail::from("-e, -r, -s, --prune and --preview require the name of a role")
+                .hint("skein role -h"),
+        );
     }
     if let Some(name) = g.operands.first() {
         let role =
@@ -53,6 +60,7 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             let first = role.files.first().filter(|_| role.from != From::Skein);
             // The version of this document. The list of roles below is a separate document with its own version.
             let page = json!({"skein_role": 3, "name": name, "facts": facts, "prompt": prompt, "file": first,
+                "inherits": role.like, "prompt_source": prompt_source(&role),
                 "settings": settings(&config, name, &role, &here), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
             return write_stdout(&format!("{page}\n"))
                 .map(|()| 0)
@@ -337,6 +345,17 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             None => "none (defines own routes)".into(),
         },
     ));
+    let web_only = role.web_only_here_description(here);
+    let blocked_here = role.blocked_reason(config, here);
+    let files_fact = |fallback: String| -> String {
+        if let Some(what) = web_only {
+            what.to_string()
+        } else if let Some(why) = &blocked_here {
+            format!("blocked here ({why})")
+        } else {
+            fallback
+        }
+    };
     let mut known: Option<RunConfig> = None;
     let mut spends = false;
     let mut routes = Vec::new();
@@ -371,7 +390,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         routes.push(("model", format!("{route}: {words}{first}")));
     }
     let Some(cfg) = known else {
-        out.push(("files", role.reach()));
+        out.push(("files", files_fact(role.reach())));
         out.extend(routes);
         if !errors.is_empty() {
             out.push(("errors", errors.join("; ")));
@@ -382,7 +401,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
         Some(v) => {
             out.push((
                 "files",
-                reach(
+                files_fact(reach(
                     &v.read
                         .iter()
                         .map(|f| short(Path::new(f)))
@@ -391,13 +410,12 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                         .iter()
                         .map(|f| short(Path::new(f)))
                         .collect::<Vec<_>>(),
-                ),
+                )),
             ));
-            let blocked_why = role.blocked_reason(config, here);
-            if let Some(why) = &blocked_why {
+            if let Some(why) = &blocked_here {
                 errors.push(format!("directory blocked: {why}"));
             }
-            let blocked = blocked_why.map_or(String::new(), |why| {
+            let blocked = blocked_here.as_ref().map_or(String::new(), |why| {
                 format!("not available here: {why}; otherwise ")
             });
             out.push((
@@ -408,7 +426,7 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
                 ),
             ));
         }
-        None => out.push(("files", "no file access, no commands".into())),
+        None => out.push(("files", files_fact("no file access, no commands".into()))),
     }
     out.extend(routes);
     if let Some(effort) = &role.effort {
@@ -545,6 +563,34 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     out
 }
 
+/// Where the prompt of a role comes from.
+fn prompt_source(role: &Role) -> &'static str {
+    if role.from == From::Project {
+        "project"
+    } else if role
+        .files
+        .iter()
+        .any(|path| path.extension().is_some_and(|extension| extension == "md"))
+        || (role.from == From::User
+            && role.files.iter().any(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+                    && fs::read_to_string(path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                        .is_some_and(|value| {
+                            value
+                                .get("system_prompt")
+                                .is_some_and(|prompt| prompt.is_string())
+                        })
+            }))
+    {
+        "user"
+    } else {
+        "built-in"
+    }
+}
+
 /// Quote a project's description of its own role, so that it can't be mistaken for information from Skein.
 fn quoted(words: &str) -> String {
     format!("“{}”", words.replace(['“', '”'], "'"))
@@ -647,11 +693,13 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     let here = |all: &[String]| all.iter().any(|f| f == ".");
     let writes = view.is_some_and(|v| !v.write.is_empty());
     row(
-        "Permissions",
+        "Capabilities",
         "files",
-        "Files",
+        "Local files",
         "What commands can do in the directory in which a thread is started. Whatever a command reads is sent to the model's provider.",
-        role.reach(),
+        role.web_only_here_description(cwd)
+            .map(str::to_string)
+            .unwrap_or_else(|| role.reach()),
         vec![
             (to_text("none"), to_text("no file access, no commands"), view.is_none()),
             (
@@ -668,9 +716,9 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     );
     let yes = "subagents can read public pages, without access to your files";
     row(
-        "Permissions",
+        "Capabilities",
         "web",
-        "Web access",
+        "Web pages",
         "Whether subagents can read public web pages. Such subagents have no access to your files.",
         to_text(if role.web { "on, for subagents" } else { "off" }),
         vec![
@@ -679,7 +727,16 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
         ],
     );
     let has = services(config);
-    if !has.is_empty() || role.search.is_some() {
+    if has.is_empty() && role.search.is_none() {
+        row(
+            "Capabilities",
+            "search",
+            "Web search",
+            "Web search lets subagents query a search service. No search service is configured yet; add ~/.config/skein/search/parallel.json or press Enter for setup guidance.",
+            "not configured".into(),
+            Vec::new(),
+        );
+    } else {
         let mut all = vec![(to_text("off"), to_text("no search"), role.search.is_none())];
         all.extend(has.into_iter().map(|n| {
             let on = role.search.as_ref() == Some(&n);
@@ -695,7 +752,7 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             .as_ref()
             .map_or("off".into(), |n| format!("{n}, for subagents"));
         row(
-            "Permissions",
+            "Capabilities",
             "search",
             "Web search",
             "The service with which subagents can search the web. It receives their queries.",
@@ -703,6 +760,25 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             all,
         );
     }
+    row(
+        "Capabilities",
+        "clarify",
+        "Clarification",
+        "Whether the model may pause a turn to ask you a clarification question (ask_user).",
+        to_text(if role.clarify { "on" } else { "off" }),
+        vec![
+            (
+                to_text("off"),
+                to_text("no clarification question"),
+                !role.clarify,
+            ),
+            (
+                to_text("on"),
+                to_text("the model may pause to ask a clarification question"),
+                role.clarify,
+            ),
+        ],
+    );
     // All configured routes, starting with those of the role in their order.
     let words = |n: &String| match role::route_file(config, n) {
         Some(r) => {
@@ -719,26 +795,23 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
         .into_iter()
         .filter(|n| !role.routes.contains(n));
     let all: Vec<String> = role.routes.iter().cloned().chain(more).collect();
+    let default_route = role.default_route().map(str::to_string);
     row(
-        "Models",
-        "routes",
-        "Allowed models",
-        "The models that a thread in this role can use. The files that it reads can be sent to any of them.",
-        role.routes.join(", "),
-        all.iter()
-            .map(|n| (n.clone(), words(n), role.routes.contains(n)))
-            .collect(),
-    );
-    row(
-        "Models",
+        "Lead & Models",
         "default",
-        "Default model",
+        "Lead model",
         "The model of a new thread, unless you choose another with /model.",
-        role.routes.first().cloned().unwrap_or_default(),
-        role.routes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), words(n), i == 0))
+        default_route.clone().unwrap_or_default(),
+        all.iter()
+            .map(|n| {
+                let on = default_route.as_deref() == Some(n.as_str());
+                let description = if role.routes.contains(n) {
+                    words(n)
+                } else {
+                    format!("{} (adds to Allowed models)", words(n))
+                };
+                (n.clone(), description, on)
+            })
             .collect(),
     );
     let mut efforts = vec![(
@@ -752,7 +825,7 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             .map(|e| (to_text(e), String::new(), role.effort.as_deref() == Some(e))),
     );
     row(
-        "Models",
+        "Lead & Models",
         "effort",
         "Reasoning effort",
         "The effort for models that support it. /effort sets it for a single thread.",
@@ -762,6 +835,16 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
                 format!("{e}, if the model supports it")
             }),
         efforts,
+    );
+    row(
+        "Lead & Models",
+        "routes",
+        "Allowed models",
+        "The models that a thread in this role can use. The files that it reads can be sent to any of them.",
+        role.routes.join(", "),
+        all.iter()
+            .map(|n| (n.clone(), words(n), role.routes.contains(n)))
+            .collect(),
     );
     if role.can_start_subagents() {
         let auto = "the thread's own model, and every allowed model that isn't metered";
@@ -783,12 +866,29 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             Some(some) => format!("only {}", some.join(", ")),
         };
         row(
-            "Models",
+            "Delegation",
             "subagents",
-            "Subagent models",
+            "Worker models",
             "The models that subagents can use. The model that starts a subagent chooses from them. Metered models are used only if you select them here or if the thread itself uses one.",
             is,
             all,
+        );
+        row(
+            "Delegation",
+            "concurrency",
+            "Concurrency",
+            "Maximum number of subagents allowed to run simultaneously (1 to 8).",
+            format!("{}", limits.max_subagent_concurrency),
+            {
+                let mut of = [1u64, 2, 4, 8].to_vec();
+                let now: u64 = limits.max_subagent_concurrency.into();
+                of.push(now);
+                of.sort_unstable();
+                of.dedup();
+                of.into_iter()
+                    .map(|n| (n.to_string(), format!("{n} concurrent"), n == now))
+                    .collect()
+            },
         );
         let available_roles = role::all(config, cwd);
         let mut specialist_choices = vec![(
@@ -827,7 +927,7 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             row(
                 "Delegation",
                 "auto_delegate",
-                "Auto-select role",
+                "Automatic delegation",
                 "Whether the model may automatically choose among allowed specialist roles. Turn off to allow specialist selection only via -w / /with.",
                 to_text(if role.auto_delegate { "on" } else { "off" }),
                 vec![
@@ -893,7 +993,7 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
             row(
                 "Delegation",
                 "allow_project_roles",
-                "Project opt-in",
+                "Project specialists",
                 "Project-defined roles (.skein/roles) explicitly opted in for delegation. Required before delegating to any project role.",
                 proj_is,
                 proj_choices,
@@ -913,7 +1013,7 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     let minutes = limits.max_wall_seconds.div_ceil(60);
     let mut turn = |key: &str, label: &str, now: u64, of: &[u64], unit: &str| {
         row(
-            "Turn limits",
+            "Limits & Spending",
             key,
             label,
             "A turn ends when it reaches this limit. /retry continues it. You can type any other number.",
@@ -923,14 +1023,14 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     };
     turn(
         "minutes",
-        "Time",
+        "Time limit",
         minutes,
         &[5, 10, 30, 60, 120, 480],
         "minutes",
     );
     turn(
         "requests",
-        "Requests",
+        "Request limit",
         limits.max_requests.into(),
         &[10, 20, 40, 80, 200],
         "requests",
@@ -938,24 +1038,10 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
     if view.is_some() {
         turn(
             "commands",
-            "Commands",
+            "Command limit",
             limits.max_tool_calls.into(),
             &[20, 40, 80, 200, 500],
             "commands",
-        );
-    }
-    if role.can_start_subagents() {
-        row(
-            "Turn limits",
-            "concurrency",
-            "Subagent concurrency",
-            "Maximum number of subagents allowed to run simultaneously (1 to 8).",
-            format!("{}", limits.max_subagent_concurrency),
-            numbers(
-                &[1, 2, 4, 8],
-                limits.max_subagent_concurrency.into(),
-                "concurrent",
-            ),
         );
     }
     if role
@@ -984,13 +1070,13 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
                 })
                 .collect::<Vec<_>>()
         };
-        let group = "Spending";
+        let group = "Limits & Spending";
         let is = |n: &String| format!("at ${n}");
         let all = money(&["0.10", "0.50", "1.00", "5.00"], &stop.warn_usd, "warns");
         row(
             group,
             "warn",
-            "Warning",
+            "Warn threshold",
             "The estimated cost at which a thread shows a warning.",
             is(&stop.warn_usd),
             all,
@@ -1003,12 +1089,44 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
         row(
             group,
             "stop",
-            "Limit",
+            "Stop threshold",
             "The estimated cost at which a thread stops. Only a limit on the provider's key is a real cap.",
             is(&stop.stop_usd),
             all,
         );
     }
+    let group_order = |group: &str| match group {
+        "Lead & Models" => 0,
+        "Delegation" => 1,
+        "Capabilities" => 2,
+        "Limits & Spending" => 3,
+        _ => 4,
+    };
+    let key_order = |group: &str, key: &str| match (group, key) {
+        ("Lead & Models", "default") => 0,
+        ("Lead & Models", "effort") => 1,
+        ("Lead & Models", "routes") => 2,
+        ("Delegation", "subagents") => 0,
+        ("Delegation", "delegate_roles") => 1,
+        ("Delegation", "auto_delegate") => 2,
+        ("Delegation", "allow_project_roles") => 3,
+        ("Delegation", "concurrency") => 4,
+        ("Capabilities", "files") => 0,
+        ("Capabilities", "web") => 1,
+        ("Capabilities", "search") => 2,
+        ("Capabilities", "clarify") => 3,
+        ("Limits & Spending", "minutes") => 0,
+        ("Limits & Spending", "requests") => 1,
+        ("Limits & Spending", "commands") => 2,
+        ("Limits & Spending", "warn") => 3,
+        ("Limits & Spending", "stop") => 4,
+        _ => 5,
+    };
+    out.sort_by_key(|row| {
+        let group = row["group"].as_str().unwrap_or("");
+        let key = row["key"].as_str().unwrap_or("");
+        (group_order(group), key_order(group, key))
+    });
     out
 }
 
@@ -1031,8 +1149,13 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
         let many = row["many"] == true;
         // If the effect can't be determined here, it is reported when the change is applied.
         let then = |value: &str| {
-            with_setting(config, name, &own, &key, value, here)
-                .and_then(|t| role::preview(config, name, &t, None))
+            let changed = if key == "routes" {
+                let change = [(key.clone(), value.to_string())];
+                apply_batch(config, name, &own, &change, true, here).map(|(text, _)| text)?
+            } else {
+                with_setting(config, name, &own, &key, value, here)?
+            };
+            role::preview(config, name, &changed, None)
         };
         let adds_permissions = |then: Result<Role, String>| {
             let gains = then.map_or(Vec::new(), |then| {
@@ -1043,12 +1166,16 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
                 false => json!(single_line(&gains.join("; "))),
             }
         };
+        let explicit_subagents: Vec<String> =
+            role.parts().3.map(|list| list.to_vec()).unwrap_or_default();
+        let lead_default = role.default_route().map(str::to_string);
+        let preferred = role.preferred_model.clone();
         for choice in row["choices"].as_array_mut().into_iter().flatten() {
             let value = choice["value"].as_str().unwrap_or("").to_string();
             let sets = if many {
                 toggled(&key, &on, &value)
             } else {
-                Some(value)
+                Some(value.clone())
             };
             choice["adds_permissions"] = match &sets {
                 Some(_) if !many && choice["on"] == true => Value::Null,
@@ -1056,6 +1183,20 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
                 None => Value::Null,
             };
             choice["sets"] = json!(sets);
+            if key == "routes" && choice["on"] == true {
+                let mut removes = Vec::new();
+                if lead_default.as_deref() == Some(value.as_str())
+                    || preferred.as_deref() == Some(value.as_str())
+                {
+                    removes.push("Lead model".to_string());
+                }
+                if explicit_subagents.iter().any(|route| route == &value) {
+                    removes.push("Worker models".to_string());
+                }
+                if !removes.is_empty() {
+                    choice["removes_from"] = json!(removes);
+                }
+            }
         }
         let default = with_setting(config, name, &own, &key, "", here)
             .ok()
@@ -1160,6 +1301,9 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     }
     if new.web && !old.web {
         out.push("subagents can read public pages, without access to your files".into());
+    }
+    if new.clarify && !old.clarify {
+        out.push("the model may pause a turn to ask you a clarification question".into());
     }
     let added_mcp: Vec<&str> = new
         .mcp
@@ -1321,6 +1465,8 @@ fn set(
     like: Option<&str>,
     changes: &[String],
     here: &Path,
+    prune: bool,
+    preview: bool,
 ) -> Result<i32, Fail> {
     check_name("role", name)?;
     let folder = config.join("roles");
@@ -1370,15 +1516,16 @@ fn set(
             }
         }
     };
-    let mut text = before.clone();
+    let mut parsed_changes = Vec::new();
     for change in changes {
         let (key, value) = change.split_once('=').ok_or_else(|| {
             Fail::from(format!("expected setting=value, not {change:?}")).hint("skein role -h")
         })?;
-        text = with_setting(config, name, &text, key, value, here)
-            .map_err(|e| Fail::from(format!("role {name:?}: {e}")))?;
+        parsed_changes.push((key.to_string(), value.to_string()));
     }
-    if text == before && is_own {
+    let (text, pruned) =
+        apply_batch(config, name, &before, &parsed_changes, prune, here).map_err(Fail::from)?;
+    if !preview && text == before && is_own {
         return check(config, name, here);
     }
     role::try_out(config, name, &text, words.clone(), here)?;
@@ -1388,6 +1535,29 @@ fn set(
         ))
         .hint(format!("skein role {other}")));
     }
+    if preview {
+        let old_role = match role::open(config, name, here) {
+            Ok(old) => old,
+            Err(_) => role::preview(config, name, &before, words.clone())
+                .unwrap_or_else(|_| Role::without_permissions()),
+        };
+        let new_role = role::preview(config, name, &text, words.clone())
+            .map_err(|e| Fail::from(format!("role {name:?}: {e}")))?;
+        let adds = additional_permissions(config, &old_role, &new_role);
+        let followers = role::followers(config, name, here);
+        let is_user = old_role.from == From::User;
+        let page = json!({
+            "skein_role_preview": 1,
+            "name": name,
+            "adds_permissions": adds,
+            "followers": followers,
+            "pruned": pruned,
+            "user": is_user,
+        });
+        return write_stdout(&format!("{page}\n"))
+            .map(|()| 0)
+            .map_err(Fail::from);
+    }
     private_folder(&folder)?;
     if let Some(words) = words.filter(|_| new_words) {
         save(&md, &words, None)?;
@@ -1396,7 +1566,164 @@ fn set(
         Some(old) => super::files::change(&json, &old, Some(text), "change it")?,
         None => save(&json, &text, None)?,
     }
+    for note in pruned {
+        write_stdout(&format!("pruned: {note}\n")).map_err(Fail::from)?;
+    }
     check(config, name, here)
+}
+
+/// Apply a batch of `-s` changes to a role's settings text before cross-field validation. Routes are
+/// applied first so that dependent settings see the new route list. When `prune` is true, settings that
+/// still reference removed routes are cleaned up; otherwise this returns an actionable error.
+fn apply_batch(
+    config: &Path,
+    name: &str,
+    text: &str,
+    changes: &[(String, String)],
+    prune: bool,
+    here: &Path,
+) -> Result<(String, Vec<String>), String> {
+    let parse = |text: &str| -> Result<Value, String> {
+        serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))
+    };
+    let inherited = |own: &Value| -> Value {
+        own["like"]
+            .as_str()
+            .and_then(|like| fs::read_to_string(config.join(format!("roles/{like}.json"))).ok())
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    };
+    let effective_routes = |own: &Value, there: &Value| -> Vec<String> {
+        let routes = own
+            .get("routes")
+            .filter(|value| !value.is_null())
+            .or_else(|| there.get("routes"));
+        match routes {
+            Some(value) => serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    let before = parse(text)?;
+    let there_before = inherited(&before);
+    let old_routes = effective_routes(&before, &there_before);
+
+    let mut ordered: Vec<(String, String)> = Vec::new();
+    for key in ["routes", "default", "preferred_model", "subagents"] {
+        for (change_key, value) in changes {
+            if change_key == key {
+                ordered.push((change_key.clone(), value.clone()));
+            }
+        }
+    }
+    for (key, value) in changes {
+        if !["routes", "default", "preferred_model", "subagents"].contains(&key.as_str()) {
+            ordered.push((key.clone(), value.clone()));
+        }
+    }
+    let mut text = text.to_string();
+    for (key, value) in &ordered {
+        text = with_setting(config, name, &text, key, value, here)
+            .map_err(|e| format!("role {name:?}: {e}"))?;
+    }
+
+    let after = parse(&text)?;
+    let there_after = inherited(&after);
+    let new_routes = effective_routes(&after, &there_after);
+    let removed: Vec<String> = old_routes
+        .iter()
+        .filter(|route| !new_routes.contains(route))
+        .cloned()
+        .collect();
+    let mut dropped_subagents = Vec::new();
+    if let Some(list) = after.get("subagents").and_then(Value::as_array) {
+        for route in &removed {
+            if list
+                .iter()
+                .any(|entry| entry.as_str() == Some(route.as_str()))
+                && !dropped_subagents.contains(route)
+            {
+                dropped_subagents.push(route.clone());
+            }
+        }
+    }
+    let dropped_preferred = after
+        .get("preferred_model")
+        .and_then(Value::as_str)
+        .filter(|preferred| removed.iter().any(|route| route == preferred))
+        .map(str::to_string);
+    let mut pruned = Vec::new();
+    if !dropped_subagents.is_empty() || dropped_preferred.is_some() {
+        if !prune {
+            let mut fields = Vec::new();
+            if !dropped_subagents.is_empty() {
+                fields.push("subagents");
+            }
+            if dropped_preferred.is_some() {
+                fields.push("preferred_model");
+            }
+            let mut details = Vec::new();
+            if !dropped_subagents.is_empty() {
+                details.push(format!(
+                    "subagents still names {}",
+                    dropped_subagents
+                        .iter()
+                        .map(|route| format!("{route:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if let Some(preferred) = &dropped_preferred {
+                details.push(format!("preferred_model still names {preferred:?}"));
+            }
+            let removed_list = removed
+                .iter()
+                .map(|route| format!("{route:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let command = format!(
+                "skein role --prune -s routes={} {name}",
+                new_routes.join(",")
+            );
+            return Err(format!(
+                "role {name:?}: removing route {} would leave {} referencing it ({}); run: {command}",
+                removed_list,
+                fields.join(" and "),
+                details.join("; ")
+            ));
+        }
+        if !dropped_subagents.is_empty() {
+            if let Some(list) = after.get("subagents").and_then(Value::as_array) {
+                let remaining: Vec<String> = list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|route| !dropped_subagents.iter().any(|dropped| dropped == route))
+                    .map(str::to_string)
+                    .collect();
+                text = super::files::with_value(&text, "subagents", &json!(remaining)).ok_or_else(
+                    || format!("{name}.json has a structure that can only be changed in an editor"),
+                )?;
+                pruned.push(format!(
+                    "removed {} from subagents",
+                    dropped_subagents
+                        .iter()
+                        .map(|route| format!("{route:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        if let Some(preferred) = dropped_preferred {
+            if after.get("preferred_model").is_some() {
+                text = super::files::without_value(&text, "preferred_model").ok_or_else(|| {
+                    format!("{name}.json has a structure that can only be changed in an editor")
+                })?;
+            }
+            pruned.push(format!(
+                "cleared preferred_model (route {preferred:?} was removed)"
+            ));
+        }
+    }
+    Ok((text, pruned))
 }
 
 /// The contents of the role's file with one setting changed.
@@ -1411,7 +1738,7 @@ fn with_setting(
     let own: Value =
         serde_json::from_str(text).map_err(|e| format!("its file can't be read: {e}"))?;
     if value.is_empty() {
-        return without_setting(name, text, &own, key);
+        return without_setting(config, name, text, &own, key);
     }
     let from = own["like"]
         .as_str()
@@ -1429,10 +1756,60 @@ fn with_setting(
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
-    let known = |n: &String| match role::route_file(config, n) {
-        Some(_) => Ok(()),
-        None => Err(format!("route {n:?} doesn't exist or can't be read")),
+    let configured = super::files::names(&config.join("routes"))
+        .into_iter()
+        .filter(|n| role::route_file(config, n).is_some())
+        .collect::<Vec<_>>();
+    let candidates = |primary: Vec<String>| -> Vec<String> {
+        let mut all = primary;
+        for name in &configured {
+            if !all.contains(name) {
+                all.push(name.clone());
+            }
+        }
+        all
     };
+    let with_suggestion = |candidates: &[String], query: &str, base: String| -> String {
+        let filtered: Vec<String> = candidates
+            .iter()
+            .filter(|candidate| candidate.as_str() != query)
+            .cloned()
+            .collect();
+        match role::suggest_route(&filtered, query) {
+            Some(did) => format!("{base}; did you mean {did:?}?"),
+            None => base,
+        }
+    };
+    if key == "default" {
+        let mut all: Vec<String> = serde_json::from_value(now("routes")).unwrap_or_default();
+        if role::route_file(config, value).is_none() {
+            let base = format!("{value:?} is not one of its models");
+            return Err(with_suggestion(&candidates(all.clone()), value, base));
+        }
+        match all.iter().position(|route| route == value) {
+            Some(at) => {
+                let first = all.remove(at);
+                all.insert(0, first);
+            }
+            None => all.insert(0, value.to_string()),
+        }
+        let structure =
+            || format!("{name}.json has a structure that can only be changed in an editor");
+        let mut changed =
+            super::files::with_value(text, "routes", &json!(all)).ok_or_else(structure)?;
+        if there
+            .get("preferred_model")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            changed = super::files::with_value(&changed, "preferred_model", &json!(value))
+                .ok_or_else(structure)?;
+        } else if own.get("preferred_model").is_some() {
+            changed =
+                super::files::without_value(&changed, "preferred_model").ok_or_else(structure)?;
+        }
+        return Ok(changed);
+    }
     let on = || match value {
         "on" => Ok(true),
         "off" => Ok(false),
@@ -1478,35 +1855,49 @@ fn with_setting(
             if all.is_empty() {
                 return Err("at least one model is required".into());
             }
-            all.iter().try_for_each(known)?;
-            ("routes".into(), json!(all))
-        }
-        "default" => {
-            let mut all: Vec<String> = serde_json::from_value(now("routes")).unwrap_or_default();
-            let at = all.iter().position(|n| n == value).ok_or(format!("{value:?} is not one of its models"))?;
-            let first = all.remove(at);
-            all.insert(0, first);
+            let all_candidates = candidates(Vec::new());
+            for route in &all {
+                if role::route_file(config, route).is_none() {
+                    let base = format!("route {route:?} doesn't exist or can't be read");
+                    return Err(with_suggestion(&all_candidates, route, base));
+                }
+            }
             ("routes".into(), json!(all))
         }
         "preferred_model" if value == "default" => ("preferred_model".into(), Value::Null),
         "preferred_model" => {
             let all: Vec<String> = serde_json::from_value(now("routes")).unwrap_or_default();
             if !all.iter().any(|n| n == value) {
-                return Err(format!("{value:?} is not one of its models"));
+                let base = format!("{value:?} is not one of its models");
+                return Err(with_suggestion(&candidates(all), value, base));
             }
             ("preferred_model".into(), json!(value))
         }
         "effort" if value == "default" => ("effort".into(), Value::Null),
         "effort" if EFFORTS.contains(&value) => ("effort".into(), json!(value)),
         "effort" => return Err(format!("effort must be default, {}, not {value:?}", EFFORTS.join(", "))),
-        "subagents" => (
-            "subagents".into(),
-            match value {
+        "subagents" => {
+            let effective: Vec<String> = serde_json::from_value(now("routes")).unwrap_or_default();
+            let new = match value {
                 "auto" => Value::Null,
                 "none" => json!([]),
-                _ => json!(list(value)),
-            },
-        ),
+                _ => {
+                    let selected = list(value);
+                    let all_candidates = candidates(effective.clone());
+                    for route in &selected {
+                        if !effective.iter().any(|allowed| allowed == route) {
+                            let base = format!(
+                                "{route:?} is not one of its routes; allowed routes: {}",
+                                effective.join(", ")
+                            );
+                            return Err(with_suggestion(&all_candidates, route, base));
+                        }
+                    }
+                    json!(selected)
+                }
+            };
+            ("subagents".into(), new)
+        }
         "delegate_roles" => (
             "delegate_roles".into(),
             if value == "none" {
@@ -1587,7 +1978,90 @@ fn with_setting(
 
 /// The contents of the role's file with one setting reset: to the value of the built-in role with this name, or
 /// removed, so that the inherited or default value applies.
-fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<String, String> {
+fn without_setting(
+    config: &Path,
+    name: &str,
+    text: &str,
+    own: &Value,
+    key: &str,
+) -> Result<String, String> {
+    if key == "default" {
+        let structure =
+            || format!("{name}.json has a structure that can only be changed in an editor");
+        let mut changed = text.to_string();
+        if own.get("preferred_model").is_some() {
+            changed =
+                super::files::without_value(&changed, "preferred_model").ok_or_else(structure)?;
+        }
+        let own_routes: Option<Vec<String>> =
+            own.get("routes").and_then(Value::as_array).map(|all| {
+                all.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+        let like = own["like"].as_str();
+        let (base_routes, base_default) = if let Some(like) = like {
+            let there: Value = fs::read_to_string(config.join(format!("roles/{like}.json")))
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let routes: Vec<String> = there["routes"]
+                .as_array()
+                .map(|all| {
+                    all.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let default = there["preferred_model"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| routes.first().cloned());
+            (Some(routes), default)
+        } else {
+            let base: Value = role::base(name)
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
+            let routes: Option<Vec<String>> = base["routes"].as_array().map(|all| {
+                all.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+            let default = base["preferred_model"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| routes.as_ref().and_then(|routes| routes.first().cloned()));
+            (routes, default)
+        };
+        if let Some(current) = own_routes {
+            if let Some(base_routes) = &base_routes {
+                let same_set = current.len() == base_routes.len()
+                    && base_routes.iter().all(|route| current.contains(route));
+                if same_set && like.is_some() {
+                    changed =
+                        super::files::without_value(&changed, "routes").ok_or_else(structure)?;
+                } else if same_set {
+                    changed = super::files::with_value(&changed, "routes", &json!(base_routes))
+                        .ok_or_else(structure)?;
+                } else if let Some(default) = base_default {
+                    if let Some(at) = current.iter().position(|route| route == &default) {
+                        if at > 0 {
+                            let mut reordered = current;
+                            let first = reordered.remove(at);
+                            reordered.insert(0, first);
+                            changed =
+                                super::files::with_value(&changed, "routes", &json!(reordered))
+                                    .ok_or_else(structure)?;
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(changed);
+    }
     let (field, part) = match key {
         "files" => ("view", None),
         "minutes" => ("limits", Some("max_wall_seconds")),
@@ -1610,10 +2084,9 @@ fn without_setting(name: &str, text: &str, own: &Value, key: &str) -> Result<Str
         | "auto_delegate"
         | "allow_project_roles"
         | "about" => (key, None),
-        "default" => ("routes", None),
         _ => return Err(format!("unknown setting {key:?}")),
     };
-    if ["routes", "default"].contains(&key) && !own["like"].is_string() {
+    if key == "routes" && !own["like"].is_string() {
         return Err("at least one model is required".into());
     }
     // `look` is generated by `skein config`, not a built-in role. Its default view still grants

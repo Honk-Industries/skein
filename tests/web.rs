@@ -1333,6 +1333,194 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
 }
 
 #[test]
+fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
+    let (url, seen) = models();
+    let (at, web) = sites(|_, _| page("<p>here it is</p>"));
+    let home = Home::new(&url, &at, json!({}));
+    // The parent role reads local files; the research role should not inherit its prompt.
+    home.role(json!({
+        "web": false,
+        "system_prompt": "PARENT_FILE_PROMPT_READS_LOCAL_FILES"
+    }));
+    let out = home.skein(&["role", "-s", "web=on", "research"]);
+    assert!(out.status.success(), "{out:?}");
+
+    // The role page reports web-only access from the home directory, never false file access.
+    let shown = home
+        .command(&["role", "research"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    let human = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        human.contains("no local files here (home directory excluded; web subagents only)"),
+        "{human}"
+    );
+    assert!(!human.contains("can read this directory"), "{human}");
+    let page_out = home
+        .command(&["role", "-j", "research"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    let page: Value = serde_json::from_slice(&page_out.stdout).unwrap();
+    let files = page["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|fact| fact[0] == "files")
+        .unwrap()[1]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        files,
+        "no local files here (home directory excluded; web subagents only)"
+    );
+
+    let dir = home.0.join(".local/state/skein/threads/research/t");
+    let task = format!(
+        "open 1; run cat work/a.txt; run cat {}/work/a.txt; say it is here (1.txt:1)",
+        home.0.display()
+    );
+    let words = go(
+        "https://a.example/",
+        json!([{"name": "w", "task": task, "web": true}]),
+    );
+    let out = home
+        .command(&["ask", "-r", "research", "-n", "t", &words])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.exists());
+    let (thread, _) = journal::read(&dir).unwrap();
+    let terms = thread.terms().unwrap();
+    assert!(terms.reads.is_empty() && terms.writes.is_empty());
+    assert_eq!(
+        terms.view_notice.as_deref(),
+        Some("home directory excluded; running without local file access (web subagents only)")
+    );
+    let shown = home
+        .command(&["show", "-j", "t"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    let events: Vec<Value> = shown
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let terms_event = events
+        .iter()
+        .find(|event| event["event"] == "terms")
+        .unwrap();
+    assert_eq!(
+        terms_event["view_notice"].as_str(),
+        terms.view_notice.as_deref()
+    );
+    let records = &journal::read(&dir).unwrap().0.records;
+    assert!(!serde_json::to_string(records)
+        .unwrap()
+        .contains("Zanzibarium"));
+    assert!(dir.join("helpers/w").exists());
+    let sub_records = &journal::read(&dir.join("helpers/w")).unwrap().0.records;
+    let outputs: Vec<&str> = sub_records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Receipt {
+                outcome: Outcome::Tool(tool),
+                ..
+            } => Some(tool.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        outputs.iter().any(|output| output.contains("here it is")),
+        "{outputs:?}"
+    );
+    assert_eq!(asked(&web), ["a.example/"]);
+    let seen = seen.lock().unwrap();
+    let lead = seen
+        .iter()
+        .find(|body| {
+            body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|system| system.contains("Investigate a question"))
+        })
+        .expect("a request with the research prompt");
+    let system = lead["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Investigate a question"), "{system}");
+    assert!(
+        !system.contains("PARENT_FILE_PROMPT_READS_LOCAL_FILES"),
+        "{system}"
+    );
+    let tools = lead["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().all(|tool| tool["function"]["name"] != "exec"),
+        "{tools:?}"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "delegate"),
+        "{tools:?}"
+    );
+}
+
+#[test]
+fn research_from_home_without_web_fails_before_creating_a_thread() {
+    let (url, _) = models();
+    let (at, _) = sites(|_, _| page("<p>unused</p>"));
+    let home = Home::new(&url, &at, json!({}));
+    home.role(json!({"web": false}));
+    let out = home
+        .command(&["ask", "-r", "research", "-n", "home", "hello"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("cannot expose home directory")
+            && said.contains("web")
+            && said.contains("search")
+            && said.contains("-r talk")
+            && said.contains("project directory"),
+        "{said}"
+    );
+    assert!(
+        !home.0.join(".local/state/skein/threads").exists(),
+        "no thread directory may be created"
+    );
+    let shown = home
+        .command(&["role", "research"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    let human = String::from_utf8_lossy(&shown.stdout);
+    assert!(human.contains("blocked here"), "{human}");
+    assert!(!human.contains("can read this directory"), "{human}");
+
+    // A writable role with web=on must still fail closed in the home directory before creating a thread.
+    home.role(json!({
+        "view": {"read": ["."], "write": ["."]},
+        "web": true
+    }));
+    let out = home
+        .command(&["ask", "-r", "look", "-n", "home-write", "hello"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("home directory"), "{said}");
+    assert!(
+        !home.0.join(".local/state/skein/threads").exists(),
+        "no thread directory may be created for a writable role in $HOME"
+    );
+}
+
+#[test]
 fn page_conversion_ends_with_the_time_of_the_turn() {
     let (url, _) = models();
     let (at, _) = sites(|_, _| {

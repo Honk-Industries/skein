@@ -129,6 +129,7 @@ fn terms() -> Terms {
         mcp: vec![],
         tools: vec![],
         origin: None,
+        view_notice: None,
         route,
     }
 }

@@ -160,8 +160,8 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "role",
-        usage: "[-j] [-e] [-r role] [-s setting=value] [role]",
-        options: &["-e", "-j", "-r:", "-s+"],
+        usage: "[-j] [-e] [-r role] [-s setting=value] [--prune] [--preview] [role]",
+        options: &["-e", "-j", "-r:", "-s+", "--prune", "--preview"],
         takes: &["a role"],
         optional_operands: 1,
         run: super::roles::roles,

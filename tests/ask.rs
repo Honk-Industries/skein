@@ -2663,3 +2663,86 @@ fn role_without_file_access_gets_no_exec_tool() {
         .2
         .contains("a thread keeps its role"));
 }
+
+#[test]
+fn route_shorthand_suggestions_and_preferred_default_selection() {
+    let (url, seen) = serve(vec![says("ok")]);
+    let home = Home::new(&url);
+    for name in ["plain", "mistral-5-flash", "mistral-6-flash"] {
+        home.write(
+            &format!("routes/{name}.json"),
+            &json!({"base_url": url, "model": "mock", "billing": "local"}),
+        );
+    }
+    home.write(
+        "roles/look.json",
+        &json!({
+            "routes": ["mock", "plain"],
+            "preferred_model": "plain",
+            "system_prompt": "Look.",
+            "view": {"read": ["."]}
+        }),
+    );
+    // Unambiguous shorthand on -m and -w suggests without substituting or sending.
+    for args in [
+        vec!["ask", "-m", "plian", "q"],
+        vec!["ask", "-w", "plian:task", "q"],
+    ] {
+        let out = home.skein(&args);
+        let err = text(&out.stderr);
+        assert!(
+            out.status.code() == Some(2)
+                && err.contains("doesn't allow route \"plian\"")
+                && err.contains("did you mean \"plain\"?"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    // Ambiguous shorthand gives no suggestion.
+    home.write(
+        "roles/look.json",
+        &json!({
+            "routes": ["mock", "mistral-5-flash", "mistral-6-flash"],
+            "system_prompt": "Look.",
+            "view": {"read": ["."]}
+        }),
+    );
+    for args in [
+        vec!["ask", "-m", "mistral", "q"],
+        vec!["ask", "-w", "mistral:task", "q"],
+    ] {
+        let out = home.skein(&args);
+        let err = text(&out.stderr);
+        assert!(
+            out.status.code() == Some(2)
+                && err.contains("doesn't allow route \"mistral\"")
+                && !err.contains("did you mean"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    // The preferred model is selected for a new thread.
+    home.write(
+        "roles/look.json",
+        &json!({
+            "routes": ["mock", "plain"],
+            "preferred_model": "plain",
+            "system_prompt": "Look."
+        }),
+    );
+    let out = home.skein(&["model", "-j", "-r", "look"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let page: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let routes = page["routes"].as_array().unwrap();
+    let row = |name: &str| -> Value {
+        routes
+            .iter()
+            .find(|route| route["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("plain")["selected"], true, "{page}");
+    assert_eq!(row("plain")["current"], true, "{page}");
+    assert_eq!(row("mock")["selected"], false, "{page}");
+    assert_eq!(row("mock")["current"], false, "{page}");
+}

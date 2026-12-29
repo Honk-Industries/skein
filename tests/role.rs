@@ -1167,7 +1167,7 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     // An explicitly named role is never replaced.
     let said = begun("", &["-r", "look", "-n", "named"]);
     assert!(
-        said.contains("would expose the entire home directory"),
+        said.contains("cannot expose home directory; enable web or search on role \"look\""),
         "{said}"
     );
     let list = |folder: &str| -> Value {
@@ -1694,5 +1694,366 @@ fn role_discovery_reports_source_precedence_inheritance_delegation_and_errors() 
             .as_str()
             .is_some_and(|s| s.contains("delegate to specialist roles: debug")),
         "{debug_choice}"
+    );
+}
+
+#[test]
+fn lead_model_unifies_default_and_preferred_model() {
+    let home = Home::new();
+    home.user_config(
+        "routes/neon.json",
+        &json!({"base_url": "http://127.0.0.1:9/v1", "model": "mock", "billing": "local"})
+            .to_string(),
+    );
+    home.user_config(
+        "roles/look.json",
+        &json!({
+            "routes": ["deep", "plain"],
+            "preferred_model": "plain",
+            "system_prompt": "Look.",
+            "view": {"read": ["."]},
+            "limits": {"max_requests": 10, "max_tool_calls": 30}
+        })
+        .to_string(),
+    );
+    home.user_config("roles/mine.json", &json!({"like": "look"}).to_string());
+    let page = |name: &str| -> Value {
+        let out = home.skein(&["role", "-j", name]);
+        assert!(out.status.success(), "{}", err(&out));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let setting = |page: &Value, key: &str| -> Value {
+        page["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap_or_else(|| panic!("no setting {key}: {page}"))
+            .clone()
+    };
+    let choice = |row: &Value, value: &str| -> Value {
+        row["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|choice| choice["value"] == value)
+            .unwrap_or_else(|| panic!("no choice {value}: {row}"))
+            .clone()
+    };
+
+    let mine = page("mine");
+    let default = setting(&mine, "default");
+    assert_eq!(default["group"], "Lead & Models");
+    assert_eq!(default["label"], "Lead model");
+    assert_eq!(default["is"], "plain");
+    let choices = default["choices"].as_array().unwrap();
+    let values: Vec<&str> = choices
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["deep", "plain", "neon"], "{default}");
+    assert_eq!(choice(&default, "plain")["on"], true);
+    assert_eq!(choice(&default, "deep")["on"], false);
+    let neon = choice(&default, "neon");
+    assert_eq!(neon["on"], false);
+    assert!(
+        neon["description"]
+            .as_str()
+            .unwrap()
+            .ends_with(" (adds to Allowed models)"),
+        "{neon}"
+    );
+
+    // An inherited preferred_model never shadows the chosen lead model.
+    let out = home.skein(&["role", "-s", "default=deep", "mine"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let file = |name: &str| -> Value {
+        serde_json::from_str(
+            &fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    let mine_file = file("mine");
+    assert_eq!(mine_file["routes"], json!(["deep", "plain"]));
+    assert_eq!(mine_file["preferred_model"], json!("deep"));
+    assert_eq!(setting(&page("mine"), "default")["is"], "deep");
+
+    // Resetting the lead model clears the preference and restores the inherited default.
+    let out = home.skein(&["role", "-s", "default=", "mine"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let mine_file = file("mine");
+    assert!(mine_file.get("preferred_model").is_none(), "{mine_file}");
+    assert!(mine_file.get("routes").is_none(), "{mine_file}");
+    assert_eq!(setting(&page("mine"), "default")["is"], "plain");
+
+    // Choosing a configured route that the role doesn't allow adds it to its allowed routes.
+    let out = home.skein(&["role", "-s", "default=neon", "mine"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let mine_file = file("mine");
+    assert_eq!(mine_file["routes"], json!(["neon", "deep", "plain"]));
+    assert_eq!(mine_file["preferred_model"], json!("neon"));
+    assert_eq!(setting(&page("mine"), "default")["is"], "neon");
+    let out = home.skein(&["role", "-s", "default=neonx", "mine"]);
+    assert!(
+        out.status.code() == Some(2)
+            && err(&out).contains("is not one of its models")
+            && err(&out).contains("did you mean \"neon\"?"),
+        "{}",
+        err(&out)
+    );
+
+    // Without an inherited preferred_model, the chosen route is first and no preference remains.
+    home.user_config(
+        "roles/plainonly.json",
+        &json!({
+            "routes": ["deep", "plain"],
+            "preferred_model": "plain",
+            "system_prompt": "Plain."
+        })
+        .to_string(),
+    );
+    let out = home.skein(&["role", "-s", "default=deep", "plainonly"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let file_plain = file("plainonly");
+    assert!(file_plain.get("preferred_model").is_none(), "{file_plain}");
+    assert_eq!(file_plain["routes"], json!(["deep", "plain"]));
+    assert_eq!(setting(&page("plainonly"), "default")["is"], "deep");
+}
+
+#[test]
+fn repeated_settings_apply_atomically_and_prune_dependencies() {
+    let home = Home::new();
+    for name in ["neon", "mistral-5-flash", "mistral-6-flash"] {
+        home.user_config(
+            &format!("routes/{name}.json"),
+            &json!({"base_url": "http://127.0.0.1:9/v1", "model": "mock", "billing": "local"})
+                .to_string(),
+        );
+    }
+    let role_file = |name: &str| -> Value {
+        serde_json::from_str(
+            &fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    for name in ["first", "second"] {
+        home.user_config(
+            &format!("roles/{name}.json"),
+            &json!({"like": "look", "routes": ["plain"], "subagents": ["plain"]}).to_string(),
+        );
+    }
+    let out = home.skein(&[
+        "role",
+        "-s",
+        "subagents=mistral-5-flash",
+        "-s",
+        "routes=neon,mistral-5-flash",
+        "first",
+    ]);
+    assert!(out.status.success(), "{}", err(&out));
+    let first = role_file("first");
+    assert_eq!(first["routes"], json!(["neon", "mistral-5-flash"]));
+    assert_eq!(first["subagents"], json!(["mistral-5-flash"]));
+    let out = home.skein(&[
+        "role",
+        "-s",
+        "routes=neon,mistral-5-flash",
+        "-s",
+        "subagents=mistral-5-flash",
+        "second",
+    ]);
+    assert!(out.status.success(), "{}", err(&out));
+    let second = role_file("second");
+    assert_eq!(second["routes"], json!(["neon", "mistral-5-flash"]));
+    assert_eq!(second["subagents"], json!(["mistral-5-flash"]));
+
+    // Removing a route still named by dependent settings requires --prune.
+    home.user_config(
+        "roles/delegator.json",
+        &json!({
+            "routes": ["plain", "deep"],
+            "subagents": ["plain"],
+            "preferred_model": "plain",
+            "view": {"read": ["."]},
+            "system_prompt": "Delegator."
+        })
+        .to_string(),
+    );
+    let before = fs::read_to_string(home.0.join(".config/skein/roles/delegator.json")).unwrap();
+    let page: Value =
+        serde_json::from_slice(&home.skein(&["role", "-j", "delegator"]).stdout).unwrap();
+    let routes_row = page["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "routes")
+        .unwrap();
+    let plain_choice = routes_row["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["value"] == "plain")
+        .unwrap();
+    assert_eq!(
+        plain_choice["removes_from"],
+        json!(["Lead model", "Worker models"]),
+        "{plain_choice}"
+    );
+    let out = home.skein(&["role", "-s", "routes=deep", "delegator"]);
+    let said = err(&out);
+    assert!(
+        out.status.code() == Some(2)
+            && said.contains("subagents")
+            && said.contains("preferred_model")
+            && said.contains("plain")
+            && said.contains("skein role --prune -s routes=deep delegator"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.0.join(".config/skein/roles/delegator.json")).unwrap(),
+        before
+    );
+    // A preview with --prune reports the cleanup and changes no file.
+    let out = home.skein(&[
+        "role",
+        "--preview",
+        "-j",
+        "--prune",
+        "-s",
+        "routes=deep",
+        "delegator",
+    ]);
+    assert!(out.status.success(), "{}", err(&out));
+    let preview: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(preview["skein_role_preview"], 1);
+    let pruned = preview["pruned"].as_array().unwrap();
+    assert!(
+        pruned
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("subagents"))
+            && pruned
+                .iter()
+                .any(|note| note.as_str().unwrap().contains("preferred_model")),
+        "{preview}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.0.join(".config/skein/roles/delegator.json")).unwrap(),
+        before
+    );
+    let out = home.skein(&["role", "--prune", "-s", "routes=deep", "delegator"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("pruned:") && printed.contains("subagents"),
+        "{printed}"
+    );
+    let delegator = role_file("delegator");
+    assert_eq!(delegator["routes"], json!(["deep"]));
+    assert_eq!(delegator["subagents"], json!([]));
+    assert!(delegator.get("preferred_model").is_none(), "{delegator}");
+
+    // A preview computes additional permissions across the whole batch and writes nothing.
+    home.user_config("roles/child.json", &json!({"like": "look"}).to_string());
+    let look_before = fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap();
+    let out = home.skein(&[
+        "role",
+        "--preview",
+        "-j",
+        "-s",
+        "files=change",
+        "-s",
+        "web=on",
+        "look",
+    ]);
+    assert!(out.status.success(), "{}", err(&out));
+    let preview: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(preview["skein_role_preview"], 1);
+    assert_eq!(preview["name"], "look");
+    assert_eq!(preview["user"], true);
+    assert!(
+        preview["followers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "child"),
+        "{preview}"
+    );
+    let adds = preview["adds_permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        adds.contains("commands can change this directory") && adds.contains("public pages"),
+        "{adds}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap(),
+        look_before
+    );
+    assert!(!home.0.join(".config/skein/roles/look.md").exists());
+    let out = home.skein(&[
+        "role",
+        "--preview",
+        "-j",
+        "-r",
+        "look",
+        "-s",
+        "files=change",
+        "brand-new",
+    ]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(!home.0.join(".config/skein/roles/brand-new.json").exists());
+    assert!(!home.0.join(".config/skein/roles/brand-new.md").exists());
+
+    // Route shorthand suggestions on -s are unambiguous, never substituted, and silent when ambiguous.
+    for (change, wanted) in [
+        ("routes=plian", "plain"),
+        ("default=plian", "plain"),
+        ("subagents=plian", "plain"),
+    ] {
+        let out = home.skein(&["role", "-s", change, "look"]);
+        assert!(
+            out.status.code() == Some(2)
+                && err(&out).contains(&format!("did you mean {wanted:?}?")),
+            "{change}: {}",
+            err(&out)
+        );
+    }
+    home.user_config(
+        "roles/ambiguous.json",
+        &json!({"routes": ["mistral-5-flash", "mistral-6-flash"], "system_prompt": "A."})
+            .to_string(),
+    );
+    for change in ["routes=mistral", "default=mistral", "subagents=mistral"] {
+        let out = home.skein(&["role", "-s", change, "ambiguous"]);
+        assert!(
+            out.status.code() == Some(2) && !err(&out).contains("did you mean"),
+            "{change}: {}",
+            err(&out)
+        );
+    }
+
+    // Enabling clarification is a permission increase and must be reported in preview.
+    let clarify_preview = home.skein(&["role", "--preview", "-j", "-s", "clarify=on", "look"]);
+    assert!(
+        clarify_preview.status.success(),
+        "{}",
+        err(&clarify_preview)
+    );
+    let clarify_json: Value = serde_json::from_slice(&clarify_preview.stdout).unwrap();
+    let clarify_adds: Vec<&str> = clarify_json["adds_permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert!(
+        clarify_adds
+            .iter()
+            .any(|item| item.contains("clarification")),
+        "{clarify_json}"
     );
 }

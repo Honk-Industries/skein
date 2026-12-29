@@ -121,11 +121,15 @@ fn exclusion_reason(real: &Path, homes: &[PathBuf], own: &[String]) -> Option<&'
 }
 
 pub fn is_excluded(folder: &Path) -> bool {
-    let homes = homes(std::env::var_os("HOME").as_deref()).unwrap_or_default();
-    let own = own_places(&homes).unwrap_or_default();
-    folder
-        .canonicalize()
-        .is_ok_and(|real| exclusion_reason(&real, &homes, &own).is_some())
+    exclusion_reason_for(folder).is_some()
+}
+
+/// Why this directory can't be part of any view, after resolving it to its real path.
+pub fn exclusion_reason_for(folder: &Path) -> Option<&'static str> {
+    let real = folder.canonicalize().ok()?;
+    let homes = homes(std::env::var_os("HOME").as_deref()).ok()?;
+    let own = own_places(&homes).ok()?;
+    exclusion_reason(&real, &homes, &own)
 }
 
 impl View {

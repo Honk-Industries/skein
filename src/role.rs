@@ -148,6 +148,8 @@ pub struct Role {
     pub tools: Vec<String>,
     pub tool_guidance: bool,
     pub system_prompt: Option<String>,
+    /// The role's own prompt, without the prompt of the role it inherits from.
+    pub own_prompt: Option<String>,
     view: Option<ViewConfig>,
     limits: Option<RunLimitsConfig>,
     stop: Option<StopConfig>,
@@ -183,6 +185,124 @@ pub fn short(path: &Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
+}
+
+/// Suggest a route name only when the query matches exactly one candidate.
+pub fn suggest_route(candidates: &[String], query: &str) -> Option<String> {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let candidates: Vec<&String> = candidates.iter().collect();
+    let prefix: Vec<&String> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.to_ascii_lowercase().starts_with(&query))
+        .collect();
+    if !prefix.is_empty() {
+        return match prefix.as_slice() {
+            [only] => Some((*only).clone()),
+            _ => None,
+        };
+    }
+    let token_matches = |candidate: &str| {
+        candidate
+            .split(['-', '_', '/', '.'])
+            .map(|token| token.to_ascii_lowercase())
+            .any(|token| token == query || token.starts_with(&query))
+    };
+    let tokens: Vec<&String> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| token_matches(candidate))
+        .collect();
+    if !tokens.is_empty() {
+        return match tokens.as_slice() {
+            [only] => Some((*only).clone()),
+            _ => None,
+        };
+    }
+    let near: Vec<&String> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| levenshtein(&candidate.to_ascii_lowercase(), &query) <= 2)
+        .collect();
+    match near.as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    }
+}
+
+/// The edit distance between two strings.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let replace = previous[j] + usize::from(ca != cb);
+            current[j + 1] = replace.min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// An error that names an unknown route and, when unambiguous, suggests the closest one.
+pub fn format_unknown_route(query: &str, candidates: &[String], context: &str) -> String {
+    let suggestion = suggest_route(candidates, query);
+    if candidates.is_empty() {
+        return match suggestion {
+            Some(did) => format!("no route named {query:?}; did you mean {did:?}?"),
+            None => format!("no route named {query:?} ({context})"),
+        };
+    }
+    match suggestion {
+        Some(did) => format!(
+            "no route named {query:?}; did you mean {did:?}? ({context}: {})",
+            candidates.join(", ")
+        ),
+        None => format!(
+            "no route named {query:?} ({context}: {})",
+            candidates.join(", ")
+        ),
+    }
+}
+
+/// The names of the readable route configuration files in a Skein configuration directory.
+fn configured_route_names(config: &Path) -> Vec<String> {
+    let folder = config.join("routes");
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                if route_file(config, name).is_some() {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Why a view's directories may not be exposed, if any.
+pub fn excluded_view_reason(view: &ViewSettings) -> Option<&'static str> {
+    for folder in view.read.iter().chain(view.write.iter()) {
+        if let Some(why) = crate::sandbox::exclusion_reason_for(Path::new(folder)) {
+            return Some(why);
+        }
+    }
+    None
 }
 
 fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T, String> {
@@ -717,8 +837,9 @@ fn build(
             ))
         }
     };
+    let own_prompt = told.clone().filter(|t| !t.is_empty());
     let Some(like) = like else {
-        return Ok(whole(own, told, about, from, None, files));
+        return Ok(whole(own, told, about, from, None, files, own_prompt));
     };
     // Only one level of inheritance is allowed, so that permissions can be found in a single other file.
     check_name("role", &like).map_err(bad)?;
@@ -784,7 +905,7 @@ fn build(
         .filter(|w| !w.is_empty())
         .or(there.system_prompt);
     let first = first.filter(|_| !blind);
-    let told = [first, told]
+    let joined = [first, told]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -792,11 +913,12 @@ fn build(
     files.extend(files_there);
     Ok(whole(
         file,
-        Some(told).filter(|t| !t.is_empty()),
+        Some(joined).filter(|t| !t.is_empty()),
         about,
         from,
         Some(like),
         files,
+        own_prompt,
     ))
 }
 
@@ -807,6 +929,7 @@ fn whole(
     from: From,
     like: Option<String>,
     files: Vec<PathBuf>,
+    own_prompt: Option<String>,
 ) -> Role {
     let delegate_roles = file.delegate_roles.unwrap_or_default();
     let auto_delegate = file.auto_delegate.unwrap_or(!delegate_roles.is_empty());
@@ -829,6 +952,7 @@ fn whole(
         tools: file.tools.unwrap_or_default(),
         tool_guidance: file.tool_guidance.unwrap_or(true),
         system_prompt,
+        own_prompt,
         view: file.view.flatten(),
         limits: file.limits,
         stop: file.stop,
@@ -1075,8 +1199,41 @@ impl Role {
         SANDBOX_AVAILABLE && (self.web || self.search.is_some())
     }
 
+    /// Whether this role, in this directory, has no local file access because the directory is excluded,
+    /// and can still delegate to web or search subagents.
+    pub fn is_web_only_here(&self, here: &Path) -> bool {
+        let Ok(Some(view)) = self.view(here) else {
+            return false;
+        };
+        if !view.write.is_empty() {
+            return false;
+        }
+        excluded_view_reason(&ViewSettings::from(view)).is_some() && self.subagents_can_go_online()
+    }
+
+    /// A description of the role's access in a directory where it runs without local files but with web
+    /// subagents.
+    pub fn web_only_here_description(&self, here: &Path) -> Option<&'static str> {
+        if !self.is_web_only_here(here) {
+            return None;
+        }
+        let why = self
+            .view(here)
+            .ok()
+            .flatten()
+            .and_then(|view| excluded_view_reason(&ViewSettings::from(view)));
+        Some(if why.is_some_and(|why| why.contains("home")) {
+            "no local files here (home directory excluded; web subagents only)"
+        } else {
+            "no local files here (Skein directory excluded; web subagents only)"
+        })
+    }
+
     /// Why commands in this role can't run in the current directory, if so.
     pub fn blocked_reason(&self, config: &Path, here: &Path) -> Option<String> {
+        if self.is_web_only_here(here) {
+            return None;
+        }
         let open = |v: ViewConfig| {
             let mut settings = ViewSettings::from(v);
             settings.keys = keys(config)?;
@@ -1101,6 +1258,7 @@ impl Role {
             From::User,
             None,
             Vec::new(),
+            None,
         )
     }
 
@@ -1161,9 +1319,12 @@ impl Role {
                 .or(told)
                 .map(|t| format!("“{}”", t.replace(['“', '”'], "'")));
         }
-        let reach = match self.blocked_reason(config, here) {
-            Some(why) => format!("{}, but not here: {why}", self.reach()),
-            None => self.reach(),
+        let reach = match self.web_only_here_description(here) {
+            Some(what) => what.to_string(),
+            None => match self.blocked_reason(config, here) {
+                Some(why) => format!("{}, but not here: {why}", self.reach()),
+                None => self.reach(),
+            },
         };
         let out = match (self.web, &self.search) {
             _ if !self.subagents_can_go_online() => None,
@@ -1555,10 +1716,23 @@ fn settings_of(
     let route_name = match route {
         Some(name) if file.routes.iter().any(|r| r == name) => name,
         Some(name) => {
+            let suggestion = suggest_route(&file.routes, name).or_else(|| {
+                let mut candidates = file.routes.clone();
+                for route in configured_route_names(folder) {
+                    if route != *name && !candidates.contains(&route) {
+                        candidates.push(route);
+                    }
+                }
+                suggest_route(&candidates, name)
+            });
+            let hint = match suggestion {
+                Some(did) => format!("; did you mean {did:?}?"),
+                None => String::new(),
+            };
             return Err(format!(
-                "role {role:?} doesn't allow route {name:?}; allowed routes: {}",
+                "role {role:?} doesn't allow route {name:?}; allowed routes: {}{hint}",
                 file.routes.join(", ")
-            ))
+            ));
         }
         None => first,
     };
@@ -1618,6 +1792,7 @@ fn settings_of(
         tool_guidance: None,
         config_dir: Some(folder.to_path_buf()),
         origin,
+        view_notice: None,
     };
     // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.
     if !cfg.spends_money() && cfg.search.is_none() {

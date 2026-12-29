@@ -573,10 +573,13 @@ pub fn change(f: &ChangedFile, folder: &Path) -> String {
 }
 
 pub fn header(role: &str, terms: &Terms, name: &str) -> String {
-    let sees = match &terms.search {
-        Some(s) => outside(terms.web, &s.recipient()),
-        None if terms.web => ON_THE_WEB.into(),
-        None => reach(&terms.reads, &terms.writes),
+    let sees = match &terms.view_notice {
+        Some(notice) => notice.clone(),
+        None => match &terms.search {
+            Some(s) => outside(terms.web, &s.recipient()),
+            None if terms.web => ON_THE_WEB.into(),
+            None => reach(&terms.reads, &terms.writes),
+        },
     };
     single_line(&format!(
         "{role} · {} · {sees} · thread {name}",

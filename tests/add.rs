@@ -163,7 +163,9 @@ fn add_requires_a_provider_and_changes_no_role() {
 
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme/flex:high"]);
     assert!(
-        code == 0 && said.contains("No role allows it yet"),
+        code == 0
+            && said.contains("No role allows it yet")
+            && said.contains("created route \"swift-2-5\" -- use -n to choose a shorter name"),
         "{said}"
     );
     let r = home.route("swift-2-5");
@@ -190,7 +192,10 @@ fn add_requires_a_provider_and_changes_no_role() {
 
     // Only with -r, and only at the end of the list. The rest of the file is unchanged.
     let (code, said) = home.skein(&["add", "-r", "look", "swift-2-5"]);
-    assert!(code == 0 && said.contains("look can now use it"), "{said}");
+    assert!(
+        code == 0 && said.contains("look can now use it") && !said.contains("created route"),
+        "{said}"
+    );
     let now = home.read("roles/look.json");
     assert!(
         now.starts_with("{\n  \"view\": {\"read\": [\".\"]},\n")

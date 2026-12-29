@@ -47,6 +47,9 @@ pub struct Terms {
     /// The origin of the role and the role it inherits from, unless it is one of the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// Why commands have no local file access although the role names a view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_notice: Option<String>,
     pub route: Route,
 }
 
@@ -237,6 +240,44 @@ fn resolve_settings(
             &more,
         ));
     }
+    if subagent.is_none() {
+        let excluded = cfg
+            .view
+            .as_ref()
+            .and_then(crate::role::excluded_view_reason);
+        if let Some(why) = excluded {
+            let view = cfg.view.as_ref().expect("the excluded view is present");
+            let writable = !view.write.is_empty();
+            if !writable && (cfg.web || cfg.search.is_some()) {
+                cfg.view = None;
+                cfg.system_prompt = crate::role::open(config, role, Path::new(here))
+                    .ok()
+                    .and_then(|role| role.own_prompt);
+                cfg.view_notice = Some(if why.contains("home") {
+                    "home directory excluded; running without local file access (web subagents only)".to_string()
+                } else {
+                    "Skein directory excluded; running without local file access (web subagents only)".to_string()
+                });
+            } else if why.contains("home") && !writable {
+                return Err(format!(
+                    "cannot expose home directory; enable web or search on role {role:?}, use -r talk, or run in a project directory"
+                ));
+            } else {
+                let folder = view
+                    .read
+                    .iter()
+                    .chain(view.write.iter())
+                    .find(|folder| {
+                        crate::sandbox::exclusion_reason_for(Path::new(folder)).is_some()
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| here.to_string());
+                return Err(format!(
+                    "view directory {folder:?} {why}; use -r talk or run in a project directory"
+                ));
+            }
+        }
+    }
     if let Some(view) = &mut cfg.view {
         for folder in view.read.iter_mut().chain(&mut view.write) {
             *folder = resolved(Path::new(folder))?;
@@ -294,6 +335,7 @@ impl Terms {
                 cfg.custom_tools.clone()
             },
             origin: cfg.origin.clone(),
+            view_notice: cfg.view_notice.clone(),
             route: Route::of(route, &cfg.route),
         }
     }

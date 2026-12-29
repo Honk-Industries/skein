@@ -161,6 +161,7 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
         );
     }
     let is_route = tag.is_none() && effort.is_none() && check_name("route", model).is_ok();
+    let mut created = false;
     let made = if is_route && name.is_none() && routes.join(format!("{model}.json")).is_file() {
         // The name of an existing route.
         model.to_string()
@@ -193,6 +194,7 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
                 if let Some(e) = effort {
                     route["reasoning_effort"] = json!(e);
                 }
+                created = true;
                 create(&config, name.unwrap_or(&found.name), &route)?
             }
         }
@@ -240,6 +242,7 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect();
             suggested_name.truncate(40);
+            created = true;
             let made = create(&config, name.unwrap_or(&suggested_name), &route)?;
             if !served["supported_parameters"]
                 .as_array()
@@ -254,6 +257,15 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
         "{made}: {}\n",
         single_line(&describe_route(&routes, &made))
     ))?;
+    if created {
+        if name.is_none() {
+            write_stdout(&format!(
+                "created route {made:?} -- use -n to choose a shorter name\n"
+            ))?;
+        } else {
+            write_stdout(&format!("created route {made:?}\n"))?;
+        }
+    }
     match role {
         Some(role) => allow(&config, role, &made)?,
         None => {

@@ -117,6 +117,8 @@ pub struct RunConfig {
     pub config_dir: Option<PathBuf>,
     /// The origin of the role, unless it is one of the user's own.
     pub origin: Option<Origin>,
+    /// A notice for the user when the role runs without local file access because the directory is excluded.
+    pub view_notice: Option<String>,
 }
 
 impl From<SkeinConfig> for RunConfig {
@@ -144,6 +146,7 @@ impl From<SkeinConfig> for RunConfig {
             tool_guidance: None,
             config_dir: None,
             origin: None,
+            view_notice: None,
         }
     }
 }

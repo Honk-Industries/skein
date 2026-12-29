@@ -393,17 +393,26 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         let chosen_route = match spec.route {
             Some(route_name) => {
                 if !eligible_routes.iter().any(|r| r == route_name) {
-                    return Err(match spec.role {
-                        Some(spec_role) => format!(
-                            "route {route_name:?} is not permitted by both role {role:?} and specialist role {spec_role:?}; eligible routes: {}",
-                            eligible_routes.join(", ")
+                    let (mut message, candidates) = match spec.role {
+                        Some(spec_role) => (
+                            format!(
+                                "route {route_name:?} is not permitted by both role {role:?} and specialist role {spec_role:?}; eligible routes: {}",
+                                eligible_routes.join(", ")
+                            ),
+                            eligible_routes.clone(),
                         ),
-                        None => format!(
-                            "role {role:?} doesn't allow route {route_name:?}; allowed routes: {}",
-                            all.join(", ")
+                        None => (
+                            format!(
+                                "role {role:?} doesn't allow route {route_name:?}; allowed routes: {}",
+                                all.join(", ")
+                            ),
+                            all.clone(),
                         ),
+                    };
+                    if let Some(did) = role::suggest_route(&candidates, route_name) {
+                        message.push_str(&format!("; did you mean {did:?}?"));
                     }
-                    .into());
+                    return Err(message.into());
                 }
                 route_name.to_string()
             }
@@ -2237,8 +2246,11 @@ fn choices(
         .unwrap_or_else(|| role::default_role(&config, &here));
     missing_role_error(&config, role, &here)?;
     let names = role::routes(&config, role, &here)?;
+    let role_default = role::open(&config, role, &here)
+        .ok()
+        .and_then(|role| role.default_route().map(str::to_string));
     let saved = super::add::saved_lists();
-    let one = |(index, name): (usize, String)| {
+    let one = |(_index, name): (usize, String)| {
         let read = role::settings(&config, role, Some(&name), &here)
             .and_then(|s| routes::find_files(&s.0.route).map(|()| s))
             .map_err(|e| routes::route_problem(&config.join("routes"), &name, e));
@@ -2251,7 +2263,8 @@ fn choices(
             .map(|(c, _)| c.route.levels())
             .unwrap_or_default();
         // The current route is marked even if it is no longer usable.
-        let selected = terms.map_or(index == 0, |terms| terms.route.name == name);
+        let is_default = role_default.as_deref() == Some(name.as_str());
+        let selected = terms.map_or(is_default, |terms| terms.route.name == name);
         let recorded = terms
             .filter(|_| selected)
             .map(|terms| terms.route.effort.as_deref());
@@ -2297,7 +2310,7 @@ fn choices(
                 }));
                 out["about"] = json!(single_line(&about.join(" · ")));
                 out["brief"] = json!(single_line(&route.brief()));
-                out["current"] = json!(terms.map_or(index == 0, |terms| route.is(&terms.route)));
+                out["current"] = json!(terms.map_or(is_default, |terms| route.is(&terms.route)));
                 let changed = recorded.is_some() && out["current"] == false;
                 out["changed"] = json!(terms
                     .filter(|_| changed)

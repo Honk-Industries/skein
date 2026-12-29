@@ -99,6 +99,9 @@ pub enum Event<'a> {
         payer: Payer,
         /// A brief description of the model, effort and billing.
         brief: String,
+        /// Why commands have no local file access although the role names a view.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view_notice: Option<&'a str>,
     },
     /// A different model is used from this point on.
     Model {
@@ -630,6 +633,7 @@ impl EventBuilder {
                     tier: t.route.tier.as_deref(),
                     payer: payer(t.route.billing),
                     brief: t.route.brief(),
+                    view_notice: t.view_notice.as_deref(),
                 })
             }
             Record::Say {
