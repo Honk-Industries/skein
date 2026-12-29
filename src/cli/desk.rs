@@ -11,7 +11,8 @@ use super::error::Fail;
 use super::output::{below, sanitize_text, single_line, write_stderr, write_stdout, CommandEnding};
 use super::paths::{home, state_folder};
 use super::threads::{
-    find_thread, format_time, quote_argument, tail_problem, thread_locations, ThreadLocation,
+    find_thread, find_thread_in, format_time, quote_argument, tail_problem, thread_locations,
+    ThreadLocation,
 };
 use serde_json::{json, Value};
 use skein::changes;
@@ -810,6 +811,10 @@ fn print_events(location: &ThreadLocation, on: bool) -> Result<i32, Fail> {
     } else {
         location.display_name()?
     };
+    print_events_with_name(location, name, on)
+}
+
+fn print_events_with_name(location: &ThreadLocation, name: String, on: bool) -> Result<i32, Fail> {
     let mut printer = Printer {
         location,
         name,
@@ -828,6 +833,46 @@ fn print_events(location: &ThreadLocation, on: bool) -> Result<i32, Fail> {
         .ending
         .filter(|_| on)
         .map_or(0, |ending| ending.code()))
+}
+
+/// Batch-emit JSONL event streams for multiple threads in a single process, enumerating the store once.
+fn show_batch_json(names: &[String]) -> Result<i32, Fail> {
+    let locations = thread_locations()?;
+    let counts = ThreadLocation::top_name_counts(&locations);
+    let write_err_event = |requested: &str, msg: &str| -> Result<(), Fail> {
+        let line = json!({
+            "v": events::VERSION,
+            "event": "error",
+            "name": requested,
+            "error": msg,
+        });
+        write_stdout(&format!("{line}\n")).map_err(Into::into)
+    };
+    for requested in names {
+        let location = match find_thread_in(requested, &locations) {
+            Ok(loc) => loc,
+            Err(e) => {
+                write_err_event(requested, &e.error)?;
+                continue;
+            }
+        };
+        if v1::exists(&location.dir) {
+            match journal::export(&location.dir) {
+                Ok(exported) => write_stdout(&format!("{exported}\n"))?,
+                Err(e) => write_err_event(requested, &e)?,
+            }
+            continue;
+        }
+        let display = if location.path.is_some() {
+            location.name.clone()
+        } else {
+            location.display_name_with_counts(&counts)
+        };
+        if let Err(e) = print_events_with_name(&location, display, false) {
+            write_err_event(requested, &e.error)?;
+        }
+    }
+    Ok(0)
 }
 
 /// Print the answer to the last question. Prints nothing if there is none.
@@ -897,11 +942,19 @@ fn await_subagent(name: &str) {
 }
 
 pub fn show(g: &Arguments) -> Result<i32, Fail> {
-    if g.has_flag("-f") {
+    let (on, data) = (g.has_flag("-f"), g.has_flag("-j"));
+    if g.operands.len() > 1 {
+        if data && !on && !g.has_flag("-l") {
+            return show_batch_json(&g.operands);
+        }
+        if g.operands.len() > 2 {
+            return Err(Fail::from("show takes a thread and a page").hint("skein show -h"));
+        }
+    }
+    if on {
         await_subagent(&g.operands[0]);
     }
     let location = find_thread(&g.operands[0])?;
-    let (on, data) = (g.has_flag("-f"), g.has_flag("-j"));
     if let Some(page) = g.operands.get(1) {
         if on || data || g.has_flag("-l") {
             return Err("options can't be combined with a page".into());

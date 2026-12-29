@@ -488,10 +488,30 @@ impl World for Skein {
         let program = self.program.clone();
         self.loading = Some(rx);
         std::thread::spawn(move || {
-            for (name, fact) in known {
-                let got = read(&program, &name);
-                if tx.send((name, fact, got)).is_err() {
-                    return;
+            // Batch threads into chunks of 32 per `skein show -j` process so `/search` avoids
+            // spawning one subprocess per thread while still streaming incremental results.
+            for chunk in known.chunks(32) {
+                let names: Vec<String> = chunk.iter().map(|(name, _)| name.clone()).collect();
+                let mut offset = 0usize;
+                let batch_res = stream_batch(&program, &names, |_, got| {
+                    let Some((name, fact)) = chunk.get(offset) else {
+                        return false;
+                    };
+                    offset += 1;
+                    let ok = tx.send((name.clone(), fact.clone(), got)).is_ok();
+                    term::request_wake();
+                    ok
+                });
+                if let Err(err) = batch_res {
+                    for (name, fact) in &chunk[offset..] {
+                        if tx
+                            .send((name.clone(), fact.clone(), Err(err.clone())))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    term::request_wake();
                 }
             }
             drop(tx);

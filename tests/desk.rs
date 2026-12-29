@@ -2025,3 +2025,30 @@ fn structured_failures_classify_transport_provider_and_storage_separately() {
     assert_eq!(list["s-lock"]["failure"]["category"], "storage");
     assert_eq!(list["s-lock"]["failure"]["kind"], "lock_io");
 }
+
+#[test]
+fn show_json_batches_multiple_threads_in_one_invocation() {
+    let h = Home::new();
+    drop(h.thread("look", "first", vec![say("alpha")]));
+    drop(h.thread("look", "second", vec![say("beta")]));
+
+    let o = h.skein(&["show", "-j", "first", "missing-thread", "second"]);
+    assert!(o.status.success(), "{o:?}");
+    let lines: Vec<Value> = String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let states: Vec<&str> = lines
+        .iter()
+        .filter(|v| v["event"] == "state")
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    let errors: Vec<&str> = lines
+        .iter()
+        .filter(|v| v["event"] == "error")
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, vec!["first", "second"]);
+    assert_eq!(errors, vec!["missing-thread"]);
+}

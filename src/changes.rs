@@ -300,6 +300,81 @@ struct Found {
     lost: Vec<String>,
 }
 
+/// Whether `folder` or any ancestor contains a `.git` entry. Used to skip spawning a sandboxed
+/// `git` subprocess altogether for plain directories outside Git repositories.
+fn has_git_ancestor(folder: &Path) -> bool {
+    folder
+        .ancestors()
+        .any(|dir| dir.join(".git").symlink_metadata().is_ok())
+}
+
+/// Walk a non-Git directory directly in Rust, skipping `.git`, detecting `CACHEDIR.TAG`
+/// regenerable directories, and enforcing `MAX_FILES_WITHOUT_GIT` without spawning `find` or `git`.
+fn walk_plain_dir(
+    root: &Path,
+    tracked: &BTreeMap<String, (Stamp, u64)>,
+    disk: &mut Disk,
+    files: &mut BTreeSet<String>,
+    ignored: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let root_str = root.to_string_lossy();
+    let mut stack = vec![root.to_path_buf()];
+    let mut count = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut subdirs = Vec::new();
+        let mut dir_files = Vec::new();
+        let mut has_cache_tag = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                subdirs.push(path);
+            } else if ft.is_file() || ft.is_symlink() {
+                if name == "CACHEDIR.TAG" && dir != root {
+                    has_cache_tag = true;
+                }
+                dir_files.push(path);
+            }
+        }
+        // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable unless files
+        // inside it are already tracked (preventing a command from hiding changes to tracked files).
+        if has_cache_tag {
+            let dir_prefix = format!("{}/", dir.to_string_lossy().trim_end_matches('/'));
+            let already_followed = tracked
+                .range(dir_prefix.clone()..)
+                .next()
+                .is_some_and(|known| known.0.starts_with(&dir_prefix));
+            if !already_followed {
+                ignored.insert(dir_prefix);
+                continue;
+            }
+        }
+        for path in dir_files {
+            let bad = |e: io::Error| format!("{}: {e}", path.display());
+            let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
+            let real = real.to_string_lossy().trim_end_matches('/').to_string();
+            files.insert(real);
+            count += 1;
+            if count > MAX_FILES_WITHOUT_GIT {
+                return Err(format!(
+                    "{root_str} is not a Git repository and contains more than {MAX_FILES_WITHOUT_GIT} files"
+                ));
+            }
+        }
+        stack.extend(subdirs);
+    }
+    Ok(())
+}
+
 impl Before {
     fn with(thread: PathBuf, list: List, view: View) -> Self {
         Self {
@@ -330,86 +405,66 @@ impl Before {
     /// All files that a command could change: those that Git tracks or would add, or all files outside a
     /// repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-        const LIST_FILES: &str = "if git rev-parse --git-dir >/dev/null 2>&1; then \
-                           git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
-                           git ls-files -oiz --exclude-standard --directory 2>/dev/null; \
-                           else printf '/\\0'; find . -name .git -prune -o '(' -type f -o -type l ')' -print0 2>/dev/null; \
-                           true; fi";
+        const GIT_LIST: &str =
+            "git ls-files -coz --exclude-standard 2>/dev/null && printf '//\\0' && \
+                                git ls-files -oiz --exclude-standard --directory 2>/dev/null";
         let (mut files, mut ignored) = (BTreeSet::new(), BTreeSet::new());
         let mut folders = self.list.folders.clone();
         while let Some(folder) = folders.pop() {
+            if !has_git_ancestor(Path::new(&folder)) {
+                walk_plain_dir(
+                    Path::new(&folder),
+                    &self.list.files,
+                    disk,
+                    &mut files,
+                    &mut ignored,
+                )?;
+                continue;
+            }
             let quoted = folder.replace('\'', "'\\''");
             let done = self.view.run(
-                &format!("PATH={COMMAND_PATH}; cd -- '{quoted}' && {LIST_FILES}"),
+                &format!("PATH={COMMAND_PATH}; cd -- '{quoted}' && {GIT_LIST}"),
                 Duration::from_secs(60),
                 never,
             )?;
-            if done.end != End::Exited(0) || done.output.omitted() > 0 {
+            if done.output.omitted() > 0 {
                 return Err(format!("can't list the files in {folder}"));
             }
-            let text = done.output.text();
-            let (mut all, mut is_ignored, mut n) = (false, false, 0);
-            // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable. It is ignored if files
-            // in the directory are already tracked here, or a command could use it to hide changes.
-            let is_followed = |f: &str| {
-                let folder = format!("{folder}/{}", &f[2..]);
-                self.list
-                    .files
-                    .range(folder.clone()..)
-                    .next()
-                    .is_some_and(|known| known.0.starts_with(&folder))
-            };
-            let tag = |name: &str| {
-                let folder = name
-                    .strip_suffix("CACHEDIR.TAG")
-                    .filter(|f| f.ends_with('/') && *f != "./");
-                folder.filter(|f| !is_followed(f)).map(str::to_string)
-            };
-            // Only `find` begins each name with `./`.
-            let again: Vec<String> = match text.starts_with("/\0") {
-                true => text.split_terminator('\0').filter_map(tag).collect(),
-                false => Vec::new(),
-            };
-            for name in text.split_terminator('\0') {
-                match name {
-                    // Neither of these can be a file name.
-                    "/" => all = true,
-                    "//" => is_ignored = true,
-                    _ => {
-                        let path = Path::new(&folder).join(name.strip_prefix("./").unwrap_or(name));
-                        if let Some(f) = again.iter().find(|f| name.starts_with(f.as_str())) {
-                            ignored.insert(
-                                Path::new(&folder)
-                                    .join(&f[2..])
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            );
-                            continue;
-                        }
-                        // `.gitignore` files are always tracked. Otherwise, one could hide itself and other
-                        // new files.
-                        if is_ignored && !path.ends_with(".gitignore") {
-                            ignored.insert(path.to_string_lossy().into_owned());
-                            continue;
-                        }
-                        let bad = |e: io::Error| format!("{}: {e}", path.display());
-                        let is_folder = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-                        let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
-                        let real = real.to_string_lossy().trim_end_matches('/').to_string();
-                        // A nested repository is listed as a directory.
-                        if is_folder {
-                            folders.push(real);
-                        } else {
-                            files.insert(real);
-                        }
-                        n += 1;
-                    }
-                }
+            if done.end != End::Exited(0) {
+                // `.git` existed in an ancestor but was not a valid Git repository; walk directly.
+                walk_plain_dir(
+                    Path::new(&folder),
+                    &self.list.files,
+                    disk,
+                    &mut files,
+                    &mut ignored,
+                )?;
+                continue;
             }
-            if all && n > MAX_FILES_WITHOUT_GIT {
-                return Err(format!(
-                    "{folder} is not a Git repository and contains more than {MAX_FILES_WITHOUT_GIT} files"
-                ));
+            let text = done.output.text();
+            let mut is_ignored = false;
+            for name in text.split_terminator('\0') {
+                if name == "//" {
+                    is_ignored = true;
+                    continue;
+                }
+                let path = Path::new(&folder).join(name.strip_prefix("./").unwrap_or(name));
+                // `.gitignore` files are always tracked. Otherwise, one could hide itself and other
+                // new files.
+                if is_ignored && !path.ends_with(".gitignore") {
+                    ignored.insert(path.to_string_lossy().into_owned());
+                    continue;
+                }
+                let bad = |e: io::Error| format!("{}: {e}", path.display());
+                let is_folder = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+                let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
+                let real = real.to_string_lossy().trim_end_matches('/').to_string();
+                // A nested repository is listed as a directory.
+                if is_folder {
+                    folders.push(real);
+                } else {
+                    files.insert(real);
+                }
             }
         }
         files.extend(self.list.files.keys().cloned());

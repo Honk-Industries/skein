@@ -272,6 +272,15 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
         return find_thread_by_path(name, &not_found);
     }
     let locations = thread_locations()?;
+    find_thread_in(name, &locations)
+}
+
+/// Find a thread within an already-enumerated `locations` slice (used by batch `skein show -j`).
+pub fn find_thread_in(name: &str, locations: &[ThreadLocation]) -> Result<ThreadLocation, Fail> {
+    let not_found = || Fail::from(format!("thread {name:?} not found")).hint("skein list");
+    if Path::new(name).is_absolute() {
+        return find_thread_by_path(name, &not_found);
+    }
     let (role_filter, bare) = match name.split_once(':') {
         Some((role, bare)) => (Some(role), bare),
         None => (None, name),
@@ -282,7 +291,7 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
     };
 
     let mut subagent_matches = false;
-    for location in &locations {
+    for location in locations {
         if role_matches(location) && location.subagent && location.name.starts_with(bare) {
             subagent_matches = true;
             break;
@@ -297,7 +306,7 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
 
     let wants_subagent = bare.contains('/');
     let mut narrowed = Vec::new();
-    for location in &locations {
+    for location in locations {
         if role_matches(location)
             && location.subagent == wants_subagent
             && location.name.starts_with(bare)
@@ -318,7 +327,7 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
         _ => {
             let mut names = Vec::new();
             for location in &final_matches {
-                names.push(location.display_name_among(&locations));
+                names.push(location.display_name_among(locations));
             }
             names.sort();
             names.truncate(6);

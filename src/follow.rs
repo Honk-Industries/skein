@@ -670,6 +670,7 @@ mod tests {
                  fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)",
             ])
             .arg(&live_path)
+            .stderr(std::process::Stdio::null())
             .status()
             .unwrap();
         assert!(

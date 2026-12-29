@@ -190,7 +190,7 @@ pub(super) const COMMANDS: &[Command] = &[
         name: "show",
         usage: "[-fjl] thread [page]",
         options: &["-f", "-j", "-l"],
-        takes: &["a thread", "a page"],
+        takes: &["a thread", "..."],
         optional_operands: 1,
         run: super::desk::show,
     },

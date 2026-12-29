@@ -658,8 +658,8 @@ impl Skein {
         }
     }
 
-    /// Read the activity and cost of subagents that are not known yet. Without them, the total would be
-    /// incomplete.
+    /// Read the activity and cost of subagents that are not known yet in a single batched
+    /// `skein show -j` process. Without them, the total would be incomplete.
     fn read_subagents(&mut self, who: &str) -> Result<(), String> {
         let unread = |assignment: &&Assignment| {
             assignment.all.is_none()
@@ -674,21 +674,26 @@ impl Skein {
             .filter(unread)
             .map(|assignment| assignment.name.clone())
             .collect();
-        for some in names.chunks(8) {
-            let program = &self.program;
-            let read: Vec<_> = std::thread::scope(|s| {
-                let all: Vec<_> = some
-                    .iter()
-                    .map(|name| s.spawn(move || read(program, name)))
-                    .collect();
-                all.into_iter()
-                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                    .collect()
-            });
-            for (name, a) in some.iter().zip(read) {
-                self.put(
-                    a.map_err(|e| format!("Failed to read the activity and cost of {name}: {e}"))?,
-                );
+        if names.is_empty() {
+            return Ok(());
+        }
+        let program = self.program.clone();
+        for chunk in names.chunks(32) {
+            let mut failed: Option<String> = None;
+            stream_batch(&program, chunk, |name, got| match got {
+                Ok(assignment) => {
+                    self.put(assignment);
+                    true
+                }
+                Err(e) => {
+                    failed = Some(format!(
+                        "Failed to read the activity and cost of {name}: {e}"
+                    ));
+                    false
+                }
+            })?;
+            if let Some(err) = failed {
+                return Err(err);
             }
         }
         Ok(())
@@ -1055,6 +1060,82 @@ fn ask_in(folder: Option<&str>, program: &Path, args: &[&str]) -> Result<Vec<Val
 /// Read a complete conversation in its current state.
 fn read(program: &Path, name: &str) -> Result<Assignment, String> {
     conversation(ask(program, &["show", "-j", name])?)
+}
+
+/// Read multiple conversations in a single `skein show -j <names...>` process, invoking `on_each`
+/// as each thread's final `state` (or `error`) line arrives.
+fn stream_batch(
+    program: &Path,
+    names: &[String],
+    mut on_each: impl FnMut(&str, Result<Assignment, String>) -> bool,
+) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    if names.len() == 1 {
+        let _ = on_each(&names[0], read(program, &names[0]));
+        return Ok(());
+    }
+    let mut args = Vec::with_capacity(names.len() + 2);
+    args.push("show");
+    args.push("-j");
+    for name in names {
+        args.push(name.as_str());
+    }
+    let mut child = command(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| not_started(program, &e).error)?;
+    let out = child.stdout.take().ok_or("no stdout")?;
+    let mut current: Vec<Value> = Vec::new();
+    let mut index = 0usize;
+    let mut stopped = false;
+    for line in BufReader::new(out).split(b'\n') {
+        let raw = line.map_err(|e| e.to_string())?;
+        if raw.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("`skein show -j` returned invalid output: {e}"))?;
+        if value["event"] == "error" && current.is_empty() {
+            let requested = names
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or_else(|| value["name"].as_str().unwrap_or(""));
+            let msg = value["error"]
+                .as_str()
+                .unwrap_or("failed to read thread")
+                .to_string();
+            index += 1;
+            if !on_each(requested, Err(msg)) {
+                stopped = true;
+                break;
+            }
+            continue;
+        }
+        let is_state = value["event"] == "state";
+        current.push(value);
+        if is_state {
+            let requested = names.get(index).map(String::as_str).unwrap_or("");
+            let got = conversation(std::mem::take(&mut current));
+            index += 1;
+            if !on_each(requested, got) {
+                stopped = true;
+                break;
+            }
+        }
+    }
+    if stopped {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !stopped && !output.status.success() {
+        return Err(Failure::of(&output.stderr).error);
+    }
+    Ok(())
 }
 
 /// Build a conversation from its events. The last line contains the state.
