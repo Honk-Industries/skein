@@ -235,6 +235,109 @@ def many(url):
     t.close()
 
 
+def landing(url):
+    """The landing screen continues the previous thread, while an explicit new thread stays blank."""
+    h = Home(url)
+    talk = h.dir + "/.config/skein/roles/talk.json"
+    json.dump({"routes": ["mock"], "system_prompt": "Talk."}, open(talk, "w"))
+    h.ask("-n", "earlier", "What came first?", replies=["The egg."])
+
+    t = Window(h, desk=False)
+    ok(
+        "on landing, empty Enter continues the previous thread and the status line does not announce a new thread",
+        t.until("Enter continues with earlier") is not None
+        and "Resume earlier with Enter, or type to start" in t.flat()
+        and "mock · on this computer" in t.flat()
+        and "a new thread" not in t.flat(),
+        t.screen(),
+    )
+    t.type("x")
+    ok(
+        "typing flips both the hint and the status line to a new thread",
+        t.until("Enter starts this as a new thread in ") is not None
+        and "mock · on this computer · a new thread in ~/work" in t.flat()
+        and "Resume earlier" not in t.flat()
+        and "continues with earlier" not in t.flat(),
+        t.screen(),
+    )
+    t.key("C-u", wait=0.3)
+    ok(
+        "clearing the line returns to the previous thread offer",
+        t.until("Enter continues with earlier") is not None
+        and "Resume earlier with Enter, or type to start" in t.flat()
+        and "a new thread" not in t.flat(),
+        t.screen(),
+    )
+    t.key("Right", wait=0.4)
+    ok("→ on the landing screen opens the previous thread", t.until("Say something to earlier") is not None, t.screen())
+
+    t.type("/new", wait=0.3)
+    ok("/new alone offers to open a blank new thread", "Enter opens a new thread" in t.flat(), t.screen())
+    t.key("Enter", wait=0.4)
+    ok(
+        "/new opens a blank new-thread composer",
+        t.until("What shall we do") is not None
+        and "Type a question to start a new thread" in t.flat()
+        and "mock · on this computer · a new thread in ~/work" in t.flat()
+        and "Resume earlier" not in t.flat()
+        and "Enter continues with earlier" not in t.flat(),
+        t.screen(),
+    )
+    n = Model.asked
+    t.key("Right", wait=0.3)
+    ok(
+        "→ does nothing in an explicit new thread",
+        "Say something to earlier" not in t.screen() and "What shall we do" in t.flat() and Model.asked == n,
+        t.screen(),
+    )
+    t.key("Enter", wait=0.4)
+    ok(
+        "empty Enter in an explicit new thread stays blank and sends nothing",
+        "What shall we do" in t.flat()
+        and "a new thread in ~/work" in t.flat()
+        and "Resume earlier" not in t.flat()
+        and "Say something to earlier" not in t.screen()
+        and Model.asked == n,
+        t.screen(),
+    )
+    t.close()
+
+    t = Window(h, desk=True)
+    t.key("n", wait=0.3)
+    ok(
+        "n in the list opens a new-thread composer",
+        "Type a question to start a new thread" in t.flat()
+        and "Resume earlier" not in t.flat()
+        and "What came first?" not in t.flat(),
+        t.screen(),
+    )
+    t.key("Enter", wait=0.4)
+    ok(
+        "empty Enter in a new thread from the list never opens the previous thread",
+        "What shall we do" in t.flat()
+        and "a new thread in ~/work" in t.flat()
+        and "Say something to earlier" not in t.screen()
+        and "Enter continues with earlier" not in t.flat(),
+        t.screen(),
+    )
+    t.close()
+
+    t = Window(h, desk=False)
+    t.until("Enter continues with earlier")
+    t.type("/role talk", wait=0.3)
+    t.key("Enter", wait=0.4)
+    ok(
+        "choosing a role for a new thread turns the landing screen into a new-thread composer",
+        t.until("role talk · a new thread in ~/work") is not None
+        and "Resume earlier" not in t.flat()
+        and "What came first?" not in t.flat()
+        and "Enter continues with earlier" not in t.flat(),
+        t.screen(),
+    )
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def one_thread(url):
     h = Home(url)
     open(h.work + "/lib/a.rs", "w").write("".join(f"fn step_{n}() {{}}\n" for n in range(1, 31)))
@@ -1105,7 +1208,7 @@ def helping(url):
     # Long enough to fill the window. In an emptier one, tmux moves rows out of reach when wrapping them.
     t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of text." for n in range(24)))
     t.key("Enter")
-    ok("each subagent has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 subagents" in t.screen(), t.screen())
+    ok("each subagent has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 of 3 subagents" in t.screen(), t.screen())
     # The list states where a subagent failed, in every layout, and not as a failure of the thread.
     for w, high in ((151, 44), (80, 24), (50, 30), (60, 14), (40, 20)):
         g = Window(h, w, high, desk=False)
@@ -1120,7 +1223,7 @@ def helping(url):
     for w, high in ((200, 58), (130, 40), (130, 18), (90, 34), tuple(map(int, first))):
         t.size(w, high)
         rows = [len(re.findall(rf"(?m)^\W*{n} +(?:writing|failed)", t.screen())) for n in ("finder", "counter", "moon")]
-        ok(f"{w} columns: each subagent has its own row", rows == [1, 1, 1] and "waiting for 2 subagents" in t.flat(), t.screen())
+        ok(f"{w} columns: each subagent has its own row", rows == [1, 1, 1] and "waiting for 2 of 3 subagents" in t.flat(), t.screen())
     here = int(re.search(r":(\d+)", url)[1])
     ok("each subagent uses its own provider, model and effort", {w for w in Model.where if w[1] == "small-mock"} == {(other.server_port, "small-mock", "low")} and (here, "mock", None) in Model.where and other.server_port != here, Model.where)
     show(t, "live")
@@ -1134,11 +1237,11 @@ def helping(url):
     ok("Enter opens a subagent with its commands and partial response", "> Find step five." in s and "grep -n step_5" in s and "It is" in s, s)
     show(t, "one")
     t.key("Left", "Left", wait=0.4)
-    ok("← returns to the lead, which is still followed", "waiting for 2 subagents" in t.screen(), t.screen())
+    ok("← returns to the lead, which is still followed", "waiting for 2 of 3 subagents" in t.screen(), t.screen())
     t.type("/stop counter")
     ok("/stop can stop a single subagent", "Enter, or Ctrl-C again, stops" in t.flat(), t.screen())
     t.key("Enter")
-    ok("the other subagents continue after one is stopped", t.until(r"counter +stopped") and "waiting for 1 subagent" in t.screen(), t.screen())
+    ok("the other subagents continue after one is stopped", t.until(r"counter +stopped") and "waiting for 1 of 3 subagents" in t.screen(), t.screen())
     # The user opens the subagent that is still working, and changes a different one from there.
     t.type("/subagents")
     t.key("Enter", wait=0.3)
@@ -1372,6 +1475,16 @@ def conversing(url):
     t.close()
 
     t = Window(h, 100, 34, desk=False)
+    ok(
+        "the landing screen in the home directory still uses talk for the next new thread",
+        t.until("Resume .* with Enter, or type to start")
+        and "role talk" in t.flat()
+        and "role talk · a new thread in" not in t.flat()
+        and "mock · on this computer" in t.flat(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.3)
+    t.key("n", wait=0.3)
     ok("the next new thread in the home directory also uses talk", t.until("role talk · a new thread in ~"), t.screen())
     t.close()
 
@@ -2148,7 +2261,17 @@ def choosing(url):
     ok("the new thread uses the selected model", t.until("Dearly.") and Model.bodies[-1]["provider"]["only"] == ["acme"], t.screen())
     t.close()
     t = Window(h, desk=False)
-    ok("the selection applies to one new thread only", "mock · on this computer · a new thread in ~/work" in t.flat(), t.screen())
+    ok(
+        "the selection applies to one new thread only",
+        t.until("Resume .* with Enter, or type to start") is not None
+        and "mock · on this computer" in t.flat()
+        and "acme at" not in t.flat()
+        and "a new thread in" not in t.flat(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.3)
+    t.key("n", wait=0.3)
+    ok("a new thread in ~/work uses the default model again", t.until("mock · on this computer · a new thread in ~/work") is not None and "acme at" not in t.flat(), t.screen())
     t.type("/effort hi", wait=0.3)
     ok("a route without listed efforts can't be pinned", "doesn't list the efforts" in t.flat(), t.screen())
     t.key("Escape")
@@ -2232,7 +2355,7 @@ def pinning(h, conf, url):
     ok("the pin can be removed", marked("pinned-question") == "* default  not set" and "effort high" not in t.flat().split("% Say")[1], t.screen())
     t.close()
     t = Window(h, desk=False)
-    ok("a new thread does not inherit the pin of the last one", "pinned" not in t.flat().split("last checked")[-1], t.screen())
+    ok("a new thread does not inherit the pin of the last one", ", pinned" not in t.flat(), t.screen())
     t.close()
     open(conf + "roles/look.json", "w").write(old)
 
@@ -2450,7 +2573,16 @@ def acting(h):
     ok("a role without file access gets no tools", "tools" not in Model.bodies[-1] and Model.bodies[-1]["messages"][0]["content"] == "Talk.", Model.bodies[-1])
     t.close()
     t = Window(h, desk=False)
-    ok("the following thread uses the default role", t.until("a new thread in") and "role talk" not in t.flat(), t.screen())
+    ok(
+        "the landing screen uses the default role",
+        t.until("Resume .* with Enter, or type to start") is not None
+        and "mock · on this computer" in t.flat()
+        and "role talk" not in t.flat(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.3)
+    t.key("n", wait=0.3)
+    ok("the following new thread uses the default role", t.until("mock · on this computer · a new thread in") is not None and "role talk" not in t.flat(), t.screen())
     t.close()
     os.remove(roles + "talk.json")
     t = before
@@ -2745,7 +2877,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring"]]
+PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

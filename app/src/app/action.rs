@@ -110,14 +110,21 @@ impl App {
                     };
                     (EnterAction::Navigate(target), self.hint_line(&what))
                 }
-                (None, _) => match view::last_conversation_here(&self.m)
-                    .filter(|_| *self.destination() == Destination::Start)
-                {
-                    Some(agent) => (
-                        EnterAction::Navigate(Target::Talk(agent.who.clone())),
-                        self.hint_line(&format!("Enter continues with {}", agent.name)),
+                (None, _) => match self.destination() {
+                    Destination::Start { resume: true } => {
+                        match view::last_conversation_here(&self.m) {
+                            Some(agent) => (
+                                EnterAction::Navigate(Target::Talk(agent.who.clone())),
+                                self.hint_line(&format!("Enter continues with {}", agent.name)),
+                            ),
+                            None => (EnterAction::Nothing, self.hint_line("")),
+                        }
+                    }
+                    Destination::Start { resume: false } => (
+                        EnterAction::Nothing,
+                        self.hint_line("Type a question to start a new thread · /role · /model"),
                     ),
-                    None => (EnterAction::Nothing, self.hint_line("")),
+                    _ => (EnterAction::Nothing, self.hint_line("")),
                 },
             };
         }
@@ -732,7 +739,10 @@ impl App {
             };
         }
         match verb {
-            "new" if args.is_empty() => no("Add your question: /new ..."),
+            "new" if args.is_empty() => (
+                EnterAction::Show(Destination::Start { resume: false }),
+                "Enter opens a new thread".into(),
+            ),
             "new" => self.start(args),
             "show" => {
                 let agent = which!();

@@ -26,6 +26,17 @@ fn item(name: &str) -> Item {
 }
 
 impl App {
+    /// The user has configured a model, role or effort for the next new thread. On the landing screen,
+    /// starting a new thread is now the explicit intent, so Enter on an empty line must no longer reopen
+    /// the previous thread.
+    fn explicit_new_thread(&mut self) {
+        for frame in self.stack.iter_mut().rev() {
+            if matches!(frame.destination, Destination::Start { resume: true }) {
+                frame.destination = Destination::Start { resume: false };
+            }
+        }
+    }
+
     /// Open a menu with an initial filter.
     pub(super) fn choose(&mut self, what: MenuKind, text: &str) {
         match self.menu(&what) {
@@ -814,6 +825,9 @@ impl App {
                     .is_some_and(|c| c.current && c.changed.is_none())
                     && effort.is_none()
                 {
+                    if who.is_empty() {
+                        self.explicit_new_thread();
+                    }
                     self.menus.clear();
                     return Ok(false);
                 }
@@ -835,7 +849,12 @@ impl App {
                     tier,
                 );
             }
-            MenuKind::Effort if i.now => self.menus.clear(),
+            MenuKind::Effort if i.now => {
+                if who.is_empty() {
+                    self.explicit_new_thread();
+                }
+                self.menus.clear();
+            }
             MenuKind::Effort => {
                 let told = match i.id.as_str() {
                     UNPINNED => "The pin was removed. The effort of the route is used.".into(),
@@ -843,7 +862,11 @@ impl App {
                         format!("Effort {level} is pinned for all models until you change it.")
                     }
                 };
+                let fresh = who.is_empty();
                 if self.act(Act::Effort { who, level: i.id }).is_some() {
+                    if fresh {
+                        self.explicit_new_thread();
+                    }
                     self.menus.clear();
                     self.note = Some(told);
                 }
@@ -869,7 +892,12 @@ impl App {
                     Err(e) => self.note = Some(e),
                 }
             }
-            MenuKind::Role if i.now => self.menus.clear(),
+            MenuKind::Role if i.now => {
+                if who.is_empty() {
+                    self.explicit_new_thread();
+                }
+                self.menus.clear();
+            }
             MenuKind::Role => {
                 if self.use_role(&i.id) {
                     self.menus.clear();
@@ -979,6 +1007,9 @@ impl App {
             effort,
         };
         if self.act(act).is_some() {
+            if who.is_empty() {
+                self.explicit_new_thread();
+            }
             self.menus.clear();
             self.note = Some(format!("{whose} with {name}{by}."));
         }
@@ -1006,7 +1037,10 @@ impl App {
                 self.menus.clear();
                 self.go(Destination::Talk(name));
             }
-            Some(_) => self.note = Some(format!("The next new thread uses role {role}.")),
+            Some(_) => {
+                self.explicit_new_thread();
+                self.note = Some(format!("The next new thread uses role {role}."));
+            }
             None => return false,
         }
         true

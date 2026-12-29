@@ -4,7 +4,9 @@
 use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
-use crate::event::{Act, Ask, Cost, Ev, Event, How, Kind, PerformedAct, Sent, Used, World};
+use crate::event::{
+    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, Sent, Used, World,
+};
 use std::collections::HashMap;
 
 /// Why a thread wasn't found.
@@ -171,7 +173,10 @@ pub enum Entry {
         lead: bool,
     },
     Route(String),
-    Differs(String),
+    Differs {
+        text: String,
+        kind: DiffersKind,
+    },
     Undone {
         what: String,
         of: Vec<String>,
@@ -416,6 +421,12 @@ impl Model {
         for agent in &mut model.agents {
             if let Some(fact) = world.fact(&agent.who) {
                 agent.state = State::of(&fact.state);
+                if fact.began > 0 && agent.began == 0 {
+                    agent.began = fact.began;
+                    if agent.turn == 0 && agent.busy() {
+                        agent.turn = fact.began;
+                    }
+                }
                 (agent.detail, agent.resume_command, agent.folder) = (
                     fact.detail.clone(),
                     fact.resume_command.clone(),
@@ -580,7 +591,13 @@ impl Model {
                 agent.route = r.clone();
                 put(agent, Entry::Route(r.clone()));
             }
-            Ev::Differs(what) => put(agent, Entry::Differs(what.clone())),
+            Ev::Differs { text, kind } => put(
+                agent,
+                Entry::Differs {
+                    text: text.clone(),
+                    kind: *kind,
+                },
+            ),
             Ev::Undone { what, of } => put(
                 agent,
                 Entry::Undone {

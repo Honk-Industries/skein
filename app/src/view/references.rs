@@ -1671,13 +1671,14 @@ pub(crate) const NOTHING: &str = "Nothing needs your attention.";
 
 /// `start_problem`: why a new thread can't be started. `role`: the selected role, which is described further
 /// below the input line. `writes`: whether a new thread can change files. `blind`: set if it has no file
-/// access, and whether it can use the web.
+/// access, and whether it can use the web. `resume`: whether to offer the previous thread of this directory.
 pub fn start_page(
     model: &Model,
     start_problem: Option<&str>,
     role: Option<&str>,
     writes: bool,
     blind: Option<bool>,
+    resume: bool,
     width: usize,
 ) -> Vec<Row> {
     let mut all = attention_summary(model);
@@ -1721,7 +1722,12 @@ pub fn start_page(
             out.extend(prose(words, S::Dim, 0, width));
         }
     }
-    if let Some(a) = last_conversation_here(model) {
+    let previous = if resume {
+        last_conversation_here(model)
+    } else {
+        None
+    };
+    if let Some(a) = previous {
         out.push(Row::new());
         out.extend(spread(
             vec![

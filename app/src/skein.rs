@@ -1105,6 +1105,7 @@ fn assignment(value: &Value) -> Result<Assignment, String> {
             let words = picture::aside(&text("text")?, &picture::names(&w["pictures"]), " ");
             Some((text("id")?, words, w["later"].as_bool()?))
         });
+    let began = began.min(now());
     let fact = Fact {
         state,
         detail: or_null("detail")?,
@@ -1112,6 +1113,7 @@ fn assignment(value: &Value) -> Result<Assignment, String> {
         too_long,
         needs,
         changed,
+        began,
         asked: now(),
         folder,
         here,
@@ -1161,7 +1163,7 @@ fn assignment(value: &Value) -> Result<Assignment, String> {
         subagent: value["subagent"].as_bool().ok_or_else(|| bad("subagent"))?,
         asked: picture::brief(&or_null("asked")?, &picture::names(&value["asked_with"])),
         answer: or_null("answer")?,
-        began: began.min(now()),
+        began,
         fact,
         ask,
         all: None,

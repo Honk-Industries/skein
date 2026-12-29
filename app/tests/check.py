@@ -348,6 +348,77 @@ def paging():
     t.close()
 
 
+def starting():
+    """The landing screen resumes the previous thread; an explicit new thread stays blank."""
+    t = T(100, 34, "")
+    flat = lambda: " ".join(t.screen().split())
+    s = t.until("Enter continues with ")
+    ok(
+        "on landing, the hint continues the previous thread and the status line offers to resume it",
+        s is not None
+        and "not sure about?" in s
+        and "Resume " in flat()
+        and "with Enter, or type to start" in flat()
+        and "a new thread" not in flat(),
+        t.screen(),
+    )
+    t.type("x")
+    ok(
+        "typing flips the hint and the status line to a new thread together",
+        t.until("Enter starts this as a new thread") is not None
+        and "continues with" not in flat()
+        and "Resume " not in flat(),
+        t.screen(),
+    )
+    t.key("C-u", wait=0.3)
+    ok("clearing the line returns to the previous thread offer", t.until("Enter continues with ") is not None, t.screen())
+    t.key("Right", wait=0.4)
+    ok("→ on landing opens the previous thread", "Say something to " in t.screen(), t.screen())
+
+    t.type("/new", wait=0.3)
+    ok("/new alone offers to open a blank new thread", "Enter opens a new thread" in flat(), t.screen())
+    t.key("Enter", wait=0.4)
+    ok(
+        "/new opens a blank new-thread composer",
+        "What shall we do" in flat()
+        and "Type a question to start a new thread" in flat()
+        and "Resume " not in flat()
+        and "Enter continues with " not in flat(),
+        t.screen(),
+    )
+    t.key("Right", wait=0.3)
+    ok("→ does nothing in an explicit new thread", "What shall we do" in flat() and "Say something to " not in t.screen(), t.screen())
+    t.key("Enter", wait=0.4)
+    ok(
+        "empty Enter in an explicit new thread stays blank",
+        "What shall we do" in flat()
+        and "Type a question to start a new thread" in flat()
+        and "Say something to " not in t.screen(),
+        t.screen(),
+    )
+    t.close()
+
+    t = T(100, 30, "desk")
+    t.key("n", wait=0.3)
+    ok(
+        "n in the list opens a new-thread composer",
+        "Type a question to start a new thread" in flat()
+        and "not sure about?" not in t.screen()
+        and "Resume " not in flat(),
+        t.screen(),
+    )
+    t.key("Enter", wait=0.4)
+    ok(
+        "empty Enter in a new thread from the list never opens the previous thread",
+        "What shall we do" in flat()
+        and "Type a question to start a new thread" in flat()
+        and "Say something to " not in t.screen()
+        and "Enter continues with " not in flat(),
+        t.screen(),
+    )
+    t.close()
+
+
 def talking():
     t = T(90, 28, "open mock-flake")
     ok("an opened conversation shows its answer", "0 of 120" in t.screen(), t.screen())
@@ -1080,7 +1151,7 @@ def terminal():
 def subagents():
     t = T(100, 40, "open heat-pumps")
     s = t.screen()
-    ok("each working subagent has a row, and a subagent that needs the user is marked", re.search(r"(?m)^  \? utility-rebate +needs you: May I", s) and "waiting for 6 subagents" in s and "→ subagents" in s, s)
+    ok("each working subagent has a row, and a subagent that needs the user is marked", re.search(r"(?m)^  \? utility-rebate +needs you: May I", s) and "waiting for 6 of 7 subagents" in s and "→ subagents" in s, s)
     t.key("Right")
     s = t.screen()
     ok("→ lists the subagents with task, state, model and cost", "The subagents of heat-pumps" in s and "contract-traps  failed" in s and "needs a membership" in s and "gpt-6-luna · 3 requests" in s, s)
@@ -1094,7 +1165,7 @@ def subagents():
     t.key("Left")
     ok("← returns to the list of subagents", "The subagents of heat-pumps" in t.screen(), t.screen())
     t.key("Left")
-    ok("← returns to the lead", "Say something to heat-pumps" in t.screen() and "waiting for 6 subagents" in t.screen(), t.screen())
+    ok("← returns to the lead", "Say something to heat-pumps" in t.screen() and "waiting for 6 of 7 subagents" in t.screen(), t.screen())
     t.cli("stop", "heat-pumps/utility-rebate")
     t.cli("stop", "heat-pumps/quotes")
     ok("a stopped subagent is marked, and the others continue", t.until(r"quotes +stopped"), t.screen())
@@ -1245,7 +1316,7 @@ if __name__ == "__main__":
     files()
     # Each has its own terminals and spends most of its time waiting.
     with ThreadPoolExecutor(4) as pool:
-        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, subagents, workflow)]:
+        for done in [pool.submit(part) for part in (goose, reading, following, paging, dismissing, sizes, filling, moving, hints, still, starting, talking, leaving, deciding, finding, refusing, hostile, typing, looks, terminal, subagents, workflow)]:
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)

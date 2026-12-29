@@ -67,9 +67,11 @@ pub(crate) fn wide_row(
         if left.is_none() && mid.is_none() && right.is_none() {
             return out;
         }
-        let mut row = left.unwrap_or_default();
+        let mut row =
+            left.map_or_else(Row::new, |who| crate::text::fit(&who, at.saturating_sub(2)));
         if let Some(mid) = mid {
-            row.push(p(S::Plain, " ".repeat(at.saturating_sub(row_width(&row)))));
+            let space = at.saturating_sub(row_width(&row)).max(2);
+            row.push(p(S::Plain, " ".repeat(space)));
             row.extend(mid);
         }
         out.extend(spread(row, right.unwrap_or_default(), width));
@@ -538,14 +540,23 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
             cost(&x.spend),
             clock(x.last, model.now),
         );
+        let reason = summary(model, x).1;
+        let failure_reason = !x.busy()
+            && matches!(x.state, State::Failed | State::Damaged | State::Stopped)
+            && !reason.is_empty();
         let activity_text = if x.busy() {
             one_line(&x.current_activity())
         } else {
-            summary(model, x).1
+            reason.clone()
         };
         let said = |w: usize| {
             let mut rows = at_most(S::Plain, &one_line(&x.title), w, most);
-            if !activity_text.is_empty() && activity_text != one_line(&x.title) {
+            if failure_reason {
+                // Reserve at least one line for the failure reason, even under height pressure.
+                if reason != one_line(&x.title) {
+                    rows.extend(at_most(S::Plain, &reason, w, most.max(1)));
+                }
+            } else if !activity_text.is_empty() && activity_text != one_line(&x.title) {
                 rows.extend(match x.busy() {
                     true => at_most(S::Dim, &activity_text, w, most),
                     false => last_answer_rows(model, x, w, most),
@@ -654,12 +665,13 @@ pub(crate) fn model_name(route: &str) -> &str {
 
 /// The results of the subagents started by a step, one per row.
 pub(crate) fn sent_rows(sent: &[Sent], yarn: u8, width: usize) -> Vec<Row> {
-    let name_w = sent
+    let max_name = sent
         .iter()
         .map(|s| display_width(&s.name))
         .max()
-        .unwrap_or(0)
-        .min(20);
+        .unwrap_or(0);
+    let cap = (width / 3).clamp(20, 44);
+    let name_w = max_name.min(cap).min(width.saturating_sub(24).max(12));
     let mut out = Vec::new();
     for subagent in sent.iter().filter(|candidate| !candidate.state.is_empty()) {
         let state = State::of(&subagent.state);
@@ -688,6 +700,11 @@ pub(crate) fn sent_rows(sent: &[Sent], yarn: u8, width: usize) -> Vec<Row> {
             spans.push(p(model_style(&model_text, S::Dim), model_text));
             spans.push(p(S::Dim, plural(subagent.requests as usize, "request")));
             spans.push(p(S::Dim, subagent.cost.clone()));
+        }
+        if let Some(ms) = subagent.duration_ms {
+            if ms > 0 {
+                spans.push(p(S::Dim, dur(ms)));
+            }
         }
         let col = name_w + 4;
         let plain_width: usize = spans
@@ -752,12 +769,9 @@ pub(crate) fn at_work(model: &Model, agent: &Agent, width: usize, most: usize) -
         .concat();
         return vec![row];
     }
-    let name_w = rows
-        .iter()
-        .map(|r| display_width(r.0))
-        .max()
-        .unwrap_or(0)
-        .min(20);
+    let max_name = rows.iter().map(|r| display_width(r.0)).max().unwrap_or(0);
+    let cap = (width / 3).clamp(20, 44);
+    let name_w = max_name.min(cap).min(width.saturating_sub(24).max(12));
     let mut out = Vec::new();
     for (name, x) in rows {
         let name = p(S::Plain, format!(" {}  ", pad(name, name_w)));
@@ -770,13 +784,26 @@ pub(crate) fn at_work(model: &Model, agent: &Agent, width: usize, most: usize) -
             ]);
             continue;
         };
-        let model = model_name(&x.route);
-        let mut right = Row::new();
-        if !model.is_empty() {
-            right.push(p(model_style(model, S::Dim), model));
-            right.push(p(S::Dim, " · "));
+        let route_model = model_name(&x.route);
+        let mut facts: Vec<Row> = Vec::new();
+        if !route_model.is_empty() {
+            facts.push(vec![p(model_style(route_model, S::Dim), route_model)]);
         }
-        right.push(p(S::Dim, cost(&x.spend)));
+        facts.push(vec![p(S::Dim, cost(&x.spend))]);
+        let start = if x.began > 0 { x.began } else { x.turn };
+        if start > 0 && model.now > start {
+            facts.push(vec![p(S::Dim, dur(model.now - start))]);
+        }
+        let join = |facts: &[Row]| {
+            let mut row = Row::new();
+            for (i, fact) in facts.iter().enumerate() {
+                if i > 0 {
+                    row.push(p(S::Dim, " · "));
+                }
+                row.extend(fact.iter().cloned());
+            }
+            row
+        };
         let (style, what) = match &x.ask {
             Some(q) => (S::Need, format!("needs you: {}", one_line(&q.title))),
             None if x.busy() => (S::Plain, one_line(&x.current_activity())),
@@ -784,11 +811,11 @@ pub(crate) fn at_work(model: &Model, agent: &Agent, width: usize, most: usize) -
         };
         let left = vec![p(S::Plain, "  "), mark(x), name];
         let used = row_width(&left);
-        let right = if width < used + row_width(&right) + 26 {
-            Row::new()
-        } else {
-            right
-        };
+        let mut right = join(&facts);
+        while !right.is_empty() && width < used + row_width(&right) + 26 {
+            facts.remove(0);
+            right = join(&facts);
+        }
         let room = width.saturating_sub(used + row_width(&right) + 2);
         out.extend(spread(
             [left, vec![p(style, cut(&what, room))]].concat(),

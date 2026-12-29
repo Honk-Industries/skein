@@ -14,7 +14,7 @@ impl App {
     pub(super) fn typing(&self) -> bool {
         matches!(
             self.destination(),
-            Destination::Talk(_) | Destination::Start | Destination::Question(_)
+            Destination::Talk(_) | Destination::Start { .. } | Destination::Question(_)
         ) || self.stack.last().is_some_and(|s| s.typing)
     }
 
@@ -75,7 +75,7 @@ impl App {
                     .previous_destination
                     .take()
                     .filter(|previous| previous.who().is_none_or(|w| self.m.get(w).is_some()));
-                self.go(to.unwrap_or(Destination::Start));
+                self.go(to.unwrap_or(Destination::Start { resume: true }));
             }
             Key::Esc => self.back(),
             // These keys apply to the input line, which a page doesn't have.
@@ -119,7 +119,7 @@ impl App {
                     });
                 }
             }
-            "n" | "i" if desk => self.go(Destination::Start),
+            "n" | "i" if desk => self.go(Destination::Start { resume: false }),
             "n" => self.next_hit(1),
             "N" => self.next_hit(-1),
             "i" => self.focus_input(""),

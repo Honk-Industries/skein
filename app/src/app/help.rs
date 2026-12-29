@@ -13,7 +13,7 @@ impl App {
         let talk: Keys = &[
         ("Enter", "the action described below the input line. Twice while a thread is working: stop the current step and read your message now", "the action described below the input line"),
         ("↑ ↓", "navigate the input history. Ctrl-R searches it", "="),
-        ("→", "on an empty line: select references in the last answer or, while subagents are working, a subagent", "on an empty line: select references in the last answer"),
+        ("→", "on an empty line: on the start screen when a previous thread is offered, open it; in a thread, select references in the last answer or, while subagents are working, a subagent", "on an empty line: on the start screen when a previous thread is offered, open it; in a thread, select references in the last answer"),
         ("←", "on an empty line: go back, and finally to the list. Alt-→ goes forward again", "="),
         ("Ctrl-B", "on an empty line: the whole thread, starting at its end. So does Page Up. Ctrl-T lists its turns by your messages", "="),
         ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
@@ -153,7 +153,13 @@ impl App {
     /// The keys and commands relevant to the page from which help was opened, as named in the help text.
     fn useful(&self) -> Vec<&'static str> {
         match self.destination() {
-            Destination::Start => vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"],
+            Destination::Start { resume } => {
+                let mut keys = vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"];
+                if *resume && view::last_conversation_here(&self.m).is_some() {
+                    keys.push("→");
+                }
+                keys
+            }
             Destination::Desk => vec![
                 "j k  ↑ ↓",
                 "l  → Enter",

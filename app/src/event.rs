@@ -80,6 +80,8 @@ pub struct Sent {
     pub model: String,
     pub requests: u64,
     pub cost: String,
+    /// The elapsed wall-clock time in milliseconds, if recorded.
+    pub duration_ms: Option<u64>,
 }
 
 /// The resource usage of a command, if recorded: CPU time and the peak memory usage of a single process.
@@ -87,6 +89,15 @@ pub struct Sent {
 pub struct Used {
     pub cpu: Ms,
     pub peak: Option<u64>,
+}
+
+/// Whether a deviation reported by the provider is a mismatch or informational.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiffersKind {
+    /// A requested effort or tier differed from what the provider reported.
+    Mismatch,
+    /// No tier was requested, but the provider reported non-default metadata.
+    Info,
 }
 
 #[derive(Clone, Debug)]
@@ -122,7 +133,10 @@ pub enum Ev {
     /// Used only in recordings: the text being typed by the user.
     Draft(String),
     /// The provider reports a deviation from the request.
-    Differs(String),
+    Differs {
+        text: String,
+        kind: DiffersKind,
+    },
     /// The user reverted the changes of a turn. `of`: the commands that made them.
     Undone {
         what: String,
@@ -319,6 +333,8 @@ pub struct Fact {
     /// unknown cost.
     pub needs: Option<String>,
     pub changed: Ms,
+    /// When the thread began.
+    pub began: Ms,
     /// When the state was read.
     pub asked: Ms,
     /// The directory of the thread, if recorded.

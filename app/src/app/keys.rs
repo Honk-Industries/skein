@@ -284,11 +284,12 @@ impl App {
                     ));
                 }
             }
-            (Destination::Start, _) => {
+            (Destination::Start { resume: true }, _) => {
                 if let Some(who) = view::last_conversation_here(&self.m).map(|a| a.who.clone()) {
                     self.go(Destination::Talk(who));
                 }
             }
+            (Destination::Start { resume: false }, _) => {}
             (_, None | Some(Target::Line(_))) => {}
             // Navigating must not cause an action.
             (_, Some(Target::Undo)) => {
@@ -366,7 +367,7 @@ impl App {
         }
         if !matches!(
             self.destination(),
-            Destination::Talk(_) | Destination::Start
+            Destination::Talk(_) | Destination::Start { .. }
         ) {
             self.select(by);
             return;
@@ -938,9 +939,9 @@ impl App {
                 done(self);
                 if !matches!(
                     self.destination(),
-                    Destination::Start | Destination::Talk(_)
+                    Destination::Start { .. } | Destination::Talk(_)
                 ) {
-                    self.go(Destination::Start);
+                    self.go(Destination::Start { resume: true });
                 }
                 self.goose.dogs = Some((now(), None));
             }

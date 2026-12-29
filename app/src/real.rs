@@ -5,7 +5,7 @@
 //! durations of each step, without any pauses.
 
 use crate::context::Context;
-use crate::event::{now, Ask, Cost, Ev, Event, How, Kind, Ms, Sent, Used};
+use crate::event::{now, Ask, Cost, DiffersKind, Ev, Event, How, Kind, Ms, Sent, Used};
 use crate::model::Spend;
 use crate::picture;
 use serde_json::Value;
@@ -84,6 +84,7 @@ fn sent(value: &Value) -> Vec<Sent> {
         model: words(h, "model"),
         requests: h["requests"].as_u64().unwrap_or(0),
         cost: words(h, "cost"),
+        duration_ms: h["duration_ms"].as_u64(),
         sources: cited(h)
             .filter_map(|c| Some((c["file"].as_str()?.into(), words(c, "address"))))
             .collect(),
@@ -338,8 +339,21 @@ impl ThreadHistory {
                 };
                 self.put(reply);
                 let differs = value["differs"].as_str().map(str::to_string);
+                let kind = match value["differs_kind"].as_str() {
+                    Some("info") => DiffersKind::Info,
+                    Some("mismatch") => DiffersKind::Mismatch,
+                    _ => match differs.as_deref() {
+                        Some(d)
+                            if d.starts_with("no tier was requested,")
+                                || d.starts_with("no tier was asked for,") =>
+                        {
+                            DiffersKind::Info
+                        }
+                        _ => DiffersKind::Mismatch,
+                    },
+                };
                 if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
-                    self.put(Ev::Differs(d));
+                    self.put(Ev::Differs { text: d, kind });
                 }
                 self.differs = differs;
                 let words = text(value, "text")?;

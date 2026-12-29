@@ -32,8 +32,11 @@ const IMAGES_SEPARATOR: &str = " · with ";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Destination {
     Desk,
-    /// The start page, with a greeting and an empty input line.
-    Start,
+    /// The start page, with a greeting and an empty input line. `resume` is true when Enter on an empty
+    /// line continues the previous thread of this directory instead of starting a new one.
+    Start {
+        resume: bool,
+    },
     Code(String, String),
     /// Lines of a file as the model received them, and the entry that refers to them.
     Saw(String, String, usize, usize, usize),
@@ -488,7 +491,7 @@ impl App {
         app.go(Destination::Desk);
         app.go(match start {
             Some(who) => Destination::Talk(who),
-            None => Destination::Start,
+            None => Destination::Start { resume: true },
         });
         Ok(app)
     }

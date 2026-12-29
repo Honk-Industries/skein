@@ -1,5 +1,5 @@
 use super::*;
-use crate::event::{Act, Ev, Event, PerformedAct, World};
+use crate::event::{Act, Cost, DiffersKind, Ev, Event, PerformedAct, World};
 
 struct EmptyWorld;
 impl World for EmptyWorld {
@@ -481,5 +481,583 @@ fn cited_page_that_was_never_read_is_reported() {
     assert!(
         rows.contains("kernel names 7.txt: there is no such page."),
         "{rows}"
+    );
+}
+
+fn open_ev(title: &str, lead: bool) -> Ev {
+    Ev::Open {
+        title: title.into(),
+        role: "look".into(),
+        route: "small-mock".into(),
+        reach: "role look".into(),
+        blind: false,
+        lead,
+        timed: true,
+    }
+}
+
+fn model_of(events: Vec<Event>, now: Ms) -> Model {
+    Model::build(&EmptyWorld, &events, now)
+}
+
+fn row_text(rows: &[Row]) -> String {
+    rows.iter()
+        .map(|row| row.iter().map(|x| x.1.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn multiline_commands_preserve_lines_and_do_not_truncate_more_when_wider() {
+    let four = "for f in a b; do\n    echo \"$f\"\ndone\necho done";
+    for w in [60, 80, 120, 160] {
+        let events = vec![
+            Event {
+                at: 0,
+                who: "t".into(),
+                ev: open_ev("Run", false),
+            },
+            Event {
+                at: 1,
+                who: "t".into(),
+                ev: Ev::Turn,
+            },
+            Event {
+                at: 2,
+                who: "t".into(),
+                ev: Ev::Tool {
+                    id: "run".into(),
+                    verb: "ran".into(),
+                    arg: four.into(),
+                },
+            },
+        ];
+        let m = model_of(events, 1000);
+        let rows = entry_rows(m.get("t").unwrap(), 1, w);
+        let text = row_text(&rows);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("│ $ for f in a b; do")),
+            "{w}: {text}"
+        );
+        assert!(lines.contains(&"│       echo \"$f\""), "{w}: {text}");
+        assert!(lines.contains(&"│   done"), "{w}: {text}");
+        assert!(lines.contains(&"│   echo done"), "{w}: {text}");
+        assert!(rows.iter().all(|row| row_width(row) <= w), "{w}: {text}");
+    }
+    let long =
+        "grep -R \"a long pattern\" src/app/file_one.rs src/app/file_two.rs src/app/file_three.rs";
+    let render = |w: usize| {
+        let events = vec![
+            Event {
+                at: 0,
+                who: "t".into(),
+                ev: open_ev("Run", false),
+            },
+            Event {
+                at: 1,
+                who: "t".into(),
+                ev: Ev::Turn,
+            },
+            Event {
+                at: 2,
+                who: "t".into(),
+                ev: Ev::Tool {
+                    id: "run".into(),
+                    verb: "ran".into(),
+                    arg: long.into(),
+                },
+            },
+        ];
+        let m = model_of(events, 1000);
+        let rows = entry_rows(m.get("t").unwrap(), 1, w);
+        let text = row_text(&rows);
+        (rows, text)
+    };
+    let (_, narrow) = render(60);
+    let (wide_rows, wide) = render(160);
+    assert!(narrow.contains("grep -R"), "{narrow}");
+    assert!(wide.contains(long), "{wide}");
+    assert!(!wide.contains('…'), "{wide}");
+    assert!(wide_rows.iter().all(|row| row_width(row) <= 160));
+    let path = "a-directory/with-several-parts/and-another-part/a-file-with-a-long-name.rs";
+    let events = vec![
+        Event {
+            at: 0,
+            who: "t".into(),
+            ev: open_ev("Read", false),
+        },
+        Event {
+            at: 1,
+            who: "t".into(),
+            ev: Ev::Turn,
+        },
+        Event {
+            at: 2,
+            who: "t".into(),
+            ev: Ev::Tool {
+                id: "read".into(),
+                verb: "read".into(),
+                arg: path.into(),
+            },
+        },
+    ];
+    let m = model_of(events, 1000);
+    for w in [60, 80, 120, 160] {
+        let rows = entry_rows(m.get("t").unwrap(), 1, w);
+        let text = row_text(&rows);
+        if w >= 120 {
+            assert!(text.contains(path), "{w}: {text}");
+        }
+        assert!(rows.iter().all(|row| row_width(row) <= w), "{w}: {text}");
+    }
+}
+
+#[test]
+fn long_heredoc_folds_after_eight_lines() {
+    let heredoc = "cat > notes.txt <<'EOF'\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nEOF";
+    for w in [60, 80, 120, 160] {
+        let rows = tool_rows(
+            "ran",
+            heredoc,
+            Some(("ok", How::Done)),
+            1200,
+            0,
+            Some(5),
+            w - 2,
+        );
+        let text = row_text(&rows);
+        assert!(text.contains("cat > notes.txt <<'EOF'"), "{w}: {text}");
+        assert!(text.contains("line 7"), "{w}: {text}");
+        assert!(!text.contains("line 8"), "{w}: {text}");
+        assert!(text.contains("… (+2 more lines)"), "{w}: {text}");
+        assert_eq!(text.matches("/5").count(), 1, "{w}: {text}");
+        assert!(text.contains("1.2 s"), "{w}: {text}");
+        assert!(
+            rows.iter().all(|row| row_width(row) <= w - 2),
+            "{w}: {text}"
+        );
+    }
+}
+
+#[test]
+fn provider_notices_use_severity_without_red() {
+    let render = |ev: Ev| {
+        let events = vec![
+            Event {
+                at: 0,
+                who: "t".into(),
+                ev: open_ev("Talk", false),
+            },
+            Event {
+                at: 1,
+                who: "t".into(),
+                ev: Ev::Turn,
+            },
+            Event {
+                at: 2,
+                who: "t".into(),
+                ev,
+            },
+        ];
+        let m = model_of(events, 1000);
+        entry_rows(m.get("t").unwrap(), 1, 100)
+    };
+    let info = render(Ev::Differs {
+        text: "no tier was requested, but the provider reports flex".into(),
+        kind: DiffersKind::Info,
+    });
+    let info_text = row_text(&info);
+    assert!(
+        info_text.contains("service tier: flex (not requested)"),
+        "{info_text}"
+    );
+    assert!(info.iter().flatten().all(|(style, _)| *style != S::Bad));
+    assert!(info
+        .iter()
+        .flatten()
+        .any(|(style, text)| *style == S::Dim && text.contains("service tier")));
+    let mismatch = render(Ev::Differs {
+        text: "the fast tier was requested, but the provider reports standard".into(),
+        kind: DiffersKind::Mismatch,
+    });
+    let mismatch_text = row_text(&mismatch);
+    assert!(
+        mismatch_text.contains("the fast tier was requested"),
+        "{mismatch_text}"
+    );
+    assert!(mismatch.iter().flatten().all(|(style, _)| *style != S::Bad));
+    assert!(mismatch
+        .iter()
+        .flatten()
+        .any(|(style, text)| *style == S::Need && text.contains("the fast tier")));
+    let failed = render(Ev::Failed {
+        why: "wrong provider".into(),
+        way: String::new(),
+    });
+    assert!(failed
+        .iter()
+        .flatten()
+        .any(|(style, text)| *style == S::Bad && text.contains('×')));
+}
+
+fn live_swarm(done_second: bool) -> (Model, String, String) {
+    let long_a = format!("alpha-{}", "a".repeat(29));
+    let long_b = format!("beta-{}", "b".repeat(30));
+    assert_eq!(long_a.chars().count(), 35);
+    assert_eq!(long_b.chars().count(), 35);
+    let base = 10_000;
+    let sent = vec![
+        Sent {
+            name: long_a.clone(),
+            task: "First task".into(),
+            ..Sent::default()
+        },
+        Sent {
+            name: long_b.clone(),
+            task: "Second task".into(),
+            ..Sent::default()
+        },
+    ];
+    let mut events = vec![
+        Event {
+            at: base,
+            who: "lead".into(),
+            ev: open_ev("Start work", false),
+        },
+        Event {
+            at: base,
+            who: "lead".into(),
+            ev: Ev::Turn,
+        },
+        Event {
+            at: base + 100,
+            who: "lead".into(),
+            ev: Ev::Tool {
+                id: "sent".into(),
+                verb: "sent".into(),
+                arg: "2 subagents".into(),
+            },
+        },
+        Event {
+            at: base + 100,
+            who: "lead".into(),
+            ev: Ev::Sent {
+                id: "sent".into(),
+                all: sent,
+            },
+        },
+    ];
+    for (i, name) in [&long_a, &long_b].iter().enumerate() {
+        let who = format!("lead/{name}");
+        let at = base + 200 + i as u64 * 100;
+        events.push(Event {
+            at,
+            who: who.clone(),
+            ev: open_ev("task", true),
+        });
+        events.push(Event {
+            at,
+            who: who.clone(),
+            ev: Ev::Turn,
+        });
+        events.push(Event {
+            at: at + 10,
+            who: who.clone(),
+            ev: Ev::Request {
+                id: format!("r{i}"),
+                owed: true,
+            },
+        });
+        let amount = if i == 0 {
+            1_000_000_000_000
+        } else {
+            500_000_000_000
+        };
+        events.push(Event {
+            at: at + 20,
+            who: who.clone(),
+            ev: Ev::Reply {
+                id: format!("r{i}"),
+                cost: Cost::Settled(amount),
+                tin: None,
+                cached: None,
+                written: None,
+                tout: None,
+            },
+        });
+        if done_second && i == 1 {
+            events.push(Event {
+                at: at + 30,
+                who: who.clone(),
+                ev: Ev::Done,
+            });
+        }
+    }
+    let model = model_of(events, base + 12_500);
+    (model, long_a, long_b)
+}
+
+#[test]
+fn live_subagents_show_count_spend_and_elapsed_time() {
+    let (m, _, _) = live_swarm(false);
+    let activity = doing(&m, m.get("lead").unwrap());
+    assert!(
+        activity.contains("waiting for 2 of 2 subagents"),
+        "{activity}"
+    );
+    assert!(activity.contains("$1.50"), "{activity}");
+    assert!(activity.contains("12.3 s"), "{activity}");
+    let (done_m, _, _) = live_swarm(true);
+    let done_activity = doing(&done_m, done_m.get("lead").unwrap());
+    assert!(
+        done_activity.contains("waiting for 1 of 2 subagents"),
+        "{done_activity}"
+    );
+    assert!(done_activity.contains("$1.50"), "{done_activity}");
+    let (m, long_a, _) = live_swarm(false);
+    let lead = m.get("lead").unwrap();
+    for w in [60, 80, 120, 160] {
+        let rows = at_work(&m, lead, w, 10);
+        let text = row_text(&rows);
+        assert!(rows.iter().all(|row| row_width(row) <= w), "{w}: {text}");
+        assert!(text.contains("12.3 s"), "{w}: {text}");
+        if w >= 80 {
+            assert!(text.contains("$1.00"), "{w}: {text}");
+            assert!(text.contains("$0.50"), "{w}: {text}");
+        }
+        if w >= 120 {
+            assert!(text.contains("small-mock"), "{w}: {text}");
+            assert!(text.contains(&long_a), "{w}: {text}");
+        } else {
+            assert!(!text.contains(&long_a), "{w}: {text}");
+        }
+    }
+    for w in [80, 120, 160] {
+        let rows = now_rows(&m, lead, w, 10, None);
+        let text = row_text(&rows);
+        assert!(text.contains("12.3 s"), "{w}: {text}");
+        assert!(rows.iter().all(|row| row_width(row) <= w), "{w}: {text}");
+    }
+}
+
+#[test]
+fn sent_rows_use_dynamic_names_and_show_durations() {
+    let long_a = format!("alpha-{}", "a".repeat(29));
+    let long_b = format!("beta-{}", "b".repeat(30));
+    let sent = vec![
+        Sent {
+            name: long_a.clone(),
+            task: "First".into(),
+            state: "finished".into(),
+            model: "small-mock".into(),
+            requests: 2,
+            cost: "$0.25".into(),
+            duration_ms: Some(1500),
+            ..Sent::default()
+        },
+        Sent {
+            name: long_b.clone(),
+            task: "Second".into(),
+            state: "failed".into(),
+            why: Some("its source needs a membership".into()),
+            model: "small-mock".into(),
+            requests: 1,
+            cost: "$0.10".into(),
+            duration_ms: Some(250),
+            ..Sent::default()
+        },
+    ];
+    for w in [80, 120, 160] {
+        let rows = sent_rows(&sent, 0, w);
+        let text = row_text(&rows);
+        assert!(rows.iter().all(|row| row_width(row) <= w), "{w}: {text}");
+        assert!(
+            text.contains("failed: its source needs a membership"),
+            "{w}: {text}"
+        );
+        assert!(text.contains("1.5 s"), "{w}: {text}");
+        assert!(text.contains("250 ms"), "{w}: {text}");
+        if w >= 120 {
+            assert!(text.contains(&long_a), "{w}: {text}");
+            assert!(text.contains(&long_b), "{w}: {text}");
+        } else {
+            assert!(!text.contains(&long_a), "{w}: {text}");
+        }
+    }
+}
+
+#[test]
+fn subagents_page_keeps_failure_reasons_under_height_pressure() {
+    let base = 1000;
+    let names = ["first", "second", "third"];
+    let reasons = [
+        "its source needs a membership",
+        "the provider refused the request",
+        "the page was removed",
+    ];
+    let sent: Vec<Sent> = names
+        .iter()
+        .zip(reasons)
+        .map(|(name, reason)| Sent {
+            name: (*name).into(),
+            task: format!("Task for {name}"),
+            state: "failed".into(),
+            why: Some((*reason).into()),
+            model: "small-mock".into(),
+            requests: 1,
+            cost: "$0.10".into(),
+            duration_ms: Some(300),
+            ..Sent::default()
+        })
+        .collect();
+    let mut events = vec![
+        Event {
+            at: base,
+            who: "lead".into(),
+            ev: open_ev("Lead", false),
+        },
+        Event {
+            at: base,
+            who: "lead".into(),
+            ev: Ev::Turn,
+        },
+        Event {
+            at: base + 10,
+            who: "lead".into(),
+            ev: Ev::Tool {
+                id: "sent".into(),
+                verb: "sent".into(),
+                arg: "3 subagents".into(),
+            },
+        },
+        Event {
+            at: base + 10,
+            who: "lead".into(),
+            ev: Ev::Sent {
+                id: "sent".into(),
+                all: sent,
+            },
+        },
+    ];
+    for (i, (name, reason)) in names.iter().zip(reasons).enumerate() {
+        let who = format!("lead/{name}");
+        let at = base + 20 + i as u64 * 10;
+        events.push(Event {
+            at,
+            who: who.clone(),
+            ev: open_ev("Task", true),
+        });
+        events.push(Event {
+            at,
+            who: who.clone(),
+            ev: Ev::Turn,
+        });
+        events.push(Event {
+            at: at + 5,
+            who: who.clone(),
+            ev: Ev::Failed {
+                why: (*reason).into(),
+                way: String::new(),
+            },
+        });
+    }
+    let m = model_of(events, base + 1000);
+    let lead = m.get("lead").unwrap();
+    for height in [6, 10, 20] {
+        let page = subagents(&m, lead, 60, height);
+        let text = all_of(&page);
+        for reason in reasons {
+            assert!(text.contains(reason), "height {height}: {text}");
+        }
+    }
+}
+
+#[test]
+fn labelled_never_glues_a_long_label_to_its_value() {
+    for label in [
+        "12345678901234567890",
+        "a-label-that-is-even-longer-than-twenty",
+    ] {
+        let rows = labelled(label, "value", S::Plain, 80);
+        let first = &rows[0];
+        assert_eq!(display_width(&first[0].1), 22, "{label}: {:?}", first[0].1);
+        assert!(first[0].1.ends_with(' '), "{label}: {:?}", first[0].1);
+        let text: String = first.iter().map(|x| x.1.as_str()).collect();
+        assert!(text.contains(" value"), "{label}: {text:?}");
+    }
+}
+
+#[test]
+fn wide_row_keeps_two_spaces_between_name_and_words() {
+    let who = [
+        vec![p(S::Plain, "n".repeat(40))],
+        vec![p(S::Plain, "working")],
+    ];
+    let words = vec![vec![p(S::Plain, "what it says")]];
+    let rows = wide_row(who, words, Vec::new(), 20, 100);
+    let text: String = rows[0].iter().map(|x| x.1.as_str()).collect();
+    let before = &text[..text.find("what it says").unwrap()];
+    assert!(before.ends_with("  "), "{text:?}");
+    assert_eq!(display_width(before), 20, "{text:?}");
+}
+
+#[test]
+fn stats_drops_columns_progressively_and_keeps_seven_days() {
+    let period = |name: &str| (name.to_string(), Usage::default());
+    let all = Stats {
+        periods: vec![period("today"), period("7d"), period("30d"), period("all")],
+        ..Stats::default()
+    };
+    let m = model_of(Vec::new(), 1000);
+    let wide = all_of(&stats(&all, &m, 36));
+    assert!(
+        wide.contains("TODAY") && wide.contains("7D") && wide.contains("ALL"),
+        "{wide}"
+    );
+    assert!(!wide.contains("30D"), "{wide}");
+    let narrow = all_of(&stats(&all, &m, 31));
+    assert!(
+        narrow.contains("TODAY") && narrow.contains("ALL"),
+        "{narrow}"
+    );
+    assert!(!narrow.contains("7D"), "{narrow}");
+}
+
+#[test]
+fn role_two_column_separator_has_space_on_both_sides() {
+    let role_page = crate::event::RolePage {
+        settings: vec![crate::event::Setting {
+            group: "Group".into(),
+            key: "k".into(),
+            label: "12345678901234567890".into(),
+            current_value: "value".into(),
+            ..Default::default()
+        }],
+        is_user_role: true,
+        ..Default::default()
+    };
+    let page = role("test", &role_page, None, 120);
+    let text = all_of(&page);
+    let mut seen = false;
+    for line in text.lines() {
+        if let Some(pos) = line.find('│') {
+            seen = true;
+            let before = &line[..pos];
+            let after = &line[pos + '│'.len_utf8()..];
+            assert!(before.ends_with(' '), "{line:?}");
+            assert!(after.starts_with(' '), "{line:?}");
+            assert_eq!(display_width(before), 61, "{line:?}");
+        }
+    }
+    assert!(seen, "{text}");
+    let setting_line = text.lines().find(|line| line.contains("value")).unwrap();
+    let start = setting_line.find("value").unwrap();
+    assert_eq!(
+        display_width(&setting_line[..start]),
+        22,
+        "{setting_line:?}"
     );
 }

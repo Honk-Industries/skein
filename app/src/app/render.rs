@@ -391,7 +391,7 @@ impl App {
     pub(super) fn is_conversation(&self) -> bool {
         matches!(
             self.destination(),
-            Destination::Talk(_) | Destination::Start
+            Destination::Talk(_) | Destination::Start { .. }
         )
     }
 
@@ -493,16 +493,53 @@ impl App {
         if self.destination().who().is_some() && !starts {
             return Vec::new();
         }
+        let previous = match self.destination() {
+            Destination::Start { resume: true } if !starts && self.line().trim().is_empty() => {
+                view::last_conversation_here(&self.m)
+            }
+            _ => None,
+        };
         if let Some(lack) = self.world.start_problem() {
-            return vec![vec![(
-                S::Dim,
-                cut(
-                    &format!("not ready: {}", self.describe_remedy(lack.remedy)),
-                    w,
+            let text = match previous {
+                Some(agent) => format!(
+                    "Resume {} with Enter · new thread not ready: {}",
+                    agent.name,
+                    self.describe_remedy(lack.remedy)
                 ),
-            )]];
+                None => format!("not ready: {}", self.describe_remedy(lack.remedy)),
+            };
+            return vec![vec![(S::Dim, cut(&text, w))]];
         }
         let new = self.world.routes("").into_iter().find(|r| r.selected);
+        if let Some(agent) = previous {
+            let mut row: Row = vec![(
+                S::Dim,
+                format!("Resume {} with Enter, or type to start", agent.name),
+            )];
+            let role = self.world.role();
+            let model = new.as_ref();
+            if role.is_some() || model.is_some() {
+                row.push((S::Dim, " · new thread: ".into()));
+                if let Some(role) = role {
+                    row.push((S::Dim, format!("role {role}")));
+                    if model.is_some() {
+                        row.push((S::Dim, ", ".into()));
+                    }
+                }
+                if let Some(r) = model {
+                    let accent = crate::text::model_style_for(&r.name, &r.model, S::Dim);
+                    let (first, rest) = match r.brief.split_once(" · ") {
+                        Some((head, tail)) => (head.to_string(), format!(" · {tail}")),
+                        None => (r.brief.clone(), String::new()),
+                    };
+                    row.push((accent, first));
+                    row.push((S::Dim, rest));
+                }
+            }
+            let mut out = wrap_row(&row, w);
+            out.truncate(rows);
+            return out;
+        }
         let begins = |r: Choice| {
             let folder = self
                 .world
@@ -627,7 +664,7 @@ impl App {
         self.m.now = now();
         match self.destination().clone() {
             Destination::Talk(who) => self.paint_talk(&who),
-            Destination::Start => self.paint_start(),
+            Destination::Start { .. } => self.paint_start(),
             _ => self.paint_page(),
         }
         self.scroll_status.clear();
@@ -777,12 +814,14 @@ impl App {
         let yarn = view::last_conversation(&self.m).map_or(0, |agent| agent.color);
         let company = self.update_dogs(goose::COMPANY, yarn);
         let room = room && company.is_none();
+        let resume = matches!(self.destination(), Destination::Start { resume: true });
         let mut live = view::start_page(
             &self.m,
             self.world.start_problem().map(|l| l.why).as_deref(),
             self.world.role().as_deref(),
             self.world.changes(),
             self.world.blind(),
+            resume,
             if room { width - goose::WIDE - 3 } else { width },
         );
         if let Some(mut dogs) = company {

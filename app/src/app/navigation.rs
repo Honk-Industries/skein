@@ -86,7 +86,7 @@ impl App {
         if self.world.refreshed_at().is_none() {
             return true;
         }
-        if matches!(destination, Destination::Desk | Destination::Start) {
+        if matches!(destination, Destination::Desk | Destination::Start { .. }) {
             self.world.leave();
         }
         match destination {
@@ -237,7 +237,7 @@ impl App {
         if destination == Destination::Desk
             && matches!(
                 self.destination(),
-                Destination::Talk(_) | Destination::Start
+                Destination::Talk(_) | Destination::Start { .. }
             )
             && !self.stack.is_empty()
         {
@@ -263,7 +263,7 @@ impl App {
         // again, so that "back" retraces every step.
         let returns = matches!(
             destination,
-            Destination::Desk | Destination::Start | Destination::Talk(_)
+            Destination::Desk | Destination::Start { .. } | Destination::Talk(_)
         );
         let open = self
             .stack
@@ -273,7 +273,7 @@ impl App {
             self.stack.truncate(i + 1);
         } else {
             // From a subagent, it is possible to go back to its lead.
-            if matches!(&destination, Destination::Start)
+            if matches!(&destination, Destination::Start { .. })
                 || matches!(&destination, Destination::Talk(who) if !who.contains('/'))
             {
                 self.stack.truncate(1);
@@ -362,7 +362,7 @@ impl App {
             let here = self.destination().clone();
             if here == Destination::Desk {
                 self.previous_destination =
-                    from.filter(|p| matches!(p, Destination::Talk(_) | Destination::Start));
+                    from.filter(|p| matches!(p, Destination::Talk(_) | Destination::Start { .. }));
                 self.select_previous_thread();
             }
             // The window size may have changed.
@@ -431,7 +431,7 @@ impl App {
             };
             out.push(match &frame.destination {
                 Destination::Desk => "threads".into(),
-                Destination::Start => "new thread".into(),
+                Destination::Start { .. } => "new thread".into(),
                 Destination::Talk(who) | Destination::Question(who) => last(who),
                 Destination::Code(_, path) => format!("{}{line}", last(path)),
                 Destination::Saw(_, path, from, ..) => format!("{}:{from} as read", last(path)),
@@ -671,7 +671,7 @@ impl App {
         let width = self.term.w;
         let lookup_agent = |who: &str| self.m.get(who);
         Some(match self.destination() {
-            Destination::Talk(_) | Destination::Start => return None,
+            Destination::Talk(_) | Destination::Start { .. } => return None,
             // The file was deleted while it was open.
             Destination::Code(who, path)
                 if self.stack.last().is_some_and(|frame| frame.cited.is_some())
@@ -898,7 +898,7 @@ impl App {
             .map_or(who.clone(), |agent| agent.name.clone());
         self.session_dirty = true;
         self.persist_session();
-        self.go(Destination::Start);
+        self.go(Destination::Start { resume: true });
         self.note = Some(format!("Backgrounded {label}. Ctrl-X or /fg restores it."));
     }
 

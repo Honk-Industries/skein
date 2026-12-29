@@ -27,7 +27,7 @@ pub(crate) fn labelled(label: &str, text: &str, style: S, width: usize) -> Vec<R
     }
     let mut out = prose(text, style, 2 + L, width);
     if let Some(first) = out.first_mut() {
-        first[0] = p(S::Dim, format!("  {}", pad(label, L)));
+        first[0] = p(S::Dim, format!("  {} ", pad(label, L - 1)));
     }
     out
 }
@@ -110,13 +110,11 @@ pub(crate) fn tool_rows(
     for index in (1..right.len()).rev() {
         right.insert(index, p(S::Dim, " · "));
     }
-    let arg = one_line(arg);
     // Commands of the user are marked with `%`, those of the model with `$`.
     let style = if is_change(verb) { S::Plain } else { S::Dim };
-    let (verb, col) = if verb == "ran" { ("$", 2) } else { (verb, 9) };
-    let room = width.saturating_sub(col + 2 + row_width(&right));
-    let mut out = if display_width(&arg) <= room || width < 60 {
-        let mut lines = wrap_row(&vec![p(S::Plain, arg)], width.saturating_sub(col));
+    let (label, col) = if verb == "ran" { ("$", 2) } else { (verb, 9) };
+    let single = |text: String| -> Vec<Row> {
+        let mut lines = wrap_row(&vec![p(S::Plain, text)], width.saturating_sub(col));
         if lines.len() > 3 {
             lines.truncate(3);
             lines[2] = vec![p(
@@ -133,7 +131,7 @@ pub(crate) fn tool_rows(
             let mut row = vec![p(
                 style,
                 if i == 0 {
-                    pad(verb, col)
+                    pad(label, col)
                 } else {
                     " ".repeat(col)
                 },
@@ -146,12 +144,53 @@ pub(crate) fn tool_rows(
             ));
         }
         out
+    };
+    let mut out = if verb == "ran" {
+        let lines = crate::text::clean_lines(arg);
+        if lines.len() > 1 {
+            const MAX_COMMAND_LINES: usize = 8;
+            let more = lines.len().saturating_sub(MAX_COMMAND_LINES);
+            let shown = if more > 0 {
+                &lines[..MAX_COMMAND_LINES]
+            } else {
+                &lines[..]
+            };
+            let mut rows: Vec<Row> = Vec::new();
+            let mut first = true;
+            for line in shown {
+                for piece in wrap_row(&vec![p(S::Plain, line.clone())], width.saturating_sub(col)) {
+                    let prefix = if first {
+                        pad(label, col)
+                    } else {
+                        " ".repeat(col)
+                    };
+                    first = false;
+                    let mut row = vec![p(style, prefix)];
+                    row.extend(piece);
+                    rows.push(row);
+                }
+            }
+            if more > 0 {
+                rows.push(vec![
+                    p(style, " ".repeat(col)),
+                    p(S::Dim, format!("… (+{more} more lines)")),
+                ]);
+            }
+            let last = rows.len().saturating_sub(1);
+            let mut out: Vec<Row> = Vec::new();
+            for (i, row) in rows.into_iter().enumerate() {
+                out.extend(spread(
+                    row,
+                    if i == last { right.clone() } else { Row::new() },
+                    width,
+                ));
+            }
+            out
+        } else {
+            single(lines.into_iter().next().unwrap_or_default())
+        }
     } else {
-        spread(
-            vec![p(style, pad(verb, col)), p(S::Plain, cut(&arg, room))],
-            right,
-            width,
-        )
+        single(one_line(arg))
     };
     if let Some(e) = long {
         out.extend(prose(&e, S::Bad, col, width));
@@ -266,7 +305,28 @@ pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
                 steps.push([vec![prefix], line].concat());
             }
         }
-        Entry::Differs(what) => steps.extend(headed("reported", S::Bad, what, sw)),
+        Entry::Differs { text, kind } => {
+            let (style, words) = match kind {
+                crate::event::DiffersKind::Mismatch => (S::Need, text.clone()),
+                crate::event::DiffersKind::Info => {
+                    let tier = text
+                        .strip_prefix("no tier was requested, but the provider reports ")
+                        .or_else(|| {
+                            text.strip_prefix("no tier was asked for, and the provider reports ")
+                        });
+                    let words = match tier {
+                        Some(tier) => format!("service tier: {} (not requested)", one_line(tier)),
+                        None => text.clone(),
+                    };
+                    (S::Dim, words)
+                }
+            };
+            let mut rows = prose(&words, style, 9, sw);
+            if let Some(first) = rows.first_mut() {
+                first[0] = p(style, pad("reported", 9));
+            }
+            steps.extend(rows);
+        }
         Entry::Undone { what, .. } => steps.extend(headed("undone", S::Bold, what, sw)),
         Entry::Moved(what, now) => steps.extend(headed(what, S::Dim, now, sw)),
         Entry::Tool { .. } if span(agent, idx) > 1 => {
@@ -608,14 +668,48 @@ pub(crate) fn doing(model: &Model, agent: &Agent) -> String {
     if !sent.is_empty() {
         let over =
             |x: &&&Agent| !x.busy() && x.ask.is_none() && sent.iter().any(|s| s.name == x.short());
-        let left = sent.len()
-            - model
-                .subagents(&agent.who)
-                .iter()
-                .filter(over)
-                .count()
-                .min(sent.len());
-        return format!("waiting for {}", plural(left.max(1), "subagent"));
+        let total = sent.len();
+        let done = model
+            .subagents(&agent.who)
+            .iter()
+            .filter(over)
+            .count()
+            .min(total);
+        let left = total.saturating_sub(done).max(1);
+        let mut text = if total > 1 {
+            format!("waiting for {left} of {total} subagents")
+        } else {
+            "waiting for 1 subagent".to_string()
+        };
+        let mut sum = Spend::default();
+        let mut earliest: Ms = 0;
+        for subagent in model
+            .subagents(&agent.who)
+            .into_iter()
+            .filter(|x| x.busy() || sent.iter().any(|s| s.name == x.short()))
+        {
+            sum.add(&subagent.spend);
+            let start = if subagent.began > 0 {
+                subagent.began
+            } else {
+                subagent.turn
+            };
+            if start > 0 && (earliest == 0 || start < earliest) {
+                earliest = start;
+            }
+        }
+        let spent = cost(&sum);
+        if !spent.is_empty() && spent != "$0" && spent != "no cost yet" {
+            text.push_str(&format!(" · {spent}"));
+        }
+        let start = if earliest > 0 { earliest } else { agent.turn };
+        if start > 0 && model.now > start {
+            let elapsed = model.now - start;
+            if elapsed >= 1000 {
+                text.push_str(&format!(" · {}", dur(elapsed)));
+            }
+        }
+        return text;
     }
     one_line(&agent.current_activity())
 }

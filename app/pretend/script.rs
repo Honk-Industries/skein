@@ -1099,6 +1099,7 @@ fn subagent(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Opt
         } else {
             "on a plan".into()
         },
+        duration_ms: None,
     };
     let end = (!open).then_some(t.t);
     (t.converse(), sent, end)

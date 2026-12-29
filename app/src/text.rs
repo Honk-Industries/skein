@@ -246,6 +246,17 @@ pub fn one_line(text: &str) -> String {
     clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Sanitize text while preserving line breaks and leading indentation on every line. Trailing newlines
+/// are removed.
+pub fn clean_lines(text: &str) -> Vec<String> {
+    let cleaned = clean(text);
+    let trimmed = cleaned.trim_end_matches('\n');
+    if trimmed.trim().is_empty() {
+        return vec![String::new()];
+    }
+    trimmed.split('\n').map(str::to_string).collect()
+}
+
 /// Grapheme clusters with their display width.
 pub fn clusters(text: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
     text.graphemes(true)

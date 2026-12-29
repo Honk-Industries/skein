@@ -60,19 +60,18 @@ if __name__ == "__main__":
     t = check.T(100, 34, "afternoon")
     span("streaming and typing without a break, 20 s", t, 20)
     t.close()
-    for n in (32, 400):
-        t = check.T(100, 40, "", workers=n)
-        t.type("/workers heat")
-        t.key("Enter")
-        time.sleep(1)
-        span(f"watching a swarm of {n}, 20 s", t, 20)
-        pid = pid_in(t)
-        a = usage(pid)[0]
-        for c in "where is the journal locked":
-            t.tmux("send-keys", "-t", "t", "-l", c)
-        time.sleep(0.5)
-        print(f"{'  one key, there':<44} {(usage(pid)[0] - a) / 27:6.2f} ms of processor time")
-        t.close()
+    t = check.T(100, 40, "")
+    t.type("/subagents heat-pumps")
+    t.key("Enter")
+    time.sleep(1)
+    span("watching subagents of heat-pumps, 20 s", t, 20)
+    pid = pid_in(t)
+    a = usage(pid)[0]
+    for c in "where is the journal locked":
+        t.tmux("send-keys", "-t", "t", "-l", c)
+    time.sleep(0.5)
+    print(f"{'  one key, there':<44} {(usage(pid)[0] - a) / 27:6.2f} ms of processor time")
+    t.close()
     for args in (["status"], ["help"]):
         t = check.T(80, 24, shell=True)
         a = time.time()

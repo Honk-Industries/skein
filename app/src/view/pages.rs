@@ -658,9 +658,10 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
     const LABEL: usize = 17;
     let mut shown: Vec<&(String, Usage)> = all.periods.iter().collect();
     let mut columns = fits(&shown);
-    let hidden = LABEL + columns.iter().map(|c| c + 2).sum::<usize>() > width && shown.len() > 2;
-    if hidden {
-        shown = vec![shown[0], shown[shown.len() - 1]];
+    let mut dropped_periods: Vec<String> = Vec::new();
+    while LABEL + columns.iter().map(|c| c + 2).sum::<usize>() > width && shown.len() > 2 {
+        let removed = shown.remove(shown.len() - 2);
+        dropped_periods.push(removed.0.clone());
         columns = fits(&shown);
     }
     let mut put_row = |label: &str, style: S, cells: Vec<String>| {
@@ -750,8 +751,12 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
         );
     }
     let mut notes = Vec::new();
-    if hidden {
-        notes.push("A wider window also shows 7 and 30 days.".to_string());
+    if !dropped_periods.is_empty() {
+        dropped_periods.reverse();
+        notes.push(format!(
+            "A wider window also shows {}.",
+            dropped_periods.join(" and ")
+        ));
     }
     if let Some((_, u)) = all.periods.last() {
         if u.incomplete > 0 {
@@ -823,11 +828,11 @@ pub fn role(
             let mut rows = prose(&clean(&setting.current_value), S::Plain, 2 + L, left_width);
             if let Some(first) = rows.first_mut() {
                 let text = first.split_off(1);
-                *first = vec![p(S::Plain, "  "), p(S::Plain, setting.label.clone())];
-                first.push(p(
-                    S::Plain,
-                    " ".repeat(L.saturating_sub(display_width(&setting.label)).max(1)),
-                ));
+                *first = vec![
+                    p(S::Plain, "  "),
+                    p(S::Plain, pad(&setting.label, L - 1)),
+                    p(S::Plain, " "),
+                ];
                 first.extend(text);
             }
             rows
@@ -861,29 +866,31 @@ pub fn role(
         put(&mut page, role_details(role, left_width));
         return page;
     }
+    let at = whole / 2 + 1;
+    let right_width = whole.saturating_sub(at + 2).max(16);
     let right = match selected {
         Some(Target::Set(key)) => role
             .settings
             .iter()
             .find(|s| s.key == *key)
-            .map_or(Vec::new(), |s| setting_details(s, left_width)),
-        Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, left_width),
-        Some(Target::Edit(RoleFile::Settings)) => role_details(role, left_width),
+            .map_or(Vec::new(), |s| setting_details(s, right_width)),
+        Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, right_width),
+        Some(Target::Edit(RoleFile::Settings)) => role_details(role, right_width),
         _ => [
-            role_prompt(role, left_width),
+            role_prompt(role, right_width),
             vec![Row::new()],
-            role_details(role, left_width),
+            role_details(role, right_width),
         ]
         .concat(),
     };
     // The explanation is next to the settings, separated by a line.
-    let at = whole / 2 + 1;
     page.resize(page.len().max(right.len() + 2), Line::default());
     let mut right = right.into_iter();
     for line in page.iter_mut().skip(2) {
-        let space = at.saturating_sub(row_width(&line.row));
+        line.row = crate::text::fit(&line.row, at.saturating_sub(2));
+        let space = at.saturating_sub(1).saturating_sub(row_width(&line.row));
         line.row.push(p(S::Plain, " ".repeat(space)));
-        line.row.push(p(S::Dim, "│"));
+        line.row.push(p(S::Dim, " │ "));
         line.row.extend(right.next().unwrap_or_default());
     }
     page
