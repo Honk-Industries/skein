@@ -565,7 +565,8 @@ impl ThreadHistory {
             "lost" => {
                 let id = text(value, "id")?.to_string();
                 self.sent.clear();
-                let what = if value["cost"].is_null() {
+                let why = value["why"].as_str();
+                let fallback = if value["cost"].is_null() {
                     self.put(Ev::ToolEnd {
                         id,
                         end: "outcome unknown".into(),
@@ -575,21 +576,36 @@ impl ThreadHistory {
                         ms: 0,
                         used: None,
                     });
-                    "a command was started"
+                    "command interrupted; execution and outcome unknown"
                 } else {
+                    let reply_cost = cost(&value["cost"])?;
+                    let default_why = if self.local {
+                        "request interrupted; delivery and outcome unknown"
+                    } else {
+                        match reply_cost {
+                            Cost::NotMetered => {
+                                "request interrupted; delivery and plan usage unknown"
+                            }
+                            _ => "request interrupted; delivery and cost unknown",
+                        }
+                    };
                     self.put(Ev::Reply {
                         id,
-                        cost: cost(&value["cost"])?,
+                        cost: reply_cost,
                         tin: None,
                         cached: None,
                         written: None,
                         tout: None,
                     });
-                    "a request was sent"
+                    default_why
                 };
-                self.put(Ev::Lost(format!(
-                    "{what}, but its result was not recorded."
-                )));
+                let message = why.unwrap_or(fallback);
+                let rendered = if message.ends_with('.') {
+                    message.to_string()
+                } else {
+                    format!("{message}.")
+                };
+                self.put(Ev::Lost(rendered));
             }
             "failed" => {
                 if value["not_sent"] == true {
@@ -854,5 +870,88 @@ impl ThreadHistory {
             self.put(Ev::Turn);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lost_event_uses_engine_wording_and_preserves_legacy_fallback() {
+        let mut history = ThreadHistory::new("demo", 0);
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "seq": 1,
+                "at": 1000,
+                "event": "said",
+                "text": "hi",
+                "by": "owner",
+                "piped": null,
+                "note": null,
+                "midway": false
+            }))
+            .unwrap();
+        // Engine-provided `why` is the single source of truth.
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "lost",
+                "id": "r1",
+                "cost": {"kind": "unknown"},
+                "why": "request interrupted; delivery and cost unknown"
+            }))
+            .unwrap();
+        // Legacy `lost` event omitting `why` still renders accurate fallback wording.
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "lost",
+                "id": "r2",
+                "cost": {"kind": "not_metered"}
+            }))
+            .unwrap();
+        history.local = true;
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "lost",
+                "id": "r3",
+                "cost": {"kind": "unknown"}
+            }))
+            .unwrap();
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "lost",
+                "id": "t1",
+                "cost": null
+            }))
+            .unwrap();
+
+        let lost: Vec<&str> = history
+            .events
+            .iter()
+            .filter_map(|event| match &event.ev {
+                Ev::Lost(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lost,
+            vec![
+                "request interrupted; delivery and cost unknown.",
+                "request interrupted; delivery and plan usage unknown.",
+                "request interrupted; delivery and outcome unknown.",
+                "command interrupted; execution and outcome unknown.",
+            ]
+        );
     }
 }

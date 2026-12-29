@@ -2427,3 +2427,255 @@ fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
         "there must be nothing more to omit"
     );
 }
+
+/// Regression test for the macOS post-multithreaded-fork `SIGABRT` in `getaddrinfo()` -> `dlopen(libnetwork)`:
+/// parallel thread discovery (`>= 32` threads) must never poison the detached worker across `ask`, `reply`,
+/// `retry`, or `answer`, including on non-numeric hostnames that exercise system DNS/libnetwork initialization.
+#[test]
+fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
+    for count in [31usize, 32, 33] {
+        let m = Model::new(1, Duration::ZERO);
+        let h = Home::new(&m);
+        // Add an offline RFC 2606 `.invalid` metered route that triggers `getaddrinfo` -> `libnetwork`
+        // without contacting any real provider.
+        let key_file = h.0.join(".config/skein/test.key");
+        fs::write(&key_file, "sk-offline-test").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600)).unwrap();
+        h.write(
+            "routes/dnsfail.json",
+            &json!({
+                "base_url": "https://skein-worker-repro.invalid:1/v1",
+                "model": "offline-test",
+                "billing": "metered",
+                "credential_file": key_file.to_str().unwrap(),
+                "stream": true
+            }),
+        );
+        h.write(
+            "roles/look.json",
+            &json!({
+                "routes": ["mock", "dnsfail"],
+                "system_prompt": "Be brief.",
+                "view": {"read": ["."]}
+            }),
+        );
+        // Seed `count - 1` completed background threads plus 1 target thread = `count` total directories
+        // (immediately below, at, and above the parallel discovery threshold of 32).
+        let target = h.leave(&["-n", "target", "seed"]);
+        assert_eq!(target, "target");
+        h.until("target", "finished");
+        let threads_root = h.0.join(".local/state/skein/threads/look");
+        for i in 0..(count - 1) {
+            let dir = threads_root.join(format!("filler-{i:02}"));
+            let mut j = journal::Journal::open_for(&dir, Some("look")).unwrap();
+            j.append(Record::say("seed")).unwrap();
+        }
+        assert_eq!(
+            fs::read_dir(&threads_root).unwrap().count(),
+            count,
+            "expected exactly {count} top-level thread directories"
+        );
+
+        // 1. `skein reply` on existing thread (mock route) -> must succeed cleanly.
+        let o = h.skein("one", &["reply", "target", "hello again"]);
+        assert!(
+            o.status.success(),
+            "count={count}: reply failed: stdout={} stderr={}",
+            text(&o.stdout),
+            text(&o.stderr)
+        );
+        let (_, tail) = journal::read(&h.thread("target")).unwrap();
+        assert_eq!(tail, skein::frame::Tail::Clean, "count={count}");
+
+        // 2. `skein ask` (without `--after`) on `.invalid` hostname -> must NOT crash with SIGABRT;
+        //    must record a NotSent/VerifiedZero receipt and clean End instead of an orphan Intent.
+        let o = h.skein("one", &["ask", "-m", "dnsfail", "check dns"]);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "count={count}: ask on .invalid must fail cleanly, not crash: {o:?}"
+        );
+        let dns_name = name_in(&o);
+        let (dns_thread, dns_tail) = journal::read(&h.thread(&dns_name)).unwrap();
+        assert_eq!(dns_tail, skein::frame::Tail::Clean, "count={count}");
+        assert!(
+            !dns_thread.last_call_unanswered(),
+            "count={count}: worker crashed before recording NotSent receipt: {:?}",
+            dns_thread.records
+        );
+        assert!(
+            dns_thread.records.iter().any(|r| matches!(
+                r,
+                Record::Receipt {
+                    outcome: journal::Outcome::Model(reply),
+                    ..
+                } if reply.status == skein::provider::ReplyStatus::NotSent
+                    && matches!(reply.billing, skein::money::BillingOutcome::VerifiedZero { .. })
+            )),
+            "count={count}: expected NotSent/VerifiedZero receipt: {:?}",
+            dns_thread.records
+        );
+        let spend = skein::spend::Spend::of(&dns_thread).unwrap();
+        assert_eq!(
+            spend.unknown, 0,
+            "count={count}: NotSent DNS failure must not count as unknown cost"
+        );
+
+        // 3. `skein reply -d` on the `.invalid` thread (same path as the reported incident) ->
+        //    must NOT crash with SIGABRT; must record NotSent receipts and stop cleanly without an open Intent.
+        let o = h.skein("one", &["reply", "-d", &dns_name, "reply on dnsfail"]);
+        assert!(o.status.success(), "count={count}: reply -d failed: {o:?}");
+        let state = h.until(&dns_name, "stopped");
+        assert_ne!(
+            state["resend"],
+            json!(true),
+            "count={count}: worker crashed before recording receipt on reply: {state}"
+        );
+        assert!(
+            state["detail"].as_str().is_some_and(
+                |d| d.contains("nothing was sent") && d.contains("skein-worker-repro.invalid")
+            ),
+            "count={count}: expected clean NotSent DNS detail: {state}"
+        );
+        let (dns_thread, dns_tail) = journal::read(&h.thread(&dns_name)).unwrap();
+        assert_eq!(dns_tail, skein::frame::Tail::Clean, "count={count}");
+        assert_eq!(skein::spend::Spend::of(&dns_thread).unwrap().unknown, 0);
+
+        // 4. `skein retry` on the `.invalid` thread -> must NOT crash with SIGABRT.
+        let o = h.skein("one", &["retry", &dns_name]);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "count={count}: retry on .invalid must fail cleanly: {o:?}"
+        );
+        let (dns_thread, _) = journal::read(&h.thread(&dns_name)).unwrap();
+        assert!(!dns_thread.last_call_unanswered(), "count={count}");
+
+        // 5. `skein answer` resuming a paused persistent question -> must succeed cleanly.
+        {
+            let mut j = journal::Journal::open_existing(&h.thread("target"), Some("look")).unwrap();
+            j.append(Record::Ask {
+                id: format!("q-{count}"),
+                ask_kind: journal::AskKind::Choice,
+                title: "Pick one".into(),
+                facts: Vec::new(),
+                choices: vec![("First".into(), "Use first".into())],
+                waits: "Waiting".into(),
+                tool_intent_id: None,
+            })
+            .unwrap();
+        }
+        let o = h.skein(
+            "one",
+            &[
+                "answer",
+                "target",
+                "--id",
+                &format!("q-{count}"),
+                "--choice",
+                "1",
+            ],
+        );
+        assert!(
+            o.status.success(),
+            "count={count}: answer resume failed: stdout={} stderr={}",
+            text(&o.stdout),
+            text(&o.stderr)
+        );
+        assert_eq!(h.state("target")["state"], "finished", "count={count}");
+    }
+}
+
+/// Relative `-C` paths must resolve against the caller's working directory before the fresh worker
+/// changes directory to `/`, and malformed `--worker` input must fail cleanly without leaving locks.
+#[test]
+fn fresh_worker_handles_relative_chdir_and_malformed_worker_input() {
+    let m = Model::new(1, Duration::ZERO);
+    let h = Home::new(&m);
+    fs::create_dir_all(h.0.join("one/sub")).unwrap();
+    let name = h.leave(&["-n", "rel", "start"]);
+    h.until(&name, "finished");
+
+    let o = h.skein("one", &["reply", "-C", "./sub", &name, "moved"]);
+    assert!(
+        o.status.success(),
+        "reply with relative -C failed: stdout={} stderr={}",
+        text(&o.stdout),
+        text(&o.stderr)
+    );
+    let (thread, tail) = journal::read(&h.thread(&name)).unwrap();
+    assert_eq!(tail, skein::frame::Tail::Clean);
+    let expected = fs::canonicalize(h.0.join("one/sub")).unwrap();
+    assert_eq!(
+        thread.terms().map(|t| t.folder.as_str()),
+        expected.to_str(),
+        "worker must resolve relative -C against the caller's cwd"
+    );
+
+    let o = h.piped(&["--worker"], b"not-json");
+    assert_ne!(
+        o.status.code(),
+        Some(0),
+        "malformed --worker input must fail: {o:?}"
+    );
+
+    // A payload larger than the OS pipe buffer (> 64 KiB) must stream cleanly into `skein --worker`
+    // without deadlocking on stdin/stdout.
+    let big_pipe = "a".repeat(256 * 1024);
+    let o = h.piped(
+        &["ask", "-n", "large-pipe", "summarize"],
+        big_pipe.as_bytes(),
+    );
+    assert!(
+        o.status.success(),
+        "large piped payload must not deadlock worker launch: stdout={} stderr={}",
+        text(&o.stdout),
+        text(&o.stderr)
+    );
+    let (large_thread, large_tail) = journal::read(&h.thread("large-pipe")).unwrap();
+    assert_eq!(large_tail, skein::frame::Tail::Clean);
+    assert!(large_thread.records.iter().any(|r| matches!(
+        r,
+        Record::Say { piped: Some(p), .. } if p.len() == big_pipe.len()
+    )));
+
+    // `skein --worker` must fail closed if `expected_terms` drifted from disk settings before startup.
+    let mut drifted_terms = thread.terms().cloned().unwrap();
+    drifted_terms.route.model = "tampered-model".into();
+    let drifted_job = json!({
+        "thread": h.thread(&name).to_str().unwrap(),
+        "role": null,
+        "name": null,
+        "route": null,
+        "effort": null,
+        "delegation": null,
+        "after": null,
+        "folder": drifted_terms.folder,
+        "moves": false,
+        "say": "should not send",
+        "by": "owner",
+        "piped": null,
+        "pictures": [],
+        "accept_unknown_cost": false,
+        "told": [],
+        "with": [],
+        "clarify": false,
+        "expected_terms": drifted_terms,
+        "expected_seen": thread.terms()
+    });
+    let before_count = m.asked();
+    let o = h.piped(&["--worker"], drifted_job.to_string().as_bytes());
+    let worker_out = text(&o.stdout);
+    assert!(
+        !worker_out.starts_with('+')
+            && worker_out.contains("the thread or settings changed before work started"),
+        "worker must fail closed on expected_terms drift: stdout={worker_out:?} status={:?}",
+        o.status
+    );
+    assert_eq!(
+        m.asked(),
+        before_count,
+        "drifted worker job must not send a model request"
+    );
+}

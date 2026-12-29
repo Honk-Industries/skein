@@ -218,10 +218,12 @@ pub enum Event<'a> {
     },
     /// The ChatGPT sign-in was renewed.
     Renewed,
-    /// A step was started, but its result was not recorded. `cost` applies to requests.
+    /// A step was interrupted before its result was recorded. `cost` applies to requests.
     Lost {
         id: String,
         cost: Option<Cost>,
+        /// Accurate, route-appropriate description of the interrupted step (single source of truth for CLI and TUI).
+        why: &'static str,
     },
     Failed {
         why: Cow<'a, str>,
@@ -437,13 +439,61 @@ fn subagent_result(b: &SubagentResult) -> String {
     format!("{}, {}{why}\n{searched}{words}", b.name, b.state)
 }
 
+/// A recorded intent whose receipt has not appeared yet.
+enum OpenStep {
+    Model {
+        id: String,
+        payer: Payer,
+        cost: Cost,
+    },
+    Tool {
+        id: String,
+    },
+}
+
+impl OpenStep {
+    fn id(&self) -> &str {
+        match self {
+            Self::Model { id, .. } | Self::Tool { id } => id,
+        }
+    }
+
+    fn cost(&self) -> Option<Cost> {
+        match self {
+            Self::Model { cost, .. } => Some(*cost),
+            Self::Tool { .. } => None,
+        }
+    }
+
+    /// Route-appropriate fallback wording for an intent with no recorded receipt.
+    /// An intent establishes neither delivery nor execution.
+    fn lost_why(&self) -> &'static str {
+        match self {
+            Self::Model {
+                payer: Payer::Local,
+                ..
+            } => "request interrupted; delivery and outcome unknown",
+            Self::Model {
+                payer: Payer::Plan, ..
+            } => "request interrupted; delivery and plan usage unknown",
+            Self::Model {
+                payer: Payer::Metered | Payer::NotRecorded,
+                ..
+            } => "request interrupted; delivery and cost unknown",
+            Self::Tool { .. } => "command interrupted; execution and outcome unknown",
+        }
+    }
+}
+
 /// Converts records to events, in order.
 #[derive(Default)]
 pub struct EventBuilder {
     /// Omit images and command output.
     pub brief: bool,
-    /// Steps that were started and have not ended: ID and, for requests, the possible cost.
-    open: Vec<(String, Option<Cost>)>,
+    /// Steps whose intent was recorded without a matching receipt yet.
+    open: Vec<OpenStep>,
+    /// The billing mode of the most recent `Record::Terms`, used as fallback when an older intent omits `billing`.
+    terms_payer: Option<Payer>,
     model: Option<(String, String)>,
     /// Whether a question was asked, and whether its turn has ended.
     asked: bool,
@@ -523,25 +573,25 @@ fn deviations(
 
 impl EventBuilder {
     pub fn is_open(&self, id: &str) -> bool {
-        self.open.iter().any(|o| o.0 == id)
+        self.open.iter().any(|o| o.id() == id)
     }
 
     fn lost<'a>(&mut self, out: &mut Vec<Event<'a>>) -> Option<&'static str> {
-        let last = self.open.last().map(|(_, cost)| match cost {
-            Some(_) => "a request was sent, but its result was not recorded",
-            None => "a command was started, but its result was not recorded",
-        });
+        let last = self.open.last().map(OpenStep::lost_why);
         // The query was sent, regardless of its result.
         out.extend(
             self.open_search
                 .take()
                 .map(|(by, price)| Event::Search { by, price }),
         );
-        out.extend(
-            self.open
-                .drain(..)
-                .map(|(id, cost)| Event::Lost { id, cost }),
-        );
+        out.extend(self.open.drain(..).map(|step| {
+            let why = step.lost_why();
+            let cost = step.cost();
+            let id = match step {
+                OpenStep::Model { id, .. } | OpenStep::Tool { id } => id,
+            };
+            Event::Lost { id, cost, why }
+        }));
         last
     }
 
@@ -551,7 +601,7 @@ impl EventBuilder {
         // A thread paused on an open question is waiting for user input, not interrupted.
         if let Some((_, paused_tool_id)) = &self.open_ask {
             if let Some(tool_id) = paused_tool_id {
-                self.open.retain(|entry| entry.0 != *tool_id);
+                self.open.retain(|entry| entry.id() != *tool_id);
             }
             let _ = self.lost(&mut out);
             return out;
@@ -599,14 +649,19 @@ impl EventBuilder {
             },
             payer,
         );
-        self.open.push((
-            id.to_string(),
-            Some(if m.may_cost() {
+        let effective_payer = match payer {
+            Payer::NotRecorded => self.terms_payer.unwrap_or(Payer::NotRecorded),
+            other => other,
+        };
+        self.open.push(OpenStep::Model {
+            id: id.to_string(),
+            payer: effective_payer,
+            cost: if m.may_cost() {
                 Cost::Unknown
             } else {
                 Cost::NotMetered
-            }),
-        ));
+            },
+        });
         out.push(Event::Request { id, payer });
     }
 
@@ -627,6 +682,8 @@ impl EventBuilder {
             }),
             Record::Terms(t) => {
                 self.effort_used = None;
+                let route_payer = payer(t.route.billing);
+                self.terms_payer = Some(route_payer);
                 out.push(Event::Terms {
                     folder: &t.folder,
                     reads: &t.reads,
@@ -641,7 +698,7 @@ impl EventBuilder {
                     effort: t.route.effort.as_deref(),
                     effort_pinned: t.route.effort_pinned,
                     tier: t.route.tier.as_deref(),
-                    payer: payer(t.route.billing),
+                    payer: route_payer,
                     brief: t.route.brief(),
                     view_notice: t.view_notice.as_deref(),
                 })
@@ -691,7 +748,7 @@ impl EventBuilder {
                     self.ask_tool_ids.insert(id.clone());
                     return out;
                 }
-                self.open.push((id.clone(), None));
+                self.open.push(OpenStep::Tool { id: id.clone() });
                 let key = match call.function.name.as_str() {
                     "exec" => "command",
                     "read" => "path",
@@ -780,7 +837,7 @@ impl EventBuilder {
                 duration_ms,
                 outcome,
             } => {
-                self.open.retain(|o| o.0 != *id);
+                self.open.retain(|o| o.id() != *id);
                 self.receipt(id, *duration_ms, outcome, &mut out);
             }
             Record::End { why, detail } => {

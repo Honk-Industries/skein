@@ -4,7 +4,7 @@ are in a temporary home directory.
 
 usage: real.py [DIRECTORY]     the directory of both programs; default: target/release
 """
-import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import fcntl, http.server, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check
@@ -117,6 +117,40 @@ class Home:
         code, out, err = self.run(word, *a)
         found = re.search(r"thread ([\w-]+)", err)
         return found and found[1], code, out, err
+
+    def worker_pid(self, name, role="look"):
+        """The PID holding the thread's `live` lock, or None if idle."""
+        path = f"{self.state}/threads/{role}/{name}/live"
+        if not os.path.exists(path):
+            return None
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fmt = "qqihh" if sys.platform == "darwin" else "hhqqixxxx"
+            args = (0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET) if sys.platform == "darwin" else (fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+            res = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(fmt, *args))
+            fields = struct.unpack(fmt, res)
+            ltype, pid = (fields[3], fields[2]) if sys.platform == "darwin" else (fields[0], fields[4])
+            return None if ltype == fcntl.F_UNLCK or pid <= 0 else pid
+        finally:
+            os.close(fd)
+
+    def kill_worker(self, name, follower=None, role="look"):
+        """Send SIGKILL to the thread's detached worker and (if given) its follower process."""
+        pid = self.worker_pid(name, role=role)
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if follower is not None:
+            try:
+                follower.kill()
+            except ProcessLookupError:
+                pass
+            follower.wait(timeout=10)
+        deadline = time.time() + 5
+        while self.worker_pid(name, role=role) is not None and time.time() < deadline:
+            time.sleep(0.02)
 
     def everything(self):
         out = {}
@@ -615,7 +649,7 @@ def one_thread(url):
     t = Window(h)
     ok("a thread started in another window is shown as working", re.search(fourth + r"\s+working", t.screen()) and re.search(r"1 working. As of \d\d:\d\d. Ctrl-L refreshes.", t.screen()), t.screen())
     t.key("Enter", wait=0.3)
-    ok("a working thread shows its commands and partial response", "ls lib" in t.screen() and "Late," in t.screen() and re.search(r"writing .*since \d\d:\d\d", t.screen()) and "its result was not recorded" not in t.screen(), t.screen())
+    ok("a working thread shows its commands and partial response", "ls lib" in t.screen() and "Late," in t.screen() and re.search(r"writing .*since \d\d:\d\d", t.screen()) and "request interrupted" not in t.screen(), t.screen())
     lock = f"{h.state}/threads/look/{fourth}/writer.lock"
     os.chmod(lock, 0)
     text = " ".join(run("show", fourth)[1].split())
@@ -647,14 +681,14 @@ def one_thread(url):
     while Model.asked == n:
         time.sleep(0.05)
     # The working process and its follower.
-    subprocess.run(["pkill", "-9", "-f", "What was lost"])
-    p.wait()
+    fifth_name = json.loads(run("list", "-j")[1])["threads"][-1]["name"]
+    h.kill_worker(fifth_name, p)
     fifth = json.loads(run("list", "-j")[1])["threads"][-1]
-    ok("a killed engine leaves the thread stopped, with the outcome unknown", fifth["state"] == "stopped" and "its result was not recorded" in fifth["detail"], fifth)
+    ok("a killed engine leaves the thread stopped, with the outcome unknown", fifth["state"] == "stopped" and "request interrupted; delivery and outcome unknown" in fifth["detail"], fifth)
     ok("skein cost counts the interrupted request as unknown", unknown() == costs + 1, run("cost")[1])
     t = Window(h)
     t.key("Enter", wait=0.4)
-    ok("the application shows the unknown outcome and offers /retry", "/retry continues" in t.flat() and "its result was not recorded" in t.flat(), t.screen())
+    ok("the application shows the unknown outcome and offers /retry", "/retry continues" in t.flat() and "request interrupted; delivery and outcome unknown" in t.flat(), t.screen())
     t.type("/retry")
     ok("/retry warns that the last request may already have been billed", "repeats the last request, which may already have been billed" in t.flat(), t.screen())
     t.key("C-u")
@@ -677,8 +711,7 @@ def one_thread(url):
     events = lambda name: [json.loads(l) for l in run("show", "-j", name)[1].splitlines()]
     while not any(e["event"] == "tool" for e in events(name)):
         time.sleep(0.05)
-    subprocess.run(["pkill", "-9", "-f", "What about the command"])
-    p.wait()
+    h.kill_worker(name, p)
     Model.replies[:] = ["Went on without it."]
     code, _, err = run("retry", name)
     t = Window(h)

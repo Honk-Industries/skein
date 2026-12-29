@@ -274,13 +274,19 @@ fn thread_state_is_derived_from_the_journal() {
         (&json!("first"), &json!("two"))
     );
     assert_eq!(state("failed"), ("failed", "HTTP 503"));
-    assert!(
-        state("lost-request").0 == "stopped"
-            && state("lost-request").1.starts_with("a request was sent")
+    assert_eq!(
+        state("lost-request"),
+        (
+            "stopped",
+            "request interrupted; delivery and outcome unknown"
+        )
     );
-    assert!(
-        state("lost-command").0 == "stopped"
-            && state("lost-command").1.starts_with("a command was started")
+    assert_eq!(
+        state("lost-command"),
+        (
+            "stopped",
+            "command interrupted; execution and outcome unknown"
+        )
     );
     assert_eq!(
         state("between"),
@@ -1336,8 +1342,8 @@ fn error_states_whether_the_request_may_be_billed() {
         // There is no basis for a cost estimate, so `retry` alone would be rejected.
         ("first", "HTTP 503, may be billed; try: skein retry --accept-unknown-cost first"),
         ("free", "HTTP 503; try: skein retry free"),
-        // The request was sent again, and its result is unknown.
-        ("lost", "a request was sent, but its result was not recorded, may be billed; try: skein retry --accept-unknown-cost lost"),
+        // The request was interrupted without a recorded receipt; delivery and cost are unknown.
+        ("lost", "request interrupted; delivery and cost unknown, may be billed; try: skein retry --accept-unknown-cost lost"),
         ("plan", "HTTP 503, may count on your plan; try: skein retry plan"),
         ("local", "HTTP 503; try: skein retry local"),
     ] {
@@ -1627,4 +1633,188 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     assert!(!h.dir("plain", &format!("{copy}/helpers/w")).exists());
     assert!(total("look", "t") > PicoUsd::ZERO);
     assert_eq!(total("plain", &copy), total("look", "t"));
+}
+
+/// Interrupted model and tool intents must never claim delivery or execution, must keep billing
+/// classification independent and route-appropriate, and must share a single source of truth between
+/// `lost` events, `stopped` events, and `skein list` / `skein show -l`.
+#[test]
+fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
+    let h = Home::new();
+    let host = "https://openrouter.example/api/v1";
+    let with_billing = |billing: Billing, base_url: &str| {
+        let mut t = terms();
+        t.route.billing = billing;
+        t.route.base_url = base_url.into();
+        Record::Terms(t)
+    };
+    let intent = |id: &str, api: Api, billing: Option<Billing>, base_url: &str| Record::Intent {
+        id: id.into(),
+        effect: Effect::Model(ModelRequest {
+            api,
+            base_url: base_url.into(),
+            billing,
+            system: None,
+            params: json!({"model": "mock"}),
+            request_sha256: "0".repeat(64),
+            price: None,
+            reserved: PicoUsd::ZERO,
+        }),
+    };
+
+    drop(h.thread(
+        "look",
+        "metered-lost",
+        vec![
+            with_billing(Billing::Metered, host),
+            say("q"),
+            intent("m1", Api::Chat, Some(Billing::Metered), host),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "plan-lost",
+        vec![
+            with_billing(Billing::Subscription, host),
+            say("q"),
+            intent("p1", Api::Responses, Some(Billing::Subscription), host),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "local-lost",
+        vec![
+            with_billing(Billing::Local, "http://127.0.0.1:1"),
+            say("q"),
+            intent("l1", Api::Chat, Some(Billing::Local), "http://127.0.0.1:1"),
+        ],
+    ));
+    // Legacy journal with no Record::Terms and no `billing` on the intent (historical compatibility).
+    let legacy_dir = h.dir("look", "legacy-lost");
+    let mut legacy_j = Journal::open_for(&legacy_dir, Some("look")).unwrap();
+    legacy_j.append(say("q")).unwrap();
+    legacy_j
+        .append(intent("o1", Api::Chat, None, "http://127.0.0.1:1"))
+        .unwrap();
+    drop(legacy_j);
+    // Open tool intent.
+    drop(h.thread(
+        "look",
+        "tool-lost",
+        vec![
+            say("q"),
+            request("r1"),
+            Record::Receipt {
+                id: "r1".into(),
+                duration_ms: 5,
+                outcome: Outcome::Model(Box::new(ModelReply {
+                    status: ReplyStatus::Completed,
+                    http_status: Some(200),
+                    response_provider: None,
+                    response_model: Some("mock".into()),
+                    response_effort: None,
+                    response_tier: None,
+                    response_id: None,
+                    prompt_tokens: Some(1),
+                    cached_tokens: None,
+                    cache_write_tokens: None,
+                    completion_tokens: Some(1),
+                    reasoning_tokens: None,
+                    billing: BillingOutcome::VerifiedZero {
+                        reason: "local".into(),
+                    },
+                    text: String::new(),
+                    tool_calls: vec![ToolCall {
+                        id: "c1".into(),
+                        kind: "function".into(),
+                        function: ToolCallFunction {
+                            name: "exec".into(),
+                            arguments: json!({"command": "echo hi"}).to_string(),
+                        },
+                    }],
+                    items: Vec::new(),
+                    request_id: None,
+                    again_in: None,
+                    raw: String::new(),
+                    error: None,
+                })),
+            },
+            Record::Intent {
+                id: "t1".into(),
+                effect: Effect::Tool(ToolCall {
+                    id: "c1".into(),
+                    kind: "function".into(),
+                    function: ToolCallFunction {
+                        name: "exec".into(),
+                        arguments: json!({"command": "echo hi"}).to_string(),
+                    },
+                }),
+            },
+        ],
+    ));
+
+    let list = h.list();
+    for (name, expected_why, expected_cost, expected_cli_note) in [
+        (
+            "metered-lost",
+            "request interrupted; delivery and cost unknown",
+            json!({"kind": "unknown"}),
+            ", may be billed",
+        ),
+        (
+            "plan-lost",
+            "request interrupted; delivery and plan usage unknown",
+            json!({"kind": "not_metered"}),
+            ", may count on your plan",
+        ),
+        (
+            "local-lost",
+            "request interrupted; delivery and outcome unknown",
+            json!({"kind": "unknown"}),
+            "",
+        ),
+        (
+            "legacy-lost",
+            "request interrupted; delivery and cost unknown",
+            json!({"kind": "unknown"}),
+            "",
+        ),
+        (
+            "tool-lost",
+            "command interrupted; execution and outcome unknown",
+            Value::Null,
+            "",
+        ),
+    ] {
+        assert_eq!(list[name]["state"], "stopped", "{name}: {}", list[name]);
+        assert_eq!(list[name]["detail"], expected_why, "{name}: {}", list[name]);
+        let (events, _) = h.events(&["show", "-j", name]);
+        let lost = events
+            .iter()
+            .find(|e| e["event"] == "lost")
+            .unwrap_or_else(|| panic!("{name}: missing lost event: {events:?}"));
+        let stopped = events
+            .iter()
+            .find(|e| e["event"] == "stopped")
+            .unwrap_or_else(|| panic!("{name}: missing stopped event: {events:?}"));
+        assert_eq!(lost["why"], expected_why, "{name}: {lost}");
+        assert_eq!(lost["cost"], expected_cost, "{name}: {lost}");
+        assert_eq!(stopped["why"], expected_why, "{name}: {stopped}");
+        assert!(
+            !expected_why.contains("was sent") && !expected_why.contains("was started"),
+            "{name}: wording must not claim delivery or execution"
+        );
+        let o = h.skein(&["show", "-l", name]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains(&format!("skein: {expected_why}{expected_cli_note}")),
+            "{name}: unexpected CLI error: {err}"
+        );
+        if expected_cli_note.is_empty() {
+            assert!(
+                !err.contains("may be billed") && !err.contains("may count on your plan"),
+                "{name}: unexpected billing note: {err}"
+            );
+        }
+    }
 }

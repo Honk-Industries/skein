@@ -22,7 +22,7 @@ pub enum How {
     Failed,
     /// Stopped by the user, which is not a failure.
     Stopped,
-    /// The step was started, but its result was not recorded.
+    /// The step was interrupted before its result was recorded.
     Unknown,
 }
 
@@ -44,7 +44,7 @@ pub enum Cost {
 pub enum Kind {
     /// Additional permissions. They can be granted only by a numbered choice.
     Reach,
-    /// A request was sent, but no result was received.
+    /// A step was interrupted before its result was recorded.
     Unknown,
     /// A preference of the user, which can also be expressed in a message.
     Choice,
@@ -197,7 +197,7 @@ pub enum Ev {
     Searched(u64),
     /// The cost of the part of the original that this copy doesn't contain. It counts towards the threshold.
     NotCopied(Spend),
-    /// A request was sent, but no response was received. Skein doesn't repeat it.
+    /// A step was interrupted before its result was recorded. Skein doesn't repeat it.
     Lost(String),
     Refused {
         what: String,

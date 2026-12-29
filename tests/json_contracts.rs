@@ -6,8 +6,10 @@ mod support;
 use serde_json::{json, Map, Value};
 use skein::changes::{Change, SavedFile};
 use skein::config::{Billing, DelegationStyle};
-use skein::journal::{self, Journal, Record, Speaker};
+use skein::journal::{self, Effect, Journal, ModelRequest, Record, Speaker};
+use skein::money::PicoUsd;
 use skein::notes::{self, Note};
+use skein::provider::Api;
 use skein::terms::{Route, Terms};
 use std::fs;
 use std::io::{Read, Write};
@@ -626,6 +628,13 @@ fn thread_documents_keep_their_versions_and_field_types() {
                     &format!("{what}.files[0].how"),
                 );
             }
+            "lost" => {
+                check_fields(
+                    event,
+                    &[("id", "string"), ("cost", "object|null"), ("why", "string")],
+                    &what,
+                );
+            }
             "stopped" => {
                 check_fields(
                     event,
@@ -715,6 +724,49 @@ fn thread_documents_keep_their_versions_and_field_types() {
     assert_eq!(export["skein_export"], 1);
     assert_eq!(export["format"], 2);
     assert!(export["records"][0].is_object());
+
+    // Validate `lost` event contract on an interrupted intent.
+    let interrupted_dir = home.thread("interrupted");
+    let mut interrupted = Journal::open_for(&interrupted_dir, Some("look")).unwrap();
+    interrupted.append(Record::say("interrupted")).unwrap();
+    interrupted
+        .append(Record::Intent {
+            id: "int-1".into(),
+            effect: Effect::Model(ModelRequest {
+                api: Api::Chat,
+                base_url: "https://openrouter.example/api/v1".into(),
+                billing: Some(Billing::Metered),
+                system: None,
+                params: json!({"model": "mock"}),
+                request_sha256: "0".repeat(64),
+                price: None,
+                reserved: PicoUsd::ZERO,
+            }),
+        })
+        .unwrap();
+    drop(interrupted);
+    let lost_shown = home.skein(&["show", "-j", "interrupted"]);
+    assert!(lost_shown.status.success());
+    let lost_events: Vec<Value> = lost_shown
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let lost = lost_events
+        .iter()
+        .find(|e| e["event"] == "lost")
+        .expect("expected lost event");
+    check_envelope(lost, "interrupted.lost");
+    check_fields(
+        lost,
+        &[("id", "string"), ("cost", "object|null"), ("why", "string")],
+        "interrupted.lost",
+    );
+    assert_eq!(
+        lost["why"],
+        "request interrupted; delivery and cost unknown"
+    );
 }
 
 #[test]

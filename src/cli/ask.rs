@@ -1,7 +1,7 @@
 //! `skein ask`, `reply`, `retry` and `fork`: the commands that start work on a thread.
 //!
-//! The process forks. The child works in its own session, and the parent only follows its output, so closing
-//! the terminal ends the output but not the work.
+//! Detached work runs in a fresh `skein --worker` process in its own session, and the caller only follows its
+//! output, so closing the terminal ends the output but not the work.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -14,6 +14,7 @@ use super::paths::{home, state_folder};
 use super::routes;
 use super::setup;
 use super::threads::{self, thread_locations, ThreadLocation};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skein::config::{Billing, DelegationStyle, RouteConfig, SkeinConfig};
 use skein::context::Context;
@@ -42,7 +43,9 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -757,114 +760,286 @@ fn run_turn(
     }
 }
 
-/// Hand the work over to a child process that outlives this one. Returns once the message has been recorded.
-///
-/// The child continues without `exec`. This is safe because no thread has been started before this point and
-/// Skein uses only the C library, no system frameworks. The child acquires its own locks: the lock that
-/// identifies the worker is not inherited, and must identify the child.
-fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
-    let os_error = |what: &str| Fail::from(format!("{what}: {}", std::io::Error::last_os_error()));
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn pthread_is_threaded_np() -> libc::c_int;
-        }
-        debug_assert_eq!(
-            unsafe { pthread_is_threaded_np() },
-            0,
-            "a thread was started before the fork"
-        );
-    }
-    let mut ends = [0; 2];
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return Err(os_error("start the work"));
-    }
-    let (mut hears, tells) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
-    // Flush buffers, which would otherwise be written by both processes.
-    let _ = std::io::stdout().flush();
-    match unsafe { libc::fork() } {
-        -1 => Err(os_error("start the work")),
-        0 => {
-            drop(hears);
-            // Control must never return from here into the parent's code.
-            let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let done = detach(&tells).and_then(|()| {
-                    let mut ready = tells.try_clone().map_err(|e| Fail::from(e.to_string()))?;
-                    unsafe { libc::fcntl(ready.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-                    run_turns(p, order, |_| {}, move || drop(ready.write_all(b"+")))
-                });
-                if let Err(f) = &done {
-                    // If the message had already been recorded, the parent no longer reads this.
-                    let _ = (&tells).write_all(
-                        format!(
-                            "{}\n{}\n{}",
-                            f.code,
-                            single_line(&f.error),
-                            f.hint.as_deref().unwrap_or("")
-                        )
-                        .as_bytes(),
-                    );
-                }
-                done.map_or_else(|f| f.code, |()| 0)
-            }));
-            unsafe { libc::_exit(code.unwrap_or(101)) }
-        }
-        _ => {
-            drop(tells);
-            let mut first = [0];
-            if matches!(hears.read(&mut first), Ok(1)) && first == *b"+" {
-                return Ok(());
-            }
-            let mut rest = String::new();
-            let _ = hears.read_to_string(&mut rest);
-            let all = format!("{}{rest}", first[0] as char);
-            let mut lines = all.lines();
-            let (Some(code), Some(error)) =
-                (lines.next().and_then(|c| c.parse().ok()), lines.next())
-            else {
-                return Err(
-                    Fail::failed("the worker exited before reporting a result").hint("skein list")
-                );
-            };
-            let hint = lines.next().filter(|h| !h.is_empty()).map(str::to_string);
-            Err(Fail {
-                code,
-                error: error.to_string(),
-                hint,
-            })
-        }
-    }
+/// Payload passed to `skein --worker` on standard input to execute a detached turn in a fresh process.
+#[derive(Serialize, Deserialize)]
+struct WorkerJob {
+    thread: Option<String>,
+    role: Option<String>,
+    name: Option<String>,
+    route: Option<String>,
+    effort: Option<String>,
+    delegation: Option<String>,
+    after: Option<u64>,
+    folder: PathBuf,
+    moves: bool,
+    say: Option<String>,
+    by: Option<Speaker>,
+    piped: Option<String>,
+    pictures: Vec<Picture>,
+    accept_unknown_cost: bool,
+    told: Vec<String>,
+    with: Vec<String>,
+    clarify: bool,
+    /// Terms validated by the parent before detaching; the worker fails closed if they drift.
+    expected_terms: Terms,
+    /// Thread terms observed by the parent before detaching (`None` for a new thread or one without terms).
+    expected_seen: Option<Terms>,
 }
 
-/// Start a new session, so that closing the terminal doesn't end the work, and close all inherited file
-/// descriptors, so that a program reading the command's output sees end-of-file.
-fn detach(tells: &File) -> Result<(), Fail> {
-    // Skein itself has only `tells` open here. All other descriptors were inherited.
+/// Hand the work over to a fresh `skein --worker` process in its own session, so closing the terminal
+/// doesn't end the work and any threads started before this point cannot poison the child across `fork`.
+/// Returns once the message has been recorded or work has resumed.
+fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
+    let os_error = |what: &str, error: std::io::Error| Fail::from(format!("{what}: {error}"));
+    let cleanup_new_dir = || {
+        if order.thread.is_none() && !p.location.dir.join(journal::FILE).is_file() {
+            let _ = std::fs::remove_dir(&p.location.dir);
+        }
+    };
+    let me = match std::env::current_exe() {
+        Ok(me) => me,
+        Err(e) => {
+            cleanup_new_dir();
+            return Err(os_error("start the work", e));
+        }
+    };
+    if !me.exists() {
+        cleanup_new_dir();
+        return Err(Fail::from(
+            "Skein was upgraded or moved; run the command again",
+        ));
+    }
+    let folder = if order.folder.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&order.folder))
+            .unwrap_or_else(|_| order.folder.clone())
+    } else {
+        order.folder.clone()
+    };
+    let (thread, role, name, after) = if order.thread.is_some() {
+        // Prefer the canonical thread directory path so specialist/lead role collisions are impossible.
+        let target = p
+            .location
+            .dir
+            .to_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}:{}",
+                    p.location.lead_role.as_deref().unwrap_or(&p.location.role),
+                    p.location.name
+                )
+            });
+        (Some(target), None, None, order.after)
+    } else {
+        (
+            None,
+            Some(p.location.role.clone()),
+            Some(p.location.name.clone()),
+            order.after.or(Some(0)),
+        )
+    };
+    let job = WorkerJob {
+        thread,
+        role,
+        name,
+        route: order.route.clone(),
+        effort: order.effort.clone(),
+        delegation: order.delegation.clone(),
+        after,
+        folder,
+        moves: order.moves,
+        say: order.say.clone(),
+        by: order.by,
+        piped: order.piped.clone(),
+        pictures: order.pictures.clone(),
+        accept_unknown_cost: order.accept_unknown_cost,
+        told: order.told.clone(),
+        with: order.with.clone(),
+        clarify: order.clarify,
+        expected_terms: p.settled.terms.clone(),
+        expected_seen: p.seen.clone(),
+    };
+    let payload = match serde_json::to_vec(&job) {
+        Ok(payload) => payload,
+        Err(e) => {
+            cleanup_new_dir();
+            return Err(Fail::failed(e.to_string()));
+        }
+    };
+    // Flush buffers before spawning so caller output stays ordered.
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    let mut cmd = Command::new(&me);
+    cmd.arg("--worker")
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe per POSIX and places the worker in its own session before
+    // `exec`, so closing the terminal or signaling the caller does not stop active work.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            cleanup_new_dir();
+            return Err(os_error("start the work", e));
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // If the worker rejected its input early, it reports the reason on `stdout`.
+        let _ = stdin.write_all(&payload);
+    }
+    let Some(mut hears) = child.stdout.take() else {
+        let _ = child.wait();
+        cleanup_new_dir();
+        return Err(Fail::failed("the worker exited before reporting a result").hint("skein list"));
+    };
+    let mut first = [0];
+    let read = loop {
+        match hears.read(&mut first) {
+            Ok(n) => break n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break 0,
+        }
+    };
+    if read == 1 && first == *b"+" {
+        return Ok(());
+    }
+    let mut rest = String::new();
+    let _ = hears.read_to_string(&mut rest);
+    let _ = child.wait();
+    cleanup_new_dir();
+    let all = if read == 1 {
+        format!("{}{rest}", first[0] as char)
+    } else {
+        rest
+    };
+    let mut lines = all.lines();
+    let (Some(code), Some(error)) = (lines.next().and_then(|c| c.parse().ok()), lines.next())
+    else {
+        return Err(Fail::failed("the worker exited before reporting a result").hint("skein list"));
+    };
+    let hint = lines.next().filter(|h| !h.is_empty()).map(str::to_string);
+    Err(Fail {
+        code,
+        error: error.to_string(),
+        hint,
+    })
+}
+
+/// Entry point for `skein --worker`: run a detached turn in a fresh process.
+///
+/// Moves the readiness pipe from standard output to a private `FD_CLOEXEC` descriptor, reads the JSON
+/// `WorkerJob` from standard input, closes all inherited descriptors, verifies that the planned terms still
+/// match, and executes the turn(s).
+pub fn run_worker() -> Result<i32, Fail> {
+    let tells_fd = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3) };
+    if tells_fd < 0 {
+        return Err(format!("start the work: {}", std::io::Error::last_os_error()).into());
+    }
+    let tells = Rc::new(RefCell::new(Some(unsafe { File::from_raw_fd(tells_fd) })));
+    let keep_fd = tells_fd;
+    let done = (|| -> Result<(), Fail> {
+        let null = File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .map_err(|e| format!("/dev/null: {e}"))?;
+        // Redirect stdout and stderr immediately so nothing can pollute the readiness pipe.
+        if unsafe { libc::dup2(null.as_raw_fd(), 1) < 0 || libc::dup2(null.as_raw_fd(), 2) < 0 } {
+            return Err(format!("start the work: {}", std::io::Error::last_os_error()).into());
+        }
+        let mut raw = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("standard input: {e}"))?;
+        if unsafe { libc::dup2(null.as_raw_fd(), 0) < 0 } {
+            return Err(format!("start the work: {}", std::io::Error::last_os_error()).into());
+        }
+        if null.as_raw_fd() > 2 {
+            drop(null);
+        } else {
+            // If `--worker` was invoked manually with fd 0..=2 closed, keep the reopened stdio fd alive.
+            std::mem::forget(null);
+        }
+        close_inherited_fds(keep_fd)?;
+        install_signal_handlers();
+        let job: WorkerJob = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid worker request (Skein may have been upgraded): {e}"))?;
+        drop(raw);
+        let order = Order {
+            role: job.role,
+            route: job.route,
+            effort: job.effort,
+            delegation: job.delegation,
+            thread: job.thread,
+            name: job.name,
+            after: job.after,
+            folder: job.folder,
+            moves: job.moves,
+            say: job.say,
+            by: job.by,
+            piped: job.piped,
+            pictures: job.pictures,
+            accept_unknown_cost: job.accept_unknown_cost,
+            detach: true,
+            told: job.told,
+            job: None,
+            with: job.with,
+            clarify: job.clarify,
+        };
+        let turn_plan = plan(&order)?;
+        if !turn_plan.taken
+            && (turn_plan.settled.terms != job.expected_terms
+                || turn_plan.seen != job.expected_seen)
+        {
+            return Err("the thread or settings changed before work started; try again".into());
+        }
+        let ready_pipe = Rc::clone(&tells);
+        run_turns(
+            turn_plan,
+            &order,
+            |_| {},
+            move || {
+                if let Some(mut pipe) = ready_pipe.borrow_mut().take() {
+                    let _ = pipe.write_all(b"+");
+                }
+            },
+        )
+    })();
+    if let (Err(f), Some(mut pipe)) = (&done, tells.borrow_mut().take()) {
+        // If the message had already been recorded, the parent no longer reads this.
+        let _ = pipe.write_all(
+            format!(
+                "{}\n{}\n{}",
+                f.code,
+                single_line(&f.error),
+                single_line(f.hint.as_deref().unwrap_or(""))
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(done.map_or_else(|f| f.code, |()| 0))
+}
+
+/// Close all inherited file descriptors above 2 except `keep_fd`, so that a program reading the command's
+/// output sees end-of-file when the caller exits.
+fn close_inherited_fds(keep_fd: i32) -> Result<(), Fail> {
     let open: Vec<i32> = std::fs::read_dir("/dev/fd")
         .map_err(|e| format!("/dev/fd: {e}"))?
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .collect();
-    for fd in open
-        .into_iter()
-        .filter(|&fd| fd > 2 && fd != tells.as_raw_fd())
-    {
+    for fd in open.into_iter().filter(|&fd| fd > 2 && fd != keep_fd) {
         unsafe { libc::close(fd) };
     }
-    let null = File::options()
-        .read(true)
-        .write(true)
-        .open("/dev/null")
-        .map_err(|e| format!("/dev/null: {e}"))?;
-    let done = unsafe {
-        libc::fcntl(tells.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::setsid() >= 0
-            && (0..3).all(|fd| libc::dup2(null.as_raw_fd(), fd) >= 0)
-            && libc::chdir(c"/".as_ptr()) == 0
-    };
-    if !done {
-        return Err(format!("start the work: {}", std::io::Error::last_os_error()).into());
-    }
-    install_signal_handlers();
     Ok(())
 }
 
