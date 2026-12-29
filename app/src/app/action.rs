@@ -138,6 +138,7 @@ impl App {
                         }
                         Target::Set(_) => "Enter edits it".into(),
                         Target::Edit(_) => "Enter open in your editor".into(),
+                        Target::McpServer(name) => format!("Enter opens {name}"),
                         Target::Undo => {
                             "Enter restores the files to their state before this change".into()
                         }
@@ -364,6 +365,9 @@ impl App {
         if self.role_editor.confirm.is_some() {
             return "Enter saves all changes · Esc goes back".into();
         }
+        if self.mcp_confirm.is_some() {
+            return "Enter approves · Esc cancels".into();
+        }
         const ALWAYS: u8 = 0;
         const HELP: u8 = 1;
         const BACK: u8 = 2;
@@ -382,6 +386,22 @@ impl App {
                     "← back".to_string()
                 },
             ));
+        }
+        let subagent_view = match self.destination() {
+            Destination::Talk(who) | Destination::All(who) | Destination::Turn(who, _)
+                if who.contains('/') =>
+            {
+                Some(who.as_str())
+            }
+            _ => None,
+        };
+        if let Some(who) = subagent_view {
+            if self
+                .sibling_subagents(who)
+                .is_some_and(|(_, siblings, _)| siblings.len() > 1)
+            {
+                toolbar.push((OPEN, "[ ] sibling".into()));
+            }
         }
         match self.destination() {
             Destination::Talk(w)
@@ -451,6 +471,11 @@ impl App {
                 (MORE, "/ search".into()),
                 (MORE, "q quit".into()),
             ]),
+            Destination::Mcp(args) if args.is_empty() && !self.typing() => {
+                toolbar.push((OPEN, "a approve".into()));
+                toolbar.push((MORE, "d discover".into()));
+                toolbar.push((MORE, "r revoke".into()));
+            }
             Destination::Role(..) if !self.typing() => {
                 if self.role_editor.editing.is_some() {
                     return "↑ ↓ choose · Space/Enter select or toggle · ← / Esc done".into();
@@ -559,10 +584,11 @@ impl App {
 
     /// The age of the displayed data, if it isn't updated automatically.
     pub(super) fn as_of(&self) -> Option<String> {
-        if matches!(
+        let no_time = matches!(
             self.destination(),
             Destination::Role(..) | Destination::Costs | Destination::Stats
-        ) {
+        ) || matches!(self.destination(), Destination::Mcp(args) if args.is_empty());
+        if no_time {
             return None;
         }
         let looked = self
@@ -1007,10 +1033,14 @@ impl App {
                 EnterAction::Menu(MenuKind::Effort),
                 "Enter shows the available reasoning efforts".into(),
             ),
+            "delegate" => (
+                EnterAction::Menu(MenuKind::Delegate),
+                "Enter shows the delegation styles".into(),
+            ),
             "mcp" => {
                 let parts: Vec<String> = args.split_whitespace().map(str::to_string).collect();
                 let hint = if parts.is_empty() {
-                    "Enter shows configured MCP servers, approvals, and discovered tools".into()
+                    "Enter opens local MCP server management".into()
                 } else {
                     format!("Enter runs /mcp {args}")
                 };

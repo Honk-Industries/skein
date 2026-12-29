@@ -107,6 +107,43 @@ impl App {
                     route.levels.into_iter().map(one).collect(),
                 ))
             }
+            MenuKind::Delegate => {
+                let info = self.world.delegation(&who)?;
+                let mut all: Vec<Item> = info
+                    .styles
+                    .iter()
+                    .map(|style| Item {
+                        id: style.style.clone(),
+                        name: style.style.clone(),
+                        cols: vec![style.description.clone()],
+                        now: style.current,
+                        about: vec![(S::Plain, style.description.clone())],
+                        ..Item::default()
+                    })
+                    .collect();
+                if info.pinned {
+                    all.push(Item {
+                        id: UNPINNED.into(),
+                        name: "default".into(),
+                        cols: vec![format!("use the default ({})", info.default_style)],
+                        about: vec![(
+                            S::Plain,
+                            format!(
+                                "Enter resets the delegation style to the default ({}).",
+                                info.default_style
+                            ),
+                        )],
+                        ..Item::default()
+                    });
+                }
+                let mut menu = Menu::new(
+                    MenuKind::Delegate,
+                    format!("Delegation style for {whose}"),
+                    all,
+                );
+                menu.keys = vec!["Enter selects", "Esc closes"];
+                Ok(menu)
+            }
             MenuKind::Role => {
                 self.need_roles()?;
                 if self.world.roles().is_empty() {
@@ -288,6 +325,10 @@ impl App {
             MenuKind::Effort => self.world.refuses(&Act::Effort {
                 who,
                 level: String::new(),
+            }),
+            MenuKind::Delegate => self.world.refuses(&Act::Delegate {
+                who,
+                style: String::new(),
             }),
             _ => None,
         }
@@ -788,6 +829,27 @@ impl App {
                     self.note = Some(told);
                 }
             }
+            MenuKind::Delegate if i.now => {
+                if who.is_empty() {
+                    self.explicit_new_thread();
+                }
+                self.menus.clear();
+            }
+            MenuKind::Delegate => {
+                let (fresh, reset) = (who.is_empty(), i.id == UNPINNED);
+                let told = if reset {
+                    "The delegation style was reset to the default.".into()
+                } else {
+                    format!("Delegation style {} is set.", i.id)
+                };
+                if self.act(Act::Delegate { who, style: i.id }).is_some() {
+                    if fresh {
+                        self.explicit_new_thread();
+                    }
+                    self.menus.clear();
+                    self.note = Some(told);
+                }
+            }
             MenuKind::Role if i.id == NEW => {
                 if text.is_empty() {
                     self.note = Some("Type a name first.".into());
@@ -1248,7 +1310,8 @@ impl App {
             edit.note = None;
             return;
         }
-        if (key == "delegate_roles" || key == "allow_project_roles") && choice.value == "none" {
+        if matches!(key, "delegate_roles" | "allow_project_roles" | "mcp") && choice.value == "none"
+        {
             if self.role_effective_many(setting).is_empty() {
                 edit.note = None;
                 return;
@@ -1274,7 +1337,7 @@ impl App {
                     edit.note = Some("At least one route is required.".into());
                     return;
                 }
-                "subagents" | "delegate_roles" | "allow_project_roles" => {
+                "subagents" | "delegate_roles" | "allow_project_roles" | "mcp" => {
                     self.role_editor
                         .pending
                         .insert(setting.key.clone(), "none".into());
@@ -1497,7 +1560,7 @@ impl App {
 
 fn role_special_many(key: &str, value: &str) -> bool {
     (key == "subagents" && (value == "auto" || value == "none"))
-        || (["delegate_roles", "allow_project_roles"].contains(&key) && value == "none")
+        || (["delegate_roles", "allow_project_roles", "mcp"].contains(&key) && value == "none")
 }
 
 fn role_split_many(key: &str, value: &str) -> Vec<String> {

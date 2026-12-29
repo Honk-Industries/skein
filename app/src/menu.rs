@@ -9,6 +9,7 @@ use crate::text::{clean, cut, display_width, row_width, wrap_row, Row, S};
 pub enum MenuKind {
     Model,
     Effort,
+    Delegate,
     Role,
     /// A setting of the displayed role.
     Setting(String),

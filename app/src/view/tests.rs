@@ -1026,6 +1026,210 @@ fn stats_drops_columns_progressively_and_keeps_seven_days() {
     assert!(!narrow.contains("7D"), "{narrow}");
 }
 
+fn mcp_fixture() -> crate::event::McpPage {
+    use crate::event::{McpPage, McpServerView, McpToolView};
+    McpPage {
+        servers: vec![
+            McpServerView {
+                name: "lookup".into(),
+                command: "/usr/local/bin/mcp-mock".into(),
+                args: vec!["--safe".into(), "--read-only".into()],
+                env_allow: vec!["MCP_LOG_LEVEL".into()],
+                approved: true,
+                timeout_seconds: 30,
+                max_output_bytes: 16_384,
+                about: Some("Reads a local index without network access.".into()),
+                tools: vec![
+                    McpToolView {
+                        name: "search_docs".into(),
+                        description: "Search the local documentation index.".into(),
+                        input_schema: Default::default(),
+                    },
+                    McpToolView {
+                        name: "fetch_doc".into(),
+                        description: "Fetch one local document by identifier.".into(),
+                        input_schema: Default::default(),
+                    },
+                ],
+                attached_roles: vec!["look".into(), "explore".into()],
+            },
+            McpServerView {
+                name: "pending".into(),
+                command: "/opt/tools/pending-mcp".into(),
+                args: Vec::new(),
+                env_allow: Vec::new(),
+                approved: false,
+                timeout_seconds: 10,
+                max_output_bytes: 4096,
+                about: None,
+                tools: Vec::new(),
+                attached_roles: Vec::new(),
+            },
+        ],
+        ignored_project_configs: vec![".mcp.json".into()],
+    }
+}
+
+#[test]
+fn mcp_page_is_readable_without_overflow() {
+    let data = mcp_fixture();
+    for width in [80, 96, 120, 160] {
+        let page = mcp_page(&data, Some(&Target::McpServer("lookup".into())), width);
+        let text = all_of(&page);
+        assert!(
+            page.iter().all(|line| row_width(&line.row) <= width),
+            "{width}: {text}"
+        );
+        assert!(text.contains("MCP servers"), "{width}: {text}");
+        assert!(text.contains("2 servers"), "{width}: {text}");
+        assert!(
+            text.contains("local stdio only") && text.contains("zero-network Seatbelt sandbox"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("Project MCP configs are ignored") && text.contains(".mcp.json"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("lookup") && text.contains("approved"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("pending") && text.contains("unapproved"),
+            "{width}: {text}"
+        );
+        assert!(text.contains("2 tools"), "{width}: {text}");
+        assert!(text.contains("roles: look, explore"), "{width}: {text}");
+        assert!(text.contains("not attached"), "{width}: {text}");
+        assert!(
+            text.contains("command: /usr/local/bin/mcp-mock"),
+            "{width}: {text}"
+        );
+        assert!(text.contains("--safe --read-only"), "{width}: {text}");
+        assert!(text.contains("env_allow: MCP_LOG_LEVEL"), "{width}: {text}");
+        assert!(text.contains("timeout: 30 s"), "{width}: {text}");
+        assert!(text.contains("max_output: 16384 bytes"), "{width}: {text}");
+        assert!(
+            text.contains("about: Reads a local index"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("attached roles: look, explore"),
+            "{width}: {text}"
+        );
+        assert!(text.contains("search_docs"), "{width}: {text}");
+        let right_flat = text
+            .lines()
+            .filter_map(|line| line.split_once("│").map(|(_, right)| right).or(Some(line)))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            right_flat.contains("Search the local documentation index."),
+            "{width}: {text}"
+        );
+        assert!(text.contains("fetch_doc"), "{width}: {text}");
+        assert!(
+            right_flat.contains("a approve · d discover · r revoke · e attach in /role"),
+            "{width}: {text}"
+        );
+        let targets: Vec<&Target> = page.iter().filter_map(|line| line.to.as_ref()).collect();
+        assert!(targets.contains(&&Target::McpServer("lookup".into())));
+        assert!(targets.contains(&&Target::McpServer("pending".into())));
+
+        let pending = mcp_page(&data, Some(&Target::McpServer("pending".into())), width);
+        let pending_text = all_of(&pending);
+        assert!(
+            pending.iter().all(|line| row_width(&line.row) <= width),
+            "{width}: {pending_text}"
+        );
+        assert!(
+            pending_text.contains("attached roles: (none)"),
+            "{width}: {pending_text}"
+        );
+        assert!(
+            pending_text.contains("tools: none discovered yet"),
+            "{width}: {pending_text}"
+        );
+        assert!(
+            !pending_text.contains("Reads a local index"),
+            "{width}: {pending_text}"
+        );
+    }
+}
+
+#[test]
+fn mcp_page_empty_and_ignored_config_warning() {
+    use crate::event::McpPage;
+    let data = McpPage {
+        servers: Vec::new(),
+        ignored_project_configs: vec![".mcp.json".into()],
+    };
+    for width in [80, 96, 120, 160] {
+        let page = mcp_page(&data, None, width);
+        let text = all_of(&page);
+        assert!(
+            page.iter().all(|line| row_width(&line.row) <= width),
+            "{width}: {text}"
+        );
+        assert!(text.contains("MCP servers"), "{width}: {text}");
+        assert!(text.contains("0 servers"), "{width}: {text}");
+        assert!(
+            text.contains("Project MCP configs are ignored") && text.contains(".mcp.json"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("No local stdio MCP servers configured."),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("skein mcp add NAME COMMAND [ARG...]"),
+            "{width}: {text}"
+        );
+        assert!(!text.contains('│'), "{width}: {text}");
+    }
+}
+
+#[test]
+fn mcp_none_sentinel_clears_and_toggles_cleanly() {
+    let setting = crate::event::Setting {
+        group: "Capabilities".into(),
+        key: "mcp".into(),
+        label: "MCP servers".into(),
+        description: "Local stdio MCP servers.".into(),
+        current_value: "none".into(),
+        many: true,
+        choices: vec![
+            crate::event::SettingChoice {
+                value: "none".into(),
+                description: "no MCP servers".into(),
+                on: true,
+                ..Default::default()
+            },
+            crate::event::SettingChoice {
+                value: "demo".into(),
+                description: "approved · 1 tool".into(),
+                on: false,
+                ..Default::default()
+            },
+        ],
+        reset: None,
+    };
+    let mut pending = std::collections::BTreeMap::new();
+    pending.insert("mcp".into(), "demo".into());
+    let rows = setting_details(&setting, &pending, 80);
+    let text = row_text(&rows);
+    assert!(text.contains("[ ] none"), "{text}");
+    assert!(text.contains("[x] demo"), "{text}");
+    pending.insert("mcp".into(), "none".into());
+    let rows = setting_details(&setting, &pending, 80);
+    let text = row_text(&rows);
+    assert!(text.contains("[x] none"), "{text}");
+    assert!(text.contains("[ ] demo"), "{text}");
+}
+
 #[test]
 fn role_two_column_separator_has_space_on_both_sides() {
     let role_page = crate::event::RolePage {

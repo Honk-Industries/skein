@@ -318,6 +318,9 @@ impl App {
         if self.role_editor.confirm.is_some() {
             return self.role_confirm_bottom();
         }
+        if self.mcp_confirm.is_some() {
+            return self.mcp_confirm_bottom();
+        }
         let mut out =
             if self.separator_shows_context() || (self.term.h >= 8 && !self.is_conversation()) {
                 vec![self.separator()]
@@ -471,6 +474,96 @@ impl App {
             out.extend(rows);
         } else {
             let message = "This window is too small to show the full permission confirmation.";
+            out.push(vec![(S::Need, cut(message, self.term.w))]);
+        }
+        (out, (0, 0))
+    }
+
+    /// The rows of the confirmation for approving a local stdio MCP server.
+    pub(super) fn mcp_confirm_rows(&self, width: usize) -> Vec<Row> {
+        let Some(confirm) = &self.mcp_confirm else {
+            return Vec::new();
+        };
+        let room = width.saturating_sub(2).max(10);
+        let mut out = Vec::new();
+        let mut say = |style: S, text: &str| {
+            for row in wrap_row(&vec![(style, crate::text::one_line(text))], room) {
+                let mut line = vec![(S::Plain, "  ".to_string())];
+                line.extend(row);
+                out.push(line);
+            }
+        };
+        say(
+            S::Need,
+            &format!(
+                "Approve local stdio MCP server {}?",
+                crate::text::one_line(&confirm.server)
+            ),
+        );
+        say(
+            S::Need,
+            "Runs inside zero-network Seatbelt sandbox with no Skein credentials.",
+        );
+        say(S::Bold, "Enter approves · Esc cancels");
+        say(
+            S::Plain,
+            &format!("command: {}", crate::text::one_line(&confirm.command)),
+        );
+        let args = if confirm.args.is_empty() {
+            "(none)".to_string()
+        } else {
+            confirm
+                .args
+                .iter()
+                .map(|arg| {
+                    let s = crate::text::one_line(arg);
+                    if s.is_empty() || s.chars().any(char::is_whitespace) {
+                        format!("{s:?}")
+                    } else {
+                        s
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        say(S::Plain, &format!("args: {args}"));
+        let env_allow = if confirm.env_allow.is_empty() {
+            "(none)".to_string()
+        } else {
+            confirm
+                .env_allow
+                .iter()
+                .map(|name| crate::text::one_line(name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        say(S::Plain, &format!("env_allow: {env_allow}"));
+        say(
+            S::Plain,
+            &format!(
+                "timeout: {} s · max_output: {} bytes",
+                confirm.timeout_seconds, confirm.max_output_bytes
+            ),
+        );
+        say(S::Dim, "Enter approves · Esc cancels");
+        out
+    }
+
+    pub(super) fn mcp_confirm_fits(&self, width: usize, height: usize) -> bool {
+        let rows = self.mcp_confirm_rows(width);
+        rows.len() < height && rows.iter().all(|row| row_width(row) <= width)
+    }
+
+    fn mcp_confirm_bottom(&self) -> (Vec<Row>, (usize, usize)) {
+        let rows = self.mcp_confirm_rows(self.term.w);
+        let mut out = Vec::new();
+        if self.term.h >= 12 {
+            out.push(self.separator());
+        }
+        if self.mcp_confirm_fits(self.term.w, self.term.h) {
+            out.extend(rows);
+        } else {
+            let message = "This window is too small to show the full approval confirmation.";
             out.push(vec![(S::Need, cut(message, self.term.w))]);
         }
         (out, (0, 0))
@@ -750,6 +843,9 @@ impl App {
             if let Some(confirm) = self.role_editor.confirm.as_mut() {
                 confirm.fits = false;
             }
+            if let Some(confirm) = self.mcp_confirm.as_mut() {
+                confirm.fits = false;
+            }
             return self.term.draw(
                 &[vec![(S::Plain, "The window is too small.".into())]],
                 (1, 0),
@@ -771,6 +867,18 @@ impl App {
         if self.role_editor.confirm.is_some() {
             let fits = self.role_confirm_fits(self.term.w, self.term.h);
             if let Some(confirm) = self.role_editor.confirm.as_mut() {
+                if fits && !confirm.fits {
+                    confirm.shown_at = Instant::now();
+                }
+                confirm.fits = fits;
+            }
+        }
+        if self.mcp_confirm.is_some() {
+            let fits = self.mcp_confirm_fits(self.term.w, self.term.h);
+            if let Some(confirm) = self.mcp_confirm.as_mut() {
+                if fits && !confirm.fits {
+                    confirm.shown_at = Instant::now();
+                }
                 confirm.fits = fits;
             }
         }

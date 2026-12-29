@@ -7,9 +7,10 @@
 
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct,
-    Readiness, Remedy, RoleFile, RolePage, RolePreview, SavedView, SessionState, Setting,
-    SettingChoice, SettingReset, StartProblem, Stats, Sum, Usage, World,
+    now, Act, Ask, Choice, CostRow, Costs, DelegationChoice, DelegationInfo, Diff, Ev, Event, Fact,
+    Files, McpPage, McpServerView, McpToolView, Ms, PerformedAct, Readiness, Remedy, RoleFile,
+    RolePage, RolePreview, SavedView, SessionState, Setting, SettingChoice, SettingReset,
+    StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;
 use crate::real::{self, ThreadHistory};
@@ -36,6 +37,7 @@ const KNOWN: &[&str] = &[
     "model",
     "role",
     "effort",
+    "delegate",
     "mcp",
     "tools",
     "cost",
@@ -118,6 +120,8 @@ pub struct Skein {
     new_thread_models: Result<Vec<Choice>, Failure>,
     chosen: Option<String>,
     pinned: Option<String>,
+    /// The delegation style selected for the next new thread.
+    new_delegation: Option<String>,
     role: Option<String>,
     roles: Vec<Choice>,
     /// The role of a new thread, as last displayed to the user.
@@ -134,6 +138,7 @@ const DRAFTS: &str = ".local/state/skein/drafts";
 const NEW: &str = "new";
 const NEW_MODEL: &str = "new.model";
 const NEW_EFFORT: &str = "new.effort";
+const NEW_DELEGATION: &str = "new.delegation";
 const NEW_ROLE: &str = "new.role";
 /// Persistent UI state (backgrounded threads, unfolded folders, reading positions), stored outside
 /// `drafts/` so `drafts/` contains only per-thread draft files.
@@ -456,6 +461,7 @@ impl Skein {
             new_thread_models: Ok(Vec::new()),
             chosen: Some(read_draft(NEW_MODEL)).filter(|m| !m.is_empty()),
             pinned: Some(read_draft(NEW_EFFORT)).filter(|m| !m.is_empty()),
+            new_delegation: Some(read_draft(NEW_DELEGATION)).filter(|m| !m.is_empty()),
             role: Some(read_draft(NEW_ROLE)).filter(|m| !m.is_empty()),
             roles: Vec::new(),
             new_role_shown: None,

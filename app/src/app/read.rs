@@ -39,6 +39,9 @@ impl App {
         if let Some(done) = self.role_page_key(key)? {
             return Ok(Some(done));
         }
+        if let Some(done) = self.mcp_page_key(key)? {
+            return Ok(Some(done));
+        }
         let height = self.body_height() as isize;
         match key {
             Key::Text(text) => {
@@ -96,7 +99,22 @@ impl App {
     fn letter(&mut self, grapheme: &str) -> Result<bool, String> {
         let height = self.body_height() as isize;
         let desk = *self.destination() == Destination::Desk;
+        let subagent = self
+            .destination()
+            .who()
+            .is_some_and(|who| who.contains('/'));
+        let mcp = matches!(self.destination(), Destination::Mcp(args) if args.is_empty());
         match grapheme {
+            "a" if mcp => self.mcp_key_action("a"),
+            "d" if mcp => self.mcp_key_action("d"),
+            "r" if mcp => self.mcp_key_action("r"),
+            "e" if mcp => self.mcp_key_action("e"),
+            "[" if subagent => {
+                self.cycle_subagent(-1);
+            }
+            "]" if subagent => {
+                self.cycle_subagent(1);
+            }
             "j" => self.move_vertically(1),
             "k" => self.move_vertically(-1),
             "h" => self.back(),
@@ -158,6 +176,166 @@ impl App {
                 "i write to the thread · / search · : command · ? all keys".into()
             }
             _ => "i write · / search · : command · ? all keys".into(),
+        }
+    }
+
+    // ---- local stdio MCP management ----
+
+    /// Keys while the MCP confirmation banner is open. Returns `None` if the key belongs to the page.
+    pub(super) fn mcp_page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
+        if self.typing() || !matches!(self.destination(), Destination::Mcp(args) if args.is_empty())
+        {
+            return Ok(None);
+        }
+        if self.mcp_confirm.is_some() {
+            match key {
+                Key::Enter => self.confirm_mcp_approve(),
+                Key::Esc | Key::Ctrl('c') => {
+                    self.mcp_confirm = None;
+                    self.note = Some("Not approved.".into());
+                }
+                Key::Ctrl('l') => self.term.resized(),
+                _ => {}
+            }
+            return Ok(Some(false));
+        }
+        Ok(None)
+    }
+
+    fn selected_mcp_server(&self) -> Option<crate::event::McpServerView> {
+        let name = match self.stack.last().and_then(|frame| frame.sel.as_ref()) {
+            Some(Target::McpServer(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        match name {
+            Some(name) => self
+                .mcp
+                .servers
+                .iter()
+                .find(|server| server.name == name)
+                .cloned(),
+            None => self.mcp.servers.first().cloned(),
+        }
+    }
+
+    fn active_role_name(&self) -> String {
+        self.world
+            .roles()
+            .into_iter()
+            .find(|role| role.selected)
+            .map(|role| role.name)
+            .or_else(|| self.world.role())
+            .unwrap_or_else(|| "look".into())
+    }
+
+    pub(super) fn mcp_activate_server(&mut self, name: &str) {
+        let Some(server) = self
+            .mcp
+            .servers
+            .iter()
+            .find(|server| server.name == name)
+            .cloned()
+        else {
+            self.note = Some(format!("MCP server {name} is no longer configured."));
+            return;
+        };
+        if server.approved {
+            let role = self.active_role_name();
+            self.note = Some(format!(
+                "Use /role {role} → Capabilities → MCP servers to attach {name} with permission confirmation."
+            ));
+        } else {
+            self.open_mcp_approve(&server);
+        }
+    }
+
+    fn open_mcp_approve(&mut self, server: &crate::event::McpServerView) {
+        self.mcp_confirm = Some(McpApproveConfirm {
+            server: server.name.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env_allow: server.env_allow.clone(),
+            timeout_seconds: server.timeout_seconds,
+            max_output_bytes: server.max_output_bytes,
+            shown_at: Instant::now(),
+            fits: false,
+        });
+        self.note = None;
+    }
+
+    fn mcp_key_action(&mut self, key: &str) {
+        match key {
+            "a" => match self.selected_mcp_server() {
+                None => self.note = Some("No local stdio MCP servers configured.".into()),
+                Some(server) if server.approved => {
+                    self.note = Some(format!("{} is already approved.", server.name));
+                }
+                Some(server) => self.open_mcp_approve(&server),
+            },
+            "d" => match self.selected_mcp_server() {
+                None => self.note = Some("No local stdio MCP servers configured.".into()),
+                Some(server) if !server.approved => {
+                    self.note = Some(format!(
+                        "Approve {} first (press a) before discovering tools.",
+                        server.name
+                    ));
+                }
+                Some(server) => {
+                    let _ = self.mcp_apply_action("discover", &server.name);
+                }
+            },
+            "r" => match self.selected_mcp_server() {
+                None => self.note = Some("No local stdio MCP servers configured.".into()),
+                Some(server) if !server.approved => {
+                    self.note = Some(format!("{} is not approved.", server.name));
+                }
+                Some(server) => {
+                    let _ = self.mcp_apply_action("revoke", &server.name);
+                }
+            },
+            "e" => {
+                let role = self.active_role_name();
+                self.show_role(None, role);
+            }
+            _ => {}
+        }
+    }
+
+    fn mcp_apply_action(&mut self, action: &str, server: &str) -> Result<(), String> {
+        match self.world.mcp_action(action, server) {
+            Ok(message) => {
+                match self.world.mcp_page() {
+                    Ok(page) => {
+                        self.mcp = page;
+                        self.note = Some(message);
+                    }
+                    Err(error) => self.note = Some(error),
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.note = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    fn confirm_mcp_approve(&mut self) {
+        let Some(mut confirm) = self.mcp_confirm.take() else {
+            return;
+        };
+        let waited = confirm.shown_at.elapsed();
+        if waited < Duration::from_millis(500) || !confirm.fits {
+            if waited < Duration::from_millis(500) {
+                confirm.shown_at = Instant::now();
+            }
+            self.note = Some("Check the confirmation, then press Enter again.".into());
+            self.mcp_confirm = Some(confirm);
+            return;
+        }
+        let server = confirm.server.clone();
+        if self.mcp_apply_action("approve", &server).is_err() {
+            self.mcp_confirm = Some(confirm);
         }
     }
 

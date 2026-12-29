@@ -52,11 +52,13 @@ impl World for Skein {
                     .map(|c| c.name);
                 let effort = self.pinned.iter().flat_map(|e| ["-e", e]);
                 let role = role.iter().flat_map(|r| ["-r", r]);
+                let delegation = self.new_delegation.iter().flat_map(|d| ["--delegate", d]);
                 let model = shown
                     .iter()
                     .flat_map(|m| ["-m", m])
                     .chain(effort)
-                    .chain(role);
+                    .chain(role)
+                    .chain(delegation);
                 let args = ["ask", "-d", "--typed", "--after", "0", "-n", name]
                     .into_iter()
                     .chain(model)
@@ -143,6 +145,20 @@ impl World for Skein {
             }
             Act::Effort { who, level } => (
                 self.run_with_input(&["effort", who, level], "")
+                    .map(|_| who.clone()),
+                who,
+            ),
+            Act::Delegate { who, style } if who.is_empty() => {
+                self.new_delegation = (style != UNPINNED).then(|| style.clone());
+                keep(NEW_DELEGATION, self.new_delegation.as_deref().unwrap_or(""))?;
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
+            Act::Delegate { who, style } => (
+                self.run_with_input(&["delegate", who, style], "")
                     .map(|_| who.clone()),
                 who,
             ),
@@ -356,9 +372,16 @@ impl World for Skein {
             if self.chosen.take().is_some() {
                 let _ = keep(NEW_MODEL, "");
             }
-            let (pinned, role) = (self.pinned.take(), self.role.take());
-            if pinned.is_some() || role.is_some() {
+            let (pinned, role, delegation) = (
+                self.pinned.take(),
+                self.role.take(),
+                self.new_delegation.take(),
+            );
+            if pinned.is_some() || role.is_some() || delegation.is_some() {
                 let _ = (keep(NEW_EFFORT, ""), keep(NEW_ROLE, ""));
+                if delegation.is_some() {
+                    let _ = keep(NEW_DELEGATION, "");
+                }
                 (self.new_thread_models, self.new_role_shown) =
                     (self.load_new_thread_models(), self.load_new_thread_role());
             }
@@ -523,6 +546,7 @@ impl World for Skein {
             | Act::Shorten { who }
             | Act::Route { who, .. }
             | Act::Effort { who, .. }
+            | Act::Delegate { who, .. }
             | Act::Name { who, .. } => {
                 let busy = self.fact(who).is_some_and(|f| f.state == "working");
                 return busy
@@ -1177,6 +1201,163 @@ impl World for Skein {
             "views": views,
         });
         write_session_file(&doc.to_string())
+    }
+
+    fn delegation(&self, who: &str) -> Result<DelegationInfo, String> {
+        let role = if who.is_empty() {
+            self.role.as_deref()
+        } else {
+            None
+        };
+        let role_args = role.into_iter().flat_map(|r| ["-r", r]);
+        let who_args = (!who.is_empty()).then_some(who).into_iter();
+        let args: Vec<&str> = ["delegate", "-j"]
+            .into_iter()
+            .chain(role_args)
+            .chain(who_args)
+            .collect();
+        let all = ask(&self.program, &args)?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_delegate"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let some = |v: &Value| v.as_str().map(str::to_string);
+        let mut styles = Vec::new();
+        for entry in document["styles"].as_array().ok_or(OTHER_VERSION)?.iter() {
+            styles.push(DelegationChoice {
+                style: some(&entry["style"]).ok_or(OTHER_VERSION)?,
+                description: some(&entry["description"]).unwrap_or_default(),
+                current: entry["current"].as_bool().ok_or(OTHER_VERSION)?,
+                is_default: entry["default"].as_bool().ok_or(OTHER_VERSION)?,
+            });
+        }
+        let default_style = some(&document["default"]).ok_or(OTHER_VERSION)?;
+        let mut current = some(&document["current"]).ok_or(OTHER_VERSION)?;
+        let mut pinned = document["pinned"].as_bool().ok_or(OTHER_VERSION)?;
+        if who.is_empty() {
+            if let Some(chosen) = &self.new_delegation {
+                current.clone_from(chosen);
+                pinned = true;
+            }
+        }
+        for style in &mut styles {
+            style.current = style.style == current;
+            style.is_default = style.style == default_style;
+        }
+        Ok(DelegationInfo {
+            current,
+            pinned,
+            default_style,
+            styles,
+        })
+    }
+
+    fn mcp_page(&self) -> Result<McpPage, String> {
+        let all = ask(&self.program, &["mcp", "list", "-j"])?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_mcp"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let ignored = document["ignored_project_configs"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut attached: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(role_all) = ask(&self.program, &["role", "-j"]) {
+            if let Some(role_doc) = role_all.first().filter(|v| v["skein_role"] == 1) {
+                if let Some(roles) = role_doc["roles"].as_array() {
+                    for role in roles {
+                        let Some(name) = role["name"].as_str() else {
+                            continue;
+                        };
+                        if let Some(mcp) = role["mcp"].as_array() {
+                            for server in mcp.iter().filter_map(Value::as_str) {
+                                attached
+                                    .entry(server.to_string())
+                                    .or_default()
+                                    .push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let strings = |value: &Value, key: &str| -> Vec<String> {
+            value[key]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut servers = Vec::new();
+        for server in document["servers"].as_array().ok_or(OTHER_VERSION)?.iter() {
+            let name = server["name"].as_str().ok_or(OTHER_VERSION)?.to_string();
+            let mut tools = Vec::new();
+            for tool in server["tools"].as_array().ok_or(OTHER_VERSION)?.iter() {
+                tools.push(McpToolView {
+                    name: tool["name"].as_str().ok_or(OTHER_VERSION)?.to_string(),
+                    description: tool["description"].as_str().unwrap_or_default().to_string(),
+                    input_schema: tool["input_schema"].clone(),
+                });
+            }
+            let attached_roles = attached.get(&name).cloned().unwrap_or_default();
+            servers.push(McpServerView {
+                name,
+                command: server["command"].as_str().ok_or(OTHER_VERSION)?.to_string(),
+                args: strings(server, "args"),
+                env_allow: strings(server, "env_allow"),
+                approved: server["approved"].as_bool().ok_or(OTHER_VERSION)?,
+                timeout_seconds: server["timeout_seconds"].as_u64().ok_or(OTHER_VERSION)?,
+                max_output_bytes: server["max_output_bytes"].as_u64().ok_or(OTHER_VERSION)?,
+                about: server["about"].as_str().map(str::to_string),
+                tools,
+                attached_roles,
+            });
+        }
+        Ok(McpPage {
+            servers,
+            ignored_project_configs: ignored,
+        })
+    }
+
+    fn mcp_action(&mut self, action: &str, server: &str) -> Result<String, String> {
+        if !["approve", "discover", "revoke"].contains(&action) {
+            return Err("Unsupported MCP action.".into());
+        }
+        if server.trim().is_empty() || server.starts_with('-') || server.contains(['/', '\\', '\0'])
+        {
+            return Err("Invalid MCP server name.".into());
+        }
+        let all = ask(&self.program, &["mcp", action, "-j", "--", server])?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_mcp"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let message = match action {
+            "approve" => format!("Approved MCP server {server}."),
+            "revoke" => format!("Revoked MCP server {server}."),
+            "discover" => {
+                let count = document["discovered_count"]
+                    .as_u64()
+                    .or_else(|| {
+                        document["server"]["tools"]
+                            .as_array()
+                            .map(|tools| tools.len() as u64)
+                    })
+                    .unwrap_or(0);
+                format!("Discovered {count} tools from {server}.")
+            }
+            _ => unreachable!(),
+        };
+        let _ = self.need_roles(None);
+        Ok(message)
     }
 
     fn mcp_text(&self, args: &[String]) -> Result<String, String> {

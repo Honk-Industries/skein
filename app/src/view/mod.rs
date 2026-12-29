@@ -3,7 +3,9 @@
 
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
-use crate::event::{Ask, CostRow, Costs, Diff, How, Ms, RoleFile, Sent, Stats, Sum, Usage};
+use crate::event::{
+    Ask, CostRow, Costs, Diff, How, McpPage, McpServerView, Ms, RoleFile, Sent, Stats, Sum, Usage,
+};
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{
     clean, cut, display_width, model_style, one_line, pad, prose, row_width, spread, wrap_row, Row,
@@ -39,6 +41,8 @@ pub enum Target {
     /// For a role: one of its settings, and one of its files.
     Set(String),
     Edit(RoleFile),
+    /// One local stdio MCP server on the MCP management page.
+    McpServer(String),
     /// Undo the displayed change.
     Undo,
 }

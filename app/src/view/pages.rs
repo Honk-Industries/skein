@@ -874,8 +874,10 @@ fn effective_choice_on(
         match setting.key.as_str() {
             "subagents" if value == "auto" || value == "none" => choice.value == *value,
             "subagents" if choice.value == "auto" || choice.value == "none" => false,
-            "delegate_roles" | "allow_project_roles" if value == "none" => choice.value == "none",
-            "delegate_roles" | "allow_project_roles" if choice.value == "none" => false,
+            "delegate_roles" | "allow_project_roles" | "mcp" if value == "none" => {
+                choice.value == "none"
+            }
+            "delegate_roles" | "allow_project_roles" | "mcp" if choice.value == "none" => false,
             _ => value.split(',').any(|v| v == choice.value),
         }
     } else {
@@ -1520,6 +1522,230 @@ pub(crate) fn commands(model: &Model, agent: &Agent) -> Option<String> {
         format!(" · peak memory of one process {}", bytes(b))
     });
     Some(format!("{n} · {time}{peak}"))
+}
+
+/// The rows of one local stdio MCP server in the server list.
+fn mcp_server_list_rows(server: &McpServerView, width: usize) -> Vec<Row> {
+    let room = width.saturating_sub(2).max(8);
+    let status = if server.approved {
+        (S::Good, "approved")
+    } else {
+        (S::Need, "unapproved")
+    };
+    let head = vec![
+        p(S::Bold, one_line(&server.name)),
+        p(S::Plain, "  "),
+        p(status.0, status.1),
+        p(S::Dim, format!("  {}", plural(server.tools.len(), "tool"))),
+    ];
+    let mut out = Vec::new();
+    for row in wrap_row(&head, room) {
+        out.push([vec![p(S::Plain, "  ")], row].concat());
+    }
+    let roles = if server.attached_roles.is_empty() {
+        "not attached".to_string()
+    } else {
+        let names = server
+            .attached_roles
+            .iter()
+            .map(|role| one_line(role))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("roles: {names}")
+    };
+    for row in wrap_row(&vec![p(S::Dim, roles)], room) {
+        out.push([vec![p(S::Plain, "  ")], row].concat());
+    }
+    out
+}
+
+/// The full details and discovered tools of one local stdio MCP server.
+fn mcp_detail_rows(server: &McpServerView, width: usize) -> Vec<Row> {
+    let room = width.saturating_sub(2).max(8);
+    let mut out = Vec::new();
+    let mut say = |row: Row| {
+        for wrapped in wrap_row(&row, room) {
+            out.push([vec![p(S::Plain, "  ")], wrapped].concat());
+        }
+    };
+    let status = if server.approved {
+        (S::Good, "approved")
+    } else {
+        (S::Need, "unapproved")
+    };
+    say(vec![
+        p(S::Bold, one_line(&server.name)),
+        p(S::Plain, "  "),
+        p(status.0, status.1),
+    ]);
+    say(vec![
+        p(S::Bold, "command: "),
+        p(S::Plain, one_line(&server.command)),
+    ]);
+    let args = if server.args.is_empty() {
+        "(none)".to_string()
+    } else {
+        server
+            .args
+            .iter()
+            .map(|arg| one_line(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    say(vec![p(S::Bold, "args: "), p(S::Plain, args)]);
+    let env_allow = if server.env_allow.is_empty() {
+        "(none)".to_string()
+    } else {
+        server
+            .env_allow
+            .iter()
+            .map(|name| one_line(name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    say(vec![p(S::Bold, "env_allow: "), p(S::Plain, env_allow)]);
+    say(vec![
+        p(S::Bold, "timeout: "),
+        p(S::Plain, format!("{} s", server.timeout_seconds)),
+    ]);
+    say(vec![
+        p(S::Bold, "max_output: "),
+        p(S::Plain, format!("{} bytes", server.max_output_bytes)),
+    ]);
+    let about = server
+        .about
+        .as_deref()
+        .map(one_line)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "(none)".into());
+    say(vec![p(S::Bold, "about: "), p(S::Plain, about)]);
+    let roles = if server.attached_roles.is_empty() {
+        "(none)".to_string()
+    } else {
+        server
+            .attached_roles
+            .iter()
+            .map(|role| one_line(role))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    say(vec![p(S::Bold, "attached roles: "), p(S::Plain, roles)]);
+    if server.tools.is_empty() {
+        say(vec![p(
+            S::Dim,
+            "tools: none discovered yet · approve and press d",
+        )]);
+    } else {
+        say(vec![
+            p(S::Bold, "tools: "),
+            p(S::Plain, plural(server.tools.len(), "tool")),
+        ]);
+        for tool in &server.tools {
+            let mut row = vec![p(S::Plain, "• "), p(S::Bold, one_line(&tool.name))];
+            let description = one_line(&tool.description);
+            if !description.is_empty() {
+                row.push(p(S::Plain, " — "));
+                row.push(p(S::Dim, description));
+            }
+            say(row);
+        }
+    }
+    say(vec![p(
+        S::Dim,
+        "a approve · d discover · r revoke · e attach in /role",
+    )]);
+    out
+}
+
+/// The interactive page of local stdio MCP servers, their approval state, roles and discovered tools.
+pub fn mcp_page(data: &McpPage, selected: Option<&Target>, width: usize) -> Page {
+    let mut page = Page::new();
+    let count = plural(data.servers.len(), "server");
+    let head = vec![
+        p(S::Bold, "MCP servers"),
+        p(
+            S::Dim,
+            format!(" · {count} · local stdio only · zero-network Seatbelt sandbox"),
+        ),
+    ];
+    put(&mut page, wrap_row(&head, width.max(4)));
+    if !data.ignored_project_configs.is_empty() {
+        gap(&mut page);
+        let list = data
+            .ignored_project_configs
+            .iter()
+            .map(|name| one_line(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text = format!("! Project MCP configs are ignored and never auto-run: {list}");
+        put(&mut page, wrap_row(&vec![p(S::Need, text)], width.max(4)));
+    }
+    if data.servers.is_empty() {
+        gap(&mut page);
+        let missing = "No local stdio MCP servers configured.";
+        put(&mut page, wrap_row(&vec![p(S::Dim, missing)], width.max(4)));
+        let instructions = "Add one in the shell: skein mcp add NAME COMMAND [ARG...]";
+        put(
+            &mut page,
+            wrap_row(&vec![p(S::Dim, instructions)], width.max(4)),
+        );
+        gap(&mut page);
+        let note = "Local stdio only: servers run inside the zero-network Seatbelt sandbox with no Skein credentials.";
+        put(&mut page, wrap_row(&vec![p(S::Dim, note)], width.max(4)));
+        return page;
+    }
+    let selected_name = match selected {
+        Some(Target::McpServer(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let chosen = selected_name
+        .and_then(|name| data.servers.iter().find(|server| server.name == name))
+        .or_else(|| data.servers.first());
+    gap(&mut page);
+    if width >= ROLE_COLUMNS {
+        let at = width / 2 + 1;
+        let left_width = width / 2 - 2;
+        let right_width = width.saturating_sub(at + 2).max(16);
+        let mut left = Page::new();
+        for (index, server) in data.servers.iter().enumerate() {
+            if index > 0 {
+                left.push(Line::default());
+            }
+            let rows = mcp_server_list_rows(server, left_width);
+            link(&mut left, rows, Target::McpServer(server.name.clone()));
+        }
+        let right = match chosen {
+            Some(server) => mcp_detail_rows(server, right_width),
+            None => Vec::new(),
+        };
+        let right_from = page.len();
+        let count = left.len().max(right.len());
+        page.resize(right_from + count, Line::default());
+        let mut right_rows = right.into_iter();
+        for (index, line) in page.iter_mut().skip(right_from).enumerate() {
+            if let Some(left_line) = left.get(index) {
+                *line = left_line.clone();
+            }
+            line.row = crate::text::fit(&line.row, at.saturating_sub(2));
+            let space = at.saturating_sub(1).saturating_sub(row_width(&line.row));
+            line.row.push(p(S::Plain, " ".repeat(space)));
+            line.row.push(p(S::Dim, " │ "));
+            line.row.extend(right_rows.next().unwrap_or_default());
+        }
+    } else {
+        for (index, server) in data.servers.iter().enumerate() {
+            if index > 0 {
+                gap(&mut page);
+            }
+            let rows = mcp_server_list_rows(server, width);
+            link(&mut page, rows, Target::McpServer(server.name.clone()));
+        }
+        if let Some(server) = chosen {
+            gap(&mut page);
+            put(&mut page, mcp_detail_rows(server, width));
+        }
+    }
+    page
 }
 
 /// Render a plain-text status or tool-inspection page (`/mcp`, `/tools`) cleanly wrapped to `width`.

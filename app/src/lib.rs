@@ -61,6 +61,7 @@ pub const VERBS: &[Verb] = &[
     v("Models and roles", "model", "[NAME]", "choose the model, provider and billing, for this thread or a new one"),
     v("Models and roles", "role", "[NAME]", "choose the role of a new thread, or of a copy of this one"),
     v("Models and roles", "effort", "[LEVEL]", "set the reasoning effort, for this thread or a new one"),
+    v("Models and roles", "delegate", "[STYLE]", "set delegation aggressiveness (manual, selective, balanced, aggressive)"),
     v("Tools", "mcp", "[ACTION]", "inspect, discover, approve, or revoke external stdio MCP servers"),
     v("Tools", "tools", "[ACTION]", "inspect optional CLI tools, custom executable tools, and MCP tools"),
     v("Usage", "cost", "[NAME]", "show the usage of all threads by day, model and provider, or the exact usage of one thread"),

@@ -3367,6 +3367,284 @@ def refreshing(url):
     shutil.rmtree(h.dir)
 
 
+def phase4(url):
+    """Delegation styles, sibling subagent cycling, and interactive local stdio MCP management."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    Model.to = {}
+    Model.hold.set()
+    thread, code, out, err = h.ask("-n", "delegate-thread", "Hello.", replies=["Ready."])
+    ok("the phase4 thread starts", code == 0 and thread, (code, out, err))
+    t = Window(h, 110, 36, desk=False)
+    t.type("/show delegate-thread", wait=0.4)
+    t.key("Enter", wait=0.5)
+    t.until("Ready\\.")
+    t.type("/delegate ", wait=0.4)
+    s = t.screen()
+    ok(
+        "/delegate lists all styles and marks the current one",
+        all(style in s for style in ("manual", "selective", "balanced", "aggressive"))
+        and "Delegation style for delegate-thread" in s
+        and re.search(r"(?m)^› +\w+ .*now$", s),
+        s,
+    )
+    t.type("balanced", wait=0.3)
+    t.key("Enter", wait=0.6)
+    doc = json.loads(h.run("delegate", "-j", "delegate-thread")[1])
+    ok(
+        "choosing balanced pins the thread's delegation style",
+        doc.get("current") == "balanced"
+        and doc.get("pinned") is True
+        and "Delegation style balanced is set." in t.flat(),
+        (doc, t.screen()),
+    )
+    t.type("/delegate ", wait=0.4)
+    ok(
+        "a pinned thread offers the default reset entry",
+        re.search(r"(?m)^ +default +use the default", t.screen()) is not None,
+        t.screen(),
+    )
+    t.type("default", wait=0.3)
+    t.key("Enter", wait=0.6)
+    doc = json.loads(h.run("delegate", "-j", "delegate-thread")[1])
+    ok(
+        "choosing default resets the delegation style",
+        doc.get("pinned") is False and doc.get("current") == doc.get("default"),
+        (doc, t.screen()),
+    )
+    t.close()
+
+    t = Window(h, 100, 30, desk=False)
+    t.until("What shall we do")
+    t.type("/delegate balanced", wait=0.4)
+    t.key("Enter", wait=0.5)
+    ok(
+        "a new thread can be prepared with a delegation style",
+        "Delegation style balanced is set." in t.flat(),
+        t.screen(),
+    )
+    draft = h.state + "/drafts/new.delegation"
+    ok(
+        "the delegation choice for the next new thread is stored",
+        os.path.exists(draft) and open(draft).read() == "balanced",
+        os.path.exists(draft) and open(draft).read(),
+    )
+    Model.replies[:] = ["Delegated."]
+    t.type("Use balanced delegation", wait=0.3)
+    t.key("Enter", wait=0.5)
+    ok("the new thread starts with the chosen delegation style", t.until("Delegated\\."), t.screen())
+    ok(
+        "the delegation choice applies to one new thread only",
+        not os.path.exists(draft),
+        os.path.exists(draft) and open(draft).read(),
+    )
+    t.close()
+
+    t = Window(h, 110, 44, desk=False)
+    t.until("What shall we do")
+    t.type("/role review", wait=0.4)
+    t.key("Right", wait=0.8)
+    ok("the role page shows the Delegation style setting", role_setting(t, "Delegation style"), t.screen())
+    ok("the role page shows the Specialist roles setting", role_setting(t, "Specialist roles"), t.screen())
+    t.key("Enter", wait=0.4)
+    ok("Specialist roles offers the explore specialist", role_choice(t, "explore"), t.screen())
+    t.key("Left", wait=0.3)
+    t.close()
+
+    # Sibling cycling on a real multi-subagent thread.
+    Model.to = {
+        "Count one.": ["One done."],
+        "Count two.": ["Two done."],
+        "Count three.": ["Three done."],
+    }
+    sent = [
+        {"name": "alpha", "task": "Count one."},
+        {"name": "beta", "task": "Count two."},
+        {"name": "gamma", "task": "Count three."},
+    ]
+    name, code, out, err = h.ask(
+        "-n", "siblings-thread", "Start three tasks.", replies=[{"subagents": sent}, "All counted."]
+    )
+    ok("the multi-subagent thread starts", code == 0 and name, (code, out, err))
+    t = Window(h, 100, 40, desk=False)
+    t.type("/show siblings-thread", wait=0.4)
+    t.key("Enter", wait=0.5)
+    t.until("All counted\\.")
+    t.type("/subagents siblings-thread", wait=0.4)
+    t.key("Enter", wait=0.5)
+    ok(
+        "/subagents lists the real subagents",
+        t.until("The subagents of siblings-thread") is not None
+        and all(n in t.screen() for n in ("alpha", "beta", "gamma")),
+        t.screen(),
+    )
+    t.key("Enter", wait=0.5)
+    ok("the first real subagent opens before cycling", t.until("alpha › turn") is not None, t.screen())
+    t.type("]", wait=0.3)
+    ok(
+        "] cycles to the next real sibling subagent",
+        "Subagent 2 of 3: beta" in t.screen() and "beta › turn" in t.screen(),
+        t.screen(),
+    )
+    t.type("]", wait=0.3)
+    ok(
+        "] cycles to the third real sibling subagent",
+        "Subagent 3 of 3: gamma" in t.screen() and "gamma › turn" in t.screen(),
+        t.screen(),
+    )
+    t.type("]", wait=0.3)
+    ok(
+        "] wraps to the first real sibling subagent",
+        "Subagent 1 of 3: alpha" in t.screen() and "alpha › turn" in t.screen(),
+        t.screen(),
+    )
+    t.type("[", wait=0.3)
+    ok(
+        "[ wraps to the previous real sibling subagent",
+        "Subagent 3 of 3: gamma" in t.screen() and "gamma › turn" in t.screen(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.4)
+    ok(
+        "← returns straight to /subagents without stacked sibling frames",
+        "The subagents of siblings-thread" in t.screen(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.4)
+    ok("← again returns to the lead thread", "Say something to siblings-thread" in t.screen(), t.screen())
+    t.close()
+    Model.to = {}
+
+    # Interactive local stdio MCP management.
+    script_path = h.dir + "/mock-mcp.py"
+    open(script_path, "w").write(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    try:\n"
+        "        msg = json.loads(line)\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "    if 'id' not in msg:\n"
+        "        continue\n"
+        "    method = msg.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock-mcp', 'version': '1'}}\n"
+        "    elif method == 'tools/list':\n"
+        "        result = {'tools': [\n"
+        "            {'name': 'search_docs', 'description': 'Search the local documentation index.', 'inputSchema': {'type': 'object', 'properties': {'query': {'type': 'string'}}}},\n"
+        "            {'name': 'summarize', 'description': 'Summarize one fetched local document.', 'inputSchema': {'type': 'object', 'properties': {'id': {'type': 'string'}}}},\n"
+        "        ]}\n"
+        "    else:\n"
+        "        result = {}\n"
+        "    print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}), flush=True)\n"
+    )
+    os.chmod(script_path, 0o755)
+    code, out, err = h.run(
+        "mcp", "add", "--about", "Mock local stdio server", "--timeout", "10", "mock", script_path
+    )
+    ok(
+        "a local stdio MCP server can be configured in the shell",
+        code == 0 and os.path.exists(conf + "mcp/mock.json"),
+        (code, out, err),
+    )
+    t = Window(h, 80, 24, desk=False)
+    t.until("What shall we do")
+    t.type("/mcp", wait=0.5)
+    t.key("Enter", wait=0.6)
+    ok(
+        "/mcp opens the interactive local stdio management page",
+        t.until("MCP servers") is not None
+        and "local stdio only" in t.flat()
+        and "zero-network Seatbelt sandbox" in t.flat(),
+        t.screen(),
+    )
+    ok(
+        "the configured MCP server is listed as unapproved and unattached",
+        all(word in t.screen() for word in ("mock", "unapproved", "not attached")),
+        t.screen(),
+    )
+    ok(
+        "the MCP page toolbar shows approve, discover, revoke, back and help",
+        all(
+            word in t.flat()
+            for word in ("a approve", "d discover", "r revoke", "← back", "? help")
+        ),
+        t.screen(),
+    )
+    for w, high in ((80, 24), (120, 32), (160, 40)):
+        t.size(w, high)
+        s = t.screen()
+        ok(
+            f"{w}x{high}: the MCP page shows the configured local server",
+            all(word in s for word in ("MCP servers", "mock", "unapproved")),
+            s,
+        )
+    t.key("d", wait=0.3)
+    ok(
+        "discovering tools before approval is refused",
+        "Approve mock first (press a) before discovering tools." in t.flat(),
+        t.screen(),
+    )
+    t.key("a", wait=0.3)
+    flat = t.flat()
+    ok(
+        "a shows the approval confirmation with exact command, env and sandbox bounds",
+        "Approve local stdio MCP server mock?" in flat
+        and "Runs inside zero-network Seatbelt sandbox with no Skein credentials." in flat
+        and "Enter approves · Esc cancels" in flat
+        and script_path in t.screen()
+        and "env_allow: (none)" in flat
+        and "max_output:" in flat,
+        t.screen(),
+    )
+    ok(
+        "the MCP server is not approved before confirmation",
+        json.load(open(conf + "mcp/mock.json"))["approved"] is False,
+        t.screen(),
+    )
+    time.sleep(0.65)
+    t.key("Enter", wait=0.8)
+    ok(
+        "Enter confirms approval and reports it",
+        t.until("Approved MCP server mock\\.") is not None and "approved" in t.screen(),
+        t.screen(),
+    )
+    ok(
+        "the approval is stored in the user-owned MCP configuration",
+        json.load(open(conf + "mcp/mock.json"))["approved"] is True,
+        t.screen(),
+    )
+    t.key("d", wait=0.8)
+    ok(
+        "d discovers tools and reports their count",
+        t.until("Discovered 2 tools from mock\\.", 10) is not None
+        and "search_docs" in t.screen(),
+        t.screen(),
+    )
+    for w, high in ((80, 24), (120, 32), (160, 40)):
+        t.size(w, high)
+        s = t.screen()
+        ok(
+            f"{w}x{high}: discovered MCP tools appear on the page",
+            all(word in s for word in ("search_docs", "summarize")),
+            s,
+        )
+    t.key("r", wait=0.8)
+    ok(
+        "r revokes approval and reports it",
+        t.until("Revoked MCP server mock\\.") is not None and "unapproved" in t.screen(),
+        t.screen(),
+    )
+    ok(
+        "the revocation is stored in the user-owned MCP configuration",
+        json.load(open(conf + "mcp/mock.json"))["approved"] is False,
+        t.screen(),
+    )
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def main(parts):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -3377,7 +3655,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3"]]
+PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3", "phase4"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

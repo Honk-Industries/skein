@@ -69,6 +69,9 @@ impl App {
 
     /// Load the content of a page. Returns `false` and displays a note if it isn't available.
     pub(super) fn load_page(&mut self, destination: &Destination) -> bool {
+        if !matches!(destination, Destination::Mcp(args) if args.is_empty()) {
+            self.mcp_confirm = None;
+        }
         if self.world.refreshed_at().is_none() {
             return true;
         }
@@ -146,6 +149,13 @@ impl App {
                         };
                     }
                 }
+                Err(error) => {
+                    self.note = Some(error);
+                    return false;
+                }
+            },
+            Destination::Mcp(args) if args.is_empty() => match self.world.mcp_page() {
+                Ok(page) => self.mcp = page,
                 Err(error) => {
                     self.note = Some(error);
                     return false;
@@ -567,6 +577,7 @@ impl App {
                     self.write_role(name, file);
                 }
             }
+            Target::McpServer(name) => self.mcp_activate_server(&name),
             Target::Undo => {
                 let (Destination::Diff(who), Some(change)) =
                     (self.destination().clone(), self.diff.0.undoable.clone())
@@ -794,10 +805,65 @@ impl App {
                 width,
                 Some(&self.source_pages),
             ),
+            Destination::Mcp(args) if args.is_empty() => {
+                let selected = self.stack.last().and_then(|frame| frame.sel.as_ref());
+                view::mcp_page(&self.mcp, selected, width)
+            }
             Destination::Mcp(_) | Destination::Tools(_) => {
                 view::info_page(&self.info_page.0, &self.info_page.1, width)
             }
         })
+    }
+
+    /// The subagents of the lead of `who`, in the same order as the subagent list, and `who`'s position.
+    pub(super) fn sibling_subagents(&self, who: &str) -> Option<(String, Vec<String>, usize)> {
+        if !who.contains('/') {
+            return None;
+        }
+        let lead = who.split('/').next()?;
+        let agent = self.m.get(lead)?;
+        let order: Vec<&str> = view::steps_of(agent)
+            .map(|step| step.name.as_str())
+            .collect();
+        let mut all = self.m.subagents(lead);
+        all.sort_by_key(|candidate| order.iter().position(|name| *name == candidate.short()));
+        let siblings: Vec<String> = all.iter().map(|candidate| candidate.who.clone()).collect();
+        let pos = siblings.iter().position(|sibling| sibling == who)?;
+        Some((lead.to_string(), siblings, pos))
+    }
+
+    /// Switch to the previous or next sibling subagent, replacing the current sibling page.
+    pub(super) fn cycle_subagent(&mut self, step: isize) -> bool {
+        let (all_page, who) = match self.destination() {
+            Destination::All(who) if who.contains('/') => (true, who.clone()),
+            Destination::Talk(who) if who.contains('/') => (false, who.clone()),
+            Destination::Turn(who, _) if who.contains('/') => (false, who.clone()),
+            _ => return false,
+        };
+        let Some((_lead, siblings, pos)) = self.sibling_subagents(&who) else {
+            return false;
+        };
+        if siblings.len() <= 1 {
+            self.note = Some("This lead has no other subagents.".into());
+            return true;
+        }
+        let next_idx = (pos as isize + step).rem_euclid(siblings.len() as isize) as usize;
+        let next_who = siblings[next_idx].clone();
+        let next_short = next_who.rsplit('/').next().unwrap_or(&next_who).to_string();
+        self.note = Some(format!(
+            "Subagent {} of {}: {}",
+            next_idx + 1,
+            siblings.len(),
+            next_short
+        ));
+        // Replace the current sibling frame, so that going back returns to the parent page.
+        self.stack.pop();
+        if all_page {
+            self.go(Destination::All(next_who));
+        } else {
+            self.follow(Target::Talk(next_who));
+        }
+        true
     }
 
     // ---- input line ----

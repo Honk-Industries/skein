@@ -38,6 +38,11 @@ impl App {
         ("e", "open the file or the prompt of a role in your editor, $VISUAL or $EDITOR", "="),
         ("E", "on the page of a role: edit its JSON settings file", "="),
         ("v", "mark lines of a file to ask about them", "="),
+        ("[ ]", "in a subagent view, switch to the previous or next sibling subagent", "="),
+        ("a", "on the MCP page: approve the selected local stdio MCP server after confirmation", "="),
+        ("d", "on the MCP page: discover tools of the approved selected MCP server", "="),
+        ("r", "on the MCP page: revoke approval of the selected MCP server", "="),
+        ("e", "on the MCP page: open the active role in /role to attach the selected server", "="),
         ("│ ┊", "next to a source line: it was mentioned in this thread. Dashed: only the line number matches, and it may be a different line", "="),
     ];
         let everywhere: Keys = &[
@@ -154,9 +159,11 @@ impl App {
 
     /// The keys and commands relevant to the page from which help was opened, as named in the help text.
     fn useful(&self) -> Vec<&'static str> {
-        match self.destination() {
+        let mut useful = match self.destination() {
             Destination::Start { resume } => {
-                let mut keys = vec!["Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort"];
+                let mut keys = vec![
+                    "Enter", "←", "↑ ↓", "Ctrl-F", "model", "role", "effort", "delegate",
+                ];
                 if *resume && view::last_conversation_here(&self.m).is_some() {
                     keys.push("→");
                 }
@@ -216,7 +223,26 @@ impl App {
                 "E",
                 "role",
             ],
+            Destination::Mcp(args) if args.is_empty() => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "q  Esc h ←",
+                "a",
+                "d",
+                "r",
+                "e",
+                "mcp",
+            ],
             _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
+        };
+        if self
+            .destination()
+            .who()
+            .is_some_and(|who| who.contains('/'))
+            && !useful.contains(&"[ ]")
+        {
+            useful.push("[ ]");
         }
+        useful
     }
 }

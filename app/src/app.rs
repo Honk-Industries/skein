@@ -7,8 +7,8 @@ use crate::dogs;
 use crate::edit;
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, RolePreview,
-    SavedView, SessionState, Setting, Stats, World,
+    now, Act, Choice, Costs, Diff, Event, Files, McpPage, Ms, Remedy, RoleFile, RolePage,
+    RolePreview, SavedView, SessionState, Setting, Stats, World,
 };
 use crate::goose;
 use crate::menu::{Menu, MenuKind};
@@ -297,6 +297,18 @@ pub(super) struct RoleInlineEdit {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct McpApproveConfirm {
+    pub server: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env_allow: Vec<String>,
+    pub timeout_seconds: u64,
+    pub max_output_bytes: u64,
+    pub shown_at: Instant,
+    pub fits: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct RoleSaveConfirm {
     pub preview: RolePreview,
     pub changes: Vec<String>,
@@ -353,6 +365,7 @@ impl EnterAction {
                         | Act::Route { .. }
                         | Act::Role { .. }
                         | Act::Effort { .. }
+                        | Act::Delegate { .. }
                 )
         )
     }
@@ -388,6 +401,10 @@ pub struct App {
     role_editor: RoleEditorState,
     /// Last formatted output of `/mcp` or `/tools`.
     info_page: (String, String),
+    /// Local stdio MCP servers and tools shown on the interactive `/mcp` page.
+    mcp: McpPage,
+    /// Pending approval confirmation for a local stdio MCP server.
+    mcp_confirm: Option<McpApproveConfirm>,
     /// The open menus, with the topmost one last.
     menus: Vec<Menu>,
     /// The messages listed in the open fork menu.
@@ -487,6 +504,8 @@ impl App {
             role: Default::default(),
             role_editor: Default::default(),
             info_page: Default::default(),
+            mcp: Default::default(),
+            mcp_confirm: None,
             menus: Vec::new(),
             disallowed_models: Vec::new(),
             granting_role: String::new(),

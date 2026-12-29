@@ -1173,6 +1173,25 @@ def subagents():
     t = T(80, 20, "open heat-pumps")
     ok("a small window shows one summary row for all subagents", re.search(r"(?m)^  7 subagents  \? 1 needs you", t.screen()), t.screen())
     t.close()
+    # Sibling subagent cycling with [ and ].
+    t = T(100, 40, "open heat-pumps")
+    t.key("Right", wait=0.3)
+    t.until("The subagents of heat-pumps")
+    t.key("Enter", wait=0.4)
+    ok("the first subagent opens before cycling", t.until("heat-pumps/quotes") is not None, t.screen())
+    t.type("]", wait=0.3)
+    ok("] switches to the next sibling subagent and names its position", "Subagent 2 of 7: state-rebate" in t.screen() and "heat-pumps/state-rebate" in t.screen(), t.screen())
+    t.type("[", wait=0.3)
+    ok("[ returns to the previous sibling subagent", "Subagent 1 of 7: quotes" in t.screen() and "heat-pumps/quotes" in t.screen(), t.screen())
+    t.type("[", wait=0.3)
+    ok("[ wraps to the last sibling subagent", "Subagent 7 of 7: town-code" in t.screen() and "heat-pumps/town-code" in t.screen(), t.screen())
+    t.type("]", wait=0.3)
+    ok("] wraps to the first sibling subagent", "Subagent 1 of 7: quotes" in t.screen() and "heat-pumps/quotes" in t.screen(), t.screen())
+    t.key("Left", wait=0.4)
+    ok("← returns straight to the list of subagents without piled-up frames", "The subagents of heat-pumps" in t.screen(), t.screen())
+    t.key("Left", wait=0.4)
+    ok("← again returns to the lead thread", "Say something to heat-pumps" in t.screen(), t.screen())
+    t.close()
 
 
 def reading():

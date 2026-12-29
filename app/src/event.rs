@@ -271,6 +271,12 @@ pub enum Act {
         who: String,
         level: String,
     },
+    /// Set the delegation style for a thread or, with an empty `who`, for the next new thread.
+    /// `default` removes the override.
+    Delegate {
+        who: String,
+        style: String,
+    },
     Stop {
         who: String,
     },
@@ -656,6 +662,54 @@ pub struct RolePreview {
     pub is_user_role: bool,
 }
 
+/// One delegation style, as reported by `skein delegate -j`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DelegationChoice {
+    pub style: String,
+    pub description: String,
+    pub current: bool,
+    pub is_default: bool,
+}
+
+/// The delegation styles and the current choice for a thread or a new thread.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DelegationInfo {
+    pub current: String,
+    pub pinned: bool,
+    pub default_style: String,
+    pub styles: Vec<DelegationChoice>,
+}
+
+/// One discovered tool of a local stdio MCP server.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct McpToolView {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+/// One configured local stdio MCP server, its approval state and its roles.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct McpServerView {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env_allow: Vec<String>,
+    pub approved: bool,
+    pub timeout_seconds: u64,
+    pub max_output_bytes: u64,
+    pub about: Option<String>,
+    pub tools: Vec<McpToolView>,
+    pub attached_roles: Vec<String>,
+}
+
+/// The interactive local stdio MCP management page.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct McpPage {
+    pub servers: Vec<McpServerView>,
+    pub ignored_project_configs: Vec<String>,
+}
+
 /// Saved reading position and selection for one destination, persisted across thread switches and restarts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedView {
@@ -898,6 +952,49 @@ pub trait World {
     /// Run `skein mcp ...` and return formatted text output for the `/mcp` page.
     fn mcp_text(&self, _args: &[String]) -> Result<String, String> {
         Ok("No external MCP servers configured.\nUse `skein mcp add NAME COMMAND [ARG...]` in the shell.".into())
+    }
+    /// The local stdio MCP servers, their tools and approval state.
+    fn mcp_page(&self) -> Result<McpPage, String> {
+        Ok(McpPage::default())
+    }
+    /// Approve, discover or revoke a local stdio MCP server. Only these actions are accepted.
+    fn mcp_action(&mut self, _action: &str, _server: &str) -> Result<String, String> {
+        Err("MCP management is not available here.".into())
+    }
+    /// The delegation styles and the current choice for a thread or a new thread.
+    fn delegation(&self, _who: &str) -> Result<DelegationInfo, String> {
+        let styles = [
+            (
+                "manual",
+                "The model can't start subagents on its own; only /with starts them.",
+            ),
+            (
+                "selective",
+                "The model starts subagents only for tasks that clearly benefit from them.",
+            ),
+            (
+                "balanced",
+                "The model weighs speed against parallel subagent work.",
+            ),
+            (
+                "aggressive",
+                "The model delegates readily to parallel subagents.",
+            ),
+        ]
+        .into_iter()
+        .map(|(style, description)| DelegationChoice {
+            style: style.into(),
+            description: description.into(),
+            current: style == "selective",
+            is_default: style == "selective",
+        })
+        .collect();
+        Ok(DelegationInfo {
+            current: "selective".into(),
+            pinned: false,
+            default_style: "selective".into(),
+            styles,
+        })
     }
     /// Run `skein tools ...` and return formatted text output for the `/tools` page.
     fn tools_text(&self, _args: &[String]) -> Result<String, String> {

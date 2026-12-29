@@ -33,6 +33,7 @@ impl App {
         for (command, what) in [
             ("/model ", MenuKind::Model),
             ("/effort ", MenuKind::Effort),
+            ("/delegate ", MenuKind::Delegate),
             ("/role ", MenuKind::Role),
         ] {
             if let Some(name) = self.line().strip_prefix(command).map(str::to_string) {
@@ -85,6 +86,17 @@ impl App {
                 self.scroll(self.term.h as isize * 2 / 3)
             }
             Key::Text(text) if text == "?" && empty => self.choose(MenuKind::Help, ""),
+            Key::Text(text)
+                if empty
+                    && matches!(self.destination(), Destination::Talk(_))
+                    && self
+                        .destination()
+                        .who()
+                        .is_some_and(|who| who.contains('/'))
+                    && (text == "[" || text == "]") =>
+            {
+                self.cycle_subagent(if text == "[" { -1 } else { 1 });
+            }
             Key::Text(text) => self.editor().insert(&text),
             Key::Paste(text) => self.editor().insert(&text),
             Key::NewLine => self.editor().insert("\n"),
