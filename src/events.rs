@@ -19,6 +19,7 @@ use crate::picture::Picture;
 use crate::provider::{ModelReply, ReplyStatus};
 use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
+use crate::wake::ProcessExit;
 use crate::{search, web};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,6 +68,288 @@ pub enum Reason {
     Limit,
     /// The process ended without recording a reason.
     BrokeOff,
+}
+
+/// Phase of a network transport failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportPhase {
+    Dns,
+    Connect,
+    Tls,
+    Timeout,
+    Read,
+    Io,
+}
+
+impl TransportPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dns => "DNS",
+            Self::Connect => "connection",
+            Self::Tls => "TLS",
+            Self::Timeout => "timeout",
+            Self::Read => "response read",
+            Self::Io => "I/O",
+        }
+    }
+}
+
+/// Kind of journal or thread-locking storage failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageFailureKind {
+    JournalCorrupt,
+    JournalTorn,
+    JournalWrite,
+    LockBusy,
+    LockIo,
+}
+
+impl StorageFailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::JournalCorrupt => "journal corrupt",
+            Self::JournalTorn => "journal torn",
+            Self::JournalWrite => "journal write",
+            Self::LockBusy => "thread locked",
+            Self::LockIo => "lock I/O",
+        }
+    }
+}
+
+/// Structured classification of why execution failed or stopped.
+/// Kept strictly separate from work delivery and billing classification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "category", rename_all = "snake_case")]
+pub enum Failure {
+    /// The worker process exited abnormally or was terminated by a signal.
+    Process {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stderr: Option<String>,
+        detail: String,
+    },
+    /// A network transport failure (DNS, TCP connect, TLS, timeout, or stream I/O).
+    Transport {
+        phase: TransportPhase,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        detail: String,
+    },
+    /// The model provider returned an HTTP error or unusable/mismatched response.
+    Provider {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        detail: String,
+    },
+    /// A journal integrity, journal write, or thread-locking failure.
+    Storage {
+        kind: StorageFailureKind,
+        detail: String,
+    },
+}
+
+fn url_host(base_url: &str) -> Option<String> {
+    let rest = base_url
+        .strip_prefix("https://")
+        .or_else(|| base_url.strip_prefix("http://"))?;
+    let host = rest.split('/').next().unwrap_or_default();
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+impl Failure {
+    /// Build a process failure from kernel exit status and/or captured worker stderr.
+    /// Returns `None` when no abnormal evidence exists so unattended unknown terminations stay honest.
+    pub fn from_process(exit: Option<ProcessExit>, stderr: Option<String>) -> Option<Self> {
+        let stderr = stderr.filter(|s| !s.trim().is_empty());
+        let exit = exit.filter(|e| !matches!(e, ProcessExit::Exited(0)));
+        if exit.is_none() && stderr.is_none() {
+            return None;
+        }
+        let (signal, signal_name, exit_code, detail) = match exit {
+            Some(ProcessExit::Signaled(sig)) => (
+                Some(sig),
+                ProcessExit::signal_name(sig).map(str::to_string),
+                None,
+                ProcessExit::Signaled(sig).describe(),
+            ),
+            Some(ProcessExit::Exited(code)) => {
+                (None, None, Some(code), ProcessExit::Exited(code).describe())
+            }
+            None => {
+                let detail = if stderr
+                    .as_deref()
+                    .is_some_and(|s| s.trim_start().starts_with("panic:"))
+                {
+                    "Worker panicked".to_string()
+                } else {
+                    "Worker terminated unexpectedly".to_string()
+                };
+                (None, None, None, detail)
+            }
+        };
+        Some(Self::Process {
+            signal,
+            signal_name,
+            exit_code,
+            stderr,
+            detail,
+        })
+    }
+
+    /// Classify a non-completed `ModelReply` into a structured `Provider` or `Transport` failure.
+    pub fn from_reply(reply: &ModelReply, base_url: Option<&str>) -> Option<Self> {
+        if reply.status == ReplyStatus::Completed {
+            return None;
+        }
+        let is_own = matches!(
+            reply.status,
+            ReplyStatus::Incomplete | ReplyStatus::NoReply | ReplyStatus::NotSent
+        );
+        if is_own && reply.error.as_deref().is_some_and(stopped_by_user) {
+            return None;
+        }
+        let detail = reply_problem(reply)
+            .map(Cow::into_owned)
+            .unwrap_or_else(|| "the last request returned no usable response".to_string());
+        let host = base_url.and_then(url_host);
+        match reply.status {
+            ReplyStatus::Refused | ReplyStatus::Failed => Some(Self::Provider {
+                http_status: reply.http_status,
+                provider: reply.response_provider.clone(),
+                model: reply.response_model.clone(),
+                request_id: reply.request_id.clone(),
+                detail,
+            }),
+            ReplyStatus::Incomplete => Some(Self::Transport {
+                phase: TransportPhase::Read,
+                host,
+                detail,
+            }),
+            ReplyStatus::NoReply => {
+                let lower = reply
+                    .error
+                    .as_deref()
+                    .unwrap_or(&detail)
+                    .to_ascii_lowercase();
+                let phase = if lower.contains("timed out") || lower.contains("timeout") {
+                    TransportPhase::Timeout
+                } else if lower.contains("tls")
+                    || lower.contains("certificate")
+                    || lower.contains("handshake")
+                {
+                    TransportPhase::Tls
+                } else {
+                    TransportPhase::Io
+                };
+                Some(Self::Transport {
+                    phase,
+                    host,
+                    detail,
+                })
+            }
+            ReplyStatus::NotSent => {
+                let raw = reply.error.as_deref().unwrap_or(&detail);
+                // Inspect the transport reason after the URL (`can't reach https://host: <reason>`)
+                // so a hostname containing "dns" or "tls" cannot misclassify a TCP connection refusal.
+                let reason = raw
+                    .split_once("://")
+                    .and_then(|(_, after_scheme)| after_scheme.split_once(": "))
+                    .map(|(_, reason)| reason)
+                    .unwrap_or(raw);
+                let reason_lower = reason.to_ascii_lowercase();
+                let raw_lower = raw.to_ascii_lowercase();
+                let phase = if reason_lower.contains("lookup")
+                    || reason_lower.contains("dns")
+                    || reason_lower.contains("nodename")
+                    || reason_lower.contains("servname")
+                    || reason_lower.contains("name or service not known")
+                {
+                    Some(TransportPhase::Dns)
+                } else if reason_lower.contains("tls")
+                    || reason_lower.contains("certificate")
+                    || reason_lower.contains("handshake")
+                {
+                    Some(TransportPhase::Tls)
+                } else if raw_lower.contains("can't reach")
+                    || raw_lower.contains("no model server is reachable")
+                    || reason_lower.contains("connection refused")
+                {
+                    Some(TransportPhase::Connect)
+                } else {
+                    None
+                };
+                phase.map(|phase| Self::Transport {
+                    phase,
+                    host,
+                    detail,
+                })
+            }
+            ReplyStatus::Completed => None,
+        }
+    }
+
+    /// Classify a storage failure from a recorded `Record::End` or CLI error detail.
+    pub fn from_storage_detail(detail: &str) -> Option<Self> {
+        let clean = plain(detail).to_string();
+        if code(detail) == Some("writer_locked") {
+            return Some(Self::Storage {
+                kind: StorageFailureKind::LockBusy,
+                detail: clean,
+            });
+        }
+        if code(detail) == Some("live_not_writable") {
+            return Some(Self::Storage {
+                kind: StorageFailureKind::LockIo,
+                detail: clean,
+            });
+        }
+        if clean.contains("failed to persist") {
+            return Some(Self::Storage {
+                kind: StorageFailureKind::JournalWrite,
+                detail: clean,
+            });
+        }
+        None
+    }
+
+    /// Short human-readable classification line, independent of work/billing wording.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Process { detail, .. } => detail.clone(),
+            Self::Transport { phase, host, .. } => match host {
+                Some(host) => format!("Transport failed ({}, {host})", phase.label()),
+                None => format!("Transport failed ({})", phase.label()),
+            },
+            Self::Provider {
+                http_status,
+                request_id,
+                ..
+            } => {
+                let mut head = match http_status {
+                    Some(status) => format!("Provider error (HTTP {status})"),
+                    None => "Provider error".to_string(),
+                };
+                if let Some(id) = request_id {
+                    head.push_str(&format!(" [{id}]"));
+                }
+                head
+            }
+            Self::Storage { kind, .. } => format!("Storage failure ({})", kind.label()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -236,12 +519,18 @@ pub enum Event<'a> {
         /// Set when a model attempt failed local preflight before anything was sent.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         not_sent: bool,
+        /// Structured failure classification, kept separate from delivery and billing classification.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<Failure>,
     },
     Stopped {
         reason: Reason,
         /// The user stopped it. If a lead ends without waiting for its subagent, `reason` is `owner` as well.
         by_user: bool,
         why: Cow<'a, str>,
+        /// Structured failure classification (for example, kernel exit status or captured stderr).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<Failure>,
     },
     Finished,
     /// A persistent question waiting for the user's answer.
@@ -514,6 +803,8 @@ pub struct EventBuilder {
     /// Tool intent IDs for `ask_user` calls, which are presented as `Ask`/`Answered`/`Withdrawn`
     /// events rather than shell-command `Tool`/`ToolEnd` rows.
     ask_tool_ids: std::collections::HashSet<String>,
+    /// Most recent structured failure in the current turn, carried onto a trailing `Record::End`.
+    last_failure: Option<Failure>,
 }
 
 /// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
@@ -595,8 +886,21 @@ impl EventBuilder {
         last
     }
 
+    /// Whether finishing the thread right now would emit `Reason::BrokeOff` (an abrupt interruption).
+    pub fn would_break_off(&self) -> bool {
+        if self.open_ask.is_some() {
+            return false;
+        }
+        self.asked && (!self.over || !self.open.is_empty())
+    }
+
     /// The remaining events, if the thread is no longer working.
     pub fn rest<'a>(&mut self) -> Vec<Event<'a>> {
+        self.rest_with_failure(None)
+    }
+
+    /// The remaining events, attaching optional process-termination evidence to `Reason::BrokeOff`.
+    pub fn rest_with_failure<'a>(&mut self, process_failure: Option<Failure>) -> Vec<Event<'a>> {
         let mut out = Vec::new();
         // A thread paused on an open question is waiting for user input, not interrupted.
         if let Some((_, paused_tool_id)) = &self.open_ask {
@@ -615,6 +919,7 @@ impl EventBuilder {
                 reason: Reason::BrokeOff,
                 by_user: false,
                 why,
+                failure: process_failure,
             });
             self.over = true;
         }
@@ -719,6 +1024,7 @@ impl EventBuilder {
                     out = self.rest();
                 }
                 (self.asked, self.over) = (true, false);
+                self.last_failure = None;
                 let pictures = pictures.iter().map(Picture::brief).collect();
                 let (piped, note) = (piped.as_deref(), note.as_deref());
                 out.push(Event::Said {
@@ -737,6 +1043,7 @@ impl EventBuilder {
                 // Work continued without a recorded result for the previous step, so that result is lost.
                 self.lost(&mut out);
                 (self.over, self.noted) = (false, false);
+                self.last_failure = None;
                 self.request(id, m, &mut out);
             }
             Record::Intent {
@@ -843,22 +1150,32 @@ impl EventBuilder {
             Record::End { why, detail } => {
                 self.lost(&mut out);
                 self.over = true;
+                let failure = match why {
+                    Why::Stopped => None,
+                    Why::Limit => self.last_failure.take(),
+                    Why::Failed => {
+                        Failure::from_storage_detail(detail).or_else(|| self.last_failure.take())
+                    }
+                };
                 out.push(match why {
                     Why::Stopped => Event::Stopped {
                         reason: Reason::Owner,
                         by_user: stopped_by_user(detail),
                         why: plain(detail).into(),
+                        failure: None,
                     },
                     Why::Limit => Event::Stopped {
                         reason: Reason::Limit,
                         by_user: false,
                         why: plain(detail).into(),
+                        failure,
                     },
                     Why::Failed => Event::Failed {
                         why: plain(detail).into(),
                         stopped: stopped_by_user(detail),
                         id: None,
                         not_sent: false,
+                        failure,
                     },
                 });
             }
@@ -913,16 +1230,20 @@ impl EventBuilder {
     ) {
         match outcome {
             Outcome::Model(m) => {
+                let base_url = self.model.as_ref().map(|(_, url)| url.as_str());
+                let failure = Failure::from_reply(m, base_url);
                 if m.status == ReplyStatus::NotSent {
                     // Nothing was sent, so this is not a request in the output or turn accounting.
                     let why =
                         reply_problem(m).unwrap_or_else(|| "nothing was sent".to_string().into());
                     let stopped = m.error.as_deref().is_some_and(stopped_by_user);
+                    self.last_failure = failure.clone();
                     out.push(Event::Failed {
                         why,
                         stopped,
                         id: Some(id),
                         not_sent: true,
+                        failure,
                     });
                     self.over = true;
                     return;
@@ -965,11 +1286,13 @@ impl EventBuilder {
                             ReplyStatus::Incomplete | ReplyStatus::NoReply | ReplyStatus::NotSent
                         );
                         let stopped = is_own && m.error.as_deref().is_some_and(stopped_by_user);
+                        self.last_failure = failure.clone();
                         out.push(Event::Failed {
                             why,
                             stopped,
                             id: None,
                             not_sent: false,
+                            failure,
                         });
                     }
                     None if m.tool_calls.is_empty() => out.push(Event::Finished),
@@ -1056,6 +1379,7 @@ impl EventBuilder {
                     stopped: stopped_by_user(error),
                     id: None,
                     not_sent: false,
+                    failure: None,
                 });
             }
             Outcome::Renewal { error: None, .. } => out.push(Event::Renewed),
@@ -1082,6 +1406,10 @@ pub struct Ending {
     pub why: Option<String>,
     /// The user stopped it.
     pub by_user: bool,
+    /// Structured failure classification, when available.
+    pub failure: Option<Failure>,
+    /// The thread ended abruptly without a recorded `Record::End` or completed answer.
+    pub broke_off: bool,
 }
 
 pub fn ending(t: &Thread) -> Ending {
@@ -1090,6 +1418,8 @@ pub fn ending(t: &Thread) -> Ending {
             state: "needs_you",
             why: Some(open.title.clone()),
             by_user: false,
+            failure: None,
+            broke_off: false,
         };
     }
     let mut teller = EventBuilder {
@@ -1107,13 +1437,28 @@ pub fn ending(t: &Thread) -> Ending {
         }
     }
     last = teller.rest().pop().or(last);
-    let (state, why, by_user) = match last {
-        Some(Event::Finished) => ("finished", None, false),
-        Some(Event::Failed { why, .. }) => ("failed", Some(why.into_owned()), false),
-        Some(Event::Stopped { why, by_user, .. }) => ("stopped", Some(why.into_owned()), by_user),
+    let (state, why, by_user, failure, broke_off) = match last {
+        Some(Event::Finished) => ("finished", None, false, None, false),
+        Some(Event::Failed { why, failure, .. }) => {
+            ("failed", Some(why.into_owned()), false, failure, false)
+        }
+        Some(Event::Stopped {
+            reason,
+            why,
+            by_user,
+            failure,
+        }) => (
+            "stopped",
+            Some(why.into_owned()),
+            by_user,
+            failure,
+            reason == Reason::BrokeOff,
+        ),
         _ => (
             "stopped",
             Some("the thread contains no question".into()),
+            false,
+            None,
             false,
         ),
     };
@@ -1121,6 +1466,8 @@ pub fn ending(t: &Thread) -> Ending {
         state,
         why,
         by_user,
+        failure,
+        broke_off,
     }
 }
 

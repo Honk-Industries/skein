@@ -12,6 +12,58 @@ use serde_json::Value;
 
 pub const VERSION: u64 = 2;
 
+/// Concise, sanitized label for a structured `failure` object emitted by `skein`.
+fn format_failure(value: &Value) -> Option<(&'static str, String)> {
+    let category = value.get("category")?.as_str()?;
+    match category {
+        "process" => {
+            let detail = value.get("detail")?.as_str()?;
+            let mut out = detail.to_string();
+            if let Some(stderr) = value.get("stderr").and_then(Value::as_str) {
+                let first = stderr.lines().next().unwrap_or("").trim();
+                if !first.is_empty() && !out.contains(first) {
+                    out.push_str(": ");
+                    out.push_str(first);
+                }
+            }
+            Some(("process", out))
+        }
+        "transport" => {
+            let phase = match value.get("phase").and_then(Value::as_str)? {
+                "dns" => "DNS",
+                "connect" => "connection",
+                "tls" => "TLS",
+                "timeout" => "timeout",
+                "read" => "response read",
+                "io" => "I/O",
+                _ => return None,
+            };
+            Some(("transport", format!("Transport failed ({phase})")))
+        }
+        "provider" => {
+            let id = value
+                .get("request_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|id| format!(" [{id}]"))
+                .unwrap_or_default();
+            Some(("provider", id))
+        }
+        "storage" => {
+            let kind = match value.get("kind").and_then(Value::as_str)? {
+                "journal_corrupt" => "journal corrupt",
+                "journal_torn" => "journal torn",
+                "journal_write" => "journal write",
+                "lock_busy" => "thread locked",
+                "lock_io" => "lock I/O",
+                _ => return None,
+            };
+            Some(("storage", format!("Storage failure ({kind})")))
+        }
+        _ => None,
+    }
+}
+
 /// A conversation, built from its events.
 pub struct ThreadHistory {
     name: String,
@@ -625,13 +677,24 @@ impl ThreadHistory {
                 let length = usize::from(is_word);
                 // An action of the user is not a failure, and is reported only once, by the event that follows.
                 self.stopped = value["stopped"] == true;
-                self.failed = Some(
-                    why.chars()
-                        .take(length)
-                        .flat_map(char::to_uppercase)
-                        .chain(why.chars().skip(length))
-                        .collect(),
-                );
+                let mut formatted: String = why
+                    .chars()
+                    .take(length)
+                    .flat_map(char::to_uppercase)
+                    .chain(why.chars().skip(length))
+                    .collect();
+                if let Some((category, label)) = value.get("failure").and_then(format_failure) {
+                    match category {
+                        "transport" | "storage" => {
+                            formatted = format!("{label}: {why}");
+                        }
+                        "provider" if !label.is_empty() && !formatted.contains(&label) => {
+                            formatted.push_str(&label);
+                        }
+                        _ => {}
+                    }
+                }
+                self.failed = Some(formatted);
             }
             "stopped" => {
                 let stopped = std::mem::take(&mut self.stopped);
@@ -640,10 +703,13 @@ impl ThreadHistory {
                 let by_user = value["by_user"]
                     .as_bool()
                     .ok_or("`skein` did not return who stopped the thread")?;
-                self.put(Ev::Stopped {
-                    by_user,
-                    why: text(value, "why")?.into(),
-                });
+                let mut why = text(value, "why")?.to_string();
+                if let Some(("process", process_detail)) =
+                    value.get("failure").and_then(format_failure)
+                {
+                    why = format!("{process_detail}. {why}");
+                }
+                self.put(Ev::Stopped { by_user, why });
             }
             "finished" => self.put(Ev::Done),
             "renewed" => {}
@@ -951,6 +1017,84 @@ mod tests {
                 "request interrupted; delivery and plan usage unknown.",
                 "request interrupted; delivery and outcome unknown.",
                 "command interrupted; execution and outcome unknown.",
+            ]
+        );
+    }
+
+    #[test]
+    fn structured_failure_renders_process_transport_provider_and_storage_causes() {
+        let mut history = ThreadHistory::new("demo", 0);
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "seq": 1,
+                "at": 1000,
+                "event": "said",
+                "text": "hi",
+                "by": "owner",
+                "piped": null,
+                "note": null,
+                "midway": false
+            }))
+            .unwrap();
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "failed",
+                "why": "nothing was sent: can't reach https://x.invalid: lookup failed",
+                "id": "r1",
+                "not_sent": true,
+                "failure": {
+                    "category": "transport",
+                    "phase": "dns",
+                    "host": "x.invalid",
+                    "detail": "nothing was sent: can't reach https://x.invalid: lookup failed"
+                }
+            }))
+            .unwrap();
+        history
+            .hear(&json!({
+                "v": VERSION,
+                "thread": "t1",
+                "event": "stopped",
+                "reason": "broke_off",
+                "by_user": false,
+                "why": "request interrupted; delivery and cost unknown",
+                "failure": {
+                    "category": "process",
+                    "signal": 6,
+                    "signal_name": "SIGABRT",
+                    "stderr": "objc[44009]: +[NSString initialize] may have been in progress\nmore",
+                    "detail": "Worker terminated: SIGABRT (6)"
+                }
+            }))
+            .unwrap();
+        let failed: Vec<&str> = history
+            .events
+            .iter()
+            .filter_map(|e| match &e.ev {
+                Ev::Failed { why, .. } => Some(why.as_str()),
+                _ => None,
+            })
+            .collect();
+        let stopped: Vec<&str> = history
+            .events
+            .iter()
+            .filter_map(|e| match &e.ev {
+                Ev::Stopped { why, .. } => Some(why.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            failed,
+            vec!["Transport failed (DNS): nothing was sent: can't reach https://x.invalid: lookup failed"]
+        );
+        assert_eq!(
+            stopped,
+            vec![
+                "Worker terminated: SIGABRT (6): objc[44009]: +[NSString initialize] may have been in progress. request interrupted; delivery and cost unknown"
             ]
         );
     }

@@ -13,8 +13,8 @@ use super::paths::{home, state_folder};
 use super::threads::{find_thread, format_time, tail_problem, thread_locations, ThreadLocation};
 use serde_json::{json, Value};
 use skein::changes;
-use skein::events::{self, Event, EventBuilder, Line};
-use skein::follow::{self, FollowUpdate, Listener};
+use skein::events::{self, Event, EventBuilder, Failure, Line, StorageFailureKind};
+use skein::follow::{self, FollowUpdate, Listener, ProcessExit};
 use skein::frame::Tail;
 use skein::journal::{self, Outcome, Record, Thread};
 use skein::notes;
@@ -89,6 +89,7 @@ fn look(
                 &thread,
                 &tail,
                 &working,
+                None,
                 Some(after.1),
                 config_dir,
                 route_cache,
@@ -105,20 +106,54 @@ fn row(
     thread: &Thread,
     tail: &Result<Tail, String>,
     working: &Result<bool, String>,
+    process_exit: Option<ProcessExit>,
     changed_ms: Option<u64>,
     config_dir: Option<&Path>,
     route_cache: Option<&RouteCache>,
 ) -> Value {
-    let (state, detail) = match tail {
-        _ if *working == Ok(true) => ("working", None),
-        _ if working.is_err() => ("unknown", working.clone().err()),
-        Err(e) => ("damaged", Some(e.clone())),
-        Ok(Tail::Torn { detail, .. } | Tail::Corrupt { detail, .. }) => {
-            ("damaged", Some(detail.clone()))
+    let (state, detail, failure) = match tail {
+        _ if *working == Ok(true) => ("working", None, None),
+        _ if working.is_err() => {
+            let err = working.clone().err();
+            let failure = err.as_ref().map(|detail| Failure::Storage {
+                kind: StorageFailureKind::LockIo,
+                detail: detail.clone(),
+            });
+            ("unknown", err, failure)
         }
+        Err(e) => (
+            "damaged",
+            Some(e.clone()),
+            Some(Failure::Storage {
+                kind: StorageFailureKind::JournalCorrupt,
+                detail: e.clone(),
+            }),
+        ),
+        Ok(Tail::Torn { detail, .. }) => (
+            "damaged",
+            Some(detail.clone()),
+            Some(Failure::Storage {
+                kind: StorageFailureKind::JournalTorn,
+                detail: detail.clone(),
+            }),
+        ),
+        Ok(Tail::Corrupt { detail, .. }) => (
+            "damaged",
+            Some(detail.clone()),
+            Some(Failure::Storage {
+                kind: StorageFailureKind::JournalCorrupt,
+                detail: detail.clone(),
+            }),
+        ),
         Ok(Tail::Clean) => {
             let ending = events::ending(thread);
-            (ending.state, ending.why)
+            let failure = if ending.broke_off {
+                Failure::from_process(process_exit, follow::read_worker_stderr(&location.dir))
+                    .or(ending.failure)
+            } else {
+                ending.failure
+            };
+            (ending.state, ending.why, failure)
         }
     };
     let began = thread.records.iter().find_map(|record| match record {
@@ -246,6 +281,9 @@ fn row(
         // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
     });
+    if let Some(failure) = failure {
+        record["failure"] = json!(failure);
+    }
     if let Some(open) = thread.open_ask() {
         record["ask"] = json!({
             "id": open.id,
@@ -723,13 +761,18 @@ impl Listener for Printer<'_> {
                 line(None, None),
                 json!({"event": "partial", "id": id, "text": text}),
             ),
-            FollowUpdate::State { working, tail } => {
+            FollowUpdate::State {
+                working,
+                tail,
+                process_exit,
+            } => {
                 let mut state = row(
                     self.location,
                     &self.name,
                     t,
                     &tail,
                     &working,
+                    process_exit,
                     None,
                     None,
                     None,
@@ -800,7 +843,7 @@ fn answer(location: &ThreadLocation, wait: bool) -> Result<i32, Fail> {
                         self.words = text.to_string();
                     }
                 }
-                FollowUpdate::State { working, tail } => {
+                FollowUpdate::State { working, tail, .. } => {
                     self.working = working?;
                     self.damage = tail_problem(&tail?).filter(|_| !self.working);
                 }

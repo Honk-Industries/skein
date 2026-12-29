@@ -83,12 +83,47 @@ pub(super) fn retry_delay(status: u16, resp: &ureq::Response) -> Option<u64> {
     )
 }
 
+/// Whether a transport failure originated in TLS setup or handshake.
+pub(super) fn transport_is_tls(transport: &ureq::Transport) -> bool {
+    let mentions_tls = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("tls")
+            || lower.contains("certificate")
+            || lower.contains("handshake")
+            || lower.contains("ssl")
+    };
+    transport.message().is_some_and(mentions_tls)
+        || std::error::Error::source(transport)
+            .is_some_and(|error| mentions_tls(&error.to_string()))
+}
+
+/// Whether a transport failure was caused by a socket or request timeout.
+pub(super) fn transport_is_timeout(transport: &ureq::Transport) -> bool {
+    std::error::Error::source(transport)
+        .and_then(|error| error.downcast_ref::<std::io::Error>())
+        .is_some_and(|io| {
+            matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            )
+        })
+        || transport
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("timed out")
+}
+
 /// Describe which host could not be reached and why, without the client library's wording.
 pub(super) fn connection_error(url: &str, transport: &ureq::Transport) -> String {
     let host = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
     let why = std::error::Error::source(transport)
         .map_or_else(|| transport.to_string(), |error| error.to_string());
     let why = why.split(" (os error").next().unwrap_or_default();
+    let why = if transport_is_tls(transport) && !why.to_ascii_lowercase().contains("tls") {
+        format!("TLS handshake failed: {why}")
+    } else {
+        why.to_string()
+    };
     match crate::config::is_loopback_base_url(url) && why.contains("refused") {
         true => format!("no model server is reachable at {host}: {why}"),
         false => format!("can't reach {host}: {why}"),

@@ -2679,3 +2679,211 @@ fn fresh_worker_handles_relative_chdir_and_malformed_worker_input() {
         "drifted worker job must not send a model request"
     );
 }
+
+/// Option B diagnostic guarantees:
+/// 1. Watched worker termination delivers exact kernel signal via `kqueue NOTE_EXITSTATUS`.
+/// 2. `worker.err` is private (`0o600`) while active, removed automatically on clean completion,
+///    and retained with bounded sanitized diagnostics on abnormal termination.
+/// 3. Unattended `SIGKILL` with empty `worker.err` degrades honestly to conservative fallback without
+///    inventing a failure cause or altering billing classification.
+#[test]
+fn watched_worker_termination_and_stderr_capture() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let m = Model::new(1, Duration::ZERO);
+    let h = Home::new(&m);
+
+    // 1. Clean turn removes `worker.err` automatically.
+    let o = h.skein("one", &["ask", "-n", "clean", "hello"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        !h.thread("clean").join(skein::follow::WORKER_ERR).exists(),
+        "clean turn must remove worker.err"
+    );
+
+    // Handled provider failure (HTTP 500) also records `Record::End` cleanly and removes `worker.err`.
+    let o = h.skein("one", &["ask", "-n", "err500", "FAIL"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(
+        !h.thread("err500").join(skein::follow::WORKER_ERR).exists(),
+        "handled provider failure must remove worker.err"
+    );
+    let err_state = h.state("err500");
+    assert_eq!(err_state["failure"]["category"], "provider");
+    assert_eq!(err_state["failure"]["http_status"], 500);
+
+    // 2. Watched SIGABRT and SIGKILL deliver exact kernel signal through `kqueue NOTE_EXITSTATUS`.
+    for (name, sig, sig_name) in [
+        ("watch-abrt", libc::SIGABRT, "SIGABRT"),
+        ("watch-kill", libc::SIGKILL, "SIGKILL"),
+    ] {
+        let created = h.leave(&["-n", name, "HANG"]);
+        assert_eq!(created, name);
+        h.until(name, "working");
+        let err_file = h.thread(name).join(skein::follow::WORKER_ERR);
+        assert!(
+            err_file.exists(),
+            "{name}: worker.err must exist while active"
+        );
+        assert_eq!(
+            fs::metadata(&err_file).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{name}: worker.err must be private (0600)"
+        );
+        let worker_pid = h.worker(name);
+
+        let mut follower = h.command("one", &["show", "-fj", name]).spawn().unwrap();
+        // Wait deterministically for the follower's initial `{"event":"state","state":"working"}`
+        // line, which proves `update_watches()` has registered `EVFILT_PROC` on `worker_pid`.
+        let mut reader = BufReader::new(follower.stdout.take().unwrap());
+        let mut events: Vec<Value> = Vec::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(
+                n > 0,
+                "{name}: follower closed before reporting working state"
+            );
+            let event: Value = serde_json::from_str(&line).unwrap();
+            let is_working = event["event"] == "state" && event["state"] == "working";
+            events.push(event);
+            if is_working {
+                break;
+            }
+        }
+        assert_eq!(unsafe { libc::kill(worker_pid, sig) }, 0);
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        let _ = follower.wait().unwrap();
+        for line in rest.lines().filter(|l| !l.is_empty()) {
+            events.push(serde_json::from_str(line).unwrap());
+        }
+        let lost = events
+            .iter()
+            .find(|e| e["event"] == "lost")
+            .unwrap_or_else(|| panic!("{name}: missing lost event: {events:?}"));
+        assert_eq!(
+            lost["why"],
+            "request interrupted; delivery and outcome unknown"
+        );
+        assert_eq!(lost["cost"], json!({"kind": "unknown"}));
+        let stopped = events
+            .iter()
+            .find(|e| e["event"] == "stopped")
+            .unwrap_or_else(|| panic!("{name}: missing stopped event: {events:?}"));
+        assert_eq!(stopped["reason"], "broke_off");
+        assert_eq!(
+            stopped["why"],
+            "request interrupted; delivery and outcome unknown"
+        );
+        assert_eq!(stopped["failure"]["category"], "process", "{stopped}");
+        assert_eq!(stopped["failure"]["signal"], sig, "{stopped}");
+        assert_eq!(stopped["failure"]["signal_name"], sig_name, "{stopped}");
+        assert_eq!(
+            stopped["failure"]["detail"],
+            format!("Worker terminated: {sig_name} ({sig})"),
+            "{stopped}"
+        );
+        let state = events.last().unwrap();
+        assert_eq!(state["event"], "state");
+        assert_eq!(state["failure"]["category"], "process", "{state}");
+        assert_eq!(state["failure"]["signal"], sig, "{state}");
+    }
+
+    // 3. Unattended SIGKILL with empty `worker.err` degrades honestly without inventing a cause.
+    let unattended_state = h.state("watch-kill");
+    assert_eq!(unattended_state["state"], "stopped");
+    assert_eq!(
+        unattended_state["detail"],
+        "request interrupted; delivery and outcome unknown"
+    );
+    assert!(
+        unattended_state.get("failure").is_none(),
+        "unattended kill without stderr evidence must not invent a failure cause: {unattended_state}"
+    );
+
+    // 4. Retained `worker.err` (e.g. panic or native runtime message) is bounded, sanitized, surfaced
+    //    unattended, and automatically cleared when the next turn completes cleanly.
+    let noisy = format!(
+        "panic: boom (src/test.rs:42)\n\x1b[31mextra\x1b[0m\n{}",
+        "x".repeat(6000)
+    );
+    fs::write(
+        h.thread("watch-abrt").join(skein::follow::WORKER_ERR),
+        noisy,
+    )
+    .unwrap();
+    let retained = h.state("watch-abrt");
+    assert_eq!(retained["failure"]["category"], "process", "{retained}");
+    assert_eq!(
+        retained["failure"]["detail"], "Worker panicked",
+        "{retained}"
+    );
+    let excerpt = retained["failure"]["stderr"].as_str().unwrap();
+    assert!(excerpt.starts_with("panic: boom (src/test.rs:42)"));
+    assert!(!excerpt.contains('\x1b'), "stderr must be sanitized");
+    assert!(excerpt.contains("(truncated)"), "stderr must be bounded");
+    assert_eq!(
+        retained["resend"], true,
+        "billing/resend must remain conservative"
+    );
+
+    // Foreground CLI watching a SIGKILLed worker reports both the kernel signal and unknown outcome.
+    let fg = h
+        .command("one", &["ask", "-n", "fg-kill", "HANG"])
+        .spawn()
+        .unwrap();
+    waits_for(|| {
+        skein::follow::worker(&h.thread("fg-kill"))
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    let fg_worker = h.worker("fg-kill");
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(unsafe { libc::kill(fg_worker, libc::SIGKILL) }, 0);
+    let fg_out = fg.wait_with_output().unwrap();
+    let fg_err = text(&fg_out.stderr);
+    assert!(
+        fg_err.contains("Worker terminated: SIGKILL (9)")
+            && fg_err.contains("request interrupted; delivery and outcome unknown"),
+        "foreground CLI must report both signal and conservative work outcome: {fg_err}"
+    );
+
+    // Continuing a thread with retained `worker.err` clears it upon clean completion.
+    let o = h.skein("one", &["reply", "watch-abrt", "continue cleanly"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        !h.thread("watch-abrt")
+            .join(skein::follow::WORKER_ERR)
+            .exists(),
+        "subsequent clean turn must remove prior worker.err"
+    );
+    assert!(h.state("watch-abrt").get("failure").is_none());
+
+    // Clean `skein stop` (SIGTERM) removes `worker.err` and leaves `failure` absent.
+    let stopped_name = h.leave(&["-n", "clean-stop", "HANG"]);
+    h.until(&stopped_name, "working");
+    assert!(h
+        .thread(&stopped_name)
+        .join(skein::follow::WORKER_ERR)
+        .exists());
+    // A racing pre-`attend` rejection (invalid option/retry while working) must not delete the active worker's `worker.err`.
+    let racing = h.skein("one", &["retry", &stopped_name]);
+    assert!(!racing.status.success());
+    assert!(
+        h.thread(&stopped_name)
+            .join(skein::follow::WORKER_ERR)
+            .exists(),
+        "a racing worker that never acquired `live` must not delete the active worker's worker.err"
+    );
+    assert!(h.skein("one", &["stop", &stopped_name]).status.success());
+    let stop_state = h.until(&stopped_name, "stopped");
+    assert!(
+        !h.thread(&stopped_name)
+            .join(skein::follow::WORKER_ERR)
+            .exists(),
+        "clean SIGTERM stop must remove worker.err"
+    );
+    assert!(stop_state.get("failure").is_none(), "{stop_state}");
+}

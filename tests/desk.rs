@@ -1818,3 +1818,210 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         }
     }
 }
+
+/// Structured failure classification covers transport (DNS, connect, TLS, timeout, read),
+/// provider (HTTP status + request_id), and storage (torn, corrupt, lock I/O) without conflating
+/// failure cause with billing classification.
+#[test]
+fn structured_failures_classify_transport_provider_and_storage_separately() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = Home::new();
+    let host = "https://openrouter.example/api/v1";
+    let reply_receipt = |id: &str,
+                         status: ReplyStatus,
+                         http_status: Option<u16>,
+                         request_id: Option<&str>,
+                         billing: BillingOutcome,
+                         error: &str| Record::Receipt {
+        id: id.into(),
+        duration_ms: 10,
+        outcome: Outcome::Model(Box::new(ModelReply {
+            status,
+            http_status,
+            response_provider: None,
+            response_model: None,
+            response_effort: None,
+            response_tier: None,
+            response_id: None,
+            prompt_tokens: None,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            completion_tokens: None,
+            reasoning_tokens: None,
+            billing,
+            text: String::new(),
+            tool_calls: Vec::new(),
+            items: Vec::new(),
+            request_id: request_id.map(str::to_string),
+            again_in: None,
+            raw: String::new(),
+            error: Some(error.into()),
+        })),
+    };
+    let req_to = |id: &str, url: &str| Record::Intent {
+        id: id.into(),
+        effect: Effect::Model(ModelRequest {
+            api: Api::Chat,
+            base_url: url.into(),
+            billing: Some(Billing::Metered),
+            system: None,
+            params: json!({"model": "mock"}),
+            request_sha256: "0".repeat(64),
+            price: None,
+            reserved: PicoUsd::ZERO,
+        }),
+    };
+    let zero = || BillingOutcome::VerifiedZero {
+        reason: "not_sent".into(),
+    };
+    let unknown = |why: &str| BillingOutcome::Unknown {
+        reason: why.into(),
+        reported_cost_picos: None,
+    };
+
+    drop(h.thread(
+        "look",
+        "t-dns",
+        vec![
+            say("q"),
+            req_to("a", host),
+            reply_receipt(
+                "a",
+                ReplyStatus::NotSent,
+                None,
+                None,
+                zero(),
+                "nothing was sent: can't reach https://openrouter.example: failed to lookup address information",
+            ),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "t-connect",
+        vec![
+            say("q"),
+            req_to("a", "https://dns-tls.example/api/v1"),
+            reply_receipt(
+                "a",
+                ReplyStatus::NotSent,
+                None,
+                None,
+                zero(),
+                "nothing was sent: can't reach https://dns-tls.example: Connection refused",
+            ),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "t-tls",
+        vec![
+            say("q"),
+            req_to("a", host),
+            reply_receipt(
+                "a",
+                ReplyStatus::NotSent,
+                None,
+                None,
+                zero(),
+                "nothing was sent: can't reach https://openrouter.example: TLS handshake failed: invalid peer certificate",
+            ),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "t-timeout",
+        vec![
+            say("q"),
+            req_to("a", host),
+            reply_receipt(
+                "a",
+                ReplyStatus::NoReply,
+                None,
+                None,
+                unknown("timeout"),
+                "http_transport_error: timed out: operation timed out",
+            ),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "t-read",
+        vec![
+            say("q"),
+            req_to("a", host),
+            reply_receipt(
+                "a",
+                ReplyStatus::Incomplete,
+                Some(200),
+                None,
+                unknown("cut"),
+                "connection closed before completion",
+            ),
+        ],
+    ));
+    drop(h.thread(
+        "look",
+        "t-provider",
+        vec![
+            say("q"),
+            req_to("a", host),
+            reply_receipt(
+                "a",
+                ReplyStatus::Refused,
+                Some(503),
+                Some("req-123"),
+                unknown("503"),
+                "upstream unavailable",
+            ),
+        ],
+    ));
+
+    // Storage failures: torn (truncated trailer), corrupt, and unreadable lock.
+    drop(h.thread("look", "s-torn", vec![say("q")]));
+    let torn_path = h.dir("look", "s-torn").join(journal::FILE);
+    let torn_raw = fs::read(&torn_path).unwrap();
+    fs::write(&torn_path, &torn_raw[..torn_raw.len() - 7]).unwrap();
+    drop(h.thread("look", "s-corrupt", vec![say("q")]));
+    fs::write(h.dir("look", "s-corrupt").join(journal::FILE), b"garbage\n").unwrap();
+    drop(h.thread("look", "s-lock", vec![say("q")]));
+    let lock = h.dir("look", "s-lock").join("writer.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o0)).unwrap();
+
+    let list = h.list();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+
+    for (name, phase, expected_host) in [
+        ("t-dns", "dns", "openrouter.example"),
+        ("t-connect", "connect", "dns-tls.example"),
+        ("t-tls", "tls", "openrouter.example"),
+        ("t-timeout", "timeout", "openrouter.example"),
+        ("t-read", "read", "openrouter.example"),
+    ] {
+        assert_eq!(
+            list[name]["failure"]["category"], "transport",
+            "{name}: {}",
+            list[name]
+        );
+        assert_eq!(
+            list[name]["failure"]["phase"], phase,
+            "{name}: {}",
+            list[name]
+        );
+        assert_eq!(
+            list[name]["failure"]["host"], expected_host,
+            "{name}: {}",
+            list[name]
+        );
+    }
+    assert_eq!(list["t-provider"]["failure"]["category"], "provider");
+    assert_eq!(list["t-provider"]["failure"]["http_status"], 503);
+    assert_eq!(list["t-provider"]["failure"]["request_id"], "req-123");
+
+    assert_eq!(list["s-torn"]["failure"]["category"], "storage");
+    assert_eq!(list["s-torn"]["failure"]["kind"], "journal_torn");
+    assert_eq!(list["s-corrupt"]["failure"]["category"], "storage");
+    assert_eq!(list["s-corrupt"]["failure"]["kind"], "journal_corrupt");
+    assert_eq!(list["s-lock"]["failure"]["category"], "storage");
+    assert_eq!(list["s-lock"]["failure"]["kind"], "lock_io");
+}

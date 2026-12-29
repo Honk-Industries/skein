@@ -6,7 +6,7 @@
 use skein::config::Billing;
 use skein::context::Context;
 use skein::engine::counted;
-use skein::events::{ChangedFile, Event, Reason};
+use skein::events::{ChangedFile, Event, Failure, Reason};
 use skein::role::{outside, reach, ON_THE_WEB};
 use skein::spend::Spend;
 use skein::terms::{Route, Terms};
@@ -120,8 +120,8 @@ impl Count {
 pub enum CommandEnding {
     Finished,
     NeedsAnswer(String),
-    Failed(String),
-    Stopped(Reason, String),
+    Failed(String, Option<Failure>),
+    Stopped(Reason, String, Option<Failure>),
 }
 
 impl CommandEnding {
@@ -131,8 +131,15 @@ impl CommandEnding {
             Event::Said { .. } | Event::Answered { .. } => None,
             Event::Finished => Some(Self::Finished),
             Event::Ask { id, .. } => Some(Self::NeedsAnswer(id.to_string())),
-            Event::Failed { why, .. } => Some(Self::Failed(why.to_string())),
-            Event::Stopped { reason, why, .. } => Some(Self::Stopped(*reason, why.to_string())),
+            Event::Failed { why, failure, .. } => {
+                Some(Self::Failed(why.to_string(), failure.clone()))
+            }
+            Event::Stopped {
+                reason,
+                why,
+                failure,
+                ..
+            } => Some(Self::Stopped(*reason, why.to_string(), failure.clone())),
             _ => return,
         };
     }
@@ -140,7 +147,7 @@ impl CommandEnding {
     pub fn code(&self) -> i32 {
         match self {
             Self::Finished | Self::NeedsAnswer(_) => 0,
-            Self::Stopped(Reason::Owner, _) => 130,
+            Self::Stopped(Reason::Owner, _, _) => 130,
             _ => 1,
         }
     }

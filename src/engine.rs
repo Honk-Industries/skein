@@ -682,6 +682,8 @@ pub struct RunOptions<'a> {
     /// Allow other processes to follow and stop this run, and don't wait for a response after a stop. The
     /// lock is stored here, so that it is held across turns.
     pub live: Option<&'a OnceCell<Arc<File>>>,
+    /// Redirect standard error to the thread's private `worker.err` once the `live` lock is acquired.
+    pub capture_stderr: bool,
 }
 
 /// Run a thread until it needs the user. If a turn was started, its end is recorded.
@@ -817,6 +819,7 @@ pub fn execute(
         pictures,
         after,
         live,
+        capture_stderr,
         accept_unknown_cost,
         with,
         offers,
@@ -830,6 +833,9 @@ pub fn execute(
         (Some(kept), Some((dir, _))) => {
             if kept.get().is_none() {
                 let _ = kept.set(attend(dir)?);
+            }
+            if capture_stderr {
+                let _ = crate::follow::open_worker_stderr(dir);
             }
             kept.get()
         }

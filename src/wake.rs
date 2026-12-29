@@ -6,11 +6,66 @@ use std::io::{self, Error, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
+/// How a watched process terminated, as reported by the operating system (`wait(2)` status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessExit {
+    /// Exited normally with an exit code.
+    Exited(i32),
+    /// Terminated by a signal (signal number).
+    Signaled(i32),
+}
+
+impl ProcessExit {
+    /// Decode a POSIX `wait(2)` status word into an exit code or terminating signal.
+    pub fn from_wait_status(status: libc::c_int) -> Option<Self> {
+        if libc::WIFSIGNALED(status) {
+            Some(Self::Signaled(libc::WTERMSIG(status)))
+        } else if libc::WIFEXITED(status) {
+            Some(Self::Exited(libc::WEXITSTATUS(status)))
+        } else {
+            None
+        }
+    }
+
+    /// Standard POSIX signal name for common terminating signals.
+    pub fn signal_name(sig: i32) -> Option<&'static str> {
+        match sig {
+            libc::SIGHUP => Some("SIGHUP"),
+            libc::SIGINT => Some("SIGINT"),
+            libc::SIGQUIT => Some("SIGQUIT"),
+            libc::SIGILL => Some("SIGILL"),
+            libc::SIGTRAP => Some("SIGTRAP"),
+            libc::SIGABRT => Some("SIGABRT"),
+            libc::SIGBUS => Some("SIGBUS"),
+            libc::SIGFPE => Some("SIGFPE"),
+            libc::SIGKILL => Some("SIGKILL"),
+            libc::SIGSEGV => Some("SIGSEGV"),
+            libc::SIGSYS => Some("SIGSYS"),
+            libc::SIGPIPE => Some("SIGPIPE"),
+            libc::SIGALRM => Some("SIGALRM"),
+            libc::SIGTERM => Some("SIGTERM"),
+            _ => None,
+        }
+    }
+
+    /// Human-readable description of the process termination.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Signaled(sig) => match Self::signal_name(sig) {
+                Some(name) => format!("Worker terminated: {name} ({sig})"),
+                None => format!("Worker terminated: signal {sig}"),
+            },
+            Self::Exited(code) => format!("Worker exited with status {code}"),
+        }
+    }
+}
+
 /// The reason for waking. A timeout is reported as an empty list. A signal is reported as `Signal` by kqueue.
 /// With epoll, it only ends the wait early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeReason {
-    ProcessExited,
+    /// The watched process exited. On macOS/FreeBSD, `Some(ProcessExit)` carries the kernel wait status.
+    ProcessExited(Option<ProcessExit>),
     FileChanged,
     Signal,
     /// Standard output was closed by its reader.
@@ -82,7 +137,26 @@ mod system {
 
         /// Returns `false` if the process no longer exists.
         pub fn process(&mut self, pid: libc::pid_t) -> Result<bool, String> {
-            existed(self.add(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
+            #[cfg(target_os = "macos")]
+            {
+                let res = self.add(
+                    pid as usize,
+                    libc::EVFILT_PROC,
+                    libc::NOTE_EXIT | libc::NOTE_EXITSTATUS,
+                );
+                match res {
+                    Err(ref e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
+                        // Watching another user's PID (for example PID 1) may disallow NOTE_EXITSTATUS;
+                        // fall back to plain NOTE_EXIT so caller liveness checks keep working.
+                        existed(self.add(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
+                    }
+                    other => existed(other),
+                }
+            }
+            #[cfg(target_os = "freebsd")]
+            {
+                existed(self.add(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
+            }
         }
 
         /// The file must stay open.
@@ -128,7 +202,18 @@ mod system {
                 )
             })?;
             let what = |event: &libc::kevent| match event.filter {
-                libc::EVFILT_PROC => Some(WakeReason::ProcessExited),
+                libc::EVFILT_PROC => {
+                    #[cfg(target_os = "macos")]
+                    let has_status = event.fflags & libc::NOTE_EXITSTATUS != 0;
+                    #[cfg(target_os = "freebsd")]
+                    let has_status = event.fflags & libc::NOTE_EXIT != 0;
+                    let exit = if has_status {
+                        ProcessExit::from_wait_status(event.data as libc::c_int)
+                    } else {
+                        None
+                    };
+                    Some(WakeReason::ProcessExited(exit))
+                }
                 libc::EVFILT_VNODE => Some(WakeReason::FileChanged),
                 libc::EVFILT_SIGNAL => Some(WakeReason::Signal),
                 _ => (event.flags & libc::EV_EOF != 0).then_some(WakeReason::OutputClosed),
@@ -159,16 +244,11 @@ mod system {
             })
         }
 
-        fn add(
-            &self,
-            fd: libc::c_int,
-            events: libc::c_int,
-            what: WakeReason,
-        ) -> Result<(), String> {
+        fn add(&self, fd: libc::c_int, events: libc::c_int, what: u64) -> Result<(), String> {
             // Edge-triggered. Otherwise, a file that has grown once would wake every later wait immediately.
             let mut event = libc::epoll_event {
                 events: (events | libc::EPOLLET) as u32,
-                u64: what as u64,
+                u64: what,
             };
             match unsafe {
                 libc::epoll_ctl(self.queue.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event)
@@ -185,7 +265,7 @@ mod system {
                 -1 => return existed(Err(Error::last_os_error())),
                 fd => unsafe { OwnedFd::from_raw_fd(fd) },
             };
-            self.add(end.as_raw_fd(), libc::EPOLLIN, WakeReason::ProcessExited)?;
+            self.add(end.as_raw_fd(), libc::EPOLLIN, 0)?;
             self.held.push(end);
             Ok(true)
         }
@@ -201,7 +281,7 @@ mod system {
             {
                 return Err(wait_error(Error::last_os_error()));
             }
-            self.add(news.as_raw_fd(), libc::EPOLLIN, WakeReason::FileChanged)?;
+            self.add(news.as_raw_fd(), libc::EPOLLIN, 1)?;
             self.held.push(news);
             Ok(())
         }
@@ -213,7 +293,7 @@ mod system {
 
         /// Standard output, which is a pipe.
         pub fn output(&mut self) -> Result<(), String> {
-            self.add(1, 0, WakeReason::OutputClosed)
+            self.add(1, 0, 3)
         }
 
         pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
@@ -233,16 +313,12 @@ mod system {
             let count = ready_count(unsafe {
                 libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time)
             })?;
-            let what = |event: &libc::epoll_event| {
-                let is = event.u64;
-                [
-                    WakeReason::ProcessExited,
-                    WakeReason::FileChanged,
-                    WakeReason::Signal,
-                    WakeReason::OutputClosed,
-                ]
-                .into_iter()
-                .find(|w| *w as u64 == is)
+            let what = |event: &libc::epoll_event| match event.u64 {
+                0 => Some(WakeReason::ProcessExited(None)),
+                1 => Some(WakeReason::FileChanged),
+                2 => Some(WakeReason::Signal),
+                3 => Some(WakeReason::OutputClosed),
+                _ => None,
             };
             Ok(got[..count].iter().filter_map(what).collect())
         }
@@ -250,3 +326,40 @@ mod system {
 }
 
 pub use system::Queue;
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn kqueue_reports_exit_code_and_terminating_signal() {
+        // Exit code case.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 0.05; exit 42"])
+            .spawn()
+            .unwrap();
+        let mut queue = Queue::new().unwrap();
+        assert!(queue.process(child.id() as libc::pid_t).unwrap());
+        let reasons = queue.wait(Some(Duration::from_secs(5))).unwrap();
+        let _ = child.wait();
+        assert!(
+            reasons.contains(&WakeReason::ProcessExited(Some(ProcessExit::Exited(42)))),
+            "expected Exited(42), got {reasons:?}"
+        );
+
+        // Terminating signal case (SIGKILL).
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut queue = Queue::new().unwrap();
+        assert!(queue.process(child.id() as libc::pid_t).unwrap());
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
+        let reasons = queue.wait(Some(Duration::from_secs(5))).unwrap();
+        let _ = child.wait();
+        assert!(
+            reasons.contains(&WakeReason::ProcessExited(Some(ProcessExit::Signaled(
+                libc::SIGKILL
+            )))),
+            "expected Signaled(SIGKILL), got {reasons:?}"
+        );
+    }
+}

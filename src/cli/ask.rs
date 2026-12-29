@@ -20,7 +20,7 @@ use skein::config::{Billing, DelegationStyle, RouteConfig, SkeinConfig};
 use skein::context::Context;
 use skein::durability::random_hex;
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions, ALREADY_ACCEPTED};
-use skein::events::{self, plain, Reason};
+use skein::events::{self, plain, Failure, Reason};
 use skein::follow::{self, FollowUpdate, Listener};
 use skein::frame::Tail;
 use skein::interrupt::{install_signal_handlers, is_cancelled};
@@ -43,7 +43,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -600,21 +600,25 @@ fn fresh_thread(role: &str, base: &str) -> Result<ThreadLocation, Fail> {
 fn run_turns(
     p: Plan,
     order: &Order,
+    live: &mut OnceCell<Arc<File>>,
+    capture_stderr: bool,
     on_record: impl FnMut(&Record) + 'static,
     ready: impl FnOnce() + 'static,
 ) -> Result<(), Fail> {
     let location = p.location.clone();
-    let mut live = OnceCell::new();
-    let mut more = run_turn(p, order, &live, on_record, ready)?;
+    let mut more = run_turn(p, order, live, capture_stderr, on_record, ready)?;
     while more && !is_cancelled() {
         if notes::waiting(&location.dir, None).is_empty() {
             // Check for messages again after releasing the lock: a sender that saw a worker relies on it.
+            if capture_stderr && live.get().is_some() {
+                follow::clear_worker_stderr(&location.dir);
+            }
             drop(live.take());
             if notes::waiting(&location.dir, None).is_empty() {
                 break;
             }
         }
-        more = match start_queued_turn(&location, &live) {
+        more = match start_queued_turn(&location, live, capture_stderr) {
             // The pending work was already recorded. A new message can still have arrived.
             Err(f) if f.error == skein::engine::NOTHING => true,
             Err(f) if !notes::waiting(&location.dir, None).is_empty() => {
@@ -636,14 +640,22 @@ fn run_turns(
                 );
                 false
             }
+            Err(f) if live.get().is_some() => return Err(f),
             other => other.unwrap_or(false),
         };
+    }
+    if capture_stderr && live.get().is_some() {
+        follow::clear_worker_stderr(&location.dir);
     }
     Ok(())
 }
 
 /// Start a separate turn for a waiting message. Settings, sign-in and consent are checked again.
-fn start_queued_turn(location: &ThreadLocation, live: &OnceCell<Arc<File>>) -> Result<bool, Fail> {
+fn start_queued_turn(
+    location: &ThreadLocation,
+    live: &OnceCell<Arc<File>>,
+    capture_stderr: bool,
+) -> Result<bool, Fail> {
     let order = Order {
         thread: Some(location.display_name()?),
         ..Order::default()
@@ -657,7 +669,7 @@ fn start_queued_turn(location: &ThreadLocation, live: &OnceCell<Arc<File>>) -> R
     if let Some(what) = &turn_plan.price_change {
         return Err(format!("{what}; nothing was sent").into());
     }
-    run_turn(turn_plan, &order, live, |_| {}, || {})
+    run_turn(turn_plan, &order, live, capture_stderr, |_| {}, || {})
 }
 
 /// Run one turn. Returns `false` if the same request was already carried out.
@@ -665,6 +677,7 @@ fn run_turn(
     mut p: Plan,
     order: &Order,
     live: &OnceCell<Arc<File>>,
+    capture_stderr: bool,
     mut hear: impl FnMut(&Record) + 'static,
     ready: impl FnOnce() + 'static,
 ) -> Result<bool, Fail> {
@@ -714,6 +727,7 @@ fn run_turn(
         pictures: order.pictures.clone(),
         after: order.after.or(order.thread.is_none().then_some(0)),
         live: Some(live),
+        capture_stderr,
         with: order.with.clone(),
         offers: order.job.as_ref().map_or(Vec::new(), |e| e.offers.clone()),
     };
@@ -915,7 +929,7 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
     }
     let mut rest = String::new();
     let _ = hears.read_to_string(&mut rest);
-    let _ = child.wait();
+    let status = child.wait().ok();
     cleanup_new_dir();
     let all = if read == 1 {
         format!("{}{rest}", first[0] as char)
@@ -925,7 +939,17 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
     let mut lines = all.lines();
     let (Some(code), Some(error)) = (lines.next().and_then(|c| c.parse().ok()), lines.next())
     else {
-        return Err(Fail::failed("the worker exited before reporting a result").hint("skein list"));
+        let error = status
+            .and_then(|st| {
+                st.signal().map(follow::ProcessExit::Signaled).or_else(|| {
+                    st.code()
+                        .filter(|&c| c != 0)
+                        .map(follow::ProcessExit::Exited)
+                })
+            })
+            .map(follow::ProcessExit::describe)
+            .unwrap_or_else(|| "the worker exited before reporting a result".to_string());
+        return Err(Fail::failed(error).hint("skein list"));
     };
     let hint = lines.next().filter(|h| !h.is_empty()).map(str::to_string);
     Err(Fail {
@@ -933,6 +957,29 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
         error: error.to_string(),
         hint,
     })
+}
+
+/// Install a concise, sanitized panic hook for detached workers so panics are recorded into
+/// `worker.err` (fd 2) without dumping raw environment data or unbounded backtraces.
+fn install_worker_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            *s
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.as_str()
+        } else {
+            "worker panicked"
+        };
+        let where_at = info
+            .location()
+            .map(|loc| format!(" ({}:{})", loc.file(), loc.line()))
+            .unwrap_or_default();
+        let _ = writeln!(
+            std::io::stderr(),
+            "panic: {}{where_at}",
+            single_line(message)
+        );
+    }));
 }
 
 /// Entry point for `skein --worker`: run a detached turn in a fresh process.
@@ -947,6 +994,10 @@ pub fn run_worker() -> Result<i32, Fail> {
     }
     let tells = Rc::new(RefCell::new(Some(unsafe { File::from_raw_fd(tells_fd) })));
     let keep_fd = tells_fd;
+    let thread_dir: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    // Hold `live` across post-turn `worker.err` cleanup or unrecorded-error flush so `worker.err` is
+    // never modified or unlinked without owning the thread's `live` lock.
+    let mut live = OnceCell::new();
     let done = (|| -> Result<(), Fail> {
         let null = File::options()
             .read(true)
@@ -972,6 +1023,7 @@ pub fn run_worker() -> Result<i32, Fail> {
         }
         close_inherited_fds(keep_fd)?;
         install_signal_handlers();
+        install_worker_panic_hook();
         let job: WorkerJob = serde_json::from_slice(&raw)
             .map_err(|e| format!("invalid worker request (Skein may have been upgraded): {e}"))?;
         drop(raw);
@@ -1003,10 +1055,13 @@ pub fn run_worker() -> Result<i32, Fail> {
         {
             return Err("the thread or settings changed before work started; try again".into());
         }
+        *thread_dir.borrow_mut() = Some(turn_plan.location.dir.clone());
         let ready_pipe = Rc::clone(&tells);
         run_turns(
             turn_plan,
             &order,
+            &mut live,
+            true,
             |_| {},
             move || {
                 if let Some(mut pipe) = ready_pipe.borrow_mut().take() {
@@ -1015,18 +1070,40 @@ pub fn run_worker() -> Result<i32, Fail> {
             },
         )
     })();
-    if let (Err(f), Some(mut pipe)) = (&done, tells.borrow_mut().take()) {
-        // If the message had already been recorded, the parent no longer reads this.
-        let _ = pipe.write_all(
-            format!(
-                "{}\n{}\n{}",
-                f.code,
-                single_line(&f.error),
-                single_line(f.hint.as_deref().unwrap_or(""))
-            )
-            .as_bytes(),
-        );
+    if let Err(f) = &done {
+        if let Some(mut pipe) = tells.borrow_mut().take() {
+            // Error occurred before `ready`; only clean `worker.err` if this worker acquired `live`.
+            if live.get().is_some() {
+                if let Some(dir) = thread_dir.borrow().as_ref() {
+                    follow::clear_worker_stderr(dir);
+                }
+            }
+            let _ = pipe.write_all(
+                format!(
+                    "{}\n{}\n{}",
+                    f.code,
+                    single_line(&f.error),
+                    single_line(f.hint.as_deref().unwrap_or(""))
+                )
+                .as_bytes(),
+            );
+        } else if live.get().is_some() {
+            if let Some(dir) = thread_dir.borrow().as_ref() {
+                // Error occurred after `ready` while still holding `live`. If the journal recorded a
+                // clean `Record::End`, remove `worker.err`; otherwise record the error to `worker.err`
+                // before releasing `live`.
+                let recorded_cleanly = journal::read(dir)
+                    .ok()
+                    .is_some_and(|(t, tail)| tail == Tail::Clean && !events::ending(&t).broke_off);
+                if recorded_cleanly {
+                    follow::clear_worker_stderr(dir);
+                } else {
+                    let _ = writeln!(std::io::stderr(), "{}", single_line(&f.error));
+                }
+            }
+        }
     }
+    drop(live);
     Ok(done.map_or_else(|f| f.code, |()| 0))
 }
 
@@ -1246,8 +1323,17 @@ pub fn report_result(location: &ThreadLocation, ending: &CommandEnding) -> Resul
             ));
             return Ok(0);
         }
-        CommandEnding::Stopped(Reason::Owner, _) => "stopped",
-        CommandEnding::Failed(why) | CommandEnding::Stopped(_, why) => why,
+        CommandEnding::Stopped(Reason::Owner, _, _) => "stopped",
+        CommandEnding::Stopped(Reason::BrokeOff, why, failure) => {
+            if let Some(Failure::Process { detail, stderr, .. }) = failure {
+                write_stderr(detail);
+                if let Some(text) = stderr {
+                    write_stderr(&format!("  {}", single_line(text)));
+                }
+            }
+            why
+        }
+        CommandEnding::Failed(why, _) | CommandEnding::Stopped(_, why, _) => why,
     };
     Err(with_hint(
         location,
@@ -1691,7 +1777,7 @@ pub fn run_subagent() -> Result<i32, Fail> {
     }
     // Messages queued for later remain queued. Handling them here would delay the lead and replace the answer
     // it is waiting for.
-    run_turn(turn_plan, &order, &OnceCell::new(), |_| {}, || {}).map(|_| 0)
+    run_turn(turn_plan, &order, &OnceCell::new(), false, |_| {}, || {}).map(|_| 0)
 }
 
 /// `skein answer`: record an answer to an open persistent question and resume the thread.

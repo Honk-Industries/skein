@@ -9,15 +9,18 @@
 
 use crate::credential::begun;
 use crate::durability::{hold, holder, own_file, plain_file};
-use crate::events::{Event, EventBuilder};
+use crate::events::{Event, EventBuilder, Failure};
 use crate::frame::Tail;
 use crate::interrupt::is_cancelled;
 use crate::journal::{self, Reader, Thread};
 use crate::provider::Api;
+pub use crate::wake::ProcessExit;
 use crate::wake::{Queue, WakeReason};
 use serde_json::Value;
+use skein_shared::text::sanitize_text;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +28,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LIVE: &str = "live";
+/// Private, ephemeral diagnostic capture for an active detached worker (mode 0600).
+/// Truncated on worker start, removed on clean exit, retained only on abnormal termination.
+pub const WORKER_ERR: &str = "worker.err";
+/// Maximum bytes read from `worker.err` when reporting abnormal worker termination.
+const MAX_WORKER_ERR_BYTES: u64 = 4096;
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 
 // ---- the response being received ----
@@ -82,6 +90,61 @@ pub fn at_work(dir: &Path) -> Result<bool, String> {
 pub fn worker(dir: &Path) -> Result<Option<libc::pid_t>, String> {
     holder(&dir.join(LIVE))
         .map_err(|e| format!("can't determine which process is working on the thread: {LIVE}: {e}"))
+}
+
+/// Redirect the active worker's standard error to a private `0o600` file inside the thread directory.
+/// Must only be called while the worker holds the thread's `live` lock.
+pub fn open_worker_stderr(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = own_file(
+        &dir.join(WORKER_ERR),
+        OpenOptions::new().write(true).create(true).mode(0o600),
+    )
+    .map_err(|e| format!("{WORKER_ERR}: {e}"))?;
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    file.set_len(0).map_err(|e| format!("{WORKER_ERR}: {e}"))?;
+    if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+        return Err(format!("{WORKER_ERR}: {}", std::io::Error::last_os_error()));
+    }
+    if file.as_raw_fd() <= 2 {
+        std::mem::forget(file);
+    }
+    Ok(())
+}
+
+/// Restore standard error to `/dev/null` and delete `worker.err` after clean worker execution.
+/// Must only be called while the worker still holds the thread's `live` lock.
+pub fn clear_worker_stderr(dir: &Path) {
+    if let Ok(null) = OpenOptions::new().read(true).write(true).open("/dev/null") {
+        let _ = unsafe { libc::dup2(null.as_raw_fd(), 2) };
+        if null.as_raw_fd() <= 2 {
+            std::mem::forget(null);
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(WORKER_ERR));
+}
+
+/// Read bounded, sanitized diagnostic text from `worker.err`, if present and non-empty.
+pub fn read_worker_stderr(dir: &Path) -> Option<String> {
+    let file = plain_file(&dir.join(WORKER_ERR), OpenOptions::new().read(true)).ok()?;
+    let mut raw = Vec::new();
+    file.take(MAX_WORKER_ERR_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let truncated = raw.len() as u64 > MAX_WORKER_ERR_BYTES;
+    if truncated {
+        raw.truncate(MAX_WORKER_ERR_BYTES as usize);
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let cleaned = sanitize_text(text.trim());
+    if cleaned.is_empty() {
+        return None;
+    }
+    if truncated {
+        Some(format!("{cleaned}\n… (truncated)"))
+    } else {
+        Some(cleaned)
+    }
 }
 
 /// Receives a response while it is streamed. Failing to write it to the file doesn't affect the work.
@@ -243,6 +306,8 @@ pub enum FollowUpdate<'a> {
     State {
         working: Result<bool, String>,
         tail: Result<Tail, String>,
+        /// Kernel exit status of the watched worker, when observed via `kqueue`.
+        process_exit: Option<ProcessExit>,
     },
 }
 
@@ -310,7 +375,19 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
             .filter(|_| working == Ok(true) && is_readable)
         else {
             if working == Ok(false) {
-                for event in teller.rest() {
+                if let Some(watcher) = waiter.as_mut() {
+                    watcher.drain_exit();
+                }
+            }
+            let process_exit = waiter.as_ref().and_then(|w| w.last_exit);
+            if working == Ok(false) {
+                let events = if teller.would_break_off() {
+                    let failure = Failure::from_process(process_exit, read_worker_stderr(dir));
+                    teller.rest_with_failure(failure)
+                } else {
+                    teller.rest()
+                };
+                for event in events {
                     listener.receive(
                         thread,
                         FollowUpdate::Event {
@@ -321,10 +398,24 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
                     )?;
                 }
             }
-            return listener.receive(thread, FollowUpdate::State { working, tail });
+            return listener.receive(
+                thread,
+                FollowUpdate::State {
+                    working,
+                    tail,
+                    process_exit,
+                },
+            );
         };
         if !stated {
-            listener.receive(thread, FollowUpdate::State { working, tail })?;
+            listener.receive(
+                thread,
+                FollowUpdate::State {
+                    working,
+                    tail,
+                    process_exit: None,
+                },
+            )?;
             stated = true;
         }
         if !listener.before_wait() {
@@ -354,7 +445,8 @@ impl Ending {
             if self
                 .0
                 .wait(Some(left))?
-                .contains(&WakeReason::ProcessExited)
+                .iter()
+                .any(|r| matches!(r, WakeReason::ProcessExited(_)))
             {
                 return Ok(true);
             }
@@ -409,10 +501,10 @@ pub fn end_with(parent: u32) -> Result<(), String> {
         return Err("the lead of this subagent is no longer running".into());
     }
     std::thread::spawn(move || {
-        while !queue
-            .wait(None)
-            .is_ok_and(|got| got.contains(&WakeReason::ProcessExited))
-        {}
+        while !queue.wait(None).is_ok_and(|got| {
+            got.iter()
+                .any(|r| matches!(r, WakeReason::ProcessExited(_)))
+        }) {}
         LEAD_EXITED.store(true, Ordering::SeqCst);
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
@@ -429,6 +521,7 @@ struct Waiter {
     _journal: File,
     live: Option<File>,
     worker: Option<libc::pid_t>,
+    last_exit: Option<ProcessExit>,
 }
 
 impl Waiter {
@@ -450,6 +543,7 @@ impl Waiter {
             _journal: journal,
             live: None,
             worker: None,
+            last_exit: None,
         })
     }
 
@@ -464,6 +558,14 @@ impl Waiter {
         // Following doesn't require the process ID. Without it, `wait` uses a timeout.
         let worker = worker(dir).unwrap_or(None);
         if worker != self.worker {
+            if self.worker.is_some() && worker.is_none() {
+                // Drain any queued `NOTE_EXITSTATUS` before clearing `self.worker`.
+                self.drain_exit();
+            }
+            if worker.is_some() {
+                // A new worker started; never carry an earlier worker's exit status forward.
+                self.last_exit = None;
+            }
             // If the process has already exited, no event will be reported, so clear `self.worker` and
             // let the fallback timeout re-check.
             self.worker = match worker {
@@ -474,13 +576,29 @@ impl Waiter {
         Ok(())
     }
 
+    fn record_reasons(&mut self, reasons: &[WakeReason]) {
+        for reason in reasons {
+            if let WakeReason::ProcessExited(Some(exit)) = reason {
+                self.last_exit = Some(*exit);
+            }
+        }
+    }
+
+    /// Perform one non-blocking poll to collect any `NOTE_EXITSTATUS` event already queued in `kqueue`.
+    fn drain_exit(&mut self) {
+        if self.last_exit.is_none() {
+            if let Ok(reasons) = self.queue.wait(Some(Duration::ZERO)) {
+                self.record_reasons(&reasons);
+            }
+        }
+    }
+
     /// Returns `false` if standard output was closed.
     fn wait(&mut self) -> Result<bool, String> {
         // Without a process to watch, its exit would not be noticed.
         let timeout = self.worker.is_none().then_some(Duration::from_secs(1));
-        Ok(!self
-            .queue
-            .wait(timeout)?
-            .contains(&WakeReason::OutputClosed))
+        let reasons = self.queue.wait(timeout)?;
+        self.record_reasons(&reasons);
+        Ok(!reasons.contains(&WakeReason::OutputClosed))
     }
 }

@@ -353,7 +353,13 @@ pub fn dispatch(
                 ))
             }
             _ => {
-                let error = format!("http_transport_error: {t}");
+                let error = if http_api::transport_is_timeout(&t) {
+                    format!("http_transport_error: timed out: {t}")
+                } else if http_api::transport_is_tls(&t) {
+                    format!("http_transport_error: tls: {t}")
+                } else {
+                    format!("http_transport_error: {t}")
+                };
                 ModelReply::without_reply(ReplyStatus::NoReply, unknown_cost(api, &error), error)
             }
         },
