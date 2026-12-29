@@ -38,12 +38,17 @@ type RouteCache = Mutex<HashMap<(String, String, String), Option<skein::config::
 const APP: &str = "skein-app";
 
 /// Replace this process with the application.
-pub fn app(args: &[&str]) -> Result<i32, Fail> {
+pub fn app(args: &[&str], keep_screen: bool) -> Result<i32, Fail> {
     let current = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("failed to determine the path of this program: {error}"))?;
     let app = current.with_file_name(APP);
-    let error = std::process::Command::new(&app).args(args).exec();
+    let mut cmd = std::process::Command::new(&app);
+    cmd.args(args);
+    if keep_screen {
+        cmd.env("SKEIN_KEEP_SCREEN", "1");
+    }
+    let error = cmd.exec();
     Err(format!("{}: {error}", app.display()).into())
 }
 
@@ -891,7 +896,7 @@ pub fn show(g: &Arguments) -> Result<i32, Fail> {
         .path
         .clone()
         .map_or_else(|| location.display_name(), Ok)?;
-    app(&[if on { "follow" } else { "show" }, &name])
+    app(&[if on { "follow" } else { "show" }, &name], true)
 }
 
 // ---- skein diff, skein undo ----

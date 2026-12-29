@@ -22,9 +22,8 @@ use error::Fail;
 
 pub fn run(args: &[String]) -> i32 {
     let done = match args.first().map(String::as_str) {
-        None if threads::is_interactive() => {
-            setup::begin(&Arguments::default()).and_then(|()| desk::app(&[]))
-        }
+        None if threads::is_interactive() => setup::begin(&Arguments::default())
+            .and_then(|printed_setup| desk::app(&[], printed_setup)),
         None => Err(Fail::from("the application needs a terminal").hint("skein -h")),
         Some("-h" | "--help") => output::write_stdout(&args::usage())
             .map(|()| 0)

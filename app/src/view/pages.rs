@@ -826,7 +826,7 @@ pub fn role(
                 *first = vec![p(S::Plain, "  "), p(S::Plain, setting.label.clone())];
                 first.push(p(
                     S::Plain,
-                    " ".repeat(L.saturating_sub(display_width(&setting.label))),
+                    " ".repeat(L.saturating_sub(display_width(&setting.label)).max(1)),
                 ));
                 first.extend(text);
             }

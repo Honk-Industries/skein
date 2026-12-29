@@ -155,6 +155,7 @@ impl Term {
                 raw(false);
                 hook(p);
             }));
+            let keep_screen = std::env::var_os("SKEIN_KEEP_SCREEN").is_some();
             let mut term = Self {
                 look: TextStyle::detect(true),
                 w: 80,
@@ -165,7 +166,7 @@ impl Term {
                 live_text: Vec::new(),
                 live_at: 0,
                 cursor: (0, 0),
-                above: None,
+                above: if keep_screen { None } else { Some(0) },
                 position_requests: VecDeque::new(),
                 was_resized: false,
                 content_hidden: false,
@@ -181,7 +182,13 @@ impl Term {
             term.measure();
             raw(true);
             term.typed_ahead();
-            write("\x1b[?2004h");
+            if keep_screen {
+                write("\x1b[?2004h");
+            } else {
+                // Clear the visible viewport (without erasing prior scrollback) and home the cursor so
+                // Skein starts at the top row and fills the screen instead of starting below prior shell output.
+                write("\x1b[2J\x1b[H\x1b[?2004h");
+            }
             Ok(term)
         }
     }

@@ -5,7 +5,7 @@ checks the content of the screen. `real.py` tests it together with the real engi
 usage: check.py [FILE ...]     real threads, from `skein show -j NAME`
 """
 from concurrent.futures import ThreadPoolExecutor
-import atexit, json, os, random, re, shutil, subprocess, sys, tempfile, time, unicodedata
+import atexit, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.realpath(os.path.join(HERE, "../.."))
@@ -1048,10 +1048,16 @@ def looks():
 def terminal():
     t = T(90, 24, shell=True)
     sane = lambda: "icanon" in t.screen().split("SANE")[-1]
+    def signal_on_tty(tty, sig):
+        out = subprocess.run(["ps", "-t", tty, "-o", "pid=,comm="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and "skein-pretend" in parts[1]:
+                os.kill(int(parts[0]), sig)
     for name, stop in [
         ("Ctrl-D", lambda: t.key("C-d")),
-        ("SIGTERM", lambda: subprocess.run(["pkill", "-TERM", "-t", tty, "skein-pretend"])),
-        ("SIGHUP", lambda: subprocess.run(["pkill", "-HUP", "-t", tty, "skein-pretend"])),
+        ("SIGTERM", lambda: signal_on_tty(tty, signal.SIGTERM)),
+        ("SIGHUP", lambda: signal_on_tty(tty, signal.SIGHUP)),
     ]:
         tty = t.tmux("display", "-p", "-t", "t", "#{pane_tty}").strip().removeprefix("/dev/")
         t.type(BIN)

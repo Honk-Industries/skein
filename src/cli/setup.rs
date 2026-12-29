@@ -95,10 +95,10 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
 }
 
 /// Runs before the application is opened for the first time. The user can decline, and errors don't prevent
-/// the application from opening.
-pub fn begin(arguments: &Arguments) -> Result<(), Fail> {
+/// the application from opening. Returns `true` if interactive setup wrote output to the terminal.
+pub fn begin(arguments: &Arguments) -> Result<bool, Fail> {
     if !names(&home()?.join(".config/skein/roles")).is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     write_stdout(
         "There are no settings yet. Skein stores them as a few small files in ~/.config/skein.\n",
@@ -108,7 +108,8 @@ pub fn begin(arguments: &Arguments) -> Result<(), Fail> {
             eprintln!("{e}");
         }
     }
-    write_stdout("\n").map_err(Fail::from)
+    write_stdout("\n").map_err(Fail::from)?;
+    Ok(true)
 }
 
 /// Whether any role allows changing files.

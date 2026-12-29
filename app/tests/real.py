@@ -731,6 +731,25 @@ def anchoring(url):
     t.key("Enter", wait=0.5)
     ok("quitting leaves no hints and no terminal replies behind", "Say something to" not in t.screen() and ";1R" not in t.screen() and "EXIT 0" in t.screen(), t.screen())
     t.close()
+
+    # Launching Skein after prior shell output clears the visible screen so Skein fills the window
+    # from the top row down to the bottom hints while preserving prior shell output in scrollback.
+    dirty = Window(h, 100, 24, shell=True)
+    dirty.type("seq 1 15")
+    dirty.key("Enter", wait=0.3)
+    dirty.until("15")
+    dirty.type(f"{SKEIN}")
+    dirty.key("Enter", wait=0.4)
+    dirty.until("last checked")
+    dlines = [i for i, l in enumerate(dirty.tmux("capture-pane", "-p", "-t", "t").split("\n")) if l.strip()]
+    ok(
+        "launching after prior shell output clears the viewport and fills the window",
+        dlines[0] == 0 and dlines[-1] == 23 and "15" not in dirty.screen() and "15" in dirty.history(),
+        dirty.screen(),
+    )
+    dirty.type("/quit")
+    dirty.key("Enter", wait=0.5)
+    dirty.close()
     shutil.rmtree(h.dir)
 
 
