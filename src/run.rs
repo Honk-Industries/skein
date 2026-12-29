@@ -1,8 +1,8 @@
 //! Resolved settings for one run: persisted configuration combined with runtime role decisions.
 
 use crate::config::{
-    AuthorityConfig, Offer, RouteConfig, RunLimitsConfig, SkeinConfig, SpecialistOffer, StopConfig,
-    ViewConfig,
+    AuthorityConfig, DelegationStyle, Offer, RouteConfig, RunLimitsConfig, SkeinConfig,
+    SpecialistOffer, StopConfig, ViewConfig,
 };
 use crate::role::Origin;
 use crate::search::SearchService;
@@ -92,6 +92,8 @@ pub struct RunConfig {
     pub delegate_roles: Vec<String>,
     /// Whether the model may automatically pick among `delegate_roles` (false disables automatic selection).
     pub auto_delegate: bool,
+    /// How readily the lead delegates work to subagents. `None` for subagents and persisted configs without a role.
+    pub delegation: Option<DelegationStyle>,
     /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for delegation.
     pub allow_project_roles: Vec<String>,
     /// Whether this thread is a subagent.
@@ -136,6 +138,7 @@ impl From<SkeinConfig> for RunConfig {
             specialists: Vec::new(),
             delegate_roles: Vec::new(),
             auto_delegate: false,
+            delegation: None,
             allow_project_roles: Vec::new(),
             subagent: false,
             web: false,

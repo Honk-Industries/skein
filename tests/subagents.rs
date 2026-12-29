@@ -3,9 +3,11 @@
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
+use skein::config::DelegationStyle;
 use skein::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record, Speaker};
 use skein::money::{BillingOutcome, PicoUsd};
 use skein::provider::{Api, ModelReply, ReplyStatus};
+use skein::role;
 use skein::spend::Spend;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -3031,4 +3033,157 @@ fn repeated_not_sent_delegations_are_bounded() {
         })
         .count();
     assert_eq!(delegations, 8, "bounded not_sent delegations");
+}
+
+#[test]
+fn delegation_style_guidance_matches_role_and_explicit_styles() {
+    let (url, _seen) = serve();
+    let home = Home::new(&url);
+    let config = home.0.join(".config/skein");
+    let work = home.0.join("work");
+    // research, review and audit default to balanced even without an explicit setting.
+    for name in ["research", "review", "audit"] {
+        let cfg = role::settings(&config, name, None, &work).unwrap().0;
+        assert_eq!(cfg.delegation, Some(DelegationStyle::Balanced), "{name}");
+        let schema = skein::subagents::tool_schema(&cfg).expect("delegate schema");
+        let description = schema["function"]["description"].as_str().unwrap();
+        assert!(
+            description.ends_with("Delegation style: balanced. Proactively distribute independent exploration, inspection, web research, and verification to subagents while retaining judgment and synthesis."),
+            "{name}: {description}"
+        );
+    }
+    let cases = [
+        (
+            None,
+            DelegationStyle::Selective,
+            "Delegation style: selective. Delegate substantial independent tasks where parallelism or cheaper worker models clearly help; handle small direct lookups yourself.",
+        ),
+        (
+            Some("manual"),
+            DelegationStyle::Manual,
+            "Delegation style: manual. Do not call delegate unless the user explicitly asks you to delegate or run subagents.",
+        ),
+        (
+            Some("selective"),
+            DelegationStyle::Selective,
+            "Delegation style: selective. Delegate substantial independent tasks where parallelism or cheaper worker models clearly help; handle small direct lookups yourself.",
+        ),
+        (
+            Some("balanced"),
+            DelegationStyle::Balanced,
+            "Delegation style: balanced. Proactively distribute independent exploration, inspection, web research, and verification to subagents while retaining judgment and synthesis.",
+        ),
+        (
+            Some("aggressive"),
+            DelegationStyle::Aggressive,
+            "Delegation style: aggressive. Maximize bounded parallelism across independent subtasks within max_subagent_concurrency and turn limits.",
+        ),
+    ];
+    for (setting, expected, guidance) in cases {
+        let mut look = json!({
+            "routes": ["strong", "small"],
+            "system_prompt": "Be brief.",
+            "view": {"read": ["."]}
+        });
+        if let Some(style) = setting {
+            look["delegation"] = json!(style);
+        }
+        home.write("roles/look.json", &look);
+        let cfg = role::settings(&config, "look", None, &work).unwrap().0;
+        assert_eq!(cfg.delegation, Some(expected), "{setting:?}");
+        let schema = skein::subagents::tool_schema(&cfg).expect("delegate schema");
+        let description = schema["function"]["description"].as_str().unwrap();
+        assert!(
+            description.contains("Run up to 8 subagents in parallel")
+                && description.ends_with(guidance),
+            "{setting:?}: {description}"
+        );
+    }
+}
+
+#[test]
+fn builtin_explore_specialist_runs_with_low_effort_and_bounded_limits() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    home.role(
+        "look",
+        json!({
+            "routes": ["strong", "small"],
+            "delegate_roles": ["explore"],
+            "limits": {
+                "max_requests": 20,
+                "max_tool_calls": 40,
+                "max_wall_seconds": 600,
+                "max_subagent_concurrency": 4
+            }
+        }),
+    );
+    let config = home.0.join(".config/skein");
+    let work = home.0.join("work");
+    let (cfg, _) = role::settings(&config, "look", None, &work).unwrap();
+    assert_eq!(cfg.specialists.len(), 1);
+    let offer = &cfg.specialists[0];
+    assert_eq!(offer.role, "explore");
+    assert_eq!(offer.preferred_effort.as_deref(), Some("low"));
+    assert_eq!(
+        (
+            offer.max_requests,
+            offer.max_tool_calls,
+            offer.max_wall_seconds
+        ),
+        (10, 25, 180)
+    );
+    assert!(!offer.can_write);
+    assert!(offer
+        .summary
+        .contains("Fast read-only codebase reconnaissance"));
+    assert!(offer.summary.contains("authority: read-only"));
+    assert!(offer.summary.contains("effort: low"));
+    let opened = role::open(&config, "explore", &work).unwrap();
+    assert_eq!(opened.effort.as_deref(), Some("low"));
+    assert_eq!(
+        opened.effective_delegation("explore"),
+        DelegationStyle::Selective
+    );
+    assert!(opened
+        .system_prompt
+        .unwrap()
+        .contains("Explore the codebase quickly and report concrete evidence."));
+
+    let out = home.send(json!([{"name": "exp", "role": "explore", "task": "RUN cat a.txt"}]));
+    assert!(out.status.success(), "{out:?}");
+    let back = home.back();
+    assert!(back["error"].is_null(), "{back}");
+    let subs = back["subagents"].as_array().unwrap();
+    assert_eq!(subs[0]["state"], "finished", "{back}");
+    assert_eq!(subs[0]["role"], "explore");
+    assert_eq!(subs[0]["effort"], "low");
+
+    let lead = seen.lock().unwrap()[0].clone();
+    let lead_description = lead["tools"][1]["function"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        lead_description.contains("Delegation style: selective."),
+        "{lead_description}"
+    );
+    let requests = of_subagent(&seen, "RUN cat a.txt");
+    assert!(!requests.is_empty());
+    let request = &requests[0];
+    assert!(
+        request["reasoning_effort"] == "low" || request["reasoning"]["effort"] == "low",
+        "{request}"
+    );
+    let system = request["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains("Explore the codebase quickly and report concrete evidence."),
+        "{system}"
+    );
+    let tool_names: Vec<&str> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tool_names, ["exec"]);
 }

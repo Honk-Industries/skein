@@ -187,16 +187,21 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     if let Some(s) = &cfg.search {
         one["search"] = json!({"type": "boolean", "description": crate::prompts::tools::delegate_search_description(files, &s.recipient(), limits.max_searches)});
     }
+    let mut description = crate::prompts::tools::delegate_tool_description(
+        MAX_SUBAGENTS,
+        files,
+        limits.max_subagent_requests,
+        limits.max_requests,
+    );
+    if let Some(style) = cfg.delegation {
+        description.push(' ');
+        description.push_str(crate::prompts::tools::delegation_style_guidance(style));
+    }
     Some(json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": crate::prompts::tools::delegate_tool_description(
-                MAX_SUBAGENTS,
-                files,
-                limits.max_subagent_requests,
-                limits.max_requests,
-            ),
+            "description": description,
             "parameters": {
                 "type": "object",
                 "additionalProperties": false,

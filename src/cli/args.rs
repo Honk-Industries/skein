@@ -51,10 +51,11 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "ask",
-        usage: "[-d] [--clarify] [-e effort] [-m route] [-n name] [-p picture] [-r role] [-w subagent] question",
+        usage: "[-d] [--clarify] [--delegate style] [-e effort] [-m route] [-n name] [-p picture] [-r role] [-w subagent] question",
         options: &[
             "-d",
             "--clarify",
+            "--delegate:",
             "-e:",
             "-m:",
             "-n:",
@@ -77,6 +78,14 @@ pub(super) const COMMANDS: &[Command] = &[
         run: super::setup::config,
     },
     Command { name: "cost", usage: "[-j]", options: &["-j"], takes: &[], optional_operands: 0, run: super::cost::cost },
+    Command {
+        name: "delegate",
+        usage: "[-j] [-r role] [thread [style]]",
+        options: &["-j", "-r:"],
+        takes: &["a thread", "a delegation style"],
+        optional_operands: 2,
+        run: super::ask::delegate,
+    },
     Command { name: "diff", usage: "[-j] thread", options: &["-j"], takes: &["a thread"], optional_operands: 0, run: super::desk::diff },
     Command {
         name: "effort",
@@ -138,11 +147,12 @@ pub(super) const COMMANDS: &[Command] = &[
     Command { name: "refresh", usage: "[--models] [route]", options: &["--models"], takes: &["a route"], optional_operands: 1, run: super::add::refresh },
     Command {
         name: "reply",
-        usage: "[-d] [--clarify] [--later] [-C dir] [-e effort] [-m route] [-p picture] [-w subagent] [--accept-unknown-cost] thread question",
+        usage: "[-d] [--clarify] [--later] [--delegate style] [-C dir] [-e effort] [-m route] [-p picture] [-w subagent] [--accept-unknown-cost] thread question",
         options: &[
             "-d",
             "--clarify",
             "--later",
+            "--delegate:",
             "-C:",
             "-e:",
             "-m:",

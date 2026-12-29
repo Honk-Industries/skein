@@ -9,7 +9,7 @@
 //! Fields may be added. A client must reject protocol versions and events that it doesn't know.
 
 use crate::changes::Change;
-use crate::config::{is_loopback_base_url, Billing};
+use crate::config::{is_loopback_base_url, Billing, DelegationStyle};
 use crate::context::Context;
 use crate::journal::{
     AskKind, Effect, ModelRequest, Origin, Outcome, Record, Speaker, Thread, Used, Why,
@@ -88,6 +88,9 @@ pub enum Event<'a> {
         /// The search service to which queries are sent, if the thread can search.
         #[serde(skip_serializing_if = "Option::is_none")]
         search: Option<String>,
+        /// The delegation style in effect for the thread, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation: Option<DelegationStyle>,
         route: &'a str,
         model: &'a str,
         base_url: &'a str,
@@ -630,6 +633,7 @@ impl EventBuilder {
                     writes: &t.writes,
                     web: t.web,
                     search: t.search.as_ref().map(|s| s.recipient()),
+                    delegation: t.delegation,
                     route: &t.route.name,
                     model: &t.route.model,
                     base_url: &t.route.base_url,

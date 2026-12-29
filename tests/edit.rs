@@ -1807,9 +1807,9 @@ fn shorten_affects_only_earlier_output_and_drops_claude_reasoning() {
         .unwrap()
         .push(second);
     let (url, seen) = serve(vec![
-        think(two, "early"),
-        think(says("done"), "late"),
-        think(says("more"), "last"),
+        think(two, "first-thought"),
+        think(says("done"), "second-thought"),
+        think(says("more"), "third-thought"),
     ]);
     let home = Home::new(&url);
     let route = json!({"base_url": url, "model": "claude", "billing": "local"}).to_string();
@@ -1840,10 +1840,13 @@ fn shorten_affects_only_earlier_output_and_drops_claude_reasoning() {
         body.contains("1299"),
         "the second command must run after the first: {body}"
     );
-    assert!(!body.contains("early"), "{body}");
+    assert!(!body.contains("first-thought"), "{body}");
     assert_eq!(home.skein(&["reply", "x", "go on"]).0, 0);
     let body = seen.lock().unwrap().last().unwrap().clone();
-    assert!(body.contains("late") && !body.contains("early"), "{body}");
+    assert!(
+        body.contains("second-thought") && !body.contains("first-thought"),
+        "{body}"
+    );
 }
 
 #[test]

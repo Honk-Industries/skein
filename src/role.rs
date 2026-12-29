@@ -9,6 +9,7 @@
 //! user's roles: they can define a prompt and suggest an effort, but can't determine who receives the data,
 //! what can be changed or how much can be spent.
 
+pub use crate::config::DelegationStyle;
 use crate::config::{
     validate_no_duplicate_json_keys, AuthorityConfig, Billing, Offer, RouteConfig, RunLimitsConfig,
     SpecialistOffer, StopConfig, ViewConfig,
@@ -54,6 +55,9 @@ struct RoleFile {
     /// `delegate_roles` is non-empty; set false to allow only explicit user selection (`-w`).
     #[serde(default)]
     auto_delegate: Option<bool>,
+    /// How readily the lead delegates work to subagents.
+    #[serde(default)]
+    delegation: Option<DelegationStyle>,
     /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for delegation.
     #[serde(default)]
     allow_project_roles: Option<Vec<String>>,
@@ -140,6 +144,7 @@ pub struct Role {
     subagents: Option<Vec<String>>,
     pub delegate_roles: Vec<String>,
     pub auto_delegate: bool,
+    pub delegation: Option<DelegationStyle>,
     pub allow_project_roles: Vec<String>,
     pub web: bool,
     pub search: Option<String>,
@@ -156,7 +161,7 @@ pub struct Role {
 }
 
 /// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes precedence.
-const BUILT_IN: [(&str, Option<&str>, &str); 7] = crate::prompts::roles::BUILT_IN_ROLES;
+const BUILT_IN: [(&str, Option<&str>, &str); 8] = crate::prompts::roles::BUILT_IN_ROLES;
 /// The role for conversation. It has no file access, so it works in any directory.
 pub const TALK: &str = crate::prompts::roles::TALK_ROLE;
 /// The roles used when the user names none. A project can't override them.
@@ -808,6 +813,7 @@ fn build(
             "subagents",
             "delegate_roles",
             "auto_delegate",
+            "delegation",
             "allow_project_roles",
             "web",
             "search",
@@ -944,6 +950,7 @@ fn whole(
         subagents: file.subagents,
         delegate_roles,
         auto_delegate,
+        delegation: file.delegation,
         allow_project_roles: file.allow_project_roles.unwrap_or_default(),
         web: file.web.unwrap_or(false),
         search: file.search,
@@ -1138,6 +1145,12 @@ pub fn intersect_canonical_paths(parent: &[String], specialist: &[String]) -> Ve
 }
 
 impl Role {
+    /// The effective delegation style for this role, using the role's name when it has no explicit setting.
+    pub fn effective_delegation(&self, name: &str) -> DelegationStyle {
+        self.delegation
+            .unwrap_or_else(|| DelegationStyle::default_for_role(name))
+    }
+
     /// The preferred default route for this role: `preferred_model` if set, otherwise `routes[0]`.
     pub fn default_route(&self) -> Option<&str> {
         self.preferred_model
@@ -1491,6 +1504,7 @@ pub fn check_route_readiness(config: &Path, cfg: &RouteConfig) -> RouteReadiness
         specialists: Vec::new(),
         delegate_roles: Vec::new(),
         auto_delegate: false,
+        delegation: None,
         allow_project_roles: Vec::new(),
         subagent: false,
         web: false,
@@ -1932,6 +1946,7 @@ fn settings_of(
         .map(|name| search_file(folder, name))
         .transpose()?;
     let origin = file.origin_of();
+    let delegation = file.effective_delegation(role);
     let mut cfg = RunConfig {
         stop: file.stop,
         route,
@@ -1945,6 +1960,7 @@ fn settings_of(
         specialists,
         delegate_roles: file.delegate_roles,
         auto_delegate: file.auto_delegate,
+        delegation: Some(delegation),
         allow_project_roles: file.allow_project_roles,
         subagent: false,
         pages: None,

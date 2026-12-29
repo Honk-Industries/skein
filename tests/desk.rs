@@ -126,6 +126,8 @@ fn terms() -> Terms {
         writes: vec![],
         web: false,
         search: None,
+        delegation: None,
+        delegation_pinned: false,
         mcp: vec![],
         tools: vec![],
         origin: None,

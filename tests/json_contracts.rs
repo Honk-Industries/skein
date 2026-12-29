@@ -5,7 +5,7 @@ mod support;
 
 use serde_json::{json, Map, Value};
 use skein::changes::{Change, SavedFile};
-use skein::config::Billing;
+use skein::config::{Billing, DelegationStyle};
 use skein::journal::{self, Journal, Record, Speaker};
 use skein::notes::{self, Note};
 use skein::terms::{Route, Terms};
@@ -88,6 +88,8 @@ fn local_terms() -> Terms {
         writes: vec![],
         web: false,
         search: None,
+        delegation: Some(DelegationStyle::Selective),
+        delegation_pinned: true,
         mcp: vec![],
         tools: vec![],
         origin: None,
@@ -553,8 +555,15 @@ fn thread_documents_keep_their_versions_and_field_types() {
                         ("tier", "string|null"),
                         ("payer", "string"),
                         ("brief", "string"),
+                        ("delegation", "string"),
                     ],
                     &what,
+                );
+                assert_eq!(event["delegation"], "selective");
+                check_enum(
+                    &event["delegation"],
+                    &["manual", "selective", "balanced", "aggressive"],
+                    &format!("{what}.delegation"),
                 );
                 check_enum(
                     &event["payer"],
@@ -847,8 +856,15 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
                 ("files", "string|null"),
                 ("web", "boolean"),
                 ("search", "boolean"),
+                ("delegation", "string"),
+                ("mcp", "array"),
             ],
             &what,
+        );
+        check_enum(
+            &role["delegation"],
+            &["manual", "selective", "balanced", "aggressive"],
+            &format!("{what}.delegation"),
         );
         if !role["files"].is_null() {
             check_enum(
@@ -1211,4 +1227,123 @@ fn model_and_role_choices_distinguish_route_readiness_without_live_checks() {
         .unwrap()
         .iter()
         .all(|choice| choice["readiness"].is_string()));
+}
+
+#[test]
+fn delegate_document_keeps_version_and_field_types() {
+    let home = prepare_home();
+    let document = home.data(&["delegate", "-j"]);
+    check_fields(
+        &document,
+        &[
+            ("skein_delegate", "integer"),
+            ("current", "string"),
+            ("pinned", "boolean"),
+            ("default", "string"),
+            ("styles", "array"),
+        ],
+        "skein_delegate",
+    );
+    assert_eq!(document["skein_delegate"], 1);
+    check_enum(
+        &document["current"],
+        &["manual", "selective", "balanced", "aggressive"],
+        "skein_delegate.current",
+    );
+    check_enum(
+        &document["default"],
+        &["manual", "selective", "balanced", "aggressive"],
+        "skein_delegate.default",
+    );
+    assert_eq!(document["current"], "selective");
+    assert_eq!(document["default"], "selective");
+    assert_eq!(document["pinned"], false);
+    let styles = document["styles"].as_array().unwrap();
+    assert_eq!(styles.len(), 4);
+    for (index, style) in styles.iter().enumerate() {
+        check_fields(
+            style,
+            &[
+                ("style", "string"),
+                ("description", "string"),
+                ("current", "boolean"),
+                ("default", "boolean"),
+            ],
+            &format!("skein_delegate.styles[{index}]"),
+        );
+        check_enum(
+            &style["style"],
+            &["manual", "selective", "balanced", "aggressive"],
+            &format!("skein_delegate.styles[{index}].style"),
+        );
+    }
+    let values: Vec<&str> = styles
+        .iter()
+        .map(|style| style["style"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["manual", "selective", "balanced", "aggressive"]);
+    assert_eq!(styles[1]["current"], true);
+    assert_eq!(styles[1]["default"], true);
+    assert_eq!(styles[0]["default"], false);
+
+    // The fixture thread has no file access; match it to a role without a view before recording terms.
+    home.write(
+        "roles/look.json",
+        &json!({"routes": ["mock"], "system_prompt": "Test."}).to_string(),
+    );
+    assert!(home
+        .skein(&["delegate", "demo", "aggressive"])
+        .status
+        .success());
+    let document = home.data(&["delegate", "-j", "demo"]);
+    assert_eq!(document["current"], "aggressive");
+    assert_eq!(document["pinned"], true);
+    assert_eq!(document["default"], "selective");
+
+    assert!(home
+        .skein(&["delegate", "demo", "default"])
+        .status
+        .success());
+    let document = home.data(&["delegate", "-j", "demo"]);
+    assert_eq!(document["current"], "selective");
+    assert_eq!(document["pinned"], false);
+    assert_eq!(document["default"], "selective");
+}
+
+#[test]
+fn terms_omitting_delegation_fields_deserialize_and_events_omit_delegation() {
+    let mut value = serde_json::to_value(local_terms()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("delegation");
+    object.remove("delegation_pinned");
+    let old: Terms = serde_json::from_value(value).unwrap();
+    assert_eq!(old.delegation, None);
+    assert!(!old.delegation_pinned);
+    let serialized = serde_json::to_value(&old).unwrap();
+    assert!(serialized.get("delegation").is_none());
+    assert!(serialized.get("delegation_pinned").is_none());
+
+    let record = Record::Terms(old);
+    let mut builder = skein::events::EventBuilder::default();
+    let events = builder.events_of(&record);
+    let event = serde_json::to_value(&events).unwrap();
+    let terms_event = event
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["event"] == "terms")
+        .unwrap();
+    assert!(terms_event.get("delegation").is_none());
+
+    let record = Record::Terms(local_terms());
+    let mut builder = skein::events::EventBuilder::default();
+    let events = builder.events_of(&record);
+    let event = serde_json::to_value(&events).unwrap();
+    let terms_event = event
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["event"] == "terms")
+        .unwrap();
+    assert_eq!(terms_event["delegation"], "selective");
 }

@@ -9,9 +9,16 @@ pub(crate) const DEFAULT_LOOK_ROLE: &str = "look";
 
 /// Built-in role definitions: `(name, default_settings_json, markdown_prompt)`.
 /// A user-defined role with the same name takes precedence.
-pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 7] = [
+pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 8] = [
     ("audit", None, include_str!("roles/audit.md")),
     ("debug", None, include_str!("roles/debug.md")),
+    (
+        "explore",
+        Some(
+            "{\n  \"like\": \"look\",\n  \"effort\": \"low\",\n  \"limits\": {\n    \"max_requests\": 10,\n    \"max_tool_calls\": 25,\n    \"max_wall_seconds\": 180\n  }\n}\n",
+        ),
+        include_str!("roles/explore.md"),
+    ),
     ("plan", None, include_str!("roles/plan.md")),
     ("research", None, include_str!("roles/research.md")),
     ("review", None, include_str!("roles/review.md")),

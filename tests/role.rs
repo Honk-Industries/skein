@@ -1,6 +1,7 @@
 //! The permissions of a role, depending on where it is defined, and its preferences.
 
 use serde_json::{json, Value};
+use skein::config::DelegationStyle;
 use skein::journal;
 use skein::role::settings;
 use std::fs;
@@ -165,7 +166,7 @@ fn project_role_cannot_grant_permissions() {
         assert!(home.about("sly").contains("a project role can't set"));
     }
     // Removing a restriction of the user's role would also grant a permission.
-    for what in ["routes", "subagents", "web", "stop"] {
+    for what in ["routes", "subagents", "web", "delegation", "stop"] {
         home.project("sly.json", &json!({"like": "look", what: null}).to_string());
         assert!(
             home.about("sly")
@@ -1191,7 +1192,7 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     assert_eq!(is("", "default"), ["talk"]);
     assert_eq!(
         is("", "blocked_reason"),
-        ["edit", "look", "audit", "debug", "plan", "research", "review", "test"]
+        ["edit", "look", "audit", "debug", "explore", "plan", "research", "review", "test"]
     );
     assert_eq!(
         (is("work", "default"), is("work", "blocked_reason")),
@@ -1481,6 +1482,7 @@ fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency(
         ("preferred_model", json!("plain")),
         ("delegate_roles", json!(["review"])),
         ("auto_delegate", json!(true)),
+        ("delegation", json!("manual")),
         ("allow_project_roles", json!(["notes"])),
     ] {
         home.project(
@@ -1516,6 +1518,353 @@ fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency(
         &json!({"like": "look", "limits": {"max_subagent_concurrency": 1}}).to_string(),
     );
     assert_eq!(home.cfg("sly").limits.unwrap().max_subagent_concurrency, 1);
+}
+
+#[test]
+fn explore_builtin_and_easy_specialist_wiring() {
+    let home = Home::new();
+    let config = home.0.join(".config/skein");
+    let here = home.0.join("work");
+    let explore = skein::role::open(&config, "explore", &here).unwrap();
+    assert_eq!(explore.from, skein::role::From::Skein);
+    assert_eq!(explore.like.as_deref(), Some("look"));
+    assert_eq!(
+        explore.about.as_deref(),
+        Some("Fast read-only codebase reconnaissance")
+    );
+    assert_eq!(explore.effort.as_deref(), Some("low"));
+    assert_eq!(
+        explore.effective_delegation("explore"),
+        DelegationStyle::Selective
+    );
+    let cfg = home.cfg("explore");
+    let limits = cfg.limits.unwrap();
+    assert_eq!(
+        (
+            limits.max_requests,
+            limits.max_tool_calls,
+            limits.max_wall_seconds
+        ),
+        (10, 25, 180)
+    );
+    let view = cfg.view.unwrap();
+    assert!(!view.read.is_empty() && view.write.is_empty());
+    assert_eq!(cfg.delegation, Some(DelegationStyle::Selective));
+    assert!(cfg
+        .system_prompt
+        .unwrap()
+        .contains("Explore the codebase quickly and report concrete evidence."));
+
+    let page: Value = serde_json::from_slice(&home.skein(&["role", "-j", "look"]).stdout).unwrap();
+    let row = |page: &Value, key: &str| -> Value {
+        page["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap_or_else(|| panic!("missing setting row {key}: {page}"))
+            .clone()
+    };
+    let style_row = row(&page, "delegation");
+    assert_eq!(style_row["group"], "Delegation");
+    assert_eq!(style_row["label"], "Delegation style");
+    assert_eq!(style_row["is"], "selective (default)");
+    let style_values: Vec<&str> = style_row["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        style_values,
+        ["manual", "selective", "balanced", "aggressive"]
+    );
+    for style in DelegationStyle::ALL {
+        let choice = style_row["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|choice| choice["value"] == style.as_str())
+            .unwrap();
+        assert_eq!(choice["description"], style.description());
+        assert_eq!(choice["on"], style == DelegationStyle::Selective);
+        assert!(choice["adds_permissions"].is_null(), "{choice}");
+    }
+
+    let specialists = row(&page, "delegate_roles");
+    let choices = specialists["choices"].as_array().unwrap();
+    let values: Vec<&str> = choices
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "none", "explore", "review", "debug", "test", "audit", "edit", "look", "plan",
+            "research", "talk"
+        ],
+        "{specialists}"
+    );
+    let explore_choice = choices
+        .iter()
+        .find(|choice| choice["value"] == "explore")
+        .unwrap();
+    let desc = explore_choice["description"].as_str().unwrap();
+    assert!(
+        desc.contains("Fast read-only codebase reconnaissance")
+            && desc.contains("read-only")
+            && desc.contains("effort low")
+            && desc.contains("model: deep"),
+        "{desc}"
+    );
+
+    // Project roles are listed after built-in and user roles and marked as opt-in.
+    home.project("arch.md", "# Architecture explorer\n\nCheck.");
+    home.project("arch.json", &json!({"like": "look"}).to_string());
+    let page: Value = serde_json::from_slice(&home.skein(&["role", "-j", "look"]).stdout).unwrap();
+    let specialists = row(&page, "delegate_roles");
+    let choices = specialists["choices"].as_array().unwrap();
+    assert_eq!(choices.last().unwrap()["value"], "arch");
+    let desc = choices.last().unwrap()["description"].as_str().unwrap();
+    assert!(
+        desc.contains("(project role — requires Project specialists opt-in)"),
+        "{desc}"
+    );
+
+    let page: Value =
+        serde_json::from_slice(&home.skein(&["role", "-j", "explore"]).stdout).unwrap();
+    let delegation_fact = page["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[0] == "delegation")
+        .unwrap()[1]
+        .as_str()
+        .unwrap();
+    assert!(
+        delegation_fact.contains("style: selective"),
+        "{delegation_fact}"
+    );
+    let list: Value = serde_json::from_slice(&home.skein(&["role", "-j"]).stdout).unwrap();
+    let explore_row = list["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "explore")
+        .unwrap();
+    assert_eq!(explore_row["delegation"], "selective");
+    assert_eq!(explore_row["mcp"], json!([]));
+}
+
+#[test]
+fn delegation_setting_defaults_and_cli_edits() {
+    let home = Home::new();
+    let config = home.0.join(".config/skein");
+    let here = home.0.join("work");
+    for (name, expected) in [
+        ("look", DelegationStyle::Selective),
+        ("edit", DelegationStyle::Selective),
+        ("research", DelegationStyle::Balanced),
+        ("review", DelegationStyle::Balanced),
+        ("audit", DelegationStyle::Balanced),
+    ] {
+        let role = skein::role::open(&config, name, &here).unwrap();
+        assert_eq!(role.effective_delegation(name), expected, "{name}");
+        assert_eq!(home.cfg(name).delegation, Some(expected), "{name}");
+    }
+    let file = |name: &str| -> Value {
+        serde_json::from_str(
+            &fs::read_to_string(home.0.join(format!(".config/skein/roles/{name}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    for style in DelegationStyle::ALL {
+        let out = home.skein(&[
+            "role",
+            "-s",
+            &format!("delegation={}", style.as_str()),
+            "review",
+        ]);
+        assert!(out.status.success(), "{}", err(&out));
+        assert_eq!(file("review")["delegation"], style.as_str());
+        assert_eq!(home.cfg("review").delegation, Some(style));
+    }
+    assert!(home
+        .skein(&["role", "-s", "delegation=default", "review"])
+        .status
+        .success());
+    assert!(file("review")["delegation"].is_null());
+    assert_eq!(
+        home.cfg("review").delegation,
+        Some(DelegationStyle::Balanced)
+    );
+    assert!(home
+        .skein(&["role", "-s", "delegation=aggressive", "review"])
+        .status
+        .success());
+    assert_eq!(
+        home.cfg("review").delegation,
+        Some(DelegationStyle::Aggressive)
+    );
+    assert!(home
+        .skein(&["role", "-s", "delegation=", "review"])
+        .status
+        .success());
+    assert!(file("review").get("delegation").is_none());
+    assert_eq!(
+        home.cfg("review").delegation,
+        Some(DelegationStyle::Balanced)
+    );
+
+    let before = fs::read_to_string(config.join("roles/review.json")).unwrap();
+    let out = home.skein(&["role", "-s", "delegation=bogus", "review"]);
+    assert!(
+        out.status.code() == Some(2)
+            && err(&out).contains(
+                "unknown delegation style \"bogus\"; use manual, selective, balanced, aggressive or default"
+            ),
+        "{}",
+        err(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(config.join("roles/review.json")).unwrap(),
+        before
+    );
+
+    assert!(home
+        .skein(&["role", "-s", "delegation=manual", "review"])
+        .status
+        .success());
+    let page: Value =
+        serde_json::from_slice(&home.skein(&["role", "-j", "review"]).stdout).unwrap();
+    let row = page["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "delegation")
+        .unwrap();
+    assert_eq!(row["is"], "manual");
+    assert_eq!(row["reset"]["is"], "balanced (default)");
+}
+
+#[test]
+fn mcp_setting_row_lists_servers_and_requires_confirmation() {
+    let home = Home::new();
+    let page = || -> Value {
+        serde_json::from_slice(&home.skein(&["role", "-j", "look"]).stdout).unwrap()
+    };
+    let mcp_row = |page: &Value| -> Option<Value> {
+        page["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == "mcp")
+            .cloned()
+    };
+    assert!(mcp_row(&page()).is_none());
+    home.user_config(
+        "mcp/demo.json",
+        &json!({
+            "command": "/bin/echo",
+            "args": ["hi"],
+            "approved": true,
+            "tools": [
+                {"name": "one", "description": "", "input_schema": {"type": "object"}},
+                {"name": "two", "description": "", "input_schema": {"type": "object"}}
+            ]
+        })
+        .to_string(),
+    );
+    home.user_config(
+        "mcp/draft.json",
+        &json!({"command": "/bin/echo", "approved": false}).to_string(),
+    );
+    let look = page();
+    let row = mcp_row(&look).expect("mcp setting row");
+    assert_eq!(row["group"], "Capabilities");
+    assert_eq!(row["label"], "MCP servers");
+    assert_eq!(row["many"], true);
+    assert_eq!(row["is"], "none");
+    let choices = row["choices"].as_array().unwrap();
+    let demo = choices
+        .iter()
+        .find(|choice| choice["value"] == "demo")
+        .unwrap();
+    let demo_desc = demo["description"].as_str().unwrap();
+    assert!(
+        demo_desc.contains("approved") && demo_desc.contains("2 tools"),
+        "{demo_desc}"
+    );
+    assert_eq!(demo["on"], false);
+    assert_eq!(demo["sets"], "demo");
+    assert!(demo["adds_permissions"]
+        .as_str()
+        .unwrap()
+        .contains("role can call external MCP servers: demo"));
+    let draft = choices
+        .iter()
+        .find(|choice| choice["value"] == "draft")
+        .unwrap();
+    let draft_desc = draft["description"].as_str().unwrap();
+    assert!(
+        draft_desc.contains("unapproved") && draft_desc.contains("0 tools"),
+        "{draft_desc}"
+    );
+
+    let preview = home.skein(&["role", "--preview", "-j", "-s", "mcp=demo", "look"]);
+    assert!(preview.status.success(), "{}", err(&preview));
+    let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert!(
+        preview["adds_permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item
+                .as_str()
+                .unwrap()
+                .contains("role can call external MCP servers: demo")),
+        "{preview}"
+    );
+    assert!(home
+        .skein(&["role", "-s", "mcp=demo", "look"])
+        .status
+        .success());
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["mcp"], json!(["demo"]));
+    let look = page();
+    let row = mcp_row(&look).unwrap();
+    assert_eq!(row["is"], "demo");
+    let demo = row["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["value"] == "demo")
+        .unwrap();
+    assert_eq!(demo["on"], true);
+    assert_eq!(demo["sets"], "none");
+
+    // A role that names an unconfigured server still shows the MCP setting row.
+    home.user_config(
+        "roles/ghost.json",
+        &json!({"like": "look", "mcp": ["missing"]}).to_string(),
+    );
+    let ghost: Value =
+        serde_json::from_slice(&home.skein(&["role", "-j", "ghost"]).stdout).unwrap();
+    let row = mcp_row(&ghost).unwrap();
+    assert_eq!(row["is"], "missing");
+    let missing = row["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["value"] == "missing")
+        .unwrap();
+    assert!(missing["description"]
+        .as_str()
+        .unwrap()
+        .contains("not usable"));
 }
 
 /// Human role output must keep labels and values on separate columns and omit repetitive route errors.

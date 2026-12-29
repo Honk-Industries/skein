@@ -146,6 +146,24 @@ pub(crate) fn delegate_search_description(
     )
 }
 
+pub fn delegation_style_guidance(style: crate::config::DelegationStyle) -> &'static str {
+    use crate::config::DelegationStyle;
+    match style {
+        DelegationStyle::Manual => {
+            "Delegation style: manual. Do not call delegate unless the user explicitly asks you to delegate or run subagents."
+        }
+        DelegationStyle::Selective => {
+            "Delegation style: selective. Delegate substantial independent tasks where parallelism or cheaper worker models clearly help; handle small direct lookups yourself."
+        }
+        DelegationStyle::Balanced => {
+            "Delegation style: balanced. Proactively distribute independent exploration, inspection, web research, and verification to subagents while retaining judgment and synthesis."
+        }
+        DelegationStyle::Aggressive => {
+            "Delegation style: aggressive. Maximize bounded parallelism across independent subtasks within max_subagent_concurrency and turn limits."
+        }
+    }
+}
+
 pub(crate) fn delegate_tool_description(
     max_subagents: usize,
     has_files: bool,

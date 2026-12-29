@@ -15,7 +15,7 @@ use super::routes;
 use super::setup;
 use super::threads::{self, thread_locations, ThreadLocation};
 use serde_json::{json, Value};
-use skein::config::{Billing, RouteConfig, SkeinConfig};
+use skein::config::{Billing, DelegationStyle, RouteConfig, SkeinConfig};
 use skein::context::Context;
 use skein::durability::random_hex;
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions, ALREADY_ACCEPTED};
@@ -55,6 +55,7 @@ struct Order {
     role: Option<String>,
     route: Option<String>,
     effort: Option<String>,
+    delegation: Option<String>,
     /// An existing thread. If `None`, a new one is created.
     thread: Option<String>,
     /// The name for a new thread.
@@ -140,6 +141,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     let requested = TermChanges {
         route: order.route.as_deref(),
         effort: order.effort.as_deref(),
+        delegation: order.delegation.as_deref(),
         here: order.moves,
         subagent,
         lead_bounds: job_lead_terms
@@ -1136,6 +1138,7 @@ fn order(g: &Arguments) -> Result<Order, Fail> {
         role: g.value("-r").map(str::to_string),
         route: g.value("-m").map(str::to_string),
         effort: g.value("-e").map(str::to_string),
+        delegation: g.value("--delegate").map(str::to_string),
         name: g.value("-n").map(str::to_string),
         after,
         folder,
@@ -1235,10 +1238,13 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
                 .iter()
                 .any(|w| w.after == Some(n) && same(&w.text, &w.piped, &w.pictures))
     });
-    let more =
-        order.route.is_some() || order.effort.is_some() || order.moves || order.accept_unknown_cost;
+    let more = order.route.is_some()
+        || order.effort.is_some()
+        || order.delegation.is_some()
+        || order.moves
+        || order.accept_unknown_cost;
     if !again && (more || !order.with.is_empty()) {
-        let what = "this thread is working; -m, -e, -w, -C and --accept-unknown-cost can be used once it is done";
+        let what = "this thread is working; -m, -e, --delegate, -w, -C and --accept-unknown-cost can be used once it is done";
         return Err(Fail::from(what).hint(format!("skein show -f {}", location.command_argument())));
     }
     let mut left = None;
@@ -2477,6 +2483,7 @@ fn record_terms(
     location: &ThreadLocation,
     route: Option<String>,
     effort: Option<String>,
+    delegation: Option<String>,
 ) -> Result<i32, Fail> {
     let turn_plan = plan(&Order {
         thread: Some(
@@ -2487,6 +2494,7 @@ fn record_terms(
         ),
         route,
         effort,
+        delegation,
         folder: PathBuf::from("/"),
         ..Order::default()
     })?;
@@ -2511,7 +2519,7 @@ pub fn effort(g: &Arguments) -> Result<i32, Fail> {
         .map(|name| threads::find_thread(name))
         .transpose()?;
     if let (Some(location), Some(level)) = (&location, g.operands.get(1)) {
-        return record_terms(location, None, Some(level.clone()));
+        return record_terms(location, None, Some(level.clone()), None);
     }
     let all = choices(location.as_ref(), g.value("-r"), None, false)?;
     let selected = all
@@ -2607,7 +2615,90 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
         location,
         Some(route.clone()),
         g.value("-e").map(str::to_string),
+        None,
     )
+}
+
+/// `skein delegate`: list delegation styles, or pin a thread to one.
+pub fn delegate(g: &Arguments) -> Result<i32, Fail> {
+    let thread_name = g.operands.first().map(String::as_str);
+    let style = g.operands.get(1).map(String::as_str);
+    if let (Some(thread_name), Some(style)) = (thread_name, style) {
+        let location = threads::find_thread(thread_name)?;
+        return record_terms(&location, None, None, Some(style.to_string()));
+    }
+    if thread_name.is_some() && g.value("-r").is_some() {
+        return Err("a thread keeps its role; -r can't be combined with a thread".into());
+    }
+    let config = home()?.join(".config/skein");
+    let (current, pinned, default) = match thread_name {
+        Some(name) => {
+            let location = threads::find_thread(name)?;
+            let (thread, _) = journal::read(&location.dir)?;
+            let terms = thread.terms();
+            let folder = terms
+                .map(|terms| PathBuf::from(&terms.folder))
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let role = role::open(&config, &location.role, &folder)?;
+            let default = role.effective_delegation(&location.role);
+            let pinned = terms.is_some_and(|terms| terms.delegation_pinned);
+            let current = if pinned {
+                terms.and_then(|terms| terms.delegation).unwrap_or(default)
+            } else {
+                default
+            };
+            (current, pinned, default)
+        }
+        None => {
+            let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+            let role_name = g
+                .value("-r")
+                .map(str::to_string)
+                .unwrap_or_else(|| role::default_role(&config, &here).to_string());
+            missing_role_error(&config, &role_name, &here)?;
+            let role = role::open(&config, &role_name, &here)?;
+            let default = role.effective_delegation(&role_name);
+            (default, false, default)
+        }
+    };
+    if g.has_flag("-j") {
+        let styles: Vec<Value> = DelegationStyle::ALL
+            .iter()
+            .map(|style| {
+                json!({
+                    "style": style.as_str(),
+                    "description": style.description(),
+                    "current": *style == current,
+                    "default": *style == default,
+                })
+            })
+            .collect();
+        write_stdout(&format!(
+            "{}\n",
+            json!({
+                "skein_delegate": 1,
+                "current": current.as_str(),
+                "pinned": pinned,
+                "default": default.as_str(),
+                "styles": styles,
+            })
+        ))?;
+        return Ok(0);
+    }
+    let width = DelegationStyle::ALL
+        .iter()
+        .map(|style| style.as_str().len())
+        .max()
+        .unwrap_or(0);
+    for style in DelegationStyle::ALL {
+        let mark = if style == current { "*" } else { " " };
+        write_stdout(&format!(
+            "{mark} {}  {}\n",
+            skein_shared::text::pad_right(style.as_str(), width),
+            style.description()
+        ))?;
+    }
+    Ok(0)
 }
 
 /// Lock a thread, as a worker does, so that no work can start on it, even under a name that is about to

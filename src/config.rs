@@ -399,6 +399,68 @@ fn default_true() -> bool {
 /// The efforts defined by OpenAI. The API rejects those that a model doesn't support.
 pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// How readily a lead delegates work to subagents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationStyle {
+    Manual,
+    Selective,
+    Balanced,
+    Aggressive,
+}
+
+impl DelegationStyle {
+    pub const ALL: [Self; 4] = [
+        Self::Manual,
+        Self::Selective,
+        Self::Balanced,
+        Self::Aggressive,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Selective => "selective",
+            Self::Balanced => "balanced",
+            Self::Aggressive => "aggressive",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "manual" => Ok(Self::Manual),
+            "selective" => Ok(Self::Selective),
+            "balanced" => Ok(Self::Balanced),
+            "aggressive" => Ok(Self::Aggressive),
+            _ => Err(format!(
+                "unknown delegation style {s:?}; use manual, selective, balanced, aggressive or default"
+            )),
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Manual => "delegate only when explicitly asked",
+            Self::Selective => {
+                "delegate substantial independent tasks where parallelism or cheaper workers clearly help"
+            }
+            Self::Balanced => {
+                "proactively distribute exploration, inspection, web research, and verification"
+            }
+            Self::Aggressive => {
+                "maximize bounded parallelism within concurrency and turn limits"
+            }
+        }
+    }
+
+    pub fn default_for_role(role: &str) -> Self {
+        match role {
+            "research" | "review" | "audit" => Self::Balanced,
+            _ => Self::Selective,
+        }
+    }
+}
+
 /// Whether the address is on this computer.
 pub fn is_loopback_base_url(base_url: &str) -> bool {
     let Some(rest) = base_url

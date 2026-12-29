@@ -4,7 +4,7 @@
 //! re-derived from the current settings or the current directory. If the recorded terms can't be
 //! verified or no longer match the settings, the thread can't continue until the user decides.
 
-use crate::config::{Billing, RouteConfig};
+use crate::config::{Billing, DelegationStyle, RouteConfig};
 use crate::provider::claude_code;
 use crate::role::{keys, settings, From, Origin};
 use crate::run::{RunConfig, ViewSettings};
@@ -38,6 +38,12 @@ pub struct Terms {
     /// The search service the thread can use. Such a thread also has no access to the user's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Box<SearchService>>,
+    /// The delegation aggressiveness style in effect for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<DelegationStyle>,
+    /// The user pinned this delegation style to the thread. It persists across turns and role changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegation_pinned: bool,
     /// External local stdio MCP servers authorized when the thread started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,
@@ -91,6 +97,8 @@ pub struct TermChanges<'a> {
     pub route: Option<&'a str>,
     /// Pin the thread to this effort, or use `UNPINNED` to restore the route's effort.
     pub effort: Option<&'a str>,
+    /// Pin the thread to this delegation style, or use `UNPINNED` to restore the role's default.
+    pub delegation: Option<&'a str>,
     /// Continue in another directory, using the current settings of the role.
     pub here: bool,
     /// Set if the thread is a subagent.
@@ -182,6 +190,7 @@ fn resolve_settings(
         cfg.specialists.clear();
         cfg.delegate_roles.clear();
         cfg.auto_delegate = false;
+        cfg.delegation = None;
         cfg.allow_project_roles.clear();
         cfg.clarify = false;
         cfg.mcp.clear();
@@ -290,6 +299,37 @@ fn resolve_settings(
     Ok((cfg, route))
 }
 
+/// Apply a requested delegation style or a previously pinned style. Returns whether the result is pinned.
+fn apply_delegation(
+    cfg: &mut RunConfig,
+    requested: Option<&str>,
+    old_pinned: Option<DelegationStyle>,
+) -> Result<bool, String> {
+    let requested_style = match requested {
+        Some(UNPINNED) => None,
+        Some(raw) => Some(DelegationStyle::parse(raw)?),
+        None => None,
+    };
+    if cfg.subagent {
+        cfg.delegation = None;
+        return Ok(false);
+    }
+    if let Some(style) = requested_style {
+        cfg.delegation = Some(style);
+        return Ok(true);
+    }
+    if requested == Some(UNPINNED) {
+        return Ok(false);
+    }
+    match old_pinned {
+        Some(style) => {
+            cfg.delegation = Some(style);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 impl Terms {
     /// Whether the thread can access the web or a search service, and therefore has no access to files.
     pub fn outside(&self) -> bool {
@@ -327,6 +367,8 @@ impl Terms {
                 .clone()
                 .filter(|_| cfg.pages.is_some())
                 .map(Box::new),
+            delegation: cfg.delegation,
+            delegation_pinned: false,
             mcp: if cfg.subagent || cfg.pages.is_some() {
                 Vec::new()
             } else {
@@ -382,8 +424,10 @@ impl Terms {
         }
         let effort = requested.effort.filter(|e| *e != UNPINNED);
         pin(&mut cfg, &route, effort)?;
+        let delegation_pinned = apply_delegation(&mut cfg, requested.delegation, None)?;
         let mut terms = Self::of(&cfg, folder, route);
         terms.route.effort_pinned = effort.is_some();
+        terms.delegation_pinned = delegation_pinned;
         Ok(RunSettings {
             terms,
             cfg,
@@ -457,6 +501,13 @@ impl Terms {
     ) -> Result<RunSettings, String> {
         // A pinned effort persists until the user changes it, regardless of the settings.
         let effort = requested.effort.or(old.and_then(Self::pinned));
+        let carried_delegation = match requested.delegation {
+            Some(delegation) => Some(delegation),
+            None => old
+                .filter(|terms| terms.delegation_pinned)
+                .and_then(|terms| terms.delegation)
+                .map(|style| style.as_str()),
+        };
         // Choosing another directory doesn't imply consent to a changed route.
         let same = |new: &Route, old: &Route| {
             let asked = requested.effort.is_some();
@@ -495,6 +546,7 @@ impl Terms {
                 TermChanges {
                     route,
                     effort,
+                    delegation: carried_delegation,
                     ..requested
                 },
                 stands,
@@ -546,12 +598,19 @@ impl Terms {
             None => format!("{e}, to which this thread is pinned; choose another effort, or {UNPINNED}, with -e"),
             Some(_) => e,
         })?;
+        let pinned_from_old = if old.delegation_pinned {
+            old.delegation
+        } else {
+            None
+        };
+        let delegation_pinned = apply_delegation(&mut cfg, requested.delegation, pinned_from_old)?;
         if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
             let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
             cfg.tool_guidance = Some(guidance_for(writable));
         }
         let mut new = Self::of(&cfg, now, route);
         new.route.effort_pinned = effort.is_some();
+        new.delegation_pinned = delegation_pinned;
         same_route(&new)?;
         if new.reads != old.reads {
             return Err(format!(

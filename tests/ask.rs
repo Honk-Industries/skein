@@ -2,7 +2,7 @@
 //! `view.rs` tests the commands run by a model.
 
 use serde_json::{json, Value};
-use skein::config::StopConfig;
+use skein::config::{DelegationStyle, StopConfig};
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions};
 use skein::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
@@ -2790,4 +2790,173 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
     assert_eq!(row("plain")["current"], true, "{page}");
     assert_eq!(row("mock")["selected"], false, "{page}");
     assert_eq!(row("mock")["current"], false, "{page}");
+}
+
+#[test]
+fn delegate_command_and_flag_persist_and_unpin_delegation_style() {
+    let (url, seen) = serve(vec![says("ok")]);
+    let home = Home::new(&url);
+    home.write(
+        "roles/look.json",
+        &json!({
+            "routes": ["mock"],
+            "system_prompt": "Be brief.",
+            "view": {"read": ["."]}
+        }),
+    );
+    let terms = || {
+        journal::read(&home.thread("t"))
+            .unwrap()
+            .0
+            .terms()
+            .cloned()
+            .unwrap()
+    };
+    let delegate_description = |index: usize| -> String {
+        let seen = seen.lock().unwrap();
+        seen[index]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "delegate")
+            .unwrap()["function"]["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let list = text(&home.skein(&["delegate"]).stdout);
+    for (style, description) in [
+        ("manual", "delegate only when explicitly asked"),
+        (
+            "selective",
+            "delegate substantial independent tasks where parallelism or cheaper workers clearly help",
+        ),
+        (
+            "balanced",
+            "proactively distribute exploration, inspection, web research, and verification",
+        ),
+        (
+            "aggressive",
+            "maximize bounded parallelism within concurrency and turn limits",
+        ),
+    ] {
+        assert!(
+            list.lines().any(|line| line
+                .trim_start_matches(['*', ' '])
+                .starts_with(style)
+                && line.contains(description)),
+            "{style}: {list}"
+        );
+    }
+    assert!(
+        list.lines().any(|line| line.starts_with("* selective ")),
+        "{list}"
+    );
+
+    let document: Value = serde_json::from_slice(&home.skein(&["delegate", "-j"]).stdout).unwrap();
+    assert_eq!(document["skein_delegate"], 1);
+    assert_eq!(document["current"], "selective");
+    assert_eq!(document["default"], "selective");
+    assert_eq!(document["pinned"], false);
+    let styles = document["styles"].as_array().unwrap();
+    assert_eq!(styles.len(), 4);
+    let names: Vec<&str> = styles
+        .iter()
+        .map(|style| style["style"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["manual", "selective", "balanced", "aggressive"]);
+    assert_eq!(styles[1]["current"], true);
+    assert_eq!(styles[1]["default"], true);
+    assert_eq!(styles[0]["current"], false);
+    assert_eq!(styles[0]["default"], false);
+    assert!(styles[1]["description"]
+        .as_str()
+        .unwrap()
+        .contains("substantial independent tasks"));
+
+    let review: Value =
+        serde_json::from_slice(&home.skein(&["delegate", "-j", "-r", "review"]).stdout).unwrap();
+    assert_eq!(review["current"], "balanced");
+    assert_eq!(review["default"], "balanced");
+
+    let out = home.skein(&["ask", "-n", "t", "--delegate", "bogus", "one"]);
+    assert!(
+        out.status.code() == Some(2)
+            && text(&out.stderr).contains(
+                "unknown delegation style \"bogus\"; use manual, selective, balanced, aggressive or default"
+            ),
+        "{out:?}"
+    );
+
+    let out = home.skein(&["ask", "-n", "t", "--delegate", "manual", "one"]);
+    assert!(out.status.success(), "{out:?}");
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Manual));
+    assert!(now.delegation_pinned);
+    assert!(delegate_description(0).contains(
+        "Delegation style: manual. Do not call delegate unless the user explicitly asks you to delegate or run subagents."
+    ));
+    let out = home.skein(&["delegate", "t", "bogus"]);
+    assert!(
+        !out.status.success() && text(&out.stderr).contains("unknown delegation style \"bogus\""),
+        "{out:?}"
+    );
+
+    // A pinned style persists across replies even after the role default changes.
+    home.write(
+        "roles/look.json",
+        &json!({
+            "routes": ["mock"],
+            "system_prompt": "Be brief.",
+            "view": {"read": ["."]},
+            "delegation": "aggressive"
+        }),
+    );
+    let out = home.skein(&["reply", "t", "two"]);
+    assert!(out.status.success(), "{out:?}");
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Manual));
+    assert!(now.delegation_pinned);
+    assert!(delegate_description(1).contains("Delegation style: manual."));
+
+    let document: Value =
+        serde_json::from_slice(&home.skein(&["delegate", "-j", "t"]).stdout).unwrap();
+    assert_eq!(document["current"], "manual");
+    assert_eq!(document["pinned"], true);
+    assert_eq!(document["default"], "aggressive");
+    let list = text(&home.skein(&["delegate", "t"]).stdout);
+    assert!(
+        list.lines().any(|line| line.starts_with("* manual ")),
+        "{list}"
+    );
+
+    assert!(home.skein(&["delegate", "t", "balanced"]).status.success());
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Balanced));
+    assert!(now.delegation_pinned);
+    let out = home.skein(&["reply", "t", "three"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(delegate_description(2).contains("Delegation style: balanced."));
+
+    // `default` unpins and returns to the role's current effective style.
+    assert!(home.skein(&["delegate", "t", "default"]).status.success());
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Aggressive));
+    assert!(!now.delegation_pinned);
+    let out = home.skein(&["reply", "t", "four"]);
+    assert!(out.status.success(), "{out:?}");
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Aggressive));
+    assert!(!now.delegation_pinned);
+    assert!(delegate_description(3).contains("Delegation style: aggressive."));
+
+    // `--delegate default` unpins directly on reply.
+    assert!(home.skein(&["delegate", "t", "manual"]).status.success());
+    let out = home.skein(&["reply", "t", "--delegate", "default", "five"]);
+    assert!(out.status.success(), "{out:?}");
+    let now = terms();
+    assert_eq!(now.delegation, Some(DelegationStyle::Aggressive));
+    assert!(!now.delegation_pinned);
+    assert!(delegate_description(4).contains("Delegation style: aggressive."));
 }
