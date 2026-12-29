@@ -411,74 +411,27 @@ mod macos {
     /// Zero-packet kernel routing-table reachability probe via UDP `connect()`.
     /// Loads no frameworks and sends no network traffic.
     fn is_routable(addr: &SocketAddr) -> bool {
-        match *addr {
-            SocketAddr::V4(v4) => {
-                let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
-                if fd < 0 {
-                    return true;
+        let bind_addr = match addr {
+            SocketAddr::V4(_) => "0.0.0.0:0",
+            SocketAddr::V6(_) => "[::]:0",
+        };
+        let Ok(sock) = std::net::UdpSocket::bind(bind_addr) else {
+            return true;
+        };
+        if sock.connect(*addr).is_err() {
+            return false;
+        }
+        // For global unicast IPv6 destinations, deprioritize if the kernel only selected a
+        // ULA (fc00::/7) or link-local (fe80::/10) source address.
+        if let SocketAddr::V6(v6) = addr {
+            if (v6.ip().segments()[0] & 0xe000) == 0x2000 {
+                if let Ok(SocketAddr::V6(local)) = sock.local_addr() {
+                    let first = local.ip().segments()[0];
+                    return (first & 0xfe00) != 0xfc00 && (first & 0xffc0) != 0xfe80;
                 }
-                let sin = libc::sockaddr_in {
-                    sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-                    sin_family: libc::AF_INET as libc::sa_family_t,
-                    sin_port: v4.port().to_be(),
-                    sin_addr: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                    },
-                    sin_zero: [0; 8],
-                };
-                let ok = unsafe {
-                    libc::connect(
-                        fd,
-                        (&raw const sin).cast(),
-                        std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                    ) == 0
-                };
-                unsafe { libc::close(fd) };
-                ok
-            }
-            SocketAddr::V6(v6) => {
-                let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0) };
-                if fd < 0 {
-                    return true;
-                }
-                let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-                sin6.sin6_len = std::mem::size_of::<libc::sockaddr_in6>() as u8;
-                sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-                sin6.sin6_port = v6.port().to_be();
-                sin6.sin6_addr = libc::in6_addr {
-                    s6_addr: v6.ip().octets(),
-                };
-                sin6.sin6_scope_id = v6.scope_id();
-                let rc = unsafe {
-                    libc::connect(
-                        fd,
-                        (&raw const sin6).cast(),
-                        std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                    )
-                };
-                let ok = if rc != 0 {
-                    false
-                } else if (v6.ip().segments()[0] & 0xe000) == 0x2000 {
-                    // For global unicast IPv6 destinations, deprioritize if the kernel only
-                    // selected a ULA (fc00::/7) or link-local (fe80::/10) source address.
-                    let mut local: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-                    let mut len = std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t;
-                    if unsafe { libc::getsockname(fd, (&raw mut local).cast(), &mut len) } == 0 {
-                        let src = Ipv6Addr::from(local.sin6_addr.s6_addr);
-                        let first = src.segments()[0];
-                        let is_ula = (first & 0xfe00) == 0xfc00;
-                        let is_ll = (first & 0xffc0) == 0xfe80;
-                        !is_ula && !is_ll
-                    } else {
-                        true
-                    }
-                } else {
-                    true
-                };
-                unsafe { libc::close(fd) };
-                ok
             }
         }
+        true
     }
 
     /// Order reachable addresses first (interleaving IPv6 and IPv4 when both are reachable) and
@@ -489,38 +442,17 @@ mod macos {
         v4: Vec<SocketAddr>,
         routable: impl Fn(&SocketAddr) -> bool,
     ) -> Vec<SocketAddr> {
-        let mut ok_v6 = Vec::new();
-        let mut bad_v6 = Vec::new();
-        for addr in v6 {
-            if routable(&addr) {
-                ok_v6.push(addr);
-            } else {
-                bad_v6.push(addr);
-            }
-        }
-        let mut ok_v4 = Vec::new();
-        let mut bad_v4 = Vec::new();
-        for addr in v4 {
-            if routable(&addr) {
-                ok_v4.push(addr);
-            } else {
-                bad_v4.push(addr);
-            }
-        }
+        let (ok_v6, bad_v6): (Vec<_>, Vec<_>) = v6.into_iter().partition(&routable);
+        let (ok_v4, bad_v4): (Vec<_>, Vec<_>) = v4.into_iter().partition(&routable);
         let mut out = Vec::with_capacity(ok_v6.len() + ok_v4.len() + bad_v6.len() + bad_v4.len());
-        let mut i6 = ok_v6.into_iter();
-        let mut i4 = ok_v4.into_iter();
+        let (mut i6, mut i4) = (ok_v6.into_iter(), ok_v4.into_iter());
         loop {
-            let a = i6.next();
-            let b = i4.next();
-            if a.is_none() && b.is_none() {
-                break;
-            }
-            if let Some(addr) = a {
-                out.push(addr);
-            }
-            if let Some(addr) = b {
-                out.push(addr);
+            match (i6.next(), i4.next()) {
+                (None, None) => break,
+                (a, b) => {
+                    out.extend(a);
+                    out.extend(b);
+                }
             }
         }
         out.extend(bad_v4);

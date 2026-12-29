@@ -66,55 +66,69 @@ fn for_pages() -> String {
 }
 
 impl View {
-    /// Directory names are passed as parameters and never inserted into the text of the profile. Cloning a
-    /// directory would include protected files, because the sandbox checks only the directory itself, so it
-    /// is denied. Cloning a single file is checked like reading it and is allowed, because many programs copy
-    /// files this way.
-    fn profile(&self) -> String {
+    /// Build a Seatbelt profile with parameter references (`FOLDER*`, `EXTRA*`, `WRITE*`, `OWN*`, `KEY*`,
+    /// `TMP`, `MARK`). Directory names are never interpolated into profile text.
+    ///
+    /// Cloning a directory would include protected files, because the sandbox checks only the directory
+    /// itself, so it is denied. Cloning a single file is checked like reading it and is allowed.
+    fn build_profile(&self, extra_count: usize, allow_writes: bool, include_pages: bool) -> String {
         let mut folders = String::new();
-        for index in 0..self.folders.len() {
-            folders.push_str(&format!(" (subpath (param \"FOLDER{index}\"))"));
-        }
         let mut parents = String::new();
         for index in 0..self.folders.len() {
+            folders.push_str(&format!(" (subpath (param \"FOLDER{index}\"))"));
             parents.push_str(&format!(" (path-ancestors (param \"FOLDER{index}\"))"));
         }
-        let changes = match self.writes.len() {
-            0 => String::new(),
-            count => {
-                let mut all = String::new();
-                for index in 0..count {
-                    all.push_str(&format!(" (subpath (param \"WRITE{index}\"))"));
-                }
-                let itself = all.replace("(subpath ", "(literal ");
-                let protected = protected_files_rule();
-                format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{protected}")
+        let mut extras = String::new();
+        for index in 0..extra_count {
+            extras.push_str(&format!(" (literal (param \"EXTRA{index}\"))"));
+            parents.push_str(&format!(" (path-ancestors (param \"EXTRA{index}\"))"));
+        }
+        let changes = if allow_writes && !self.writes.is_empty() {
+            let mut all = String::new();
+            for index in 0..self.writes.len() {
+                all.push_str(&format!(" (subpath (param \"WRITE{index}\"))"));
             }
+            let itself = all.replace("(subpath ", "(literal ");
+            let protected = protected_files_rule();
+            format!("(allow file-write*{all})\n(deny file-write-unlink{itself})\n{protected}")
+        } else {
+            String::new()
         };
         let mut own = String::new();
         for index in 0..self.own.len() {
             own.push_str(&format!(" (subpath (param \"OWN{index}\"))"));
         }
-        let git_config = git_config_rule();
-        let secrets = secret_rules();
         let mut keys = String::new();
         for index in 0..self.keys.len() {
             keys.push_str(&format!(" (prefix (param \"KEY{index}\"))"));
         }
-        let page_rules = if self.pages {
+        let folder_rule = if folders.is_empty() {
+            String::new()
+        } else {
+            format!("(allow file-read* file-test-existence{folders})")
+        };
+        let extra_rule = if extras.is_empty() {
+            String::new()
+        } else {
+            format!("(allow file-read* file-test-existence{extras})")
+        };
+        let git_config = git_config_rule();
+        let secrets = secret_rules();
+        let page_rules = if include_pages {
             for_pages()
         } else {
             String::new()
         };
         // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these sections:
-        // 1. `{git_config}` must sit between `{folders}` and `TMP` so `TMP` stays exempt from the ENOENT deny.
-        // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folders}`, `TMP`, and `{changes}` so
+        // 1. `{git_config}` must sit between `{folder_rule}` and `TMP` so `TMP` stays exempt from the ENOENT deny.
+        // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folder_rule}`, `TMP`, and `{changes}` so
         //    protected files and Skein directories override every read/write grant above.
         // 3. `{page_rules}` must come last so web-subagent binary restrictions override `BASE`.
         format!(
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
-(allow file-read* file-test-existence{folders})
+{folder_rule}
+{extra_rule}
 {git_config}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
 {changes}
@@ -128,6 +142,36 @@ impl View {
         )
     }
 
+    fn param_bindings(
+        &self,
+        temp_path: &str,
+        mark_name: &str,
+        extra_read_files: &[String],
+        include_writes: bool,
+    ) -> Vec<String> {
+        let mut params = Vec::new();
+        for (i, folder) in self.folders.iter().enumerate() {
+            params.push(format!("FOLDER{i}={folder}"));
+        }
+        for (i, file) in extra_read_files.iter().enumerate() {
+            params.push(format!("EXTRA{i}={file}"));
+        }
+        if include_writes {
+            for (i, folder) in self.writes.iter().enumerate() {
+                params.push(format!("WRITE{i}={folder}"));
+            }
+        }
+        for (i, dir) in self.own.iter().enumerate() {
+            params.push(format!("OWN{i}={dir}"));
+        }
+        for (i, file) in self.keys.iter().enumerate() {
+            params.push(format!("KEY{i}={file}"));
+        }
+        params.push(format!("TMP={temp_path}"));
+        params.push(format!("MARK={mark_name}"));
+        params
+    }
+
     /// Build a Seatbelt profile and `-D KEY=VALUE` parameter bindings for an external stdio MCP server
     /// or custom executable tool running under this `View`. Never interpolates paths into profile text.
     /// Denies network, secrets, credential files, and Skein's own directories while permitting read-only
@@ -138,57 +182,12 @@ impl View {
         extra_read_files: &[String],
         mark_name: &str,
     ) -> (String, Vec<String>) {
-        let mut params = Vec::new();
-        let mut folders = String::new();
-        let mut parents = String::new();
-        for (index, folder) in self.folders.iter().enumerate() {
-            folders.push_str(&format!(" (subpath (param \"FOLDER{index}\"))"));
-            parents.push_str(&format!(" (path-ancestors (param \"FOLDER{index}\"))"));
-            params.push(format!("FOLDER{index}={folder}"));
-        }
-        let mut extras = String::new();
-        for (index, file) in extra_read_files.iter().enumerate() {
-            extras.push_str(&format!(" (literal (param \"EXTRA{index}\"))"));
-            parents.push_str(&format!(" (path-ancestors (param \"EXTRA{index}\"))"));
-            params.push(format!("EXTRA{index}={file}"));
-        }
-        let mut own = String::new();
-        for (index, dir) in self.own.iter().enumerate() {
-            own.push_str(&format!(" (subpath (param \"OWN{index}\"))"));
-            params.push(format!("OWN{index}={dir}"));
-        }
-        let mut keys = String::new();
-        for (index, file) in self.keys.iter().enumerate() {
-            keys.push_str(&format!(" (prefix (param \"KEY{index}\"))"));
-            params.push(format!("KEY{index}={file}"));
-        }
-        params.push(format!("TMP={}", temp_dir.display()));
-        params.push(format!("MARK={mark_name}"));
-        let git_config = git_config_rule();
-        let secrets = secret_rules();
-        let extra_rule = if extras.is_empty() {
-            String::new()
-        } else {
-            format!("(allow file-read* file-test-existence{extras})")
-        };
-        let folder_rule = if folders.is_empty() {
-            String::new()
-        } else {
-            format!("(allow file-read* file-test-existence{folders})")
-        };
-        let profile = format!(
-            r#"{BASE}
-(allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
-{folder_rule}
-{extra_rule}
-{git_config}
-(allow file-read* file-test-existence file-write* (subpath (param "TMP")))
-(allow mach-lookup (global-name (param "MARK")))
-(deny file-write-flags file-write-setugid)
-(deny file-clone (vnode-type DIRECTORY))
-{secrets}
-(deny file-read* file-test-existence file-write*{own}{keys})
-"#
+        let profile = self.build_profile(extra_read_files.len(), false, false);
+        let params = self.param_bindings(
+            &temp_dir.display().to_string(),
+            mark_name,
+            extra_read_files,
+            false,
         );
         (profile, params)
     }
@@ -291,32 +290,16 @@ impl View {
         let tmp = crate::sandbox::PrivateFolder::new()?;
         let tmp_path = plain_path(&tmp.0)?;
         let limit = limit.min(self.timeout);
+        let mark = Mark::new()?;
+        let mark_str = mark.name.to_str().map_err(|e| e.to_string())?;
         let mut argv = vec![
             "/usr/bin/sandbox-exec".to_string(),
             "-p".into(),
-            self.profile(),
+            self.build_profile(0, true, self.pages),
         ];
-        let mut define = |name: String, value: &str| {
+        for binding in self.param_bindings(&tmp_path, mark_str, &[], true) {
             argv.push("-D".into());
-            argv.push(format!("{name}={value}"));
-        };
-        for (index, folder) in self.folders.iter().enumerate() {
-            define(format!("FOLDER{index}"), folder);
-        }
-        for (index, folder) in self.writes.iter().enumerate() {
-            define(format!("WRITE{index}"), folder);
-        }
-        for (index, folder) in self.own.iter().enumerate() {
-            define(format!("OWN{index}"), folder);
-        }
-        define("TMP".into(), &tmp_path);
-        let mark = Mark::new()?;
-        define(
-            "MARK".into(),
-            mark.name.to_str().map_err(|e| e.to_string())?,
-        );
-        for (index, file) in self.keys.iter().enumerate() {
-            define(format!("KEY{index}"), file);
+            argv.push(binding);
         }
         argv.extend(["--", "/bin/sh", "-c", START, "sh"].map(String::from));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);

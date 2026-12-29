@@ -109,8 +109,7 @@ impl World for Skein {
                 if let Some(level) = effort {
                     self.pinned = (level != UNPINNED).then(|| level.clone());
                     keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
-                    (self.new_thread_models, self.new_role_shown) =
-                        (self.load_new_thread_models(), self.load_new_thread_role());
+                    self.reload_new_thread_defaults(None);
                 }
                 return Ok(PerformedAct {
                     at: now(),
@@ -124,8 +123,7 @@ impl World for Skein {
                 // saved.
                 let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
-                (self.new_thread_models, self.new_role_shown) =
-                    (self.load_new_thread_models(), self.load_new_thread_role());
+                self.reload_new_thread_defaults(None);
                 return Ok(PerformedAct {
                     at: now(),
                     id: String::new(),
@@ -135,8 +133,7 @@ impl World for Skein {
             Act::Effort { who, level } if who.is_empty() => {
                 self.pinned = (level != UNPINNED).then(|| level.clone());
                 keep(NEW_EFFORT, self.pinned.as_deref().unwrap_or(""))?;
-                (self.new_thread_models, self.new_role_shown) =
-                    (self.load_new_thread_models(), self.load_new_thread_role());
+                self.reload_new_thread_defaults(None);
                 return Ok(PerformedAct {
                     at: now(),
                     id: String::new(),
@@ -382,8 +379,7 @@ impl World for Skein {
                 if delegation.is_some() {
                     let _ = keep(NEW_DELEGATION, "");
                 }
-                (self.new_thread_models, self.new_role_shown) =
-                    (self.load_new_thread_models(), self.load_new_thread_role());
+                self.reload_new_thread_defaults(None);
             }
             Act::Start { name, text, with }
         } else if let Act::Fork { role, before, .. } = act {
@@ -437,32 +433,7 @@ impl World for Skein {
     }
 
     fn refresh_threads(&mut self) -> Result<(), String> {
-        self.check_left_threads();
-        let all = ask(&self.program, &["list", "-aj"])?;
-        let document = all.first().unwrap_or(&Value::Null);
-        let list = document["threads"]
-            .as_array()
-            .filter(|_| document["skein_list"] == real::VERSION)
-            .ok_or(OTHER_VERSION)?;
-        let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
-        self.leave();
-        for assignment in &mut all {
-            // Keep the conversation if the thread hasn't changed.
-            if let Some(old) = self
-                .all
-                .iter_mut()
-                .find(|o| o.name == assignment.name && same(&o.fact, &assignment.fact))
-            {
-                assignment.all = old.all.take();
-            }
-        }
-        // The list now shows these results.
-        self.ended.clear();
-        (self.all, self.asked_at) = (all, now());
-        (self.new_thread_models, self.new_role_shown) =
-            (self.load_new_thread_models(), self.load_new_thread_role());
-        self.unread.clear();
-        Ok(())
+        self.refresh_threads_with_roles(None)
     }
 
     fn refreshed_at(&self) -> Option<Ms> {
@@ -664,8 +635,7 @@ impl World for Skein {
 
     fn need_routes(&mut self, who: &str) -> Result<(), String> {
         if who.is_empty() {
-            (self.new_thread_models, self.new_role_shown) =
-                (self.load_new_thread_models(), self.load_new_thread_role());
+            self.reload_new_thread_defaults(None);
             return self
                 .new_thread_models
                 .as_ref()
@@ -852,9 +822,16 @@ impl World for Skein {
         if !out.status.success() {
             return Err(Failure::of(&out.stderr).error);
         }
-        (self.new_thread_models, self.new_role_shown) =
-            (self.load_new_thread_models(), self.load_new_thread_role());
-        self.need_roles(folder)
+        if folder.is_none() {
+            let all = roles(&self.program, None)?;
+            self.new_thread_models = self.load_new_thread_models();
+            self.new_role_shown = self.select_new_thread_role(&all);
+            self.roles = all;
+            Ok(())
+        } else {
+            self.reload_new_thread_defaults(None);
+            self.need_roles(folder)
+        }
     }
 
     fn others(&self, who: &str) -> Result<(Vec<Choice>, String), String> {
@@ -952,9 +929,10 @@ impl World for Skein {
         if !out.status.success() {
             return Err(Failure::of(&out.stderr).error);
         }
-        (self.new_thread_models, self.new_role_shown) =
-            (self.load_new_thread_models(), self.load_new_thread_role());
-        self.need_roles(None)?;
+        let all = roles(&self.program, None)?;
+        self.new_thread_models = self.load_new_thread_models();
+        self.new_role_shown = self.select_new_thread_role(&all);
+        self.roles = all;
         Ok(())
     }
 

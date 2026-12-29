@@ -155,11 +155,10 @@ fn read_session_file() -> String {
         .unwrap_or_default()
 }
 
-fn write_session_file(text: &str) -> Result<(), String> {
+fn write_private_file(to: &Path, text: &str, what: &str) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let to = session_file()?;
     let done = if text.is_empty() {
-        std::fs::remove_file(&to).or_else(|e| {
+        std::fs::remove_file(to).or_else(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
             } else {
@@ -167,8 +166,9 @@ fn write_session_file(text: &str) -> Result<(), String> {
             }
         })
     } else {
-        let dir = to.parent().ok_or("invalid session path")?;
-        let part = dir.join(format!("session.json.{}", std::process::id()));
+        let dir = to.parent().ok_or("invalid path")?;
+        let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+        let part = dir.join(format!("{name}.{}", std::process::id()));
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -181,10 +181,14 @@ fn write_session_file(text: &str) -> Result<(), String> {
                     .mode(0o600)
                     .open(&part)?;
                 file.write_all(text.as_bytes())?;
-                std::fs::rename(&part, &to)
+                std::fs::rename(&part, to)
             })
     };
-    done.map_err(|e| format!("Failed to save session state: {}: {e}", to.display()))
+    done.map_err(|e| format!("Failed to save {what}: {}: {e}", to.display()))
+}
+
+fn write_session_file(text: &str) -> Result<(), String> {
+    write_private_file(&session_file()?, text, "session state")
 }
 /// The user's favorite models, one per line.
 const FAVORITES: &str = "favorite.models";
@@ -204,35 +208,7 @@ fn read_draft(file: &str) -> String {
 
 /// Write a file atomically. If the text is empty, delete it.
 fn keep(file: &str, text: &str) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let (dir, private) = (drafts()?, 0o600);
-    let to = dir.join(file);
-    let done = if text.is_empty() {
-        std::fs::remove_file(&to).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })
-    } else {
-        let part = dir.join(format!("{file}.{}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .and_then(|()| {
-                let how = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(private)
-                    .open(&part);
-                how?.write_all(text.as_bytes())?;
-                std::fs::rename(&part, &to)
-            })
-    };
-    done.map_err(|e| format!("Failed to save your draft: {}: {e}", to.display()))
+    write_private_file(&drafts()?.join(file), text, "your draft")
 }
 
 /// For a new thread, `role` and `pinned` are the selected role and effort.
@@ -429,18 +405,22 @@ impl Skein {
     /// Use the `skein` next to this program, because one found through PATH could have a different version.
     pub fn open() -> Result<Self, String> {
         let mut skein = Self::empty()?;
-        // The role was selected in a different directory. If this project defines a role with the same name,
-        // the user hasn't seen that one.
-        if skein.role.is_some()
-            && roles(&skein.program, None)?
-                .iter()
-                .any(|role| role.project && Some(&role.name) == skein.role.as_ref())
-        {
-            skein.role = None;
+        // Load roles once on startup so we both clear shadowed project roles and cache capabilities
+        // without spawning `skein role -j` two or three times.
+        let initial_roles = roles(&skein.program, None);
+        if let Ok(all) = &initial_roles {
+            if skein.role.is_some()
+                && all
+                    .iter()
+                    .any(|role| role.project && Some(&role.name) == skein.role.as_ref())
+            {
+                skein.role = None;
+            }
+        } else if skein.role.is_some() {
+            initial_roles?;
+            unreachable!();
         }
-        skein.refresh_threads()?;
-        // Cache the roles so that hints and menus can inspect their capabilities without another command.
-        let _ = skein.need_roles(None);
+        skein.refresh_threads_with_roles(initial_roles.ok())?;
         Ok(skein)
     }
 
@@ -479,9 +459,8 @@ impl Skein {
         )
     }
 
-    /// The default role for a new thread in this directory, and the role that will be used.
-    fn load_new_thread_role(&self) -> Option<(String, Choice)> {
-        let all = roles(&self.program, None).ok()?;
+    /// Select the default role and effective role for a new thread from an already-loaded role list.
+    fn select_new_thread_role(&self, all: &[Choice]) -> Option<(String, Choice)> {
         let default_choice = all
             .iter()
             .find(|r| r.selected)
@@ -490,6 +469,53 @@ impl Skein {
         let role = self.role.as_ref().unwrap_or(&default_choice);
         let role = all.iter().find(|r| r.name == *role)?.clone();
         Some((default_choice, role))
+    }
+
+    /// The default role for a new thread in this directory, and the role that will be used.
+    fn load_new_thread_role(&self) -> Option<(String, Choice)> {
+        let all = roles(&self.program, None).ok()?;
+        self.select_new_thread_role(&all)
+    }
+
+    /// Refresh the new-thread models and role list in a single `skein role -j` call.
+    fn reload_new_thread_defaults(&mut self, prefetched_roles: Option<Vec<Choice>>) {
+        self.new_thread_models = self.load_new_thread_models();
+        let all = prefetched_roles.or_else(|| roles(&self.program, None).ok());
+        self.new_role_shown = all.as_deref().and_then(|a| self.select_new_thread_role(a));
+        if let Some(all) = all {
+            self.roles = all;
+        }
+    }
+
+    fn refresh_threads_with_roles(
+        &mut self,
+        prefetched_roles: Option<Vec<Choice>>,
+    ) -> Result<(), String> {
+        self.check_left_threads();
+        let all = ask(&self.program, &["list", "-aj"])?;
+        let document = all.first().unwrap_or(&Value::Null);
+        let list = document["threads"]
+            .as_array()
+            .filter(|_| document["skein_list"] == real::VERSION)
+            .ok_or(OTHER_VERSION)?;
+        let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
+        self.leave();
+        for assignment in &mut all {
+            // Keep the conversation if the thread hasn't changed.
+            if let Some(old) = self
+                .all
+                .iter_mut()
+                .find(|o| o.name == assignment.name && same(&o.fact, &assignment.fact))
+            {
+                assignment.all = old.all.take();
+            }
+        }
+        // The list now shows these results.
+        self.ended.clear();
+        (self.all, self.asked_at) = (all, now());
+        self.reload_new_thread_defaults(prefetched_roles);
+        self.unread.clear();
+        Ok(())
     }
 
     fn default_role_name(&self) -> &str {
