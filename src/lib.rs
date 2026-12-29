@@ -10,6 +10,7 @@ pub mod clarify;
 pub mod config;
 pub mod context_usage;
 pub mod credential;
+pub mod dns;
 pub mod durability;
 pub mod engine;
 pub mod events;

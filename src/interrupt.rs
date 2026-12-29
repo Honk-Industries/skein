@@ -21,6 +21,12 @@ pub(crate) fn wake() {
     }
 }
 
+/// Read end of the signal wake pipe, or `-1` if it has not been initialized yet.
+#[cfg(target_os = "macos")]
+pub(crate) fn wake_fd() -> libc::c_int {
+    WAKE[0].load(Ordering::SeqCst)
+}
+
 /// The first signal requests cancellation at the next safe point. A second Ctrl-C terminates the process
 /// immediately, and the result of the interrupted step is then recorded as unknown. Repeated SIGTERM has no
 /// additional effect, because it can be sent by two windows that stop the same thread.

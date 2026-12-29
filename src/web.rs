@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::{symlink, DirBuilderExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -425,13 +425,11 @@ pub fn is_public(ip: IpAddr) -> bool {
 
 /// Resolve the host name of a site once. If any of its addresses isn't public, the request is rejected,
 /// because it could be used to access the local network.
-fn resolve(site: &str) -> Result<Vec<SocketAddr>, String> {
+fn resolve(site: &str, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
     let addrs = match pretend().map(|p| p.numbers(site)) {
         Some(addrs) => addrs,
-        None => (site, 443)
-            .to_socket_addrs()
-            .map_err(|error| crate::prompts::errors::web_dns_failed(site, &error))?
-            .collect(),
+        None => crate::dns::resolve_host(site, 443, timeout)
+            .map_err(|error| crate::prompts::errors::web_dns_failed(site, &error))?,
     };
     match addrs.iter().find(|addr| !is_public(addr.ip())) {
         _ if addrs.is_empty() => Err(crate::prompts::errors::web_dns_empty(site)),
@@ -515,7 +513,7 @@ fn pinned_client(
     address: &Address,
     time: Duration,
 ) -> Result<(String, ureq::Agent, Vec<SocketAddr>), String> {
-    let numbers = resolve(address.site())?;
+    let numbers = resolve(address.site(), time)?;
     let (url, to) = match pretend() {
         Some(p) => (address.0.replacen("https", "http", 1), vec![p.at]),
         None => (address.0.clone(), numbers.clone()),

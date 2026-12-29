@@ -6,19 +6,24 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The maximum size of a response.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The HTTP client for providers and price lists, without redirects, proxies or retries. Public web pages are
-/// requested separately (`web`).
-pub(super) fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .timeout(timeout)
-        .build()
+/// Shared HTTP client for providers and price lists, without redirects or proxies.
+/// Reuses the TLS configuration, session cache, and connection pool across requests, and uses
+/// `crate::dns::resolve_netloc` (`DNSServiceGetAddrInfo` on macOS).
+pub(super) fn client() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .resolver(crate::dns::resolve_netloc)
+            .redirects(0)
+            .try_proxy_from_env(false)
+            .build()
+    })
 }
 
 /// Retrieve public JSON without a key. `None` if it doesn't exist.
@@ -28,8 +33,9 @@ pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
 
 /// Request a JSON document, with an access token if one is given. `None`: it doesn't exist.
 pub(super) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, String> {
-    let mut asked = agent(Duration::from_secs(20))
+    let mut asked = client()
         .get(url)
+        .timeout(Duration::from_secs(20))
         .set("Accept", "application/json");
     if let Some(token) = token {
         asked = asked.set("Authorization", &format!("Bearer {token}"));

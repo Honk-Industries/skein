@@ -259,8 +259,9 @@ pub fn dispatch(
     } else {
         "application/json"
     };
-    let mut req = http_api::agent(timeout)
+    let mut req = http_api::client()
         .post(&format!("{}/{path}", route.base_url.trim_end_matches('/')))
+        .timeout(timeout)
         .set("Content-Type", "application/json")
         .set("Accept", accept)
         .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")));

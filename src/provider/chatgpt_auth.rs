@@ -4,7 +4,7 @@
 //! request that needs it, never on a timer. OpenAI replaces the refresh token with every use. Therefore, a
 //! renewal whose result is unknown is not repeated, because the old token may already have been used.
 
-use super::http::{agent, reply_object};
+use super::http::{client, reply_object};
 use crate::config::is_loopback_base_url;
 use crate::credential::{bad, is_plain, read_private};
 use crate::durability::{durable_sync_dir, durable_sync_file, ExclusiveLock};
@@ -159,8 +159,9 @@ fn try_renew(path: &str, url: &str, needed: Duration, sent: &mut bool) -> Result
         ("refresh_token", &refresh_token),
         ("resource", RESOURCE),
     ];
-    let answer = agent(TIMEOUT)
+    let answer = client()
         .post(url)
+        .timeout(TIMEOUT)
         .set("User-Agent", concat!("skein/", env!("CARGO_PKG_VERSION")))
         .send_form(&form);
     let (status, body) = match answer {
