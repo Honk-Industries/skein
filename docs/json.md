@@ -17,6 +17,7 @@ version is not interpreted.
 | `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
 | `skein role -j` | `skein_role: 1` |
 | `skein role -j NAME` | `skein_role: 3` |
+| `skein role --preview -j [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
 | `skein cost -j` | `skein_cost: 1` |
 | `skein stats -j` | `skein_stats: 1` |
 | `skein diff -j NAME` | `skein_diff: 1` |
@@ -152,7 +153,7 @@ The event bodies are:
 | `event` | Required and optional fields beyond the envelope |
 |---|---|
 | `began` | `role: string\|null`, `version: string\|null`, `forked_from: Origin\|null` |
-| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set |
+| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[view_notice: string]` omitted when null |
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
@@ -175,6 +176,9 @@ The event bodies are:
 | `withdrawn` | `id: string`, `why: string` |
 | `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
+
+`view_notice` explains why a lead thread has no local file access although its role names a view that contains an
+excluded directory. It is omitted when there is no such notice.
 
 `differs_kind` classifies a non-null `differs` value on `reply` (omitted when `differs` is null). `"mismatch"` means that a requested
 effort or service tier differed from what the provider reported. `"info"` means that no service tier
@@ -262,6 +266,8 @@ Page form, `skein role -j NAME`, version 3:
 | `facts` | `array<[string, string]>` (label, value) | required |
 | `prompt` | `string` | required |
 | `file` | `string`\|`null` | required |
+| `inherits` | `string`\|`null` | required; null when the role defines its own routes |
+| `prompt_source` | `string`: `project`, `user` or `built-in` | required |
 | `settings` | `array<Setting>` | required |
 | `followers` | `array<string>` | required |
 | `user` | `boolean` | required |
@@ -270,8 +276,27 @@ Page form, `skein role -j NAME`, version 3:
 `Setting`: `group: string`, `key: string`, `label: string`, `about: string`, `is: string`,
 `choices: array<SettingChoice>`, `many: boolean`, `reset: SettingReset|null`.
 `SettingChoice`: `value: string`, `description: string`, `on: boolean`,
-`adds_permissions: string|null`, `sets: string|null`.
+`adds_permissions: string|null`, `sets: string|null`, `[removes_from: array<string>]`.
+`removes_from` is present only when removing the selected route also affects dependent settings. Its entries are
+display labels such as `Lead model` and `Worker models`.
 `SettingReset`: `is: string|null`, `adds_permissions: string|null`.
+
+## `skein_role_preview` (version 1)
+
+Preview form, `skein role --preview -j [--prune] [-s ...] NAME`:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_role_preview` | integer `1` | required |
+| `name` | `string` | required |
+| `adds_permissions` | `array<string>` | required |
+| `followers` | `array<string>` | required |
+| `pruned` | `array<string>` | required |
+| `user` | `boolean` | required |
+
+The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
+increases across the whole batch. `followers` names the roles that inherit from this role. `pruned` lists dependent
+settings cleaned up by `--prune`. `user` reports whether the current role is one of the user's own roles.
 
 ## `skein_cost` (version 1)
 

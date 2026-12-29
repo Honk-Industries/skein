@@ -85,6 +85,8 @@
 .Op Fl e
 .Op Fl r Ar role
 .Op Fl s Ar setting Ns = Ns Ar value
+.Op Fl -prune
+.Op Fl -preview
 .Op Ar role
 .Nm
 .Cm refresh
@@ -152,7 +154,12 @@ it.
 Public web pages are read by subagents that have no access to files, and only if
 the role allows it.
 In the home directory, which can't be exposed to commands as a whole, a new
-thread is a conversation without file access.
+thread uses
+.Cm talk
+by default and has no file access.
+A read-only role with web or search enabled can instead research from an
+excluded directory without local file access; see
+.Sx Roles .
 .Pp
 Each question starts a
 .Ar thread ,
@@ -399,9 +406,13 @@ directory, and its prompt.
 opens the prompt in your editor, or with
 .Fl j
 the JSON settings file.
-If the role is new, belongs to the project or is built in, a copy is first added
-to your own roles; the settings of a project role can only be changed in the
-project.
+A project role can be changed only in its project files.
+For a built-in role, editing the settings creates your own JSON settings file.
+The role keeps its built-in prompt, including later updates from
+.Nm ,
+until you edit the prompt itself.
+Editing the prompt creates your own prompt file and ends those automatic prompt
+updates.
 If the edited settings give the role additional permissions, they are listed and
 must be confirmed in a terminal.
 If they are not, or if the settings are invalid, the role is not changed, and
@@ -416,6 +427,27 @@ change a setting of a role without editing its file.
 An empty value resets the setting to that of the built-in role with this name,
 to the inherited value, or to the default.
 The option can be repeated.
+Skein applies all repeated options as one atomic batch.
+It applies route changes before settings that depend on those routes.
+If any change is invalid, no file is written.
+.Pp
+.Fl -prune
+allows the batch to remove routes that are still named by
+.Cm preferred_model
+or
+.Cm subagents .
+It clears
+.Cm preferred_model
+if it names a removed route, and removes deleted routes from
+.Cm subagents .
+Without this option, such a batch fails and writes nothing.
+.Pp
+.Fl -preview
+validates the requested changes and prints a JSON document.
+The document lists additional permissions, roles that inherit from this role,
+and any pruning.
+It writes no role or prompt file.
+.Pp
 The settings are:
 .Pp
 .Bl -tag -width "routes, subagents" -compact
@@ -450,12 +482,20 @@ The name of a search service, or
 .It Cm routes , subagents
 Route names, separated by commas
 .It Cm default
-The route used first
+The lead model.
+This overrides
+.Cm preferred_model .
+Skein places the selected route first in
+.Cm routes ,
+and adds it there if it is a configured route that the role does not allow yet.
 .It Cm preferred_model
 Preferred route within
 .Cm routes ,
 or
-.Li default
+.Li default .
+The lead model setting,
+.Cm default ,
+manages this preference together with route order.
 .It Cm effort
 The preferred reasoning effort
 .It Cm delegate_roles
@@ -625,6 +665,15 @@ By default, this is refused.
 .It Fl -later
 If the thread is working, deliver the message after the current turn, as a turn
 of its own with new limits and the settings in effect at that time.
+.It Fl -prune
+With
+.Cm role ,
+remove deleted routes from dependent settings; see
+.Cm role .
+.It Fl -preview
+With
+.Cm role ,
+print a JSON preview of the requested changes without writing any files.
 .It Fl a
 Include threads that were put away or, with
 .Cm model ,
@@ -693,7 +742,8 @@ or, where the current directory can't be exposed to commands, such as the home
 directory,
 .Sq talk .
 .It Fl s Ar setting Ns = Ns Ar value
-Change a setting of a role; see
+Change a setting of a role.
+Repeated options form one atomic batch; see
 .Cm role .
 .It Fl t Ar tier
 Request the OpenRouter service tier
@@ -834,16 +884,62 @@ only when it is done.
 .Ic /role
 lists the roles.
 .Aq Right
-shows everything a role can do, and each setting can be changed there.
-A change that extends the permissions of a role is described first and requires
-a second
-.Aq Enter .
+shows the role page.
+The settings are grouped under Lead & Models, Delegation, Capabilities, and
+Limits & Spending.
+Lead model manages both the default route and
+.Cm preferred_model ;
+see
+.Cm role .
+Source & Files contains the prompt and JSON settings entries.
+Project roles are read-only.
+.Pp
+On a setting,
+.Aq Enter
+or
+.Aq Right
+opens the inline editor.
+The up and down arrows choose a row.
+.Aq Space
+or
+.Aq Enter
+selects the highlighted choice.
+For a setting with several values, these keys toggle the choice and leave the
+editor open.
+.Aq Left
+or
+.Aq Esc
+closes the editor.
+Numeric settings also accept a typed positive number.
+.Ql r
+queues a reset of the selected setting.
+.Pp
+Changes remain pending until you press
+.Ql s .
+This saves all pending changes as one atomic batch.
+If the batch increases permissions, Skein first shows one confirmation for the
+whole batch.
+It lists every added permission, roles that inherit from this role, and any
+pruning of dependent settings.
+.Aq Enter
+saves all changes;
+.Aq Esc
+returns without saving and keeps the changes pending.
+.Pp
+.Ql e
+edits the prompt, and
+.Ql E
+edits the JSON settings.
+These commands follow the same built-in override and permission confirmation
+rules as
+.Cm role -e .
+Project roles can be changed only in their project files.
 .Ss Subagents
 In a role with file access, the model can start up to eight subagents at a time.
 Subagents use the same model or another one, and work on parts of the question
 in parallel.
-In a role without file access, subagents can only be sent to the web, if the
-role allows it.
+In a role without file access, subagents can only retrieve public material, and
+only if the role allows web or search.
 You can ask for subagents explicitly or leave the decision to the model.
 Subagents named with
 .Fl w ,
@@ -1307,7 +1403,7 @@ The prompt, which precedes your messages.
 .It Cm view
 What commands can access.
 Without a view, the model has no access to files and can't run commands.
-It can then start subagents only for the web, if
+It can then start subagents only to retrieve public material, if
 .Cm web
 or
 .Cm search
@@ -1333,6 +1429,31 @@ lists those of the directories in which files can also be changed.
 is the timeout for one command, 60 by default, and
 .Cm max_output_bytes
 the amount of its output that is kept, 16384 by default.
+.Pp
+If a read-only role names a view that contains an excluded directory, such as
+the directory named by
+.Ev HOME ,
+and
+.Cm web
+or
+.Cm search
+is enabled, Skein runs the thread without local file access.
+It uses
+.Cm view
+.Li null
+for that thread.
+The lead runs no local commands.
+Only web or search subagents can retrieve public material.
+Skein removes any prompt inherited from a file-reading parent and keeps only
+the role's own prompt.
+It displays and records an explicit notice that explains the excluded
+directory.
+If neither
+.Cm web
+nor
+.Cm search
+is enabled, Skein rejects the thread while planning it.
+It creates no thread and sends no request.
 .It Cm limits
 The limits for one turn:
 .Cm max_requests ,
