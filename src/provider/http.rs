@@ -163,10 +163,13 @@ pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
     if reply.status != ReplyStatus::Completed && ends_in_it() {
         return true;
     }
-    let holds = |v: serde_json::Result<String>| v.map_or(true, |s| s.contains(key));
-    let decoded_holds =
-        |s: &str| serde_json::from_str::<Value>(s).is_ok_and(|v| holds(serde_json::to_string(&v)));
-    holds(serde_json::to_string(reply))
+    let has_key = |s: &str| s.contains(key);
+    let decoded_holds = |s: &str| {
+        has_key(s)
+            || (s.contains('\\')
+                && serde_json::from_str::<Value>(s).is_ok_and(|v| any(&v, &has_key)))
+    };
+    serde_json::to_string(reply).map_or(true, |s| has_key(&s))
         || decoded_holds(&reply.raw)
         || reply
             .raw

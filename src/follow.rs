@@ -225,11 +225,19 @@ impl Live {
             Api::ClaudeCode => text.push_str(v["delta"]["text"].as_str().unwrap_or_default()),
         }
         let end = match &self.key {
-            Some(key) if text.contains(key.as_str()) => {
-                self.file = None;
-                return;
+            Some(key) => {
+                // Only scan the newly appended tail plus `key.len()` overlap so streaming stays O(N).
+                let start = self.written.saturating_sub(key.len());
+                let key_bytes = key.as_bytes();
+                if text.as_bytes()[start..]
+                    .windows(key_bytes.len())
+                    .any(|w| w == key_bytes)
+                {
+                    self.file = None;
+                    return;
+                }
+                text.len() - begun(&text, key)
             }
-            Some(key) => text.len() - begun(&text, key),
             None => text.len(),
         };
         // After a stop request, the rest is no longer needed, and the file may already belong to another
@@ -261,30 +269,45 @@ impl Live {
 #[derive(Default)]
 struct Partial {
     effect: String,
+    header_end: usize,
     told: usize,
 }
 
 impl Partial {
-    /// New text, if it belongs to a request that is still open. The file is always read from the beginning,
-    /// because it is small and may contain a different response by now.
+    /// New text, if it belongs to a request that is still open. Verifies the effect header and reads only
+    /// newly appended bytes when the response continues, avoiding O(N^2) re-reads during long streams.
     fn new_text(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
-        let mut raw = vec![0; live.metadata().ok()?.len() as usize];
-        let count = live.read_at(&mut raw, 0).ok()?;
-        raw.truncate(count);
-        let end = raw.iter().position(|&b| b == b'\n')?;
-        let effect = std::str::from_utf8(&raw[..end])
+        let len = live.metadata().ok()?.len() as usize;
+        if len == 0 {
+            return None;
+        }
+        // Check the effect header first (at most 256 bytes); a new request replaces the file from offset 0.
+        let mut head = [0u8; 256];
+        let head_n = live.read_at(&mut head, 0).ok()?;
+        let end = head[..head_n].iter().position(|&b| b == b'\n')?;
+        let effect = std::str::from_utf8(&head[..end])
             .ok()
             .filter(|id| open(id))?;
-        let text = &raw[end + 1..];
-        // The last character may be incomplete.
-        let whole = std::str::from_utf8(text).map_or_else(|e| e.valid_up_to(), str::len);
-        if effect != self.effect {
-            (self.effect, self.told) = (effect.to_string(), 0);
+        let body_start = end + 1;
+        if effect != self.effect || self.header_end != body_start || len < body_start + self.told {
+            self.effect = effect.to_string();
+            self.header_end = body_start;
+            self.told = 0;
         }
-        let new = String::from_utf8(text.get(self.told..whole)?.to_vec())
-            .ok()
-            .filter(|t| !t.is_empty())?;
-        self.told = whole;
+        let read_from = self.header_end + self.told;
+        if len <= read_from {
+            return None;
+        }
+        let mut delta = vec![0u8; len - read_from];
+        let count = live.read_at(&mut delta, read_from as u64).ok()?;
+        delta.truncate(count);
+        // The last UTF-8 character may be incomplete.
+        let whole = std::str::from_utf8(&delta).map_or_else(|e| e.valid_up_to(), str::len);
+        if whole == 0 {
+            return None;
+        }
+        let new = String::from_utf8(delta[..whole].to_vec()).ok()?;
+        self.told += whole;
         Some((&self.effect, new))
     }
 }

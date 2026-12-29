@@ -122,24 +122,16 @@ fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
         .collect()
 }
 
-/// Run a program in its own process group. Only three descriptors are open. Standard output and standard
-/// error share one pipe. Standard input never provides data, but is closed if Skein exits. Returns after all
-/// processes started by the command have ended.
-///
-/// The program has no connection to launchd. The sandbox can restrict which services launchd looks up, but not
-/// other queries, and launchd discloses the environment of the user's jobs. A process inherits the connection
-/// twice: as the bootstrap port and as one of the registered ports, which `mach_ports_lookup` returns. The
-/// shell in `exec::START` also loses the registered ports when it forks, but this is not documented. A process
-/// also inherits exception ports, which lead to the crash reporter or a debugger, so they are removed too.
-pub(crate) fn run_group(
+/// Spawn a confined child via `posix_spawn` with `stdin_fd`/`stdout_fd`/`stderr_fd` duplicated onto
+/// descriptors 0/1/2, `POSIX_SPAWN_CLOEXEC_DEFAULT`, its own process group, default `SIGPIPE`,
+/// and stripped Mach bootstrap, registered, and exception ports (no launchd connection).
+fn spawn_confined(
+    what: &str,
     argv: &[String],
     env: &[String],
     folder: &str,
-    limit: Duration,
-    max_output: usize,
-    cancelled: fn() -> bool,
-    mark: &Mark,
-) -> Result<Finished, String> {
+    stdio: [libc::c_int; 3],
+) -> Result<libc::pid_t, String> {
     let (argv, env) = (c_strings(argv)?, c_strings(env)?);
     let folder = c_strings(&[folder.to_string()])?;
     let pointers = |all: &[CString]| -> Vec<*mut libc::c_char> {
@@ -148,32 +140,21 @@ pub(crate) fn run_group(
             .chain([std::ptr::null_mut()])
             .collect()
     };
-    let (mut out, out_end) = create_cloexec_pipe_above_stdio()?;
-    let (child_stdin, _held_open) = create_cloexec_pipe_above_stdio()?;
-    if unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
-        return Err(format!(
-            "make the pipe non-blocking: {}",
-            Error::last_os_error()
-        ));
-    }
-
     let mut actions = SpawnFileActions::new()?;
     let mut attr = SpawnAttr::new()?;
     let mut pid: libc::pid_t = 0;
     unsafe {
         let raw = &mut actions.raw;
-        check(
-            "connect input",
-            libc::posix_spawn_file_actions_adddup2(raw, child_stdin.as_raw_fd(), 0),
-        )?;
-        check(
-            "connect output",
-            libc::posix_spawn_file_actions_adddup2(raw, out_end.0, 1),
-        )?;
-        check(
-            "connect errors",
-            libc::posix_spawn_file_actions_adddup2(raw, out_end.0, 2),
-        )?;
+        for (target, label) in [
+            (0, "connect input"),
+            (1, "connect output"),
+            (2, "connect errors"),
+        ] {
+            check(
+                label,
+                libc::posix_spawn_file_actions_adddup2(raw, stdio[target], target as libc::c_int),
+            )?;
+        }
         check(
             "change the directory",
             libc::posix_spawn_file_actions_addchdir_np(raw, folder[0].as_ptr()),
@@ -196,26 +177,32 @@ pub(crate) fn run_group(
         )?;
         const NONE: u32 = 0;
         const TASK_BOOTSTRAP_PORT: libc::c_int = 4;
-        let rc = posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT);
-        check("remove the bootstrap port", rc)?;
+        check(
+            "remove the bootstrap port",
+            posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT),
+        )?;
         let mut none = [NONE; 3];
-        let rc = posix_spawnattr_set_registered_ports_np(
-            &mut attr.raw,
-            none.as_mut_ptr(),
-            none.len() as u32,
-        );
-        check("remove the registered ports", rc)?;
+        check(
+            "remove the registered ports",
+            posix_spawnattr_set_registered_ports_np(
+                &mut attr.raw,
+                none.as_mut_ptr(),
+                none.len() as u32,
+            ),
+        )?;
         // Every kind of exception, including resource limits and crash reports.
         const ALL_EXCEPTIONS: u32 = 0x3ffe;
         const EXCEPTION_DEFAULT: libc::c_int = 1;
-        let rc = posix_spawnattr_setexceptionports_np(
-            &mut attr.raw,
-            ALL_EXCEPTIONS,
-            NONE,
-            EXCEPTION_DEFAULT,
-            0,
-        );
-        check("remove the exception ports", rc)?;
+        check(
+            "remove the exception ports",
+            posix_spawnattr_setexceptionports_np(
+                &mut attr.raw,
+                ALL_EXCEPTIONS,
+                NONE,
+                EXCEPTION_DEFAULT,
+                0,
+            ),
+        )?;
         let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
             | libc::POSIX_SPAWN_SETPGROUP
             | libc::POSIX_SPAWN_SETSIGDEF
@@ -226,7 +213,7 @@ pub(crate) fn run_group(
         )?;
         let (argv, env) = (pointers(&argv), pointers(&env));
         check(
-            "start the command",
+            what,
             libc::posix_spawn(
                 &mut pid,
                 argv[0],
@@ -237,6 +224,42 @@ pub(crate) fn run_group(
             ),
         )?;
     }
+    Ok(pid)
+}
+
+/// Run a program in its own process group. Only three descriptors are open. Standard output and standard
+/// error share one pipe. Standard input never provides data, but is closed if Skein exits. Returns after all
+/// processes started by the command have ended.
+///
+/// The program has no connection to launchd. The sandbox can restrict which services launchd looks up, but not
+/// other queries, and launchd discloses the environment of the user's jobs. A process inherits the connection
+/// twice: as the bootstrap port and as one of the registered ports, which `mach_ports_lookup` returns. The
+/// shell in `exec::START` also loses the registered ports when it forks, but this is not documented. A process
+/// also inherits exception ports, which lead to the crash reporter or a debugger, so they are removed too.
+pub(crate) fn run_group(
+    argv: &[String],
+    env: &[String],
+    folder: &str,
+    limit: Duration,
+    max_output: usize,
+    cancelled: fn() -> bool,
+    mark: &Mark,
+) -> Result<Finished, String> {
+    let (mut out, out_end) = create_cloexec_pipe_above_stdio()?;
+    let (child_stdin, _held_open) = create_cloexec_pipe_above_stdio()?;
+    if unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(format!(
+            "make the pipe non-blocking: {}",
+            Error::last_os_error()
+        ));
+    }
+    let pid = spawn_confined(
+        "start the command",
+        argv,
+        env,
+        folder,
+        [child_stdin.as_raw_fd(), out_end.0, out_end.0],
+    )?;
     drop(out_end);
     let group = Group { pid };
 
@@ -294,96 +317,20 @@ pub(crate) fn spawn_confined_pipes(
     env: &[String],
     folder: &str,
 ) -> Result<ConfinedPipesChild, String> {
-    let (argv, env) = (c_strings(argv)?, c_strings(env)?);
-    let folder = c_strings(&[folder.to_string()])?;
-    let pointers = |all: &[CString]| -> Vec<*mut libc::c_char> {
-        all.iter()
-            .map(|s| s.as_ptr().cast_mut())
-            .chain([std::ptr::null_mut()])
-            .collect()
-    };
     let (child_stdin, parent_stdin_fd) = create_cloexec_pipe_above_stdio()?;
     let (parent_stdout, child_stdout_fd) = create_cloexec_pipe_above_stdio()?;
     let (parent_stderr, child_stderr_fd) = create_cloexec_pipe_above_stdio()?;
-
-    let mut actions = SpawnFileActions::new()?;
-    let mut attr = SpawnAttr::new()?;
-    let mut pid: libc::pid_t = 0;
-    unsafe {
-        let raw = &mut actions.raw;
-        check(
-            "connect stdin",
-            libc::posix_spawn_file_actions_adddup2(raw, child_stdin.as_raw_fd(), 0),
-        )?;
-        check(
-            "connect stdout",
-            libc::posix_spawn_file_actions_adddup2(raw, child_stdout_fd.0, 1),
-        )?;
-        check(
-            "connect stderr",
-            libc::posix_spawn_file_actions_adddup2(raw, child_stderr_fd.0, 2),
-        )?;
-        check(
-            "change the directory",
-            libc::posix_spawn_file_actions_addchdir_np(raw, folder[0].as_ptr()),
-        )?;
-        let mut signals: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut signals);
-        check(
-            "clear the signal mask",
-            libc::posix_spawnattr_setsigmask(&mut attr.raw, &signals),
-        )?;
-        libc::sigaddset(&mut signals, libc::SIGPIPE);
-        check(
-            "reset SIGPIPE",
-            libc::posix_spawnattr_setsigdefault(&mut attr.raw, &signals),
-        )?;
-        check(
-            "set the process group",
-            libc::posix_spawnattr_setpgroup(&mut attr.raw, 0),
-        )?;
-        const NONE: u32 = 0;
-        const TASK_BOOTSTRAP_PORT: libc::c_int = 4;
-        let rc = posix_spawnattr_setspecialport_np(&mut attr.raw, NONE, TASK_BOOTSTRAP_PORT);
-        check("remove the bootstrap port", rc)?;
-        let mut none = [NONE; 3];
-        let rc = posix_spawnattr_set_registered_ports_np(
-            &mut attr.raw,
-            none.as_mut_ptr(),
-            none.len() as u32,
-        );
-        check("remove the registered ports", rc)?;
-        const ALL_EXCEPTIONS: u32 = 0x3ffe;
-        const EXCEPTION_DEFAULT: libc::c_int = 1;
-        let rc = posix_spawnattr_setexceptionports_np(
-            &mut attr.raw,
-            ALL_EXCEPTIONS,
-            NONE,
-            EXCEPTION_DEFAULT,
-            0,
-        );
-        check("remove the exception ports", rc)?;
-        let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
-            | libc::POSIX_SPAWN_SETPGROUP
-            | libc::POSIX_SPAWN_SETSIGDEF
-            | libc::POSIX_SPAWN_SETSIGMASK;
-        check(
-            "set spawn flags",
-            libc::posix_spawnattr_setflags(&mut attr.raw, flags as libc::c_short),
-        )?;
-        let (argv, env) = (pointers(&argv), pointers(&env));
-        check(
-            "start external process",
-            libc::posix_spawn(
-                &mut pid,
-                argv[0],
-                &actions.raw,
-                &attr.raw,
-                argv.as_ptr(),
-                env.as_ptr(),
-            ),
-        )?;
-    }
+    let pid = spawn_confined(
+        "start external process",
+        argv,
+        env,
+        folder,
+        [
+            child_stdin.as_raw_fd(),
+            child_stdout_fd.0,
+            child_stderr_fd.0,
+        ],
+    )?;
     drop(child_stdin);
     drop(child_stdout_fd);
     drop(child_stderr_fd);
@@ -486,11 +433,13 @@ impl Mark {
     }
 
     /// Terminate all processes in this sandbox, repeating until none are left.
+    /// Two consecutive empty passes confirm a clean exit; if any stray process is found and killed,
+    /// three consecutive empty passes are required to guard against fork-and-exit races.
     pub(crate) fn end_all(&self) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(5);
-        // A process that forks and exits during the iteration can be missed, so check again.
+        let mut target = 2;
         let mut none = 0;
-        while none < 3 {
+        while none < target {
             if Instant::now() > until {
                 return Err("failed to terminate a process started by the command".to_string());
             }
@@ -498,11 +447,14 @@ impl Mark {
                 .into_iter()
                 .filter(|&p| self.is_on(p))
                 .collect();
-            none = if ours.is_empty() { none + 1 } else { 0 };
-            for pid in &ours {
-                unsafe { libc::kill(*pid, libc::SIGKILL) };
-            }
-            if !ours.is_empty() {
+            if ours.is_empty() {
+                none += 1;
+            } else {
+                target = 3;
+                none = 0;
+                for pid in &ours {
+                    unsafe { libc::kill(*pid, libc::SIGKILL) };
+                }
                 // A process still exists for a short time after it was killed.
                 std::thread::sleep(Duration::from_millis(1));
             }

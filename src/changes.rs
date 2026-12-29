@@ -260,12 +260,16 @@ fn reader(folders: &[String]) -> Result<View, String> {
     View::open(&settings, None)
 }
 
-/// For small files, most of the time is spent waiting for the disk, so four threads work in parallel.
+/// For small files, most of the time is spent waiting for the disk, so up to four threads work in parallel.
+/// Small batches run directly on the current thread to avoid needless thread-creation overhead.
 fn in_parallel<T: Sync, R: Send>(
     all: &[T],
     work: impl Fn(&T) -> Result<R, String> + Sync,
 ) -> Result<Vec<R>, String> {
     const MIN_PER_THREAD: usize = 64;
+    if all.len() <= MIN_PER_THREAD {
+        return all.iter().map(work).collect();
+    }
     let share = all.len().div_ceil(4).max(MIN_PER_THREAD);
     let done: Result<Vec<Vec<R>>, String> = std::thread::scope(|s| {
         let work = &work;

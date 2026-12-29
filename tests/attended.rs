@@ -2523,10 +2523,12 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
         );
 
         // 3. `skein reply -d` on the `.invalid` thread (same path as the reported incident) ->
-        //    must NOT crash with SIGABRT; must record NotSent receipts and stop cleanly without an open Intent.
+        //    must NOT crash with SIGABRT; must record a NotSent receipt and fail cleanly without an open Intent.
         let o = h.skein("one", &["reply", "-d", &dns_name, "reply on dnsfail"]);
         assert!(o.status.success(), "count={count}: reply -d failed: {o:?}");
-        let state = h.until(&dns_name, "stopped");
+        let state = h.until(&dns_name, "failed");
+        assert_eq!(state["failure"]["category"], "transport");
+        assert_eq!(state["failure"]["phase"], "dns");
         assert_ne!(
             state["resend"],
             json!(true),

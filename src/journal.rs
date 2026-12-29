@@ -1388,15 +1388,19 @@ impl Reader {
         for frame in frames {
             let bad = |error: String| format!("refused_corruption: record {}: {error}", frame.seq);
             let stored;
-            let bytes = match serde_json::from_slice::<BlobRef>(frame.payload) {
-                Ok(reference) => {
+            let is_blob_ref = frame.payload.len() < 256 && frame.payload.starts_with(b"{\"blob\":");
+            let bytes = match is_blob_ref
+                .then(|| serde_json::from_slice::<BlobRef>(frame.payload).ok())
+                .flatten()
+            {
+                Some(reference) => {
                     stored = verify_blob_readonly(&self.dir, &reference.blob, reference.len)
                         .map_err(|error| {
                             format!("refused_dangling_blob (seq={}): {error}", frame.seq)
                         })?;
                     stored.as_slice()
                 }
-                Err(_) => frame.payload,
+                None => frame.payload,
             };
             let record: Stored =
                 serde_json::from_slice(bytes).map_err(|error| bad(error.to_string()))?;

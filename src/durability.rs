@@ -64,25 +64,31 @@ pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
 /// Open a file only if it is a regular file. A symbolic link could lead elsewhere, and opening a named pipe
 /// would block.
 pub fn plain_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
+    open_plain(path, how).map(|(file, _)| file)
+}
+
+fn open_plain(path: &Path, how: &mut OpenOptions) -> io::Result<(File, fs::Metadata)> {
     let file = how
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    match file.metadata()?.is_file() {
-        true => Ok(file),
-        false => Err(io::Error::other("not a regular file")),
+    let metadata = file.metadata()?;
+    if metadata.is_file() {
+        Ok((file, metadata))
+    } else {
+        Err(io::Error::other("not a regular file"))
     }
 }
 
 /// Like `plain_file`, for files that are written or locked. The file must not have additional hard links,
 /// because another process could then lock or modify it through a different path.
 pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
-    let file = plain_file(path, how)?;
-    let metadata = file.metadata()?;
-    match metadata.nlink() <= 1 && metadata.uid() == unsafe { libc::geteuid() } {
-        true => Ok(file),
-        false => Err(io::Error::other(
+    let (file, metadata) = open_plain(path, how)?;
+    if metadata.nlink() <= 1 && metadata.uid() == unsafe { libc::geteuid() } {
+        Ok(file)
+    } else {
+        Err(io::Error::other(
             "the file has additional hard links or belongs to another user",
-        )),
+        ))
     }
 }
 
@@ -269,9 +275,9 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// 16 random bytes in hexadecimal.
 pub fn random_hex() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| format!("read /dev/urandom: {error}"))?;
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err(format!("getentropy: {}", io::Error::last_os_error()));
+    }
     Ok(hex_encode(&bytes))
 }
 
