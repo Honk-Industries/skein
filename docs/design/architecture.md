@@ -31,11 +31,11 @@ Decisions about the journal:
 
 Work must outlive the window in which it was requested, any window must be able to follow it, and stopping it must take effect promptly.
 
-The first implementation used a hidden command that received a job as JSON, a file that requested a stop, a thread that polled for the file, and request identifiers to detect duplicates. In rare cases it sent a repeated request twice, or a stop request reached work that had started later. It was replaced by operating system primitives:
+The first implementation used a hidden command with a stop file, a thread that polled the file, and request identifiers to detect duplicates. In rare cases it sent a repeated request twice, or a stop request reached work that had started later. It was replaced by operating system primitives, and detached work runs in a fresh `skein --worker` process (`setsid` + `exec`) so threads created before detaching cannot poison the worker across `fork`:
 
 | Requirement | Mechanism |
 |---|---|
-| Work outlives its window | A forked child in its own session |
+| Work outlives its window | A fresh `skein --worker` process started in its own session (`setsid` + `exec`) |
 | Identify the working process | The kernel reports which process holds the lock on the file `live` |
 | Stop it | `SIGTERM` to that process, then wait for it to exit |
 | Follow it | A `kqueue` that wakes when the journal, the partial response or the process changes |

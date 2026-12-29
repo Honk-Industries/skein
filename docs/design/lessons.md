@@ -113,6 +113,16 @@ The work on the next gap contained two similar statements. Claude told the owner
 
 *A statement that something is impossible needs evidence, like any other statement. So does a statement about what a fix would cost.*
 
+## Unverified process-safety assumptions
+
+In v0.3.0 and v0.3.1, `detach_work` forked a detached worker without calling `exec`, relying on a comment that claimed no thread had started before the fork and Skein used only the C library without system frameworks. Both claims were false. Parallel thread discovery (`thread_locations`) spawned worker threads once a user accumulated 32 or more threads, permanently setting macOS's `pthread_is_threaded_np()` flag even after all threads joined, while `debug_assert_eq!` checked that invariant only in debug builds.
+
+Inside the forked child, `ureq`'s `getaddrinfo` call dynamically loaded `/usr/lib/libnetwork.dylib` (which resolves to `Network.framework`, declaring 56 direct dependency entries including optional and lazily loaded libraries). Loading `Network.framework` ran `Foundation`'s initializer (`_NSInitializePlatform` -> `_NSToDoAtProcessStart`). Static disassembly of the exact `Foundation` binary recorded in the crash reports shows `_NSToDoAtProcessStart` calling `_SwiftCreateBridgedString_DoNotCall` with bytes `61 00` (`"a"`), length `1`, and encoding `0x600` (`kCFStringEncodingASCII`); that bridged string allocation entered `libobjc` (`initializeNonMetaClass` -> `performForkChildInitialize`) and aborted the worker with `SIGABRT` before any TCP connection was opened. (Why `Foundation` initializes that specific string during process start is an internal framework detail and was not inferred from the disassembly.) Three consecutive failures on the same thread produced identical stack traces with an average worker lifetime of 17.966 ms (15.414 ms for the third worker). Offline tests missed the regression because test homes contained fewer than 32 threads and loopback addresses (`127.0.0.1`) bypassed `_gai_load_libnetwork_once`.
+
+Detached workers now always start in a fresh executable image (`skein --worker` via `setsid` and `exec`), leaving only async-signal-safe setup between `fork` and `exec`. Skein should never need to know what system frameworks libc loads behind `getaddrinfo` to resolve a hostname safely.
+
+*Never continue application code after `fork` without `exec` on macOS, and never assume C library calls stay free of system frameworks. Test threshold-gated code on both sides of the threshold in release builds, and test non-numeric hostnames alongside loopback mocks.*
+
 ## Reviews
 
 Independent reviews found serious defects in features whose tests had all passed, because the tests shared the assumptions of the code. Reviewers also made mistakes: one proposed a fix that would have broken ordinary use, and one assumed that a local model can never cost anything. Findings are verified like code.

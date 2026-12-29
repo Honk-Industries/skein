@@ -413,6 +413,15 @@ exposes the same underlying operations to scripts.
 The engine runs while a thread has work to perform. It exits when the
 thread requires user input.
 
+Detached workers start in a fresh executable image (`skein --worker` via
+`setsid` and `exec`), matching how subagents start. Between `fork` and
+`exec`, Skein performs only strictly necessary async-signal-safe process
+setup (`setsid`) and never continues running application code in a
+post-`fork`, pre-`exec` child. This avoids macOS process-safety failures
+when threads are created before detaching or when C library calls such
+as `getaddrinfo` dynamically load system frameworks (`libnetwork`,
+`Foundation`, `libobjc`).
+
 A working thread owns a process lock. The filesystem and operating
 system provide coordination. Skein requires no resident daemon or
 background polling. An idle Skein uses no processor time.

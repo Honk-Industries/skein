@@ -179,7 +179,7 @@ The event bodies are:
 | `shortened` | `[kept_tokens: integer]` when set |
 | `busy` | `why: string`, `seconds: integer` |
 | `renewed` | no additional fields |
-| `lost` | `id: string`, `cost: Cost\|null` |
+| `lost` | `id: string`, `cost: Cost\|null`, `why: string` |
 | `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed local preflight before anything was sent |
 | `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
 | `finished` | no additional fields |
