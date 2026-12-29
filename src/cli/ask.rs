@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skein::config::{Billing, DelegationStyle, RouteConfig, SkeinConfig};
 use skein::context::Context;
-use skein::durability::random_hex;
+use skein::durability::{random_hex, PosixLock};
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions, ALREADY_ACCEPTED};
 use skein::events::{self, plain, Failure, Reason};
 use skein::follow::{self, FollowUpdate, Listener};
@@ -600,7 +600,7 @@ fn fresh_thread(role: &str, base: &str) -> Result<ThreadLocation, Fail> {
 fn run_turns(
     p: Plan,
     order: &Order,
-    live: &mut OnceCell<Arc<File>>,
+    live: &mut OnceCell<Arc<PosixLock>>,
     capture_stderr: bool,
     on_record: impl FnMut(&Record) + 'static,
     ready: impl FnOnce() + 'static,
@@ -653,7 +653,7 @@ fn run_turns(
 /// Start a separate turn for a waiting message. Settings, sign-in and consent are checked again.
 fn start_queued_turn(
     location: &ThreadLocation,
-    live: &OnceCell<Arc<File>>,
+    live: &OnceCell<Arc<PosixLock>>,
     capture_stderr: bool,
 ) -> Result<bool, Fail> {
     let order = Order {
@@ -676,7 +676,7 @@ fn start_queued_turn(
 fn run_turn(
     mut p: Plan,
     order: &Order,
-    live: &OnceCell<Arc<File>>,
+    live: &OnceCell<Arc<PosixLock>>,
     capture_stderr: bool,
     mut hear: impl FnMut(&Record) + 'static,
     ready: impl FnOnce() + 'static,
@@ -2960,7 +2960,7 @@ pub fn delegate(g: &Arguments) -> Result<i32, Fail> {
 
 /// Lock a thread, as a worker does, so that no work can start on it, even under a name that is about to
 /// change.
-pub fn lock_thread(location: &ThreadLocation) -> Result<(Arc<File>, Journal), Fail> {
+pub fn lock_thread(location: &ThreadLocation) -> Result<(Arc<PosixLock>, Journal), Fail> {
     let open = || {
         let held = follow::attend_briefly(&location.dir)?;
         let mut journal = Journal::open_existing(&location.dir, Some(&location.role))?;

@@ -9,7 +9,7 @@ use crate::changes;
 use crate::config::{validate_no_duplicate_json_keys, Billing};
 use crate::context::WARN;
 use crate::credential::read_key;
-use crate::durability::{sha256_hex, trigger_sigkill};
+use crate::durability::{sha256_hex, trigger_sigkill, PosixLock};
 use crate::follow::{attend, Live};
 use crate::interrupt::{self, is_cancelled, send_cancellable};
 use crate::journal::{
@@ -33,7 +33,6 @@ use crate::web::{self, PageCache};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
-use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -222,7 +221,7 @@ struct Call<'a> {
     tools: &'a [Value],
     crash_step: CrashStep,
     /// Receives the text as it is streamed, for stored threads.
-    live: Option<&'a Arc<File>>,
+    live: Option<&'a Arc<PosixLock>>,
     /// Whether a stop request takes effect without waiting for the response.
     prompt_stop: bool,
     /// The number of consecutive busy responses, or `None` if retries are not allowed, and the deadline of
@@ -625,7 +624,7 @@ pub struct RunOptions<'a> {
     pub offers: Vec<String>,
     /// Allow other processes to follow and stop this run, and don't wait for a response after a stop. The
     /// lock is stored here, so that it is held across turns.
-    pub live: Option<&'a OnceCell<Arc<File>>>,
+    pub live: Option<&'a OnceCell<Arc<PosixLock>>>,
     /// Redirect standard error to the thread's private `worker.err` once the `live` lock is acquired.
     pub capture_stderr: bool,
 }

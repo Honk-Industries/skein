@@ -12,20 +12,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The maximum size of a response.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Shared HTTP client for providers and price lists, without redirects, proxies, or idle socket pooling.
-/// Reuses the TLS configuration, root certificate store, session resumption cache, and macOS DNS-SD
-/// resolver across requests while opening a fresh TCP socket per request so stale keep-alive connections
-/// cannot turn a non-idempotent POST into `BillingOutcome::Unknown` or a renewal lockout.
-pub(super) fn client() -> &'static ureq::Agent {
+fn base_agent_builder() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .resolver(crate::dns::resolve_netloc)
+        .redirects(0)
+        .try_proxy_from_env(false)
+}
+
+/// Shared HTTP client with TCP connection pooling for idempotent `GET` requests (catalogs,
+/// price lists, model lists), where `ureq` safely retries a recycled socket closed by the peer.
+fn get_client() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .resolver(crate::dns::resolve_netloc)
-            .redirects(0)
-            .try_proxy_from_env(false)
-            .max_idle_connections(0)
+        base_agent_builder()
+            .max_idle_connections(8)
+            .max_idle_connections_per_host(2)
             .build()
     })
+}
+
+/// Shared HTTP client for non-idempotent `POST` requests (model inference, OAuth token renewal).
+/// Reuses the `rustls::ClientConfig`, root certificate store, TLS session resumption cache, and
+/// macOS DNS-SD resolver across requests, while disabling idle socket pooling (`max_idle_connections(0)`)
+/// so `ureq 2.12`'s `peek()` `ECONNRESET` -> `ErrorKind::Io` behavior or half-closed idle sockets
+/// cannot misclassify an unsent `POST` as `BillingOutcome::Unknown` or lock out sign-in renewal.
+pub(super) fn client() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| base_agent_builder().max_idle_connections(0).build())
 }
 
 /// Retrieve public JSON without a key. `None` if it doesn't exist.
@@ -35,7 +48,7 @@ pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
 
 /// Request a JSON document, with an access token if one is given. `None`: it doesn't exist.
 pub(super) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, String> {
-    let mut asked = client()
+    let mut asked = get_client()
         .get(url)
         .timeout(Duration::from_secs(20))
         .set("Accept", "application/json");

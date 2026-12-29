@@ -8,7 +8,7 @@
 //! system wakes them.
 
 use crate::credential::begun;
-use crate::durability::{hold, holder, own_file, plain_file};
+use crate::durability::{hold, holder, is_held_here, own_file, plain_file, PosixLock};
 use crate::events::{Event, EventBuilder, Failure};
 use crate::frame::Tail;
 use crate::interrupt::is_cancelled;
@@ -41,7 +41,7 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 /// released afterwards, so that a writer that can be stopped can always be identified. Closing *any*
 /// descriptor of this file in the process releases the lock, so the file is opened only here, shared, and
 /// never opened or duplicated again.
-pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
+pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
     let open = || {
         let file = own_file(
             &dir.join(LIVE),
@@ -51,9 +51,9 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
                 .create(true)
                 .mode(0o600),
         )?;
-        hold(&file)?;
-        file.set_len(0)?;
-        Ok(file)
+        let lock = hold(file)?;
+        lock.set_len(0)?;
+        Ok(lock)
     };
     open()
         .map(Arc::new)
@@ -64,9 +64,9 @@ pub fn attend(dir: &Path) -> Result<Arc<File>, String> {
 }
 
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
-pub fn attend_briefly(dir: &Path) -> Result<Arc<File>, String> {
+pub fn attend_briefly(dir: &Path) -> Result<Arc<PosixLock>, String> {
     let file = attend(dir)?;
-    (&*file)
+    (&**file)
         .write_all(BRIEFLY)
         .map_err(|error| format!("live_not_writable: {LIVE}: {error}"))?;
     Ok(file)
@@ -76,7 +76,12 @@ const BRIEFLY: &[u8] = b"-";
 
 /// Whether there is a worker that will still check for messages.
 pub fn reads_notes(dir: &Path) -> bool {
-    let briefly = || std::fs::read(dir.join(LIVE)).is_ok_and(|b| b == BRIEFLY);
+    let path = dir.join(LIVE);
+    // Never open/close a `live` file locked by this process (would drop POSIX fcntl lock).
+    if is_held_here(&path) {
+        return true;
+    }
+    let briefly = || std::fs::read(&path).is_ok_and(|b| b == BRIEFLY);
     matches!(worker(dir), Ok(Some(_))) && !briefly()
 }
 
@@ -149,7 +154,7 @@ pub fn read_worker_stderr(dir: &Path) -> Option<String> {
 
 /// Receives a response while it is streamed. Failing to write it to the file doesn't affect the work.
 pub struct Live {
-    file: Option<Arc<File>>,
+    file: Option<Arc<PosixLock>>,
     /// The text received so far. Also used if the rest is abandoned.
     text: Arc<Mutex<String>>,
     /// The provider's API key must never be written to a file. Text that could be the beginning of the key is
@@ -161,11 +166,11 @@ pub struct Live {
 
 impl Live {
     /// `file` is `None` if the work can't be followed by other processes.
-    pub fn begin(file: Option<&Arc<File>>, effect: &str, key: Option<&str>, api: Api) -> Self {
+    pub fn begin(file: Option<&Arc<PosixLock>>, effect: &str, key: Option<&str>, api: Api) -> Self {
         let mut live_file = None;
         if let Some(handle) = file {
             let cleared = handle.set_len(0);
-            let wrote = cleared.and_then(|()| writeln!(&**handle, "{effect}"));
+            let wrote = cleared.and_then(|()| writeln!(&***handle, "{effect}"));
             if wrote.is_ok() {
                 live_file = Some(Arc::clone(handle));
             }
@@ -250,7 +255,7 @@ impl Live {
             .as_ref()
             .filter(|_| end > self.written && !is_cancelled())
         {
-            if (&**f)
+            if (&***f)
                 .write_all(&text.as_bytes()[self.written..end])
                 .is_err()
             {
@@ -261,7 +266,7 @@ impl Live {
     }
 
     /// Clear the file. The response has been recorded or never will be.
-    pub fn end(file: Option<&Arc<File>>) {
+    pub fn end(file: Option<&Arc<PosixLock>>) {
         if let Some(f) = file {
             let _ = f.set_len(0);
         }
@@ -633,5 +638,47 @@ impl Waiter {
         let reasons = self.queue.wait(timeout)?;
         self.record_reasons(&reasons);
         Ok(!reasons.contains(&WakeReason::OutputClosed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_process_worker_checks_preserve_posix_fcntl_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "skein-fcntl-lock-test-{}",
+            crate::durability::random_hex().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = attend(&dir).unwrap();
+        let own_pid = std::process::id() as libc::pid_t;
+
+        // Calling worker(), at_work(), and reads_notes() from the locking process must not
+        // open/close `live` or drop the POSIX fcntl lock.
+        assert_eq!(worker(&dir).unwrap(), Some(own_pid));
+        assert!(at_work(&dir).unwrap());
+        assert!(reads_notes(&dir));
+
+        // Verify from a separate child process that the OS still sees our exclusive lock.
+        let live_path = dir.join(LIVE);
+        let status = std::process::Command::new("/usr/bin/python3")
+            .args([
+                "-c",
+                "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); \
+                 fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+            ])
+            .arg(&live_path)
+            .status()
+            .unwrap();
+        assert!(
+            !status.success(),
+            "child process unexpectedly acquired fcntl lock after in-process worker() checks"
+        );
+
+        drop(held);
+        assert_eq!(worker(&dir).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

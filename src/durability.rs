@@ -7,9 +7,11 @@
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::ops::Deref;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
+use std::sync::Mutex;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,18 +126,72 @@ fn conflicting_lock(
     }
 }
 
+/// Inodes (`(dev, ino)`) currently locked with POSIX `fcntl(F_SETLK)` by this process.
+/// Because POSIX record locks are silently dropped if the same process opens and closes any
+/// descriptor to the same inode, `holder()` and `is_held_here()` check this registry via
+/// `symlink_metadata()` before opening a path.
+static HELD_POSIX_LOCKS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// A file held under a process-scoped POSIX `fcntl(F_SETLK)` write lock.
+/// Derefs to `File` and unregisters its `(dev, ino)` before closing the descriptor.
+pub struct PosixLock {
+    file: File,
+    id: (u64, u64),
+}
+
+impl Deref for PosixLock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl Drop for PosixLock {
+    fn drop(&mut self) {
+        let mut held = HELD_POSIX_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = held.iter().position(|&entry| entry == self.id) {
+            held.swap_remove(pos);
+        }
+    }
+}
+
+/// Whether this process currently holds a POSIX `fcntl(F_SETLK)` lock on `path`, checked via
+/// `lstat` without opening or closing any file descriptor.
+pub fn is_held_here(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let id = (meta.dev(), meta.ino());
+    HELD_POSIX_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&id)
+}
+
 /// Acquire the POSIX lock of a file, whose holder can be identified by the operating system. The lock belongs
 /// to the process: it isn't inherited by a forked process, and closing any descriptor of the file releases
-/// it.
-pub fn hold(file: &File) -> io::Result<()> {
+/// it. The returned `PosixLock` registers the inode so in-process `holder()` checks never open-and-close it.
+pub fn hold(file: File) -> io::Result<PosixLock> {
     match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &whole()) } {
-        0 => Ok(()),
+        0 => {
+            let meta = file.metadata()?;
+            let id = (meta.dev(), meta.ino());
+            HELD_POSIX_LOCKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(id);
+            Ok(PosixLock { file, id })
+        }
         _ => Err(io::Error::last_os_error()),
     }
 }
 
-/// The process that acquired the lock with `hold`. Must not be called by that process itself.
+/// The process that acquired the lock with `hold`. Safe to call even from the locking process itself:
+/// if this process holds `path`, returns `Some(own_pid)` without opening or closing the file.
 pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
+    if is_held_here(path) {
+        return Ok(Some(std::process::id() as libc::pid_t));
+    }
     Ok(conflicting_lock(path, own_file)?
         .map(|lock| lock.l_pid)
         .filter(|&pid| pid > 0))
