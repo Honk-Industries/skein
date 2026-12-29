@@ -20,6 +20,7 @@ version is not interpreted.
 | `skein role --preview -j [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
 | `skein cost -j` | `skein_cost: 1` |
 | `skein stats -j` | `skein_stats: 1` |
+| `skein delegate -j [-r ROLE] [THREAD]` | `skein_delegate: 1` |
 | `skein diff -j NAME` | `skein_diff: 1` |
 | `skein fork -j [-b N] NAME` | `skein_fork: 1` |
 | `skein mcp -j [ACTION ...]` | `skein_mcp: 1` |
@@ -67,6 +68,8 @@ account evidence includes the model. `not_ready` identifies a concrete local pro
 account or plan status is unknown. `readiness_note` is null for `ready` and contains an explanation for the other states.
 
 `EffortLevel`: `level: string`, `note: string`, `counts: boolean`.
+
+`DelegationStyle`: `"manual"|"selective"|"balanced"|"aggressive"`.
 
 `ThreadRecord` is defined in the `skein_list` section. In a `show` stream it is also the body of a
 `state` line, with the additional field `event: "state"`.
@@ -162,7 +165,7 @@ The event bodies are:
 | `event` | Required and optional fields beyond the envelope |
 |---|---|
 | `began` | `role: string\|null`, `version: string\|null`, `forked_from: Origin\|null` |
-| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[view_notice: string]` omitted when null |
+| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[delegation: DelegationStyle]` omitted when null, `[view_notice: string]` omitted when null |
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
@@ -185,6 +188,8 @@ The event bodies are:
 | `withdrawn` | `id: string`, `why: string` |
 | `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
+
+`delegation` is the delegation style in effect for the thread. The key is optional and is omitted when null.
 
 `view_notice` explains why a lead thread has no local file access although its role names a view that contains an
 excluded directory. It is omitted when there is no such notice.
@@ -261,10 +266,15 @@ List form, `skein role -j`, version 1:
 `RoleChoice`: `name: string`, `about: string|null`, `trouble: string|null`, `project: boolean`,
 `for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
 `files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`, `search: boolean`,
+`[delegation: DelegationStyle]`, `[mcp: array<string>]`,
 `[source: "user"|"project"|"built-in"]`, `[inherits: string]`, `[routes: array<string>]`,
 `[preferred_model: string]`, `[delegate_roles: array<string>]`, `[auto_delegate: boolean]`,
 `[allow_project_roles: array<string>]`, `[precedence_shadowed: array<string>]`,
 `[delegatable_by: array<string>]`.
+
+For a role that loads successfully, `delegation` and `mcp` are always present. `delegation` is its effective style,
+including the role default. `mcp` lists the external local stdio MCP servers authorized for the role and is empty
+when none are authorized. Both fields are omitted when the role fails to load. Neither field is nullable.
 
 `search` is true when the role loads successfully and names a search service. It does not report whether that
 service is ready.
@@ -313,6 +323,28 @@ Preview form, `skein role --preview -j [--prune] [-s ...] NAME`:
 The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
 increases across the whole batch. `followers` names the roles that inherit from this role. `pruned` lists dependent
 settings cleaned up by `--prune`. `user` reports whether the current role is one of the user's own roles.
+
+## `skein_delegate` (version 1)
+
+The listing form, `skein delegate -j [-r ROLE] [THREAD]`, writes:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_delegate` | integer `1` | required |
+| `current` | `DelegationStyle` | required |
+| `pinned` | `boolean` | required |
+| `default` | `DelegationStyle` | required |
+| `styles` | `array<DelegationChoice>` | required |
+
+`DelegationChoice`: `style: DelegationStyle`, `description: string`, `current: boolean`, `default: boolean`.
+
+`current` is the style in effect for the thread or for a new thread in the selected role. `default` is the role's
+effective default. `pinned` reports whether an existing thread has an explicit pin; it is false when listing styles
+for a new thread. `styles` contains `manual`, `selective`, `balanced` and `aggressive`, in that order. Each entry's
+`current` and `default` flags correspond to the top-level fields.
+
+The form with a `STYLE` operand, `skein delegate THREAD STYLE`, records new terms instead and does not emit this
+document.
 
 ## `skein_cost` (version 1)
 
@@ -404,7 +436,8 @@ Returned by `skein tools -j` for each subcommand:
 
 Version numbers are separate for each document. Adding an optional field does not change a version.
 The `readiness`, `readiness_note` and `RoleChoice.search` additions do not change their document versions.
-Changing a required field's meaning, type or nullability, or removing a field, requires a new version.
+The `terms.delegation`, `RoleChoice.delegation` and `RoleChoice.mcp` additions also leave their document versions
+unchanged. Changing a required field's meaning, type or nullability, or removing a field, requires a new version.
 Writers must keep required nullable fields present as `null`. Optional fields are omitted when inapplicable;
 an optional field whose type does not include `null` must not appear as `null`. `tests/json_contracts.rs`
 checks versions, field types, required presence, the nullable/optional distinction, nested objects and

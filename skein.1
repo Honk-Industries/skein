@@ -31,6 +31,7 @@
 .Cm ask
 .Op Fl d
 .Op Fl -clarify
+.Op Fl -delegate Ar style
 .Op Fl e Ar effort
 .Op Fl m Ar route
 .Op Fl n Ar name
@@ -44,6 +45,11 @@
 .Nm
 .Cm cost
 .Op Fl j
+.Nm
+.Cm delegate
+.Op Fl j
+.Op Fl r Ar role
+.Op Ar thread Op Ar style
 .Nm
 .Cm diff
 .Op Fl j
@@ -97,6 +103,7 @@
 .Cm reply
 .Op Fl d
 .Op Fl -later
+.Op Fl -delegate Ar style
 .Op Fl C Ar dir
 .Op Fl e Ar effort
 .Op Fl m Ar route
@@ -288,6 +295,50 @@ or without a provider.
 A request copied by
 .Cm fork
 is counted once.
+.It Cm delegate
+List the delegation styles, with a
+.Sq *
+next to the current one.
+Without a thread, use the role selected by
+.Fl r
+or the default role for the current directory.
+With a thread, show its current style.
+A thread keeps its role, so
+.Fl r
+can't be combined with a thread.
+.Pp
+With both a
+.Ar thread
+and a
+.Ar style ,
+pin the thread to that style and record new terms.
+Nothing is sent.
+The pinned style persists across replies, even if the role default changes,
+until you select another style or reset it.
+The special value
+.Cm default
+removes the pin and uses the role's current effective style.
+.Pp
+The style controls how readily the lead delegates independent work.
+When the lead can delegate, Skein adds the corresponding guidance to the
+.Cm delegate
+tool:
+.Bl -tag -width aggressive -compact
+.It Cm manual
+Delegate only when explicitly asked.
+.It Cm selective
+Delegate substantial independent tasks where parallelism or cheaper workers
+clearly help.
+.It Cm balanced
+Proactively distribute exploration, inspection, web research, and verification.
+.It Cm aggressive
+Maximize bounded parallelism within concurrency and turn limits.
+.El
+.Pp
+With
+.Fl j ,
+the listing form writes a JSON document.
+The setting form records terms and writes no JSON document.
 .It Cm diff
 Print the changes made by the last turn of a
 .Ar thread
@@ -392,7 +443,7 @@ Configure and inspect external local stdio MCP servers stored in
 .Pa ~/.config/skein/mcp/ .
 Project-local MCP configuration files (such as
 .Pa .mcp.json )
-are never auto-run.
+are ignored and never auto-run.
 Subcommands are
 .Cm list , show , add , discover , approve , revoke ,
 and
@@ -557,6 +608,18 @@ The lead model setting,
 manages this preference together with route order.
 .It Cm effort
 The preferred reasoning effort
+.It Cm delegation
+The delegation style:
+.Li manual ,
+.Li selective ,
+.Li balanced
+or
+.Li aggressive .
+See
+.Cm delegate .
+.Li default
+resets the style to the default for the role name, rather than an inherited
+style.
 .It Cm delegate_roles
 Specialist role names that this lead may delegate to, separated by commas, or
 .Li none
@@ -721,6 +784,16 @@ The options are as follows:
 Continue even though the cost of an earlier request is unknown and can't be
 estimated.
 By default, this is refused.
+.It Fl -delegate Ar style
+With
+.Cm ask
+or
+.Cm reply ,
+select a delegation style and pin it to the thread.
+.Cm default
+removes an existing pin and uses the role's current effective style.
+See
+.Cm delegate .
 .It Fl -later
 If the thread is working, deliver the message after the current turn, as a turn
 of its own with new limits and the settings in effect at that time.
@@ -918,10 +991,27 @@ sends the current thread to the background while preserving its draft,
 selection, and reading position, or restores the most recently backgrounded
 thread.
 .Ic /mcp
-and
+opens the interactive management page for external local stdio MCP servers.
+It lists each server's approval state, attached roles, configuration, and
+discovered tools.
+.Ql a
+opens a confirmation before approving the selected server;
+.Ql d
+discovers tools of an approved server;
+.Ql r
+revokes approval; and
+.Ql e
+opens the active role in the Role Editor, where you can attach the server.
+Only local stdio servers are supported.
+On macOS, they run inside a zero-network Seatbelt sandbox without Skein
+credentials.
+Other platforms refuse to start them.
+Project configuration files, including
+.Pa .mcp.json ,
+are ignored and never auto-run.
+.Pp
 .Ic /tools
-inspect external MCP servers, discovered optional CLI tools, and registered
-custom tools.
+inspects optional CLI tools, discovered MCP tools, and registered custom tools.
 On a source file, role, or diff page,
 .Ql e
 or
@@ -937,6 +1027,19 @@ and
 for
 .Cm bbedit
 and preserving modified drafts on editor failure).
+.Pp
+.Ic /delegate
+lists
+.Cm manual ,
+.Cm selective ,
+.Cm balanced
+and
+.Cm aggressive ,
+and marks the current style for the open thread or the next new thread.
+Selecting a style pins it to an existing thread;
+.Cm default
+removes the pin.
+On the start page, the choice applies to the next new thread only.
 .Pp
 .Ic /model
 lists favorite models, recently used models, the routes of the role, and routes
@@ -957,6 +1060,27 @@ see
 .Cm role .
 Source & Files contains the prompt and JSON settings entries.
 Project roles are read-only.
+.Pp
+Each
+.Cm Specialist roles
+choice shows the role's purpose and capability (read-only, writable, or web),
+plus its effort and default model when set.
+After
+.Cm none ,
+the built-in
+.Cm explore
+role appears first.
+Project roles are marked as requiring explicit opt-in.
+.Pp
+When MCP servers are configured or authorized,
+.Cm Capabilities
+contains an
+.Cm MCP servers
+row.
+For each usable server, it shows the approval state and discovered tool count.
+Attaching a server authorizes its tools for the role and requires permission
+confirmation.
+The server must also be approved before discovery or use.
 .Pp
 On a setting,
 .Aq Enter
@@ -1020,6 +1144,8 @@ in parallel.
 In a role without file access, subagents can only retrieve public material, and
 only if the role allows web or search.
 You can ask for subagents explicitly or leave the decision to the model.
+The role's delegation style controls the guidance for that decision; see
+.Cm delegate .
 Subagents named with
 .Fl w ,
 or with
@@ -1034,6 +1160,13 @@ A subagent is a thread named
 and
 .Cm model
 accept it like any other thread.
+In a subagent view,
+.Ql [
+selects the previous sibling subagent and
+.Ql ]
+selects the next one, wrapping at either end.
+Cycling replaces the current sibling page, so going back returns to the page
+that opened the subagent view.
 A subagent receives its task and any material passed along with it, but not the
 rest of the conversation.
 Its last message, up to 24 KiB, is returned to the model that started it.
@@ -1370,6 +1503,7 @@ at the top of its repository or in one of its directories.
 The built-in roles are
 .Cm audit ,
 .Cm debug ,
+.Cm explore ,
 .Cm plan ,
 .Cm research ,
 .Cm review ,
@@ -1378,6 +1512,17 @@ and
 .Cm test .
 If several roles have the same name, your own takes precedence over the
 project's, and the project's over the built-in one.
+.Pp
+.Cm explore
+is a read-only specialist for fast codebase reconnaissance.
+It inherits from
+.Cm look
+and sets the preferred reasoning effort to
+.Cm low .
+Its default limits are 10 requests, 25 command calls, and 180 seconds per turn;
+lower inherited limits still apply.
+Its prompt directs it to use targeted discovery and narrow searches, report
+exact file and line citations, and identify open gaps.
 .Pp
 .Cm talk
 is intended for conversation.
@@ -1426,6 +1571,30 @@ A description of the role, if the prompt file has no heading.
 .It Cm effort
 The preferred reasoning effort, if the model supports it.
 An effort that you select yourself takes precedence.
+.It Cm delegation
+The delegation style:
+.Li manual ,
+.Li selective ,
+.Li balanced
+or
+.Li aggressive .
+If the role inherits settings, an omitted key inherits this setting too.
+A null value clears an inherited style and uses the default for the role name.
+Without an explicit or inherited value,
+.Cm look
+and
+.Cm edit
+default to
+.Cm selective ;
+.Cm research ,
+.Cm review
+and
+.Cm audit
+default to
+.Cm balanced ;
+other roles default to
+.Cm selective .
+Only your own roles can set this.
 .It Cm routes
 The names of the routes that may receive the data this role reads.
 The first one is used unless
