@@ -64,7 +64,7 @@ events_for_state(State) = Res :-
     Thread = thread_id(State),
     Records = state_records(State),
     Times = state_times(State),
-    process_records(Records, Times, 1, Thread, initial_builder, BuilderOut, Bodies),
+    process_records(Records, Times, 1, Thread, no, initial_builder, BuilderOut, Bodies),
     rest_events(BuilderOut, _, RestBodies),
     RestLines = map_wrap_rest(Thread, RestBodies),
     Res = Bodies ++ RestLines.
@@ -73,14 +73,25 @@ events_for_state(State) = Res :-
 wrap_rest(Thread, Body) = line_json(Thread, no, no, Body).
 
 :- pred process_records(list(record)::in, list(maybe(int))::in, int::in, string::in,
-    builder::in, builder::out, list(json)::out) is det.
-process_records([], _, _, _, Builder, Builder, []).
-process_records([Record | Rest], Times, Seq, Thread, Builder0, BuilderOut, Out) :-
+    maybe(string)::in, builder::in, builder::out, list(json)::out) is det.
+process_records([], _, _, _, _, Builder, Builder, []).
+process_records([Record | Rest], Times, Seq, Thread, TermsPayer, Builder0, BuilderOut, Out) :-
     split_time(Times) = At - TimeRest,
-    step_record(Record, Builder0, Builder1, Bodies),
+    step_record(Record, TermsPayer, Builder0, Builder1, Bodies),
+    TermsPayer1 = payer_after_record(Record, TermsPayer),
     Lines = map_wrap_event(Thread, Seq, At, Bodies),
-    process_records(Rest, TimeRest, Seq + 1, Thread, Builder1, BuilderOut, RestLines),
+    process_records(Rest, TimeRest, Seq + 1, Thread, TermsPayer1, Builder1, BuilderOut, RestLines),
     Out = Lines ++ RestLines.
+
+:- func payer_after_record(record, maybe(string)) = maybe(string).
+payer_after_record(Record, Old) = Res :-
+    (if Record = rec_terms(T) then
+        T = terms(_, _, _, _, _, _, _, _, _, _, _, _, _, Route),
+        Route = route(_, _, _, Billing, _, _, _, _, _, _, _, _),
+        Res = yes(payer_string(Billing))
+     else
+        Res = Old
+    ).
 
 :- func split_time(list(maybe(int))) = pair(maybe(int), list(maybe(int))).
 split_time([T | R]) = T - R.
@@ -109,8 +120,9 @@ fld(Key, Value) = pair(Key, Value).
 % ---------------------------------------------------------------------------
 % Record step
 
-:- pred step_record(record::in, builder::in, builder::out, list(json)::out) is det.
-step_record(Record, Builder0, BuilderOut, Bodies) :-
+:- pred step_record(record::in, maybe(string)::in, builder::in, builder::out,
+    list(json)::out) is det.
+step_record(Record, TermsPayer, Builder0, BuilderOut, Bodies) :-
     Builder0 = builder(Open, Model, Asked, Over, Noted, Ctx0, Requested,
         EffortUsed, Addresses0, OpenSearch, OpenAsk, AskToolIds),
     Ctx1 = context_take(Record, Ctx0),
@@ -163,7 +175,7 @@ step_record(Record, Builder0, BuilderOut, Bodies) :-
                 Builder1, LostBodies, _),
             Builder1 = builder(Open1, Model1, Asked1, _, _, Ctx2, Requested1,
                 EffortUsed1, Addresses2, OpenSearch1, OpenAsk1, AskToolIds1),
-            request_events(Id, M, builder(Open1, Model1, Asked1, no, no, Ctx2,
+            request_events(Id, M, TermsPayer, builder(Open1, Model1, Asked1, no, no, Ctx2,
                 Requested1, EffortUsed1, Addresses2, OpenSearch1, OpenAsk1, AskToolIds1),
                 BuilderOut, RequestBodies),
             Bodies = LostBodies ++ RequestBodies
@@ -358,9 +370,9 @@ rest_events(Builder0, BuilderOut, Events) :-
 % ---------------------------------------------------------------------------
 % Request and tool intents
 
-:- pred request_events(string::in, model_request::in, builder::in, builder::out,
-    list(json)::out) is det.
-request_events(Id, ModelReq, Builder0, BuilderOut, Events) :-
+:- pred request_events(string::in, model_request::in, maybe(string)::in,
+    builder::in, builder::out, list(json)::out) is det.
+request_events(Id, ModelReq, TermsPayer, Builder0, BuilderOut, Events) :-
     Builder0 = builder(Open, Model, Asked, Over, Noted, Ctx, _,
         EffortUsed, Addresses, OpenSearch, OpenAsk, AskToolIds),
     ModelReq = model_request(Api, BaseUrl, Billing, _, Params, _, _, _),
@@ -381,8 +393,8 @@ request_events(Id, ModelReq, Builder0, BuilderOut, Events) :-
             fld("base_url", jstr(BaseUrl))])],
         Model1 = yes(ModelName - BaseUrl)),
     Payer = (if Billing = yes(B) then payer_string(B)
-             else if Api = api_chat then "not_recorded"
-             else "plan"),
+             else if TermsPayer = yes(P) then P
+             else "not_recorded"),
     MayCost = (if Api = api_chat then yes else no),
     OpenCost = (if MayCost = yes then cost_unknown else cost_not_metered),
     Why = lost_why_model(Payer),

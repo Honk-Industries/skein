@@ -168,18 +168,23 @@ else
   fail=$((fail + 1)); printf 'FAIL malformed-json rust did not report damaged\n'
 fi
 if "$ATS" journal-stream "$BAD/thread" "$BAD/bad.ipc" >/dev/null 2>&1; then
-  fail=$((fail + 1)); printf 'FAIL malformed-json ATS accepted invalid payload\n'
-else
-  if head -1 "$BAD/bad.ipc" | grep -q '^SKIPC1$' && grep -q '^X ' "$BAD/bad.ipc"; then
-    pass=$((pass + 1)); printf 'ok malformed-json ATS X stream\n'
+  if head -1 "$BAD/bad.ipc" | grep -q '^SKIPC1$' && \
+     grep -q '^F 1 ' "$BAD/bad.ipc" && grep -q '^F 2 ' "$BAD/bad.ipc" && \
+     grep -q '^T corrupt ' "$BAD/bad.ipc" && grep -q '^Z$' "$BAD/bad.ipc" && \
+     ! grep -q '^X ' "$BAD/bad.ipc"; then
+    pass=$((pass + 1)); printf 'ok malformed-json ATS corrupt tail stream\n'
   else
-    fail=$((fail + 1)); printf 'FAIL malformed-json ATS stream missing X\n'
+    fail=$((fail + 1)); printf 'FAIL malformed-json ATS stream missing corrupt prefix/tail\n'
   fi
-fi
-if "$MER" events "$BAD/bad.ipc" >/dev/null 2>&1; then
-  fail=$((fail + 1)); printf 'FAIL malformed-json Mercury accepted X stream\n'
 else
-  pass=$((pass + 1)); printf 'ok malformed-json Mercury rejected X stream\n'
+  fail=$((fail + 1)); printf 'FAIL malformed-json ATS rejected stream\n'
+fi
+if "$MER" events "$BAD/bad.ipc" > "$BAD/bad.mer.events"; then
+  (cd "$ROOT" && HOME="$TMP/fixtures/success/home" "$RUST" show -j "$BAD/thread" 2>/dev/null) \
+    | grep -v '"event":"state"' > "$BAD/bad.rust.events" || true
+  check_same "malformed-json prefix events" "$BAD/bad.rust.events" "$BAD/bad.mer.events"
+else
+  fail=$((fail + 1)); printf 'FAIL malformed-json Mercury failed on corrupt tail\n'
 fi
 
 # Recovery: torn tail becomes clean; corrupt log is refused and unchanged.

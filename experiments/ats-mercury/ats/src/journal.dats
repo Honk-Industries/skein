@@ -1253,7 +1253,6 @@ in
     var cur_prev: string = $F.frame_genesis()
     var tail: $F.FrameTail = $F.FrameTail_clean
     var go: bool = true
-    var failed: bool = false
     val () = while (go && at < n) {
       val info = step_to_info($F.frame_read_one("HJNL2", raw, at, cur_seq, cur_prev))
       val () =
@@ -1266,7 +1265,7 @@ in
             val () = cur_seq := uadd(cur_seq, ulit(1))
           in () end
           else let
-            val () = failed := true
+            val () = tail := $F.FrameTail_corrupt(ulit(at), "record payload refused")
             val () = go := false
           in () end
         end else let
@@ -1275,18 +1274,9 @@ in
         in () end
     }
     val () = $SBF.stringbuf_free(raw)
-    val fen = buf_len(ferr)
+    val () = $SBF.stringbuf_free(ferr)
   in
-    if failed || fen > 0 then let
-      val msg = if fen > 0 then sbf_take_string(ferr)
-                else let val () = $SBF.stringbuf_free(ferr) in "stream failed" end
-      val line = build_x_stream(msg)
-      val _ = write_string_file(out, line)
-      val () = $SBF.stringbuf_free(frames_out)
-    in
-      1
-    end else let
-      val () = $SBF.stringbuf_free(ferr)
+    let
       val res = $SBF.stringbuf_make_nil(256)
       val _ = $SBF.stringbuf_insert_string(res, "SKIPC1\n")
       val () = copy_sbuf(res, frames_out, 0, buf_len(frames_out))

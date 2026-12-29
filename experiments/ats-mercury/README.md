@@ -111,12 +111,17 @@ Explicitly unsupported or limited (failures are explicit, not placeholders):
 - Day labels in cost reports use UTC date arithmetic; Rust uses local time.
   Fixtures use times where both dates agree.
 - No macOS Seatbelt sandbox implementation; policy checks are pure and
-  fail-closed, but command sandboxing is not ported.
+  fail-closed for already-canonical paths, but filesystem canonicalization,
+  existence checks and command sandboxing are not ported.
+- `skein-mercury stats` and `policy` CLI subcommands are not implemented;
+  policy and spend/stop modules are exercised by Mercury unit tests.
 - ATS `json` parser state uses prelude ref cells not explicitly freed under
   `-DATS_MEMALLOC_LIBC`; `json_parse_fileref` reads byte-at-a-time.
 - ATS descendant counting uses macOS `libproc`; FreeBSD is not verified.
 - One generated-C warning remains for the standard `execvp` argv binding
   (`void **` versus `char *const *`).
+- `skein-ats run-command -- SHELL_COMMAND` passes the command text to
+  `/bin/sh -c`; it is shell command semantics, not direct argv execution.
 - Model token counts and reported model expenditure are unavailable because the
   session harness does not report them; no figures are invented.
 

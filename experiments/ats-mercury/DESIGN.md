@@ -179,19 +179,19 @@ skein-ats journal-append <thread-dir> <record-json-file>
 skein-ats journal-recover <thread-dir>
 skein-ats frame-check <file> [v1|v2]
 skein-ats text-render <operation> [arguments]
-skein-ats run-command [--timeout-ms N] [--cancel-file PATH] -- PROGRAM [ARGS...]
+skein-ats run-command [--timeout-ms N] [--cancel-file PATH] -- SHELL_COMMAND
 ```
 
 `skein-mercury`:
 
 ```
 skein-mercury replay <ipc-file|->
-skein-mercury show [--ats PATH] <thread-dir>
-skein-mercury cost <ipc-file|->
-skein-mercury stats <ipc-file|->
+skein-mercury events <ipc-file|->
+skein-mercury show [--ipc] <ipc-file|->
+skein-mercury cost <ipc-file>...
 skein-mercury context <ipc-file|->
-skein-mercury request <ipc-file|-> <model-intent-index>
-skein-mercury policy <ipc-file|-> <query>
+skein-mercury request <ipc-file|-> <record-index>
+skein-mercury request --intent <ipc-file|-> <n>
 ```
 
 Commands that read a thread directory invoke `skein-ats journal-stream` and
@@ -208,8 +208,9 @@ explicit `journal-append` and `journal-recover` operations in `skein-ats`.
 - `not_sent` replies are excluded from requests, costs and conversation turns.
 - Historical requests are rebuilt from records, including omissions and tool
   results, for the supported API forms.
-- Permissions and policy checks fail closed; project roles and subagents can
-  only reduce authority.
+- Permissions and policy checks fail closed for canonical paths and the
+  documented pure rules; filesystem canonicalization and existence checks are
+  not ported. Project roles and subagents can only reduce authority.
 - Cancellation terminates the process group and reports the outcome without
   repeating a request.
 

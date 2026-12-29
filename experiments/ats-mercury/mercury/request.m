@@ -172,7 +172,7 @@ param_last(Params) = Res :-
 :- func turns_for(list(record), prompt_version) = maybe_error(list(turn)).
 turns_for(Records, Version) = Res :-
     ShortInfo = last_shortened(Records),
-    BuildResult = build_turns(Records, 0, ShortInfo, Version, 0, []),
+    BuildResult = build_turns(Records, 0, ShortInfo, Version, 0, [], no),
     (if BuildResult = ok(RevOut) then
         Res = ok(list.reverse(RevOut))
      else if BuildResult = error(E) then
@@ -212,9 +212,9 @@ zip_index([], _) = [].
 zip_index([X | Rest], I) = [I - X | zip_index(Rest, I + 1)].
 
 :- func build_turns(list(record), int, pair(int, pair(int, bool)), prompt_version,
-    int, list(turn)) = maybe_error(list(turn)).
-build_turns([], _, _, _, _, RevTurns) = ok(RevTurns).
-build_turns([R | Rest], Index, ShortInfo, Version, Numbers, RevTurns) = Res :-
+    int, list(turn), maybe(model_request)) = maybe_error(list(turn)).
+build_turns([], _, _, _, _, RevTurns, _) = ok(RevTurns).
+build_turns([R | Rest], Index, ShortInfo, Version, Numbers, RevTurns, LastReq) = Res :-
     ShortInfo = _ShortIndex - (ShortBefore - ByUser),
     (if R = rec_say(say_rec(Text, By, Piped, Pictures, _Note, _With, Offers, _After)) then
         SayResult = build_say_text(Text, By, Piped, Offers, Numbers, Version),
@@ -230,7 +230,7 @@ build_turns([R | Rest], Index, ShortInfo, Version, Numbers, RevTurns) = Res :-
                     KeptPictures = kept_pictures(Index, ShortBefore, Pictures)
                 ),
                 Res = build_turns(Rest, Index + 1, ShortInfo, Version, NumbersOut,
-                    [turn_user(Words, KeptPictures) | RevTurns])
+                    [turn_user(Words, KeptPictures) | RevTurns], LastReq)
              else
                 Res = error("request reconstruction does not support subagent results embedded in a user turn")
             )
@@ -241,27 +241,29 @@ build_turns([R | Rest], Index, ShortInfo, Version, Numbers, RevTurns) = Res :-
         )
      else if R = rec_page(page_rec(_, _, _, _, _, _, _, _, _, _, _, Links)) then
         Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers + list.length(Links),
-            RevTurns)
+            RevTurns, LastReq)
      else if R = rec_search(search_rec(_, _, _, _, _, _, _, _, _, Links)) then
         Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers + list.length(Links),
-            RevTurns)
+            RevTurns, LastReq)
      else if R = rec_undone(undone_rec(Files, Asked, _Commands)) then
         Notice = undone_changes(Asked, Files, Version),
         Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers,
-            [turn_user(Notice, []) | RevTurns])
+            [turn_user(Notice, []) | RevTurns], LastReq)
+     else if R = rec_intent(intent_rec(_, eff_model(MReq))) then
+        Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers,
+            RevTurns, yes(MReq))
      else if R = rec_receipt(receipt_rec(_Id, _Ms, out_model(M))) then
         (if M = model_reply(reply_completed, _, _, _, _, _, _, _, _, _, _, _, _, _Text, Calls, _Items, _, _, _, _) then
-            Asked = previous_model_request(RevTurns),
-            RevTurns1 = tell_last_rev(RevTurns, asked_last(Asked)),
+            RevTurns1 = tell_last_rev(RevTurns, asked_last(LastReq)),
             Answers = map_tool_answers(Calls, Rest, Index + 1, ShortBefore, ByUser, Version),
-            NewTurns = [turn_reply(M, Asked) | Answers],
+            NewTurns = [turn_reply(M, LastReq) | Answers],
             RevTurns2 = append_rev(NewTurns, RevTurns1),
-            Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns2)
+            Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns2, LastReq)
          else
-            Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns)
+            Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns, LastReq)
         )
      else
-        Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns)
+        Res = build_turns(Rest, Index + 1, ShortInfo, Version, Numbers, RevTurns, LastReq)
     ).
 
 :- func build_say_text(string, maybe(speaker), maybe(string), list(string), int,
@@ -837,7 +839,7 @@ filter_reasoning([V | Rest]) = Res :-
 :- func first_thought(list(json)) = maybe(string).
 first_thought([]) = no.
 first_thought([V | Rest]) = Res :-
-    (if V = jobj(Fields), obj_lookup(Fields, "type") = yes(jstr("thought")),
+    (if V = jobj(Fields), obj_lookup(Fields, "type") = yes(jstr("reasoning_content")),
          obj_lookup(Fields, "text") = yes(jstr(Text)) then
         Res = yes(Text)
      else
@@ -887,7 +889,8 @@ insert_sorted(K, V, [K2 - V2 | Rest]) = Res :-
     (if string_less(K, K2) = yes then
         Res = [K - V, K2 - V2 | Rest]
      else if K = K2 then
-        Res = [K - V | Rest]
+        % Last duplicate key wins, matching serde_json::Value.
+        Res = [K2 - V2 | Rest]
      else
         Res = [K2 - V2 | insert_sorted(K, V, Rest)]
     ).

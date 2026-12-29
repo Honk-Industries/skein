@@ -118,6 +118,24 @@ reconstruction SHA comparisons, 4 exact cost documents, 3 context checks,
 malformed JSON rejection on both sides, torn-tail recovery and corrupt-log
 refusal.
 
+## Independent adversarial review fixes
+
+An independent review found and the final tree fixes:
+
+- Chat reply reconstruction now binds each completed reply to the model intent
+  immediately before its receipt, not the previous reply turn.
+- DeepSeek/llama thought items use the `reasoning_content` item type.
+- Duplicate JSON object keys serialize last-wins, matching `obj_lookup` and
+  `serde_json::Value`.
+- ATS `journal-stream` emits the intact frame prefix plus `T corrupt ... Z` for
+  malformed payloads and dangling blobs, instead of an `X` stream.
+- `money.parse_decimal_str` rejects empty mantissas (`"+"`, `"e5"`, `"E-5"`)
+  instead of returning zero.
+- `run-command` is documented as shell-command semantics (`SHELL_COMMAND`),
+  not direct argv execution.
+- Event fallback payer uses the last recorded `terms` payer when a model
+  intent omits `billing`.
+
 ## Known discrepancies and limitations
 
 See `../README.md` and `../DESIGN.md`. The material limitations are: no full

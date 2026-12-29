@@ -249,7 +249,7 @@ split_mantissa(Cs) = Result :-
             Result = ok(Before - After)
         ; Result = error("malformed decimal USD")
         )
-    ; all_ascii_digits(Cs) = yes ->
+    ; Cs \= [], all_ascii_digits(Cs) = yes ->
         Result = ok(Cs - [])
     ; Result = error("malformed decimal USD")
     ).

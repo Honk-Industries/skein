@@ -109,7 +109,7 @@ fn usage(): int = let
   val () = println!("  journal-recover <thread-dir>")
   val () = println!("  frame-check <file> [v1|v2]")
   val () = println!("  text-render <op> [width] [text]")
-  val () = println!("  run-command [--timeout-ms N] [--cancel-file PATH] -- PROGRAM [ARGS...]")
+  val () = println!("  run-command [--timeout-ms N] [--cancel-file PATH] -- SHELL_COMMAND")
   val () = println!("  sha256 <file>")
 in
   0

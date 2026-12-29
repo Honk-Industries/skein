@@ -651,8 +651,9 @@ fn test_blob_and_append(base: string, pass: ref(int), fail: ref(int)): void = le
         val () = fileref_close(f)
         val s = read_file_string(outp2)
       in
-        check("dangling blob refused", rc != 0 && str_starts(s, "SKIPC1\nX ") &&
-              ~(str_contains(s, "\nZ\n")), pass, fail)
+        check("dangling blob corrupt tail", rc = 0 && str_starts(s, "SKIPC1\nF 1 ") &&
+              str_contains(s, "F 2 ") && str_contains(s, "T corrupt ") &&
+              str_contains(s, "\nZ\n") && ~(str_contains(s, "\nX ")), pass, fail)
       end
     | ~None_vt() => check("dangling open", false, pass, fail)
   val _ = write_text_file(blobpath, "")
@@ -663,8 +664,11 @@ fn test_blob_and_append(base: string, pass: ref(int), fail: ref(int)): void = le
         val rc = $J.journal_stream_dir(blobdir, f)
         val _ = c_fflush(f)
         val () = fileref_close(f)
+        val s = read_file_string(outp3)
       in
-        check("mismatched blob refused", rc != 0, pass, fail)
+        check("mismatched blob corrupt tail", rc = 0 && str_starts(s, "SKIPC1\nF 1 ") &&
+              str_contains(s, "F 2 ") && str_contains(s, "T corrupt ") &&
+              str_contains(s, "\nZ\n") && ~(str_contains(s, "\nX ")), pass, fail)
       end
     | ~None_vt() => check("mismatch open", false, pass, fail)
   val a1 = $J.journal_append_file(faildir, openp)
