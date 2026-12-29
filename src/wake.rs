@@ -333,9 +333,18 @@ mod system {
             if drain_inotify {
                 let mut buf = [0u8; 4096];
                 for fd in &self.inotify_fds {
-                    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) }
-                        > 0
-                    {}
+                    loop {
+                        let n = unsafe {
+                            libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
+                        };
+                        if n > 0 {
+                            continue;
+                        }
+                        if n < 0 && Error::last_os_error().kind() == ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
                 }
             }
             Ok(reasons)

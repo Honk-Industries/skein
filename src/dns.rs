@@ -114,7 +114,8 @@ fn parse_ip_literal(host: &str, port: u16) -> io::Result<Option<SocketAddr>> {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use crate::interrupt::{is_cancelled, wake_fd};
+    use crate::interrupt::{cancel_fd, is_cancelled};
+    use std::cell::UnsafeCell;
     use std::ffi::{c_char, c_int, c_void, CString};
     use std::time::Instant;
 
@@ -130,7 +131,9 @@ mod macos {
     const K_PROTO_IPV4: u32 = 0x1;
     const K_PROTO_IPV6: u32 = 0x2;
     const K_IFACE_ANY: u32 = 0;
-    const K_IFACE_LOCAL_ONLY: u32 = u32::MAX;
+    /// Apple `<dns_sd.h>` reserves `0xfffffffb..=0xffffffff` for pseudo-interface sentinels
+    /// (`Infra`, `BLE`, `P2P`, `Unicast`, `LocalOnly`); real kernel interface indices are positive `< 0xfffffff0`.
+    const K_IFACE_SENTINEL_MIN: u32 = 0xffff_fff0;
 
     const K_ERR_NO_ERROR: i32 = 0;
     const K_ERR_NO_SUCH_RECORD: i32 = -65554;
@@ -199,12 +202,13 @@ mod macos {
         _ttl: u32,
         context: *mut c_void,
     ) {
-        let state = &mut *(context as *mut State);
+        let state = &mut *(*(context as *const UnsafeCell<State>)).get();
         state.more_coming = (flags & K_FLAGS_MORE_COMING) != 0;
 
         if error_code == K_ERR_NO_SUCH_RECORD {
             if !address.is_null() {
-                match (*address).sa_family as i32 {
+                let sa = std::ptr::read_unaligned(address);
+                match sa.sa_family as i32 {
                     libc::AF_INET => state.done_v4 = true,
                     libc::AF_INET6 => state.done_v6 = true,
                     _ => {
@@ -231,9 +235,10 @@ mod macos {
         if (flags & K_FLAGS_ADD) == 0 || address.is_null() {
             return;
         }
-        match (*address).sa_family as i32 {
-            libc::AF_INET => {
-                let sin = &*(address as *const libc::sockaddr_in);
+        let sa = std::ptr::read_unaligned(address);
+        match sa.sa_family as i32 {
+            libc::AF_INET if (sa.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in>() => {
+                let sin = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in>());
                 let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
                 let addr = SocketAddr::new(IpAddr::V4(ip), state.port);
                 state.done_v4 = true;
@@ -244,13 +249,16 @@ mod macos {
                     state.v4.push(addr);
                 }
             }
-            libc::AF_INET6 => {
-                let sin6 = &*(address as *const libc::sockaddr_in6);
+            libc::AF_INET6 if (sa.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in6>() => {
+                let sin6 = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in6>());
                 let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
                 let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
                 let scope_id = if sin6.sin6_scope_id != 0 {
                     sin6.sin6_scope_id
-                } else if is_link_local && interface_index != K_IFACE_LOCAL_ONLY {
+                } else if is_link_local
+                    && interface_index > 0
+                    && interface_index < K_IFACE_SENTINEL_MIN
+                {
                     interface_index
                 } else {
                     0
@@ -277,7 +285,7 @@ mod macos {
         }
         let chost = CString::new(host)
             .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "NUL byte in hostname"))?;
-        let mut state = State {
+        let state = UnsafeCell::new(State {
             port,
             v4: Vec::new(),
             v6: Vec::new(),
@@ -287,7 +295,7 @@ mod macos {
             timed_out: false,
             fatal_error: 0,
             first_answer_at: None,
-        };
+        });
         let mut sd_ref: DNSServiceRef = std::ptr::null_mut();
         let err = unsafe {
             DNSServiceGetAddrInfo(
@@ -297,13 +305,13 @@ mod macos {
                 K_PROTO_IPV4 | K_PROTO_IPV6,
                 chost.as_ptr(),
                 on_addr,
-                (&raw mut state).cast(),
+                (&raw const state).cast::<c_void>().cast_mut(),
             )
         };
         if err != K_ERR_NO_ERROR {
             return Err(dnssd_error(host, err));
         }
-        let _guard = ServiceGuard(sd_ref);
+        let guard = ServiceGuard(sd_ref);
         let fd = unsafe { DNSServiceRefSockFD(sd_ref) };
         if fd < 0 {
             return Err(io::Error::other(format!(
@@ -319,8 +327,12 @@ mod macos {
                     "DNS resolution cancelled",
                 ));
             }
-            let deadline = match state.first_answer_at {
-                Some(at) if !state.more_coming => overall_deadline.min(at + DUAL_STACK_GRACE),
+            let (first_answer_at, more_coming) = unsafe {
+                let s = &*state.get();
+                (s.first_answer_at, s.more_coming)
+            };
+            let deadline = match first_answer_at {
+                Some(at) if !more_coming => overall_deadline.min(at + DUAL_STACK_GRACE),
                 _ => overall_deadline,
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -328,7 +340,7 @@ mod macos {
                 break;
             }
             let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as c_int;
-            let cancel_fd = wake_fd();
+            let sig_fd = cancel_fd();
             let mut fds = [
                 libc::pollfd {
                     fd,
@@ -336,12 +348,12 @@ mod macos {
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: cancel_fd,
+                    fd: sig_fd,
                     events: libc::POLLIN,
                     revents: 0,
                 },
             ];
-            let nfds = if cancel_fd >= 0 { 2 } else { 1 };
+            let nfds = if sig_fd >= 0 { 2 } else { 1 };
             let pr = unsafe { libc::poll(fds.as_mut_ptr(), nfds, wait_ms) };
             if pr < 0 {
                 let e = io::Error::last_os_error();
@@ -366,10 +378,17 @@ mod macos {
             if perr != K_ERR_NO_ERROR {
                 return Err(dnssd_error(host, perr));
             }
-            if !state.more_coming && ((state.done_v4 && state.done_v6) || state.fatal_error != 0) {
+            let done = unsafe {
+                let s = &*state.get();
+                !s.more_coming && ((s.done_v4 && s.done_v6) || s.fatal_error != 0)
+            };
+            if done {
                 break;
             }
         }
+        // Deallocate DNSServiceRef before taking ownership of `state`.
+        drop(guard);
+        let state = state.into_inner();
 
         if state.v4.is_empty() && state.v6.is_empty() {
             if state.fatal_error != 0 {
@@ -412,8 +431,8 @@ mod macos {
     /// Loads no frameworks and sends no network traffic.
     fn is_routable(addr: &SocketAddr) -> bool {
         let bind_addr = match addr {
-            SocketAddr::V4(_) => "0.0.0.0:0",
-            SocketAddr::V6(_) => "[::]:0",
+            SocketAddr::V4(_) => SocketAddr::from(([0u8, 0, 0, 0], 0)),
+            SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
         };
         let Ok(sock) = std::net::UdpSocket::bind(bind_addr) else {
             return true;

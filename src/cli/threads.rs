@@ -191,48 +191,50 @@ fn find_thread_by_path(name: &str, not_found: &impl Fn() -> Fail) -> Result<Thre
     let threads_root = state_folder()?.join("threads");
     if let Ok(canon_root) = fs::canonicalize(&threads_root) {
         if let Ok(rel) = dir.strip_prefix(&canon_root) {
-            let parts: Vec<&str> = rel
+            if let Some(parts) = rel
                 .components()
-                .filter_map(|c| c.as_os_str().to_str())
-                .collect();
-            if dir.join(journal::FILE).is_file() {
-                match parts.as_slice() {
-                    [role, thread_name]
-                        if check_name("name", role).is_ok()
-                            && check_name("name", thread_name).is_ok() =>
-                    {
-                        return Ok(ThreadLocation {
-                            role: (*role).to_string(),
-                            lead_role: None,
-                            name: (*thread_name).to_string(),
-                            dir: threads_root.join(role).join(thread_name),
-                            path: None,
-                            subagent: false,
-                            lead_dir: None,
-                        });
-                    }
-                    [lead_role, lead_name, "helpers", sub_name]
-                        if check_name("name", lead_role).is_ok()
-                            && check_name("name", lead_name).is_ok()
-                            && check_name("name", sub_name).is_ok() =>
-                    {
-                        let lead_dir = threads_root.join(lead_role).join(lead_name);
-                        if lead_dir.join(journal::FILE).is_file() {
-                            let sub_dir = lead_dir.join("helpers").join(sub_name);
-                            let sub_role = journal::read_role(&sub_dir)
-                                .unwrap_or_else(|| (*lead_role).to_string());
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<Vec<&str>>>()
+            {
+                if dir.join(journal::FILE).is_file() {
+                    match parts.as_slice() {
+                        [role, thread_name]
+                            if check_name("name", role).is_ok()
+                                && check_name("name", thread_name).is_ok() =>
+                        {
                             return Ok(ThreadLocation {
-                                role: sub_role,
-                                lead_role: Some((*lead_role).to_string()),
-                                name: format!("{lead_name}/{sub_name}"),
-                                dir: sub_dir,
+                                role: (*role).to_string(),
+                                lead_role: None,
+                                name: (*thread_name).to_string(),
+                                dir: threads_root.join(role).join(thread_name),
                                 path: None,
-                                subagent: true,
-                                lead_dir: Some(lead_dir),
+                                subagent: false,
+                                lead_dir: None,
                             });
                         }
+                        [lead_role, lead_name, "helpers", sub_name]
+                            if check_name("name", lead_role).is_ok()
+                                && check_name("name", lead_name).is_ok()
+                                && check_name("name", sub_name).is_ok() =>
+                        {
+                            let lead_dir = threads_root.join(lead_role).join(lead_name);
+                            if lead_dir.join(journal::FILE).is_file() {
+                                let sub_dir = lead_dir.join("helpers").join(sub_name);
+                                let sub_role = journal::read_role(&sub_dir)
+                                    .unwrap_or_else(|| (*lead_role).to_string());
+                                return Ok(ThreadLocation {
+                                    role: sub_role,
+                                    lead_role: Some((*lead_role).to_string()),
+                                    name: format!("{lead_name}/{sub_name}"),
+                                    dir: sub_dir,
+                                    path: None,
+                                    subagent: true,
+                                    lead_dir: Some(lead_dir),
+                                });
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }

@@ -12,9 +12,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The maximum size of a response.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Shared HTTP client for providers and price lists, without redirects or proxies.
-/// Reuses the TLS configuration, session cache, and connection pool across requests, and uses
-/// `crate::dns::resolve_netloc` (`DNSServiceGetAddrInfo` on macOS).
+/// Shared HTTP client for providers and price lists, without redirects, proxies, or idle socket pooling.
+/// Reuses the TLS configuration, root certificate store, session resumption cache, and macOS DNS-SD
+/// resolver across requests while opening a fresh TCP socket per request so stale keep-alive connections
+/// cannot turn a non-idempotent POST into `BillingOutcome::Unknown` or a renewal lockout.
 pub(super) fn client() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -22,6 +23,7 @@ pub(super) fn client() -> &'static ureq::Agent {
             .resolver(crate::dns::resolve_netloc)
             .redirects(0)
             .try_proxy_from_env(false)
+            .max_idle_connections(0)
             .build()
     })
 }
@@ -147,7 +149,7 @@ pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
         match v {
             Value::String(s) => f(s),
             Value::Array(l) => l.iter().any(|v| any(v, f)),
-            Value::Object(m) => m.values().any(|v| any(v, f)),
+            Value::Object(m) => m.iter().any(|(k, v)| f(k) || any(v, f)),
             _ => false,
         }
     }
@@ -307,4 +309,29 @@ pub(crate) fn keep_first(slot: &mut Option<String>, v: &Value, what: &str) -> Re
         return Err(format!("invalid reply: {what} changed part way"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::money::BillingOutcome;
+
+    #[test]
+    fn reply_contains_key_detects_unicode_escaped_key_in_object_key_and_value() {
+        let key = "sk-test-12345678";
+        let mut reply = ModelReply::without_reply(
+            ReplyStatus::Completed,
+            BillingOutcome::NotMetered,
+            String::new(),
+        );
+        reply.error = None;
+        reply.raw = r#"{"\u0073k-test-12345678":"invalid"}"#.to_string();
+        assert!(reply_contains_key(&reply, key));
+
+        reply.raw = "data: {\"error\":\"\\u0073k-test-12345678\"}\n".to_string();
+        assert!(reply_contains_key(&reply, key));
+
+        reply.raw = "{\"ok\":true}".to_string();
+        assert!(!reply_contains_key(&reply, key));
+    }
 }

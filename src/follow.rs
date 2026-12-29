@@ -224,6 +224,9 @@ impl Live {
             }
             Api::ClaudeCode => text.push_str(v["delta"]["text"].as_str().unwrap_or_default()),
         }
+        if self.file.is_none() {
+            return;
+        }
         let end = match &self.key {
             Some(key) => {
                 // Only scan the newly appended tail plus `key.len()` overlap so streaming stays O(N).
@@ -301,6 +304,13 @@ impl Partial {
         let mut delta = vec![0u8; len - read_from];
         let count = live.read_at(&mut delta, read_from as u64).ok()?;
         delta.truncate(count);
+        // Re-check the effect header after reading the delta so a concurrent request switch cannot pair
+        // an earlier effect ID with bytes from a newer response.
+        let mut head2 = [0u8; 256];
+        let head2_n = live.read_at(&mut head2, 0).ok()?;
+        if head2_n < body_start || head2[..body_start] != head[..body_start] {
+            return None;
+        }
         // The last UTF-8 character may be incomplete.
         let whole = std::str::from_utf8(&delta).map_or_else(|e| e.valid_up_to(), str::len);
         if whole == 0 {

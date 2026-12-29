@@ -13,6 +13,10 @@ static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Both ends of a pipe used to interrupt waiting for a response. It is created once and never closed, so that
 /// a late signal can't write to a different file.
 static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+/// Dedicated pipe written only on SIGINT/SIGTERM cancellation so callers (such as DNS-SD `poll`)
+/// never wake spuriously on normal thread-completion `wake()` events.
+#[cfg(target_os = "macos")]
+static CANCEL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
 pub(crate) fn wake() {
     let fd = WAKE[1].load(Ordering::SeqCst);
@@ -21,10 +25,11 @@ pub(crate) fn wake() {
     }
 }
 
-/// Read end of the signal wake pipe, or `-1` if it has not been initialized yet.
+/// Read end of a cancel-only pipe that becomes readable only when `SIGINT`/`SIGTERM` is received.
 #[cfg(target_os = "macos")]
-pub(crate) fn wake_fd() -> libc::c_int {
-    WAKE[0].load(Ordering::SeqCst)
+pub(crate) fn cancel_fd() -> libc::c_int {
+    let _ = init_pipe(&CANCEL_PIPE);
+    CANCEL_PIPE[0].load(Ordering::SeqCst)
 }
 
 /// The first signal requests cancellation at the next safe point. A second Ctrl-C terminates the process
@@ -33,6 +38,13 @@ pub(crate) fn wake_fd() -> libc::c_int {
 extern "C" fn handle_cancel_signal(sig: libc::c_int) {
     if CANCEL_REQUESTED.swap(true, Ordering::SeqCst) && sig == libc::SIGINT {
         unsafe { libc::_exit(128 + sig) };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let fd = CANCEL_PIPE[1].load(Ordering::SeqCst);
+        if fd >= 0 {
+            unsafe { libc::write(fd, b"!".as_ptr().cast(), 1) };
+        }
     }
     wake();
 }
@@ -53,9 +65,9 @@ pub fn is_cancelled() -> bool {
     CANCEL_REQUESTED.load(Ordering::SeqCst)
 }
 
-/// Create the pipe if it doesn't exist yet.
-fn prepare() -> Result<(), String> {
-    if WAKE[0].load(Ordering::SeqCst) >= 0 {
+/// Create a non-blocking `FD_CLOEXEC` self-pipe once if it doesn't exist yet.
+fn init_pipe(pair: &[AtomicI32; 2]) -> Result<(), String> {
+    if pair[0].load(Ordering::SeqCst) >= 0 {
         return Ok(());
     }
     let mut fds = [0; 2];
@@ -65,14 +77,29 @@ fn prepare() -> Result<(), String> {
             std::io::Error::last_os_error()
         ));
     }
-    for (fd, slot) in fds.into_iter().zip(&WAKE) {
+    for fd in fds {
         unsafe {
             libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
         }
-        slot.store(fd, Ordering::SeqCst);
+    }
+    if pair[0]
+        .compare_exchange(-1, fds[0], Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        pair[1].store(fds[1], Ordering::SeqCst);
+    } else {
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
     }
     Ok(())
+}
+
+/// Create the pipe if it doesn't exist yet.
+fn prepare() -> Result<(), String> {
+    init_pipe(&WAKE)
 }
 
 fn wait(ms: libc::c_int) {

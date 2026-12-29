@@ -433,13 +433,12 @@ impl Mark {
     }
 
     /// Terminate all processes in this sandbox, repeating until none are left.
-    /// Two consecutive empty passes confirm a clean exit; if any stray process is found and killed,
-    /// three consecutive empty passes are required to guard against fork-and-exit races.
     pub(crate) fn end_all(&self) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(5);
-        let mut target = 2;
+        // A process that forks and exits during the iteration can be missed, so require three
+        // consecutive empty passes.
         let mut none = 0;
-        while none < target {
+        while none < 3 {
             if Instant::now() > until {
                 return Err("failed to terminate a process started by the command".to_string());
             }
@@ -447,14 +446,11 @@ impl Mark {
                 .into_iter()
                 .filter(|&p| self.is_on(p))
                 .collect();
-            if ours.is_empty() {
-                none += 1;
-            } else {
-                target = 3;
-                none = 0;
-                for pid in &ours {
-                    unsafe { libc::kill(*pid, libc::SIGKILL) };
-                }
+            none = if ours.is_empty() { none + 1 } else { 0 };
+            for pid in &ours {
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+            if !ours.is_empty() {
                 // A process still exists for a short time after it was killed.
                 std::thread::sleep(Duration::from_millis(1));
             }
