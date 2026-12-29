@@ -5,28 +5,40 @@ use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
-/// Default deadline for DNS resolution when the caller does not supply one.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn invalid(msg: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, msg.into())
+}
 
 /// Resolve `host:port` or `[ipv6]:port` for `ureq::AgentBuilder::resolver`.
 pub fn resolve_netloc(netloc: &str) -> io::Result<Vec<SocketAddr>> {
-    let (host, port) = parse_netloc(netloc)?;
+    let (host, port_str) = match netloc.strip_prefix('[') {
+        Some(rest) => rest
+            .split_once("]:")
+            .ok_or_else(|| invalid(format!("invalid bracketed address: {netloc}")))?,
+        None => netloc
+            .rsplit_once(':')
+            .ok_or_else(|| invalid(format!("missing port in address: {netloc}")))?,
+    };
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| invalid(format!("invalid port in address: {netloc}")))?;
     resolve_host(host, port, DEFAULT_TIMEOUT)
 }
 
 /// Resolve `host` and `port` within `timeout`.
 ///
-/// Numeric IP literals (including bracketed IPv6 and `%scope_id`) are parsed directly without
-/// contacting DNS. On macOS, hostnames resolve exclusively via Apple's public
-/// `DNSServiceGetAddrInfo()` API (`libsystem_dnssd` inside `libSystem`), with no fallback to
-/// `getaddrinfo()`. Other Unix targets use `std::net::ToSocketAddrs`.
+/// Numeric IP literals (including bracketed IPv6 and `%scope_id`) parse directly without DNS.
+/// On macOS, hostnames resolve exclusively via Apple's public `DNSServiceGetAddrInfo()` API
+/// (`libsystem_dnssd` inside `libSystem`), with no fallback to `getaddrinfo()`.
 pub fn resolve_host(host: &str, port: u16, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
     let host = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
     if host.is_empty() {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "empty hostname"));
+        return Err(invalid("empty hostname"));
     }
     if let Some(addr) = parse_ip_literal(host, port)? {
         return Ok(vec![addr]);
@@ -50,61 +62,30 @@ pub fn resolve_host(host: &str, port: u16, timeout: Duration) -> io::Result<Vec<
     }
 }
 
-fn parse_netloc(netloc: &str) -> io::Result<(&str, u16)> {
-    let (host, port_str) = if let Some(rest) = netloc.strip_prefix('[') {
-        rest.split_once("]:").ok_or_else(|| {
-            io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("invalid bracketed address: {netloc}"),
-            )
-        })?
-    } else {
-        netloc.rsplit_once(':').ok_or_else(|| {
-            io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("missing port in address: {netloc}"),
-            )
-        })?
-    };
-    let port: u16 = port_str.parse().map_err(|_| {
-        io::Error::new(
-            ErrorKind::InvalidInput,
-            format!("invalid port in address: {netloc}"),
-        )
-    })?;
-    Ok((host, port))
-}
-
 fn parse_ip_literal(host: &str, port: u16) -> io::Result<Option<SocketAddr>> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return Ok(Some(SocketAddr::new(IpAddr::V4(ip), port)));
     }
-    let (addr_part, scope_part) = match host.split_once('%') {
-        Some((a, s)) => (a, Some(s)),
-        None => (host, None),
-    };
+    let (addr_part, scope_part) = host
+        .split_once('%')
+        .map_or((host, None), |(a, s)| (a, Some(s)));
     let Ok(ip6) = addr_part.parse::<Ipv6Addr>() else {
         return Ok(None);
     };
     let scope_id = match scope_part {
         None => 0,
-        Some(raw) => {
-            if let Ok(num) = raw.parse::<u32>() {
-                num
-            } else {
-                let cname = std::ffi::CString::new(raw).map_err(|_| {
-                    io::Error::new(ErrorKind::InvalidInput, "NUL byte in IPv6 scope")
-                })?;
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(num) => num,
+            Err(_) => {
+                let cname =
+                    std::ffi::CString::new(raw).map_err(|_| invalid("NUL byte in IPv6 scope"))?;
                 let idx = unsafe { libc::if_nametoindex(cname.as_ptr()) };
                 if idx == 0 {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidInput,
-                        format!("unknown IPv6 interface scope {raw:?}"),
-                    ));
+                    return Err(invalid(format!("unknown IPv6 interface scope {raw:?}")));
                 }
                 idx
             }
-        }
+        },
     };
     Ok(Some(SocketAddr::V6(SocketAddrV6::new(
         ip6, port, 0, scope_id,
@@ -120,58 +101,45 @@ mod macos {
     use std::time::Instant;
 
     type DNSServiceRef = *mut c_void;
-    type DNSServiceFlags = u32;
-    type DNSServiceProtocol = u32;
-    type DNSServiceErrorType = i32;
-
     const K_FLAGS_MORE_COMING: u32 = 0x1;
     const K_FLAGS_ADD: u32 = 0x2;
     const K_FLAGS_RETURN_INTERMEDIATES: u32 = 0x1000;
     const K_FLAGS_TIMEOUT: u32 = 0x10000;
-    const K_PROTO_IPV4: u32 = 0x1;
-    const K_PROTO_IPV6: u32 = 0x2;
-    const K_IFACE_ANY: u32 = 0;
-    /// Apple `<dns_sd.h>` reserves `0xfffffffb..=0xffffffff` for pseudo-interface sentinels
-    /// (`Infra`, `BLE`, `P2P`, `Unicast`, `LocalOnly`); real kernel interface indices are positive `< 0xfffffff0`.
-    const K_IFACE_SENTINEL_MIN: u32 = 0xffff_fff0;
-
-    const K_ERR_NO_ERROR: i32 = 0;
+    const K_PROTO_BOTH: u32 = 0x1 | 0x2; // IPv4 | IPv6
+    /// `<dns_sd.h>` reserves `0xfffffffb..=0xffffffff` for pseudo-interface sentinels.
+    const K_IFACE_SENTINEL_MIN: u32 = 0xffff_fffb;
     const K_ERR_NO_SUCH_RECORD: i32 = -65554;
     const K_ERR_SERVICE_NOT_RUNNING: i32 = -65563;
     const K_ERR_TIMEOUT: i32 = -65568;
-
-    /// Once one address family returns an answer, wait at most this long for the other family
-    /// before returning the available addresses.
     const DUAL_STACK_GRACE: Duration = Duration::from_millis(250);
 
-    type DNSServiceGetAddrInfoReply = unsafe extern "C" fn(
-        sd_ref: DNSServiceRef,
-        flags: DNSServiceFlags,
-        interface_index: u32,
-        error_code: DNSServiceErrorType,
-        hostname: *const c_char,
-        address: *const libc::sockaddr,
-        ttl: u32,
-        context: *mut c_void,
+    type ReplyFn = unsafe extern "C" fn(
+        DNSServiceRef,
+        u32,
+        u32,
+        i32,
+        *const c_char,
+        *const libc::sockaddr,
+        u32,
+        *mut c_void,
     );
 
     extern "C" {
         fn DNSServiceGetAddrInfo(
             sd_ref: *mut DNSServiceRef,
-            flags: DNSServiceFlags,
+            flags: u32,
             interface_index: u32,
-            protocol: DNSServiceProtocol,
+            protocol: u32,
             hostname: *const c_char,
-            callback: DNSServiceGetAddrInfoReply,
+            callback: ReplyFn,
             context: *mut c_void,
-        ) -> DNSServiceErrorType;
+        ) -> i32;
         fn DNSServiceRefSockFD(sd_ref: DNSServiceRef) -> c_int;
-        fn DNSServiceProcessResult(sd_ref: DNSServiceRef) -> DNSServiceErrorType;
+        fn DNSServiceProcessResult(sd_ref: DNSServiceRef) -> i32;
         fn DNSServiceRefDeallocate(sd_ref: DNSServiceRef);
     }
 
     struct ServiceGuard(DNSServiceRef);
-
     impl Drop for ServiceGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -180,6 +148,7 @@ mod macos {
         }
     }
 
+    #[derive(Default)]
     struct State {
         port: u16,
         v4: Vec<SocketAddr>,
@@ -192,123 +161,104 @@ mod macos {
         first_answer_at: Option<Instant>,
     }
 
+    impl State {
+        fn record(&mut self, addr: SocketAddr) {
+            self.first_answer_at.get_or_insert_with(Instant::now);
+            let list = match addr {
+                SocketAddr::V4(_) => {
+                    self.done_v4 = true;
+                    &mut self.v4
+                }
+                SocketAddr::V6(_) => {
+                    self.done_v6 = true;
+                    &mut self.v6
+                }
+            };
+            if !list.contains(&addr) {
+                list.push(addr);
+            }
+        }
+    }
+
     unsafe extern "C" fn on_addr(
-        _sd_ref: DNSServiceRef,
-        flags: DNSServiceFlags,
-        interface_index: u32,
-        error_code: DNSServiceErrorType,
-        _hostname: *const c_char,
+        _: DNSServiceRef,
+        flags: u32,
+        if_idx: u32,
+        err: i32,
+        _: *const c_char,
         address: *const libc::sockaddr,
-        _ttl: u32,
+        _: u32,
         context: *mut c_void,
     ) {
         let state = &mut *(*(context as *const UnsafeCell<State>)).get();
         state.more_coming = (flags & K_FLAGS_MORE_COMING) != 0;
+        let sa = (!address.is_null()).then(|| std::ptr::read_unaligned(address));
 
-        if error_code == K_ERR_NO_SUCH_RECORD {
-            if !address.is_null() {
-                let sa = std::ptr::read_unaligned(address);
-                match sa.sa_family as i32 {
-                    libc::AF_INET => state.done_v4 = true,
-                    libc::AF_INET6 => state.done_v6 = true,
-                    _ => {
-                        state.done_v4 = true;
-                        state.done_v6 = true;
-                    }
-                }
-            } else {
-                state.done_v4 = true;
-                state.done_v6 = true;
-            }
-            return;
-        }
-        if error_code == K_ERR_TIMEOUT {
-            state.timed_out = true;
-            state.done_v4 = true;
-            state.done_v6 = true;
-            return;
-        }
-        if error_code != K_ERR_NO_ERROR {
-            state.fatal_error = error_code;
-            return;
-        }
-        if (flags & K_FLAGS_ADD) == 0 || address.is_null() {
-            return;
-        }
-        let sa = std::ptr::read_unaligned(address);
-        match sa.sa_family as i32 {
-            libc::AF_INET if (sa.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in>() => {
-                let sin = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in>());
-                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-                let addr = SocketAddr::new(IpAddr::V4(ip), state.port);
-                state.done_v4 = true;
-                if state.first_answer_at.is_none() {
-                    state.first_answer_at = Some(Instant::now());
-                }
-                if !state.v4.contains(&addr) {
-                    state.v4.push(addr);
-                }
-            }
-            libc::AF_INET6 if (sa.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in6>() => {
-                let sin6 = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in6>());
-                let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
-                let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
-                let scope_id = if sin6.sin6_scope_id != 0 {
-                    sin6.sin6_scope_id
-                } else if is_link_local
-                    && interface_index > 0
-                    && interface_index < K_IFACE_SENTINEL_MIN
+        match err {
+            K_ERR_NO_SUCH_RECORD => match sa.map(|s| s.sa_family as i32) {
+                Some(libc::AF_INET) => state.done_v4 = true,
+                Some(libc::AF_INET6) => state.done_v6 = true,
+                _ => (state.done_v4, state.done_v6) = (true, true),
+            },
+            K_ERR_TIMEOUT => (state.timed_out, state.done_v4, state.done_v6) = (true, true, true),
+            code if code != 0 => state.fatal_error = code,
+            _ if (flags & K_FLAGS_ADD) == 0 => {}
+            _ => match sa {
+                Some(s)
+                    if s.sa_family as i32 == libc::AF_INET
+                        && (s.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in>() =>
                 {
-                    interface_index
-                } else {
-                    0
-                };
-                let addr = SocketAddr::V6(SocketAddrV6::new(ip, state.port, 0, scope_id));
-                state.done_v6 = true;
-                if state.first_answer_at.is_none() {
-                    state.first_answer_at = Some(Instant::now());
+                    let sin = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in>());
+                    let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                    state.record(SocketAddr::new(IpAddr::V4(ip), state.port));
                 }
-                if !state.v6.contains(&addr) {
-                    state.v6.push(addr);
+                Some(s)
+                    if s.sa_family as i32 == libc::AF_INET6
+                        && (s.sa_len as usize) >= std::mem::size_of::<libc::sockaddr_in6>() =>
+                {
+                    let sin6 = std::ptr::read_unaligned(address.cast::<libc::sockaddr_in6>());
+                    let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                    let link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+                    let scope = if sin6.sin6_scope_id != 0 {
+                        sin6.sin6_scope_id
+                    } else if link_local && if_idx > 0 && if_idx < K_IFACE_SENTINEL_MIN {
+                        if_idx
+                    } else {
+                        0
+                    };
+                    state.record(SocketAddr::V6(SocketAddrV6::new(ip, state.port, 0, scope)));
                 }
-            }
-            _ => {}
+                _ => {}
+            },
         }
+    }
+
+    fn cancelled() -> io::Error {
+        io::Error::new(ErrorKind::Interrupted, "DNS resolution cancelled")
     }
 
     pub(super) fn resolve(host: &str, port: u16, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
         if is_cancelled() {
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "DNS resolution cancelled",
-            ));
+            return Err(cancelled());
         }
-        let chost = CString::new(host)
-            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "NUL byte in hostname"))?;
+        let chost = CString::new(host).map_err(|_| invalid("NUL byte in hostname"))?;
         let state = UnsafeCell::new(State {
             port,
-            v4: Vec::new(),
-            v6: Vec::new(),
-            done_v4: false,
-            done_v6: false,
-            more_coming: false,
-            timed_out: false,
-            fatal_error: 0,
-            first_answer_at: None,
+            ..State::default()
         });
         let mut sd_ref: DNSServiceRef = std::ptr::null_mut();
         let err = unsafe {
             DNSServiceGetAddrInfo(
                 &mut sd_ref,
                 K_FLAGS_RETURN_INTERMEDIATES | K_FLAGS_TIMEOUT,
-                K_IFACE_ANY,
-                K_PROTO_IPV4 | K_PROTO_IPV6,
+                0,
+                K_PROTO_BOTH,
                 chost.as_ptr(),
                 on_addr,
                 (&raw const state).cast::<c_void>().cast_mut(),
             )
         };
-        if err != K_ERR_NO_ERROR {
+        if err != 0 {
             return Err(dnssd_error(host, err));
         }
         let guard = ServiceGuard(sd_ref);
@@ -319,42 +269,37 @@ mod macos {
             )));
         }
 
-        let overall_deadline = Instant::now() + timeout.max(Duration::from_millis(1));
+        let overall = Instant::now() + timeout.max(Duration::from_millis(1));
+        let sig_fd = cancel_fd();
+        let nfds = if sig_fd >= 0 { 2 } else { 1 };
         loop {
             if is_cancelled() {
-                return Err(io::Error::new(
-                    ErrorKind::Interrupted,
-                    "DNS resolution cancelled",
-                ));
+                return Err(cancelled());
             }
-            let (first_answer_at, more_coming) = unsafe {
+            let (first, more) = unsafe {
                 let s = &*state.get();
                 (s.first_answer_at, s.more_coming)
             };
-            let deadline = match first_answer_at {
-                Some(at) if !more_coming => overall_deadline.min(at + DUAL_STACK_GRACE),
-                _ => overall_deadline,
+            let deadline = match first {
+                Some(at) if !more => overall.min(at + DUAL_STACK_GRACE),
+                _ => overall,
             };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
                 break;
             }
-            let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as c_int;
-            let sig_fd = cancel_fd();
-            let mut fds = [
-                libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: sig_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            let nfds = if sig_fd >= 0 { 2 } else { 1 };
-            let pr = unsafe { libc::poll(fds.as_mut_ptr(), nfds, wait_ms) };
+            let mut fds = [fd, sig_fd].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            let pr = unsafe {
+                libc::poll(
+                    fds.as_mut_ptr(),
+                    nfds,
+                    rem.as_millis().clamp(1, i32::MAX as u128) as c_int,
+                )
+            };
             if pr < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == ErrorKind::Interrupted {
@@ -366,16 +311,13 @@ mod macos {
                 break;
             }
             if nfds == 2 && fds[1].revents != 0 && is_cancelled() {
-                return Err(io::Error::new(
-                    ErrorKind::Interrupted,
-                    "DNS resolution cancelled",
-                ));
+                return Err(cancelled());
             }
             if fds[0].revents == 0 {
                 continue;
             }
             let perr = unsafe { DNSServiceProcessResult(sd_ref) };
-            if perr != K_ERR_NO_ERROR {
+            if perr != 0 {
                 return Err(dnssd_error(host, perr));
             }
             let done = unsafe {
@@ -386,40 +328,32 @@ mod macos {
                 break;
             }
         }
-        // Deallocate DNSServiceRef before taking ownership of `state`.
         drop(guard);
         let state = state.into_inner();
-
         if state.v4.is_empty() && state.v6.is_empty() {
-            if state.fatal_error != 0 {
-                return Err(dnssd_error(host, state.fatal_error));
-            }
-            if state.done_v4 && state.done_v6 && !state.timed_out {
-                return Err(io::Error::new(
+            return Err(if state.fatal_error != 0 {
+                dnssd_error(host, state.fatal_error)
+            } else if state.done_v4 && state.done_v6 && !state.timed_out {
+                io::Error::new(
                     ErrorKind::NotFound,
                     format!("failed to lookup address information for {host}: host not found"),
-                ));
-            }
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                format!("DNS lookup timed out for {host}"),
-            ));
+                )
+            } else {
+                io::Error::new(
+                    ErrorKind::TimedOut,
+                    format!("DNS lookup timed out for {host}"),
+                )
+            });
         }
-
         Ok(order_addresses(state.v6, state.v4, is_routable))
     }
 
     fn dnssd_error(host: &str, code: i32) -> io::Error {
-        let detail = match code {
-            K_ERR_SERVICE_NOT_RUNNING => "mDNSResponder service not running",
-            K_ERR_NO_SUCH_RECORD => "no such record",
-            K_ERR_TIMEOUT => "timed out",
-            _ => "DNS-SD error",
-        };
-        let kind = match code {
-            K_ERR_TIMEOUT => ErrorKind::TimedOut,
-            K_ERR_NO_SUCH_RECORD => ErrorKind::NotFound,
-            _ => ErrorKind::Other,
+        let (kind, detail) = match code {
+            K_ERR_SERVICE_NOT_RUNNING => (ErrorKind::Other, "mDNSResponder service not running"),
+            K_ERR_NO_SUCH_RECORD => (ErrorKind::NotFound, "no such record"),
+            K_ERR_TIMEOUT => (ErrorKind::TimedOut, "timed out"),
+            _ => (ErrorKind::Other, "DNS-SD error"),
         };
         io::Error::new(
             kind,
@@ -428,10 +362,9 @@ mod macos {
     }
 
     /// Zero-packet kernel routing-table reachability probe via UDP `connect()`.
-    /// Loads no frameworks and sends no network traffic.
     fn is_routable(addr: &SocketAddr) -> bool {
         let bind_addr = match addr {
-            SocketAddr::V4(_) => SocketAddr::from(([0u8, 0, 0, 0], 0)),
+            SocketAddr::V4(_) => SocketAddr::from(([0u8; 4], 0)),
             SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
         };
         let Ok(sock) = std::net::UdpSocket::bind(bind_addr) else {
@@ -440,8 +373,6 @@ mod macos {
         if sock.connect(*addr).is_err() {
             return false;
         }
-        // For global unicast IPv6 destinations, deprioritize if the kernel only selected a
-        // ULA (fc00::/7) or link-local (fe80::/10) source address.
         if let SocketAddr::V6(v6) = addr {
             if (v6.ip().segments()[0] & 0xe000) == 0x2000 {
                 if let Ok(SocketAddr::V6(local)) = sock.local_addr() {
@@ -453,9 +384,8 @@ mod macos {
         true
     }
 
-    /// Order reachable addresses first (interleaving IPv6 and IPv4 when both are reachable) and
-    /// keep unreachable addresses at the tail so callers such as `web::resolve` still validate
-    /// every address returned by DNS.
+    /// Order reachable addresses first (interleaving v6/v4) and keep unreachable ones at the tail
+    /// so `web::resolve()` still validates every address returned by DNS.
     pub(super) fn order_addresses(
         v6: Vec<SocketAddr>,
         v4: Vec<SocketAddr>,
@@ -558,11 +488,9 @@ mod tests {
         let v4_a: SocketAddr = "93.184.216.34:443".parse().unwrap();
         let v4_b: SocketAddr = "93.184.216.35:443".parse().unwrap();
 
-        // IPv6 unreachable, IPv4 reachable: IPv4 comes first, IPv6 preserved at tail.
         let ordered = macos::order_addresses(vec![v6_a, v6_b], vec![v4_a, v4_b], |a| a.is_ipv4());
         assert_eq!(ordered, vec![v4_a, v4_b, v6_a, v6_b]);
 
-        // Both reachable: interleaved v6, v4, v6, v4.
         let interleaved = macos::order_addresses(vec![v6_a, v6_b], vec![v4_a, v4_b], |_| true);
         assert_eq!(interleaved, vec![v6_a, v4_a, v6_b, v4_b]);
     }

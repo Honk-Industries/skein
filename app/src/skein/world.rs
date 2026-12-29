@@ -843,10 +843,7 @@ impl World for Skein {
             return Err(Failure::of(&out.stderr).error);
         }
         if folder.is_none() {
-            let all = roles(&self.program, None)?;
-            self.new_thread_models = self.load_new_thread_models();
-            self.new_role_shown = self.select_new_thread_role(&all);
-            self.roles = all;
+            self.reload_new_thread_defaults(Some(roles(&self.program, None)?));
             Ok(())
         } else {
             self.reload_new_thread_defaults(None);
@@ -949,10 +946,7 @@ impl World for Skein {
         if !out.status.success() {
             return Err(Failure::of(&out.stderr).error);
         }
-        let all = roles(&self.program, None)?;
-        self.new_thread_models = self.load_new_thread_models();
-        self.new_role_shown = self.select_new_thread_role(&all);
-        self.roles = all;
+        self.reload_new_thread_defaults(Some(roles(&self.program, None)?));
         Ok(())
     }
 

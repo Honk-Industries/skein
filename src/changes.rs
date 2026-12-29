@@ -309,6 +309,14 @@ fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
         .any(|dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
+fn spelled_string(disk: &mut Disk, path: PathBuf) -> Result<String, String> {
+    let real = disk
+        .spelled(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .unwrap_or(path);
+    Ok(real.to_string_lossy().trim_end_matches('/').to_string())
+}
+
 /// Walk a non-Git directory directly in Rust, skipping `.git` and hidden/secret entries,
 /// detecting `CACHEDIR.TAG` regenerable directories, and enforcing `MAX_FILES_WITHOUT_GIT`
 /// without spawning `find` or `git`.
@@ -355,11 +363,7 @@ fn walk_plain_dir(
         // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable unless files
         // inside it are already tracked (preventing a command from hiding changes to tracked files).
         if has_cache_tag {
-            let spelled_dir = disk
-                .spelled(&dir)
-                .map_err(|e| format!("{}: {e}", dir.display()))?
-                .unwrap_or(dir);
-            let dir_prefix = format!("{}/", spelled_dir.to_string_lossy().trim_end_matches('/'));
+            let dir_prefix = format!("{}/", spelled_string(disk, dir)?);
             let already_followed = tracked
                 .range(dir_prefix.clone()..)
                 .next()
@@ -370,10 +374,7 @@ fn walk_plain_dir(
             }
         }
         for path in dir_files {
-            let bad = |e: io::Error| format!("{}: {e}", path.display());
-            let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
-            let real = real.to_string_lossy().trim_end_matches('/').to_string();
-            files.insert(real);
+            files.insert(spelled_string(disk, path)?);
             count += 1;
             if count > MAX_FILES_WITHOUT_GIT {
                 return Err(format!(
@@ -465,10 +466,8 @@ impl Before {
                     ignored.insert(path.to_string_lossy().into_owned());
                     continue;
                 }
-                let bad = |e: io::Error| format!("{}: {e}", path.display());
                 let is_folder = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-                let real = disk.spelled(&path).map_err(bad)?.unwrap_or(path);
-                let real = real.to_string_lossy().trim_end_matches('/').to_string();
+                let real = spelled_string(disk, path)?;
                 // A nested repository is listed as a directory.
                 if is_folder {
                     folders.push(real);

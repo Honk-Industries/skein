@@ -406,21 +406,21 @@ impl Skein {
     pub fn open() -> Result<Self, String> {
         let mut skein = Self::empty()?;
         // Load roles once on startup so we both clear shadowed project roles and cache capabilities
-        // without spawning `skein role -j` two or three times.
-        let initial_roles = roles(&skein.program, None);
-        if let Ok(all) = &initial_roles {
-            if skein.role.is_some()
-                && all
+        // without spawning `skein role -j` multiple times.
+        let initial_roles = match roles(&skein.program, None) {
+            Ok(all) => {
+                if all
                     .iter()
-                    .any(|role| role.project && Some(&role.name) == skein.role.as_ref())
-            {
-                skein.role = None;
+                    .any(|r| r.project && skein.role.as_deref() == Some(r.name.as_str()))
+                {
+                    skein.role = None;
+                }
+                Some(all)
             }
-        } else if skein.role.is_some() {
-            initial_roles?;
-            unreachable!();
-        }
-        skein.refresh_threads_with_roles(initial_roles.ok())?;
+            Err(e) if skein.role.is_some() => return Err(e),
+            Err(_) => None,
+        };
+        skein.refresh_threads_with_roles(initial_roles)?;
         Ok(skein)
     }
 
@@ -1112,38 +1112,28 @@ fn stream_batch(
         }
         let value: Value = serde_json::from_slice(&raw)
             .map_err(|e| format!("`skein show -j --batch` returned invalid output: {e}"))?;
-        if value.get("skein_export").is_some() {
+        let completed = if value.get("skein_export").is_some() {
             current.clear();
-            let requested = names.get(index).map(String::as_str).unwrap_or("");
-            index += 1;
-            if !on_each(requested, Err(OTHER_VERSION.to_string())) {
-                stopped = true;
-                break;
-            }
-            continue;
-        }
-        if value["event"] == "error" {
+            Some((None, Err(OTHER_VERSION.to_string())))
+        } else if value["event"] == "error" {
             current.clear();
-            let requested = names
-                .get(index)
-                .map(String::as_str)
-                .unwrap_or_else(|| value["name"].as_str().unwrap_or(""));
+            let fallback = value["name"].as_str().map(str::to_string);
             let msg = value["error"]
                 .as_str()
                 .unwrap_or("failed to read thread")
                 .to_string();
-            index += 1;
-            if !on_each(requested, Err(msg)) {
-                stopped = true;
-                break;
-            }
-            continue;
-        }
-        let is_state = value["event"] == "state";
-        current.push(value);
-        if is_state {
-            let requested = names.get(index).map(String::as_str).unwrap_or("");
-            let got = conversation(std::mem::take(&mut current));
+            Some((fallback, Err(msg)))
+        } else {
+            let is_state = value["event"] == "state";
+            current.push(value);
+            is_state.then(|| (None, conversation(std::mem::take(&mut current))))
+        };
+        if let Some((fallback, got)) = completed {
+            let requested = names
+                .get(index)
+                .map(String::as_str)
+                .or(fallback.as_deref())
+                .unwrap_or("");
             index += 1;
             if !on_each(requested, got) {
                 stopped = true;

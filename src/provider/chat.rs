@@ -18,24 +18,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// Wire message for OpenAI-compatible Chat Completions. Fields are declared in alphabetical order
+/// so derived `Serialize` produces byte-identical JSON to `serde_json::Map` (`BTreeMap`) order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
-    pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     /// Text, or a list of text and image parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<Vec<ToolCall>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The model's reasoning in its original form, for the same model (OpenRouter).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reasoning_details: Vec<Value>,
     /// Reasoning as plain text, as used by DeepSeek and llama.cpp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// The model's reasoning in its original form, for the same model (OpenRouter).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_details: Vec<Value>,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
 impl ChatMessage {

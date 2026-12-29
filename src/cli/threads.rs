@@ -55,13 +55,8 @@ impl ThreadLocation {
         counts
     }
 
-    /// The name to display using a precomputed top-level name count map.
-    pub(super) fn display_name_with_counts(
-        &self,
-        counts: &std::collections::HashMap<&str, usize>,
-    ) -> String {
-        let top = self.name.split('/').next().unwrap_or("");
-        if counts.get(top).copied().unwrap_or(0) <= 1 {
+    fn format_display_name(&self, count: usize) -> String {
+        if count <= 1 {
             self.name.clone()
         } else {
             let prefix = self.lead_role.as_deref().unwrap_or(&self.role);
@@ -69,21 +64,20 @@ impl ThreadLocation {
         }
     }
 
+    /// The name to display using a precomputed top-level name count map.
+    pub(super) fn display_name_with_counts(
+        &self,
+        counts: &std::collections::HashMap<&str, usize>,
+    ) -> String {
+        let top = self.name.split('/').next().unwrap_or("");
+        self.format_display_name(counts.get(top).copied().unwrap_or(0))
+    }
+
     /// The name to display. Threads in different roles can have the same name.
     pub(super) fn display_name_among(&self, locations: &[ThreadLocation]) -> String {
         let top = self.name.split('/').next().unwrap_or("");
-        let mut same_name = 0;
-        for other in locations {
-            if other.name == top {
-                same_name += 1;
-            }
-        }
-        if same_name <= 1 {
-            self.name.clone()
-        } else {
-            let prefix = self.lead_role.as_deref().unwrap_or(&self.role);
-            format!("{prefix}:{}", self.name)
-        }
+        let same_name = locations.iter().filter(|other| other.name == top).count();
+        self.format_display_name(same_name)
     }
 
     pub fn display_name(&self) -> Result<String, String> {
@@ -185,59 +179,59 @@ pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
     Ok(locations)
 }
 
+/// Resolve a canonical directory under `threads_root` to a stored `ThreadLocation` in O(1).
+fn stored_location(dir: &Path, threads_root: &Path) -> Option<ThreadLocation> {
+    let canon_root = fs::canonicalize(threads_root).ok()?;
+    let rel = dir.strip_prefix(&canon_root).ok()?;
+    let parts: Vec<&str> = rel
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<_>>()?;
+    if !dir.join(journal::FILE).is_file() {
+        return None;
+    }
+    match parts.as_slice() {
+        [role, name] if check_name("name", role).is_ok() && check_name("name", name).is_ok() => {
+            Some(ThreadLocation {
+                role: (*role).to_string(),
+                lead_role: None,
+                name: (*name).to_string(),
+                dir: threads_root.join(role).join(name),
+                path: None,
+                subagent: false,
+                lead_dir: None,
+            })
+        }
+        [lead_role, lead_name, "helpers", sub_name]
+            if check_name("name", lead_role).is_ok()
+                && check_name("name", lead_name).is_ok()
+                && check_name("name", sub_name).is_ok() =>
+        {
+            let lead_dir = threads_root.join(lead_role).join(lead_name);
+            if !lead_dir.join(journal::FILE).is_file() {
+                return None;
+            }
+            let sub_dir = lead_dir.join("helpers").join(sub_name);
+            Some(ThreadLocation {
+                role: journal::read_role(&sub_dir).unwrap_or_else(|| (*lead_role).to_string()),
+                lead_role: Some((*lead_role).to_string()),
+                name: format!("{lead_name}/{sub_name}"),
+                dir: sub_dir,
+                path: None,
+                subagent: true,
+                lead_dir: Some(lead_dir),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Resolve an explicit directory path to a `ThreadLocation` in O(1) without scanning all stored threads.
 fn find_thread_by_path(name: &str, not_found: &impl Fn() -> Fail) -> Result<ThreadLocation, Fail> {
     let dir = fs::canonicalize(name).map_err(|_| not_found())?;
     let threads_root = state_folder()?.join("threads");
-    if let Ok(canon_root) = fs::canonicalize(&threads_root) {
-        if let Ok(rel) = dir.strip_prefix(&canon_root) {
-            if let Some(parts) = rel
-                .components()
-                .map(|c| c.as_os_str().to_str())
-                .collect::<Option<Vec<&str>>>()
-            {
-                if dir.join(journal::FILE).is_file() {
-                    match parts.as_slice() {
-                        [role, thread_name]
-                            if check_name("name", role).is_ok()
-                                && check_name("name", thread_name).is_ok() =>
-                        {
-                            return Ok(ThreadLocation {
-                                role: (*role).to_string(),
-                                lead_role: None,
-                                name: (*thread_name).to_string(),
-                                dir: threads_root.join(role).join(thread_name),
-                                path: None,
-                                subagent: false,
-                                lead_dir: None,
-                            });
-                        }
-                        [lead_role, lead_name, "helpers", sub_name]
-                            if check_name("name", lead_role).is_ok()
-                                && check_name("name", lead_name).is_ok()
-                                && check_name("name", sub_name).is_ok() =>
-                        {
-                            let lead_dir = threads_root.join(lead_role).join(lead_name);
-                            if lead_dir.join(journal::FILE).is_file() {
-                                let sub_dir = lead_dir.join("helpers").join(sub_name);
-                                let sub_role = journal::read_role(&sub_dir)
-                                    .unwrap_or_else(|| (*lead_role).to_string());
-                                return Ok(ThreadLocation {
-                                    role: sub_role,
-                                    lead_role: Some((*lead_role).to_string()),
-                                    name: format!("{lead_name}/{sub_name}"),
-                                    dir: sub_dir,
-                                    path: None,
-                                    subagent: true,
-                                    lead_dir: Some(lead_dir),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
+    if let Some(location) = stored_location(&dir, &threads_root) {
+        return Ok(location);
     }
     if !dir.join(journal::FILE).is_file() && !v1::exists(&dir) {
         return Err(not_found());

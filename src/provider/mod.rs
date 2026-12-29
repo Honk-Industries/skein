@@ -19,18 +19,22 @@ pub use chat::{parse_usage_and_billing, ChatMessage, NO_ANSWER};
 pub use http::get_public_json;
 pub use openrouter::{attribution, explain_restriction, refused_cost};
 
+/// Fields are ordered alphabetically so derived `Serialize` matches `serde_json::Map` (`BTreeMap`)
+/// key order for `request_sha256` and prompt-cache prefix stability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallFunction {
-    pub name: String,
     pub arguments: String,
+    pub name: String,
 }
 
+/// Fields are ordered alphabetically so derived `Serialize` matches `serde_json::Map` (`BTreeMap`)
+/// key order for `request_sha256` and prompt-cache prefix stability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
+    pub function: ToolCallFunction,
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    pub function: ToolCallFunction,
 }
 
 /// The wire format of a request. It is determined by the type of route.
@@ -207,90 +211,6 @@ fn request_body_with<T: Serialize>(
         .map_err(|e| format!("encode request: {e}"))
 }
 
-/// Streaming serializer for `&[ChatMessage]` that emits object keys in alphabetical order
-/// (`BTreeMap` order), staying 100% byte-identical to `serde_json::json!(messages)` for
-/// `request_sha256` and prompt-cache prefix stability without allocating an intermediate `Value`.
-struct CanonicalMessages<'a>(&'a [ChatMessage]);
-
-impl Serialize for CanonicalMessages<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for msg in self.0 {
-            seq.serialize_element(&CanonicalChatMessage(msg))?;
-        }
-        seq.end()
-    }
-}
-
-struct CanonicalChatMessage<'a>(&'a ChatMessage);
-
-impl Serialize for CanonicalChatMessage<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let m = self.0;
-        let mut map = serializer.serialize_map(None)?;
-        if let Some(v) = &m.content {
-            map.serialize_entry("content", v)?;
-        }
-        if let Some(v) = &m.name {
-            map.serialize_entry("name", v)?;
-        }
-        if let Some(v) = &m.reasoning_content {
-            map.serialize_entry("reasoning_content", v)?;
-        }
-        if !m.reasoning_details.is_empty() {
-            map.serialize_entry("reasoning_details", &m.reasoning_details)?;
-        }
-        map.serialize_entry("role", &m.role)?;
-        if let Some(v) = &m.tool_call_id {
-            map.serialize_entry("tool_call_id", v)?;
-        }
-        if let Some(calls) = &m.tool_calls {
-            map.serialize_entry("tool_calls", &CanonicalToolCalls(calls))?;
-        }
-        map.end()
-    }
-}
-
-struct CanonicalToolCalls<'a>(&'a [ToolCall]);
-
-impl Serialize for CanonicalToolCalls<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for call in self.0 {
-            seq.serialize_element(&CanonicalToolCall(call))?;
-        }
-        seq.end()
-    }
-}
-
-struct CanonicalToolCall<'a>(&'a ToolCall);
-
-impl Serialize for CanonicalToolCall<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(3))?;
-        map.serialize_entry("function", &CanonicalToolCallFn(&self.0.function))?;
-        map.serialize_entry("id", &self.0.id)?;
-        map.serialize_entry("type", &self.0.kind)?;
-        map.end()
-    }
-}
-
-struct CanonicalToolCallFn<'a>(&'a ToolCallFunction);
-
-impl Serialize for CanonicalToolCallFn<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("arguments", &self.0.arguments)?;
-        map.serialize_entry("name", &self.0.name)?;
-        map.end()
-    }
-}
-
 /// Build the exact request body for a history. All provider-specific serialization is selected here.
 pub fn request(
     api: Api,
@@ -308,7 +228,7 @@ pub fn request(
     match api {
         Api::Chat => {
             let messages = chat_api::render_checked(base_url, system, params, records)?;
-            request_body_with(&wire, "messages", &CanonicalMessages(&messages))
+            request_body_with(&wire, "messages", &messages)
         }
         Api::ClaudeCode => {
             let mut conversation = wire;
@@ -528,8 +448,7 @@ mod tests {
             ChatMessage::tool_result("call_1", "exec", r#"{"output":"ok"}"#),
         ];
         let params = json!({"model": "m", "stream": true, "temperature": 0});
-        let streamed =
-            request_body_with(&params, "messages", &CanonicalMessages(&messages)).unwrap();
+        let streamed = request_body_with(&params, "messages", &messages).unwrap();
         let via_value = request_body(&params, "messages", json!(messages)).unwrap();
         assert_eq!(streamed, via_value);
     }
