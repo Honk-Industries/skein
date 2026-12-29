@@ -29,17 +29,15 @@ Cited source files open at the referenced line. If the file changed or the line 
 ![Source code, open at the line cited in the answer](art/screens/line.webp)
 
 <details>
-<summary>More screenshots: models, roles, subagents, thread list, live output, help, typos, narrow windows, the dogs</summary>
+<summary>More screenshots: models, roles, subagents, thread list, live output, help, the dogs</summary>
 
-![Favorite models, recently used models, and models the role doesn't allow yet, with their prices](art/screens/model.webp)
-![A role, with a description of what a change would allow, before it takes effect](art/screens/role.webp)
-![Three subagents, the cost of each, and the answer based on their results](art/screens/helpers.webp)
-![The thread list, with the state of each thread](art/screens/list.webp)
-![An answer while it is being written](art/screens/working.webp)
-![Help, starting with the keys for the current page](art/screens/help.webp)
-![/modle: there is no such command, did you mean /model?](art/screens/meant.webp)
-![The same answer in a narrow window](art/screens/narrow.webp)
-![Frank and Wayne, the dogs](art/screens/dogs.webp)
+![Model menu showing recent models, allowed models, disallowed models with prices, and model accent colors](art/screens/model.webp)
+![Role page showing permissions, delegation settings, turn limits, and permission-expansion confirmation](art/screens/role.webp)
+![Three parallel subagents, their per-subagent costs, and the lead answer](art/screens/subagents.webp)
+![Thread list showing thread states and subagent counts](art/screens/list.webp)
+![Streaming answer in progress](art/screens/working.webp)
+![Searchable help showing keys for the current page and thread commands](art/screens/help.webp)
+![Frank and Wayne asleep beside Gossamer on an idle desk](art/screens/dogs.webp)
 
 </details>
 
