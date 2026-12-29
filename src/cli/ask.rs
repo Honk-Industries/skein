@@ -1173,7 +1173,7 @@ impl Resume {
         }
     }
 
-    pub fn command(self, location: &ThreadLocation) -> String {
+    pub fn command(self, argument: &str) -> String {
         let flag = if self
             == (Self::Retry {
                 accept_unknown_cost: true,
@@ -1182,11 +1182,7 @@ impl Resume {
         } else {
             ""
         };
-        format!(
-            "skein {}{flag} {}",
-            self.name(),
-            location.command_argument()
-        )
+        format!("skein {}{flag} {argument}", self.name())
     }
 }
 
@@ -1307,7 +1303,7 @@ pub fn with_hint(location: &ThreadLocation, f: Fail, begun: bool) -> Fail {
     let error = plain(&f.error).trim_start_matches("the provider rejected the request, ");
     Fail {
         error: format!("{error}{billing_note}"),
-        hint: resume(location, &t, &tail).map(|r| r.command(location)),
+        hint: resume(location, &t, &tail).map(|r| r.command(&name)),
         ..f
     }
 }

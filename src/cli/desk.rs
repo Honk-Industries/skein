@@ -10,7 +10,9 @@ use super::ask::{lock_thread, new_price, new_provider, report_result, resume, wi
 use super::error::Fail;
 use super::output::{below, sanitize_text, single_line, write_stderr, write_stdout, CommandEnding};
 use super::paths::{home, state_folder};
-use super::threads::{find_thread, format_time, tail_problem, thread_locations, ThreadLocation};
+use super::threads::{
+    find_thread, format_time, quote_argument, tail_problem, thread_locations, ThreadLocation,
+};
 use serde_json::{json, Value};
 use skein::changes;
 use skein::events::{self, Event, EventBuilder, Failure, Line, StorageFailureKind};
@@ -277,7 +279,10 @@ fn row(
         "needs": needs,
         // Messages that have not been read yet.
         "waiting": waiting,
-        "resume_command": resume.map(|action| action.command(location)),
+        "resume_command": resume.map(|action| {
+            let arg = quote_argument(location.path.as_deref().unwrap_or(name));
+            action.command(&arg)
+        }),
         // The action that `resume_command` performs: `retry` or `shorten`.
         "resume_action": resume.map(Resume::name),
     });

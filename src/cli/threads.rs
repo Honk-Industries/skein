@@ -31,6 +31,16 @@ pub struct ThreadLocation {
     pub lead_dir: Option<PathBuf>,
 }
 
+/// Quote a thread argument for a shell if it contains special characters.
+pub fn quote_argument(word: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
+    if word.chars().all(is_plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 impl ThreadLocation {
     /// Count top-level thread names once in O(N) so display-name formatting for N threads is O(N) instead of O(N^2).
     pub(super) fn top_name_counts(
@@ -88,12 +98,7 @@ impl ThreadLocation {
             Some(path) => path.clone(),
             None => self.display_name_among(locations),
         };
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
-        if word.chars().all(is_plain) {
-            word
-        } else {
-            format!("'{}'", word.replace('\'', "'\\''"))
-        }
+        quote_argument(&word)
     }
 
     /// The name as an argument for a command line.
@@ -140,69 +145,131 @@ fn directory_names(dir: &Path) -> Result<Vec<String>, String> {
 /// journal are skipped.
 pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
     let root = state_folder()?.join("threads");
-    let mut pairs = Vec::new();
+    let mut locations = Vec::new();
     for role in directory_names(&root)? {
         let role_dir = root.join(&role);
         for name in directory_names(&role_dir)? {
             let dir = role_dir.join(&name);
-            pairs.push((role.clone(), name, dir));
-        }
-    }
-    let inspect = |(role, name, dir): &(String, String, PathBuf)| -> Vec<ThreadLocation> {
-        if !dir.join(journal::FILE).is_file() {
-            return Vec::new();
-        }
-        let mut out = vec![ThreadLocation {
-            role: role.clone(),
-            lead_role: None,
-            name: name.clone(),
-            dir: dir.clone(),
-            path: None,
-            subagent: false,
-            lead_dir: None,
-        }];
-        for subagent_dir in subagents::subagent_dirs(dir) {
-            if !subagent_dir.join(journal::FILE).is_file() {
+            if !dir.join(journal::FILE).is_file() {
                 continue;
             }
-            let sub_name = subagent_dir
-                .file_name()
-                .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-            let sub_role = journal::read_role(&subagent_dir).unwrap_or_else(|| role.clone());
-            out.push(ThreadLocation {
-                role: sub_role,
-                lead_role: Some(role.clone()),
-                name: format!("{name}/{sub_name}"),
-                lead_dir: Some(dir.clone()),
-                dir: subagent_dir,
+            locations.push(ThreadLocation {
+                role: role.clone(),
+                lead_role: None,
+                name: name.clone(),
+                dir: dir.clone(),
                 path: None,
-                subagent: true,
+                subagent: false,
+                lead_dir: None,
             });
+            for subagent_dir in subagents::subagent_dirs(&dir) {
+                if !subagent_dir.join(journal::FILE).is_file() {
+                    continue;
+                }
+                let sub_name = subagent_dir
+                    .file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                let sub_role = journal::read_role(&subagent_dir).unwrap_or_else(|| role.clone());
+                locations.push(ThreadLocation {
+                    role: sub_role,
+                    lead_role: Some(role.clone()),
+                    name: format!("{name}/{sub_name}"),
+                    lead_dir: Some(dir.clone()),
+                    dir: subagent_dir,
+                    path: None,
+                    subagent: true,
+                });
+            }
         }
-        out
-    };
-    if pairs.len() < 32 {
-        return Ok(pairs.iter().flat_map(inspect).collect());
     }
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let locations = std::thread::scope(|s| {
-        let chunks = pairs.chunks(pairs.len().div_ceil(workers).max(1));
-        let handles: Vec<_> = chunks
-            .map(|chunk| s.spawn(move || chunk.iter().flat_map(inspect).collect::<Vec<_>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
     Ok(locations)
+}
+
+/// Resolve an explicit directory path to a `ThreadLocation` in O(1) without scanning all stored threads.
+fn find_thread_by_path(name: &str, not_found: &impl Fn() -> Fail) -> Result<ThreadLocation, Fail> {
+    let dir = fs::canonicalize(name).map_err(|_| not_found())?;
+    let threads_root = state_folder()?.join("threads");
+    if let Ok(canon_root) = fs::canonicalize(&threads_root) {
+        if let Ok(rel) = dir.strip_prefix(&canon_root) {
+            let parts: Vec<&str> = rel
+                .components()
+                .filter_map(|c| c.as_os_str().to_str())
+                .collect();
+            if dir.join(journal::FILE).is_file() {
+                match parts.as_slice() {
+                    [role, thread_name]
+                        if check_name("name", role).is_ok()
+                            && check_name("name", thread_name).is_ok() =>
+                    {
+                        return Ok(ThreadLocation {
+                            role: (*role).to_string(),
+                            lead_role: None,
+                            name: (*thread_name).to_string(),
+                            dir: threads_root.join(role).join(thread_name),
+                            path: None,
+                            subagent: false,
+                            lead_dir: None,
+                        });
+                    }
+                    [lead_role, lead_name, "helpers", sub_name]
+                        if check_name("name", lead_role).is_ok()
+                            && check_name("name", lead_name).is_ok()
+                            && check_name("name", sub_name).is_ok() =>
+                    {
+                        let lead_dir = threads_root.join(lead_role).join(lead_name);
+                        if lead_dir.join(journal::FILE).is_file() {
+                            let sub_dir = lead_dir.join("helpers").join(sub_name);
+                            let sub_role = journal::read_role(&sub_dir)
+                                .unwrap_or_else(|| (*lead_role).to_string());
+                            return Ok(ThreadLocation {
+                                role: sub_role,
+                                lead_role: Some((*lead_role).to_string()),
+                                name: format!("{lead_name}/{sub_name}"),
+                                dir: sub_dir,
+                                path: None,
+                                subagent: true,
+                                lead_dir: Some(lead_dir),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !dir.join(journal::FILE).is_file() && !v1::exists(&dir) {
+        return Err(not_found());
+    }
+    let role = journal::read(&dir)
+        .ok()
+        .and_then(|(thread, _)| thread.role().map(str::to_string));
+    let path = dir
+        .to_str()
+        .ok_or("the path of the thread is not valid UTF-8")?
+        .to_string();
+    let thread_name = match dir.file_name() {
+        Some(file_name) => file_name.to_string_lossy().into_owned(),
+        None => "thread".to_string(),
+    };
+    let lead_dir = subagents::lead(&dir).map(Path::to_path_buf);
+    Ok(ThreadLocation {
+        role: role.unwrap_or_default(),
+        lead_role: None,
+        name: thread_name,
+        dir,
+        path: Some(path),
+        subagent: lead_dir.is_some(),
+        lead_dir,
+    })
 }
 
 /// Find a thread by name, by unambiguous prefix or by path. An ambiguous prefix is an error.
 pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
     let not_found = || Fail::from(format!("thread {name:?} not found")).hint("skein list");
+    if Path::new(name).is_absolute() {
+        return find_thread_by_path(name, &not_found);
+    }
     let locations = thread_locations()?;
-    let mut matches = locations.clone();
     let (role_filter, bare) = match name.split_once(':') {
         Some((role, bare)) => (Some(role), bare),
         None => (None, name),
@@ -213,43 +280,14 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
     };
 
     let mut subagent_matches = false;
-    for location in &matches {
+    for location in &locations {
         if role_matches(location) && location.subagent && location.name.starts_with(bare) {
             subagent_matches = true;
             break;
         }
     }
     if name.contains('/') && !subagent_matches {
-        let dir = fs::canonicalize(name).map_err(|_| not_found())?;
-        for (index, location) in matches.iter().enumerate() {
-            if fs::canonicalize(&location.dir).is_ok_and(|candidate| candidate == dir) {
-                return Ok(matches.swap_remove(index));
-            }
-        }
-        if !dir.join(journal::FILE).is_file() && !v1::exists(&dir) {
-            return Err(not_found());
-        }
-        let role = journal::read(&dir)
-            .ok()
-            .and_then(|(thread, _)| thread.role().map(str::to_string));
-        let path = dir
-            .to_str()
-            .ok_or("the path of the thread is not valid UTF-8")?
-            .to_string();
-        let name = match dir.file_name() {
-            Some(file_name) => file_name.to_string_lossy().into_owned(),
-            None => "thread".to_string(),
-        };
-        let lead_dir = subagents::lead(&dir).map(Path::to_path_buf);
-        return Ok(ThreadLocation {
-            role: role.unwrap_or_default(),
-            lead_role: None,
-            name,
-            dir,
-            path: Some(path),
-            subagent: lead_dir.is_some(),
-            lead_dir,
-        });
+        return find_thread_by_path(name, &not_found);
     }
     if bare.is_empty() {
         return Err(not_found());
@@ -257,8 +295,8 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
 
     let wants_subagent = bare.contains('/');
     let mut narrowed = Vec::new();
-    for location in matches {
-        if role_matches(&location)
+    for location in &locations {
+        if role_matches(location)
             && location.subagent == wants_subagent
             && location.name.starts_with(bare)
         {
@@ -266,14 +304,14 @@ pub fn find_thread(name: &str) -> Result<ThreadLocation, Fail> {
         }
     }
     let mut exact = Vec::new();
-    for location in &narrowed {
+    for &location in &narrowed {
         if location.name == bare {
-            exact.push(location.clone());
+            exact.push(location);
         }
     }
     let final_matches = if exact.is_empty() { narrowed } else { exact };
     match final_matches.len() {
-        1 => Ok(final_matches.into_iter().next().expect("length checked")),
+        1 => Ok(final_matches[0].clone()),
         0 => Err(not_found()),
         _ => {
             let mut names = Vec::new();
@@ -303,15 +341,9 @@ pub fn thread_sites() -> Result<Vec<skein::accounting::ThreadSite>, String> {
             Some(path) => path.clone(),
             None => location.display_name_with_counts(&counts),
         };
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
-        let command_name = if word.chars().all(is_plain) {
-            word
-        } else {
-            format!("'{}'", word.replace('\'', "'\\''"))
-        };
         sites.push(skein::accounting::ThreadSite {
             dir: location.dir.clone(),
-            command_name,
+            command_name: quote_argument(&word),
             subagent: location.subagent,
             lead_dir: location.lead_dir.clone(),
         });

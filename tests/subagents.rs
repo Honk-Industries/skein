@@ -2915,10 +2915,9 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
         "not_sent attempts must not burn requests: {back}"
     );
     assert!(
-        sub["why"]
-            .as_str()
-            .is_some_and(|why| why.contains("local rejections")
-                || why.contains("local_rejection_limit_exceeded")),
+        sub["why"].as_str().is_some_and(
+            |why| why.contains("nothing was sent") || why.contains("skein-test.invalid")
+        ),
         "{back}"
     );
     // The lead's subagent budget was not consumed, so another delegation can still run.
@@ -2938,7 +2937,8 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
             .contains("max_subagent_requests"),
         "{back}"
     );
-    // A lead whose own route is unreachable retries locally only a bounded number of times.
+    // A lead whose own route is unreachable fails immediately on the first not_sent attempt
+    // without automatic retries or consuming the request limit.
     home.role(
         "dead-lead",
         json!({"routes": ["dead"], "view": {"read": ["."]},
@@ -2948,7 +2948,8 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
     let err = text(&o.stderr);
     assert!(
         !o.status.success()
-            && err.contains("local rejections")
+            && (err.contains("nothing was sent") || err.contains("skein-test.invalid"))
+            && !err.contains("local_rejection_limit_exceeded")
             && !err.contains("request_limit_exceeded"),
         "{err}"
     );
@@ -2968,7 +2969,7 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
             )
         })
         .count();
-    assert_eq!(records, 8, "bounded local rejections");
+    assert_eq!(records, 1, "unreachable route must not auto-retry");
 }
 
 #[test]

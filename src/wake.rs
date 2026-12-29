@@ -231,6 +231,8 @@ mod system {
         queue: OwnedFd,
         /// Descriptors that have to stay open while they are being watched.
         held: Vec<OwnedFd>,
+        /// Non-blocking inotify descriptors whose queued events must be drained on wake.
+        inotify_fds: Vec<OwnedFd>,
         signals: bool,
     }
 
@@ -240,6 +242,7 @@ mod system {
             Ok(Self {
                 queue,
                 held: Vec::new(),
+                inotify_fds: Vec::new(),
                 signals: false,
             })
         }
@@ -282,7 +285,7 @@ mod system {
                 return Err(wait_error(Error::last_os_error()));
             }
             self.add(news.as_raw_fd(), libc::EPOLLIN, 1)?;
-            self.held.push(news);
+            self.inotify_fds.push(news);
             Ok(())
         }
 
@@ -313,14 +316,29 @@ mod system {
             let count = ready_count(unsafe {
                 libc::epoll_wait(self.queue.as_raw_fd(), got.as_mut_ptr(), 8, time)
             })?;
-            let what = |event: &libc::epoll_event| match event.u64 {
-                0 => Some(WakeReason::ProcessExited(None)),
-                1 => Some(WakeReason::FileChanged),
-                2 => Some(WakeReason::Signal),
-                3 => Some(WakeReason::OutputClosed),
-                _ => None,
-            };
-            Ok(got[..count].iter().filter_map(what).collect())
+            let mut reasons = Vec::with_capacity(count);
+            let mut drain_inotify = false;
+            for event in &got[..count] {
+                match event.u64 {
+                    0 => reasons.push(WakeReason::ProcessExited(None)),
+                    1 => {
+                        drain_inotify = true;
+                        reasons.push(WakeReason::FileChanged);
+                    }
+                    2 => reasons.push(WakeReason::Signal),
+                    3 => reasons.push(WakeReason::OutputClosed),
+                    _ => {}
+                }
+            }
+            if drain_inotify {
+                let mut buf = [0u8; 4096];
+                for fd in &self.inotify_fds {
+                    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) }
+                        > 0
+                    {}
+                }
+            }
+            Ok(reasons)
         }
     }
 }

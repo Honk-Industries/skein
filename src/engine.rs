@@ -258,56 +258,6 @@ fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     }
 }
 
-/// A failed model call, and whether nothing was sent to the provider.
-struct CallFailed {
-    error: String,
-    not_sent: bool,
-}
-
-impl From<String> for CallFailed {
-    fn from(error: String) -> Self {
-        Self {
-            error,
-            not_sent: false,
-        }
-    }
-}
-
-/// Count model requests that were sent and tool calls in the current turn, excluding local rejections that
-/// were never sent.
-fn turn_counts(thread: &crate::journal::Thread) -> (u32, u32) {
-    let start = thread.turn_starts().last().copied().unwrap_or(0);
-    let records = &thread.records[start..];
-    let was_not_sent = |id: &str| {
-        records.iter().any(|record| {
-            matches!(
-                record,
-                Record::Receipt {
-                    id: receipt_id,
-                    outcome: Outcome::Model(reply),
-                    ..
-                } if receipt_id == id && reply.status == ReplyStatus::NotSent
-            )
-        })
-    };
-    let mut requests = 0u32;
-    let mut tools = 0u32;
-    for record in records {
-        match record {
-            Record::Intent {
-                id,
-                effect: Effect::Model(_),
-            } if !was_not_sent(id) => requests = requests.saturating_add(1),
-            Record::Intent {
-                effect: Effect::Tool(_),
-                ..
-            } => tools = tools.saturating_add(1),
-            _ => {}
-        }
-    }
-    (requests, tools)
-}
-
 /// Perform one model call, from intent to receipt. All inference requests are sent from here.
 fn call_model(
     call: &Call,
@@ -315,7 +265,7 @@ fn call_model(
     journal: &mut Journal,
     timeout: Duration,
     claude: &mut Option<claude_code::Session>,
-) -> Result<Step, CallFailed> {
+) -> Result<Step, String> {
     let Call {
         cfg,
         api_key,
@@ -512,10 +462,7 @@ fn call_model(
     if let Err(e) = kept {
         // Without a durable receipt, the outcome is unknown.
         errors.push(format!("failed to persist receipt: {e}"));
-        return Err(CallFailed {
-            error: errors.join("; "),
-            not_sent: false,
-        });
+        return Err(errors.join("; "));
     }
     if crash_step == CrashStep::AfterReceipt {
         trigger_sigkill();
@@ -526,13 +473,10 @@ fn call_model(
             request_bytes,
             request_sha256,
         })
+    } else if errors.is_empty() {
+        Err("nothing was sent".to_string())
     } else {
-        let error = if errors.is_empty() {
-            "nothing was sent".to_string()
-        } else {
-            errors.join("; ")
-        };
-        Err(CallFailed { error, not_sent })
+        Err(errors.join("; "))
     }
 }
 
@@ -940,7 +884,7 @@ pub fn execute(
                 Some(Record::Answer { .. })
             );
         let (prior_requests, prior_tools) = if resumed_from_answer {
-            turn_counts(journal.thread())
+            journal.thread().current_turn_counts()
         } else {
             (0, 0)
         };
@@ -962,8 +906,6 @@ pub fn execute(
             0
         };
         let mut requests: u32 = prior_requests;
-        let mut local_rejections: u32 = 0;
-        let mut last_local_error: Option<String> = None;
         let mut subagent_not_sent_rounds: u32 = 0;
         let mut renewals: u32 = 0;
         // The number of consecutive busy responses.
@@ -1051,16 +993,6 @@ pub fn execute(
                     });
                 }
                 Next::CallModel => {
-                    if local_rejections >= MAX_LOCAL_REJECTIONS {
-                        return Err(limit(format!(
-                            "local_rejection_limit_exceeded: {} in one turn (MAX_LOCAL_REJECTIONS){}",
-                            counted(MAX_LOCAL_REJECTIONS.into(), "local rejection"),
-                            last_local_error.as_ref().map_or(String::new(), |error| format!(
-                                "; last error: {}",
-                                crate::events::plain(error)
-                            ))
-                        )));
-                    }
                     // An attended run can be stopped before anything was sent.
                     if tool_calls > 0 || attended {
                         check_cancel(
@@ -1133,30 +1065,16 @@ pub fn execute(
                         last: answer_now,
                         ignored_instruction,
                     };
-                    let step = match call_model(&call, &id, &mut journal, timeout, &mut claude) {
-                        Ok(step) => step,
-                        Err(failed)
-                            if failed.not_sent
-                                && !failed.error.starts_with("stopped_by_owner:") =>
-                        {
-                            // Nothing was sent, so this attempt does not consume the request limit.
-                            requests = requests.saturating_sub(1);
-                            local_rejections += 1;
-                            last_local_error = Some(failed.error);
-                            busy = 0;
-                            continue 'run;
-                        }
-                        Err(failed) => {
-                            return Err(Ended {
-                                why: if attended && is_cancelled() {
-                                    Why::Stopped
-                                } else {
-                                    Why::Failed
-                                },
-                                error: failed.error,
-                            })
-                        }
-                    };
+                    let step = call_model(&call, &id, &mut journal, timeout, &mut claude).map_err(
+                        |error| Ended {
+                            why: if attended && is_cancelled() {
+                                Why::Stopped
+                            } else {
+                                Why::Failed
+                            },
+                            error,
+                        },
+                    )?;
                     settled = match (settled, &step.reply.billing) {
                         (Some(sum), BillingOutcome::Settled { cost_picos }) => {
                             Some(sum.checked_add(*cost_picos)?)
