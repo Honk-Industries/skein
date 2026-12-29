@@ -163,12 +163,48 @@ impl ModelReply {
 }
 
 pub fn request_body(params: &Value, key: &str, history: Value) -> Result<Vec<u8>, String> {
-    let mut body = params
+    request_body_with(params, key, &history)
+}
+
+/// Serialize `params` (a JSON object with sorted keys) with `key => value` inserted at its sorted
+/// position, producing byte-identical JSON to `Map::insert` without materializing `value` as a `Value`.
+fn request_body_with<T: Serialize>(
+    params: &Value,
+    key: &str,
+    value: &T,
+) -> Result<Vec<u8>, String> {
+    struct MapWithField<'a, T> {
+        map: &'a serde_json::Map<String, Value>,
+        key: &'a str,
+        value: &'a T,
+    }
+    impl<T: Serialize> Serialize for MapWithField<'_, T> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let len = self.map.len() + usize::from(!self.map.contains_key(self.key));
+            let mut out = serializer.serialize_map(Some(len))?;
+            let mut inserted = false;
+            for (k, v) in self.map {
+                if !inserted && k.as_str() >= self.key {
+                    out.serialize_entry(self.key, self.value)?;
+                    inserted = true;
+                    if k.as_str() == self.key {
+                        continue;
+                    }
+                }
+                out.serialize_entry(k, v)?;
+            }
+            if !inserted {
+                out.serialize_entry(self.key, self.value)?;
+            }
+            out.end()
+        }
+    }
+    let map = params
         .as_object()
-        .ok_or("request parameters are not an object")?
-        .clone();
-    body.insert(key.to_string(), history);
-    serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("encode request: {e}"))
+        .ok_or("request parameters are not an object")?;
+    serde_json::to_vec(&MapWithField { map, key, value })
+        .map_err(|e| format!("encode request: {e}"))
 }
 
 /// Build the exact request body for a history. All provider-specific serialization is selected here.
@@ -188,22 +224,22 @@ pub fn request(
     match api {
         Api::Chat => {
             let messages = chat_api::render_checked(base_url, system, params, records)?;
-            request_body(&wire, "messages", json!(messages))
+            request_body_with(&wire, "messages", &messages)
         }
         Api::ClaudeCode => {
             let mut conversation = wire;
             conversation["system"] = json!(system.unwrap_or_default());
             let turns = crate::journal::sent(records, params)?;
-            request_body(
+            request_body_with(
                 &conversation,
                 "content",
-                claude_code::content(&turns, params, version),
+                &claude_code::content(&turns, params, version),
             )
         }
         Api::Responses => {
             let turns = crate::journal::sent(records, params)?;
             let input = responses::input(system, &params["model"], &turns);
-            request_body(&wire, "input", Value::Array(input))
+            request_body_with(&wire, "input", &input)
         }
     }
 }

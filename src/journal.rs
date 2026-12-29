@@ -304,21 +304,54 @@ pub struct Part {
     pub also: Vec<usize>,
 }
 
-/// The stored form of a record, with the time it was written, if known.
-#[derive(Serialize)]
-struct Stamped<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    at: Option<u64>,
-    #[serde(flatten)]
-    record: &'a Record,
+/// Serialize a `Record` with an optional leading `"at"` timestamp, producing byte-identical JSON to
+/// a flattened `{at, ...record}` struct without `#[serde(flatten)]` buffering or codegen overhead.
+fn serialize_stamped(at: Option<u64>, record: &Record) -> Result<Vec<u8>, serde_json::Error> {
+    let raw = serde_json::to_vec(record)?;
+    let Some(ms) = at else {
+        return Ok(raw);
+    };
+    if raw.first() != Some(&b'{') {
+        return Ok(raw);
+    }
+    let prefix = format!("{{\"at\":{ms},");
+    let mut out = Vec::with_capacity(prefix.len() + raw.len() - 1);
+    out.extend_from_slice(prefix.as_bytes());
+    out.extend_from_slice(&raw[1..]);
+    Ok(out)
 }
 
-#[derive(Deserialize)]
-struct Stored {
-    #[serde(default)]
-    at: Option<u64>,
-    #[serde(flatten)]
-    record: Record,
+/// Deserialize a `{at?, ...record}` frame without `#[serde(flatten)]` outer `Content` buffering.
+/// Fast-paths canonical `{"at":<u64>,...}` and unstamped records; falls back to `Map` extraction
+/// for arbitrary key ordering or whitespace.
+fn deserialize_stamped(bytes: &[u8]) -> Result<(Option<u64>, Record), String> {
+    if let Some(rest) = bytes.strip_prefix(b"{\"at\":") {
+        let digits_end = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits_end > 0 && rest.get(digits_end) == Some(&b',') {
+            if let Ok(ms) = std::str::from_utf8(&rest[..digits_end])
+                .expect("ASCII digits are valid UTF-8")
+                .parse::<u64>()
+            {
+                let mut reader = std::io::Read::chain(&b"{"[..], &rest[digits_end + 1..]);
+                return serde_json::from_reader::<_, Record>(&mut reader)
+                    .map(|record| (Some(ms), record))
+                    .map_err(|e| e.to_string());
+            }
+        }
+    } else if let Ok(record) = serde_json::from_slice::<Record>(bytes) {
+        return Ok((None, record));
+    }
+    let mut map: serde_json::Map<String, Value> =
+        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let at = match map.remove("at") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "invalid `at` timestamp".to_string())?,
+        ),
+    };
+    let record: Record = serde_json::from_value(Value::Object(map)).map_err(|e| e.to_string())?;
+    Ok((at, record))
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -1341,8 +1374,8 @@ pub fn read_role(dir: &Path) -> Option<String> {
     buf.truncate(n);
     let (frames, _, _) = frame::parse_after(&LAYOUT, &buf, 0, frame::GENESIS);
     let first = frames.first()?;
-    let stored: Stored = serde_json::from_slice(first.payload).ok()?;
-    match stored.record {
+    let (_, record) = deserialize_stamped(first.payload).ok()?;
+    match record {
         Record::Open { role, .. } => role,
         _ => None,
     }
@@ -1402,10 +1435,9 @@ impl Reader {
                 }
                 None => frame.payload,
             };
-            let record: Stored =
-                serde_json::from_slice(bytes).map_err(|error| bad(error.to_string()))?;
-            thread.add_checked(record.record).map_err(bad)?;
-            thread.times.push(record.at);
+            let (at, record) = deserialize_stamped(bytes).map_err(bad)?;
+            thread.add_checked(record).map_err(bad)?;
+            thread.times.push(at);
             thread.shas.push(frame.sha.to_string());
         }
         if !thread.records.is_empty() && thread.id().is_empty() {
@@ -1741,8 +1773,7 @@ impl Journal {
         // Validate and persist before mutating in-memory thread state so a disk failure never leaves
         // `records`, `times`, `effects` and `shas` out of sync with the log on disk.
         self.thread.check(&r)?;
-        let bytes = serde_json::to_vec(&Stamped { at, record: &r })
-            .map_err(|e| format!("encode record: {e}"))?;
+        let bytes = serialize_stamped(at, &r).map_err(|e| format!("encode record: {e}"))?;
         let sha = match &mut self.store {
             None => sha256_hex(&bytes),
             Some((dir, log, _)) => {
@@ -1809,17 +1840,15 @@ pub fn export(dir: &Path) -> Result<Value, String> {
         (1, json!(events), tail)
     } else {
         let (t, tail) = read(dir)?;
-        let records: Vec<Stamped> = t
-            .records
-            .iter()
-            .zip(&t.times)
-            .map(|(record, &at)| Stamped { at, record })
-            .collect();
-        (
-            2,
-            serde_json::to_value(records).map_err(|e| e.to_string())?,
-            tail,
-        )
+        let mut records = Vec::with_capacity(t.records.len());
+        for (record, &at) in t.records.iter().zip(&t.times) {
+            let mut val = serde_json::to_value(record).map_err(|e| e.to_string())?;
+            if let (Some(ms), Some(map)) = (at, val.as_object_mut()) {
+                map.insert("at".to_string(), json!(ms));
+            }
+            records.push(val);
+        }
+        (2, Value::Array(records), tail)
     };
     let tail = match tail {
         Tail::Clean => "clean".to_string(),
@@ -1861,5 +1890,35 @@ mod tests {
         assert_eq!(journal.thread().shas.len(), before_shas);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stamped_record_round_trip_matches_canonical_and_legacy_layouts() {
+        let rec = Record::say("hello");
+        let stamped = serialize_stamped(Some(12345), &rec).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&stamped).unwrap(),
+            r#"{"at":12345,"kind":"say","text":"hello","by":"owner"}"#
+        );
+        assert_eq!(
+            deserialize_stamped(&stamped).unwrap(),
+            (Some(12345), rec.clone())
+        );
+
+        let unstamped = serialize_stamped(None, &rec).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&unstamped).unwrap(),
+            r#"{"kind":"say","text":"hello","by":"owner"}"#
+        );
+        assert_eq!(
+            deserialize_stamped(&unstamped).unwrap(),
+            (None, rec.clone())
+        );
+
+        let reordered = br#"{"kind":"say","text":"hello","by":"owner","at":67890}"#;
+        assert_eq!(deserialize_stamped(reordered).unwrap(), (Some(67890), rec));
+
+        let bad_at = br#"{"kind":"say","text":"hello","by":"owner","at":"nope"}"#;
+        assert!(deserialize_stamped(bad_at).is_err());
     }
 }
