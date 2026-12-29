@@ -234,6 +234,8 @@ pub struct Agent {
     /// The initial route.
     pub first_route: String,
     pub reach: String,
+    /// Why commands have no local file access although the role names a view, such as an excluded directory.
+    pub view_notice: Option<String>,
     blind: bool,
     pub state: State,
     pub since: Ms,
@@ -496,6 +498,7 @@ impl Model {
                 route: route.clone(),
                 first_route: route.clone(),
                 reach: reach.clone(),
+                view_notice: None,
                 blind: *blind,
                 state: State::Working,
                 since: event.at,
@@ -610,10 +613,14 @@ impl Model {
                 now,
                 reach,
                 blind,
+                view_notice,
             } => {
                 agent.reach.clone_from(reach);
                 agent.blind = *blind;
-                put(agent, Entry::Moved(what, now.clone()));
+                agent.view_notice.clone_from(view_notice);
+                if *what != "notice" {
+                    put(agent, Entry::Moved(what, now.clone()));
+                }
             }
             Ev::Partial(t) => agent.partial = Some(t.clone()),
             Ev::Text(t) => {

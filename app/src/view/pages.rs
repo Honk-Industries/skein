@@ -216,12 +216,31 @@ pub fn status_line(
     if !used_text.is_empty() {
         who_row.push(p(S::Dim, used_text));
     }
+    let notice = agent
+        .view_notice
+        .as_deref()
+        .map(one_line)
+        .filter(|n| !n.is_empty());
+    let notice_rows = notice
+        .as_deref()
+        .map(|n| wrap_row(&vec![p(S::Need, format!("! {n}"))], width))
+        .unwrap_or_default();
+    // Keep the model and cost visible: if there is only one row, append the notice to them.
+    let inline_notice = notice.filter(|_| rows <= notice_rows.len());
+    if let Some(n) = &inline_notice {
+        who_row.push(p(S::Need, format!(" · {n}")));
+    }
     let mut out = if row_width(&who_row) + display_width(&cost) + 3 <= width {
         spread(who_row, vec![p(S::Dim, cost)], width)
     } else {
         who_row.push(p(S::Dim, format!(" · {cost}")));
         wrap_row(&who_row, width)
     };
+    if inline_notice.is_none() && !notice_rows.is_empty() {
+        let mut all = notice_rows;
+        all.extend(out);
+        out = all;
+    }
     if let Some((c, limit, why)) = agent
         .context
         .and_then(|(c, limit)| Some((c, limit, c.warning(limit)?)))
@@ -783,35 +802,279 @@ pub(crate) fn work_time(ms: Ms) -> String {
 }
 
 /// The narrowest window in which the page of a role has two columns.
-pub(crate) const ROLE_COLUMNS: usize = 100;
+pub(crate) const ROLE_COLUMNS: usize = 96;
 
-/// The settings of a role and, for the selected one, its explanation. In a narrow window, the explanation is
-/// displayed above the hint line instead: see `explain_setting`.
-pub fn role(
+/// The numeric settings that accept a number typed by the user.
+pub(crate) fn role_numeric_setting(key: &str) -> bool {
+    ["minutes", "requests", "commands", "warn", "stop"].contains(&key)
+}
+
+/// The inline edit of one setting of a role.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RoleEditing<'a> {
+    pub key: &'a str,
+    pub cursor: usize,
+    pub typed: &'a str,
+    pub note: Option<&'a str>,
+}
+
+/// A human-readable summary of the pending changes of a role.
+pub fn pending_summary(
+    role: &crate::event::RolePage,
+    pending: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut parts = Vec::new();
+    for setting in &role.settings {
+        let Some(value) = pending.get(&setting.key) else {
+            continue;
+        };
+        let shown = if value.is_empty() {
+            "default".to_string()
+        } else if setting.many {
+            value
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            value.clone()
+        };
+        parts.push(format!("{} → {}", setting.label, shown));
+    }
+    let mut extra: Vec<&String> = pending
+        .keys()
+        .filter(|key| !role.settings.iter().any(|s| s.key == **key))
+        .collect();
+    extra.sort();
+    for key in extra {
+        let value = &pending[key];
+        let shown = if value.is_empty() {
+            "default".to_string()
+        } else {
+            value.split(',').collect::<Vec<_>>().join(", ")
+        };
+        parts.push(format!("{key} → {shown}"));
+    }
+    format!("Pending: {}", parts.join(", "))
+}
+
+fn effective_choice_on(
+    setting: &crate::event::Setting,
+    choice: &crate::event::SettingChoice,
+    pending: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let Some(value) = pending.get(&setting.key) else {
+        return choice.on;
+    };
+    if value.is_empty() {
+        // A reset returns to the inherited value, whose selected choices are not listed here.
+        return false;
+    }
+    if setting.many {
+        match setting.key.as_str() {
+            "subagents" if value == "auto" || value == "none" => choice.value == *value,
+            "subagents" if choice.value == "auto" || choice.value == "none" => false,
+            "delegate_roles" | "allow_project_roles" if value == "none" => choice.value == "none",
+            "delegate_roles" | "allow_project_roles" if choice.value == "none" => false,
+            _ => value.split(',').any(|v| v == choice.value),
+        }
+    } else {
+        match &choice.sets {
+            Some(sets) => sets == value,
+            None => choice.value == *value,
+        }
+    }
+}
+
+fn search_not_configured(setting: &crate::event::Setting) -> bool {
+    setting.key == "search" && setting.choices.is_empty()
+}
+
+/// The explanation of a setting, its possible values and the effect of a reset.
+pub(crate) fn setting_details(
+    setting: &crate::event::Setting,
+    pending: &std::collections::BTreeMap<String, String>,
+    width: usize,
+) -> Vec<Row> {
+    let mut out = vec![vec![p(S::Bold, format!("  {}", setting.label))]];
+    out.extend(prose(&setting.description, S::Plain, 2, width));
+    if search_not_configured(setting) {
+        out.push(Row::new());
+        out.extend(prose(
+            "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price to let subagents search the web. Interactive setup is not available yet.",
+            S::Plain,
+            2,
+            width,
+        ));
+        return out;
+    }
+    out.push(Row::new());
+    for choice in &setting.choices {
+        let on = effective_choice_on(setting, choice, pending);
+        let mark = match (setting.many, on) {
+            (true, true) => "[x]",
+            (true, false) => "[ ]",
+            (false, true) => "(•)",
+            (false, false) => "( )",
+        };
+        let style = if on { S::Bold } else { S::Plain };
+        out.push(vec![p(style, format!("  {mark} {}", clean(&choice.value)))]);
+        if !choice.description.is_empty() {
+            out.extend(prose(&clean(&choice.description), S::Dim, 6, width));
+        }
+        if let Some(extends) = &choice.extends {
+            if !choice.on || pending.contains_key(&setting.key) {
+                out.extend(prose(&format!("Adds: {extends}"), S::Need, 6, width));
+            }
+        }
+    }
+    out.push(Row::new());
+    let reset = match &setting.reset {
+        Some(r) => format!("r resets it to: {}", clean(&r.value)),
+        None => "This is the default value.".into(),
+    };
+    out.extend(prose(&reset, S::Dim, 2, width));
+    out
+}
+
+/// The active inline editor of a setting: its choices, descriptions, cascade warnings and optional number
+/// entry. `cursor` marks the highlighted choice, or the reset row after the choices.
+pub(crate) fn setting_edit_details(
+    setting: &crate::event::Setting,
+    edit: RoleEditing<'_>,
+    pending: &std::collections::BTreeMap<String, String>,
+    width: usize,
+) -> Vec<Row> {
+    let mut out = vec![vec![p(S::Bold, format!("  {}", setting.label))]];
+    out.extend(prose(&setting.description, S::Plain, 2, width));
+    if search_not_configured(setting) {
+        out.push(Row::new());
+        out.extend(prose(
+            "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price to let subagents search the web. Interactive setup is not available yet.",
+            S::Plain,
+            2,
+            width,
+        ));
+        if let Some(note) = edit.note {
+            out.push(Row::new());
+            out.extend(prose(note, S::Need, 2, width));
+        }
+        out.push(Row::new());
+        out.extend(prose("← / Esc done", S::Dim, 2, width));
+        return out;
+    }
+    out.push(Row::new());
+    for (i, choice) in setting.choices.iter().enumerate() {
+        let active = effective_choice_on(setting, choice, pending);
+        let cursor = i == edit.cursor;
+        let mark = match (setting.many, active) {
+            (true, true) => "[x]",
+            (true, false) => "[ ]",
+            (false, true) => "(•)",
+            (false, false) => "( )",
+        };
+        let marker = if cursor { "› " } else { "  " };
+        let style = match (cursor, active) {
+            (true, _) => S::Here,
+            (false, true) => S::Bold,
+            (false, false) => S::Plain,
+        };
+        let row = vec![p(
+            style,
+            format!("  {marker}{mark} {}", clean(&choice.value)),
+        )];
+        out.extend(wrap_row(&row, width));
+        if !choice.description.is_empty() {
+            out.extend(prose(&clean(&choice.description), S::Dim, 6, width));
+        }
+        if let Some(extends) = &choice.extends {
+            if cursor || active {
+                out.extend(prose(&format!("Adds: {extends}"), S::Need, 6, width));
+            }
+        }
+        if cursor && active && !choice.removes_from.is_empty() {
+            let labels = choice.removes_from.join(" and ");
+            let warning = if setting.key == "routes" {
+                format!("Removing {} also removes it from {labels}", choice.value)
+            } else {
+                format!("Removing {} also changes {labels}", choice.value)
+            };
+            out.extend(prose(&warning, S::Need, 2, width));
+        }
+    }
+    if let Some(reset) = &setting.reset {
+        let at_reset = edit.cursor == setting.choices.len();
+        let marker = if at_reset { "› " } else { "  " };
+        let style = if at_reset { S::Here } else { S::Dim };
+        let row = vec![p(
+            style,
+            format!("  {marker}↺ reset to {}", clean(&reset.value)),
+        )];
+        out.extend(wrap_row(&row, width));
+    }
+    if role_numeric_setting(&setting.key) {
+        out.push(Row::new());
+        let shown = match edit.typed.is_empty() {
+            true => "type a number".to_string(),
+            false => edit.typed.to_string(),
+        };
+        let style = if edit.typed.is_empty() {
+            S::Dim
+        } else {
+            S::Bold
+        };
+        out.push(vec![
+            p(S::Plain, "  Custom: "),
+            p(style, format!("[ {shown}▏ ]")),
+        ]);
+    }
+    if let Some(note) = edit.note {
+        out.push(Row::new());
+        out.extend(prose(note, S::Need, 2, width));
+    }
+    out.push(Row::new());
+    let hint = if role_numeric_setting(&setting.key) {
+        "← / Esc done · type a number, then Enter · Space/Enter selects a preset"
+    } else if setting.many {
+        "← / Esc done · Space/Enter toggle · ↑ ↓ choose"
+    } else {
+        "← / Esc done · Space/Enter selects"
+    };
+    out.extend(prose(hint, S::Dim, 2, width));
+    out
+}
+
+/// The header, facts, settings and source files of a role. `highlight` marks a setting that is being edited.
+fn role_body(
     name: &str,
     role: &crate::event::RolePage,
-    selected: Option<&Target>,
+    pending: &std::collections::BTreeMap<String, String>,
     width: usize,
-) -> Page {
-    let two = width >= ROLE_COLUMNS;
-    let whole = width;
-    let left_width = if two { width / 2 - 2 } else { width };
+    left_width: usize,
+    highlight: Option<&str>,
+) -> (Page, usize) {
     let mut page = Page::new();
-    let kind = match (role.project, role.is_user_role) {
-        (true, _) => "defined in this project",
-        (_, true) => "your role",
-        _ => "built in",
+    let source = match role.prompt_source.as_str() {
+        "" => "prompt".to_string(),
+        other => format!("{other} prompt"),
     };
-    put(
-        &mut page,
-        vec![vec![
-            p(S::Bold, format!("Role {name}")),
-            p(S::Dim, format!("  {kind}")),
-        ]],
-    );
+    let rest = if role.project {
+        " · project role · read-only".to_string()
+    } else if let Some(parent) = &role.inherits {
+        format!(" · inherits {parent} ({source}) · applies to new threads")
+    } else if role.is_user_role {
+        format!(" · your role ({source}) · applies to new threads")
+    } else {
+        format!(" · built-in role ({source}) · applies to new threads")
+    };
+    let head = vec![p(S::Bold, format!("Role {name}")), p(S::Dim, rest)];
+    for row in wrap_row(&head, width) {
+        put(&mut page, vec![row]);
+    }
     for about in role_facts(role, "for") {
         put(&mut page, prose(&about, S::Plain, 2, left_width));
     }
+    let right_from = page.len().max(2);
     let mut group = "";
     for setting in &role.settings {
         if setting.group != group {
@@ -820,17 +1083,39 @@ pub fn role(
             put(&mut page, vec![vec![p(S::Bold, format!("  {group}"))]]);
         }
         const L: usize = 20;
-        let rows = if left_width < 46 {
-            let mut rows = vec![vec![p(S::Plain, "  "), p(S::Plain, setting.label.clone())]];
-            rows.extend(prose(&clean(&setting.current_value), S::Dim, 4, left_width));
+        let pending_here = pending.contains_key(&setting.key);
+        let editing_here = highlight == Some(setting.key.as_str());
+        let label_style = if pending_here || editing_here {
+            S::Need
+        } else {
+            S::Plain
+        };
+        let value_style = if pending_here { S::Need } else { S::Plain };
+        let is_search = search_not_configured(setting);
+        let base_value = if is_search {
+            "not configured — Enter to set up".to_string()
+        } else {
+            clean(&setting.current_value)
+        };
+        let value_text = if pending_here {
+            format!("{base_value} *")
+        } else {
+            base_value
+        };
+        let rows = if left_width < 46 || is_search {
+            let mut rows = vec![vec![
+                p(label_style, "  "),
+                p(label_style, setting.label.clone()),
+            ]];
+            rows.extend(prose(&value_text, value_style, 4, left_width));
             rows
         } else {
-            let mut rows = prose(&clean(&setting.current_value), S::Plain, 2 + L, left_width);
+            let mut rows = prose(&value_text, value_style, 2 + L, left_width);
             if let Some(first) = rows.first_mut() {
                 let text = first.split_off(1);
                 *first = vec![
                     p(S::Plain, "  "),
-                    p(S::Plain, pad(&setting.label, L - 1)),
+                    p(label_style, pad(&setting.label, L - 1)),
                     p(S::Plain, " "),
                 ];
                 first.extend(text);
@@ -848,17 +1133,60 @@ pub fn role(
             put(&mut page, labelled(what, &clean(is), S::Plain, left_width));
         }
     }
-    if !role.project && !role.settings.is_empty() {
+    if !role.project {
         gap(&mut page);
-        put(&mut page, vec![vec![p(S::Bold, "  Files of this role")]]);
+        put(&mut page, vec![vec![p(S::Bold, "  Source & Files")]]);
         for (label, file) in [
-            ("Edit prompt", RoleFile::Prompt),
-            ("Edit JSON", RoleFile::Settings),
+            ("Edit prompt (e)", RoleFile::Prompt),
+            ("Edit JSON (E)", RoleFile::Settings),
         ] {
             let row = vec![p(S::Plain, "  "), p(S::Plain, format!("{label:20}"))];
             link(&mut page, vec![row], Target::Edit(file));
         }
     }
+    (page, right_from)
+}
+
+/// The settings of a role and, for the selected one, its explanation or inline editor. In a narrow window,
+/// editing a setting shows only that setting at full width.
+pub fn role(
+    name: &str,
+    role: &crate::event::RolePage,
+    selected: Option<&Target>,
+    width: usize,
+    pending: &std::collections::BTreeMap<String, String>,
+    editing: Option<RoleEditing<'_>>,
+) -> Page {
+    let two = width >= ROLE_COLUMNS;
+    let whole = width;
+    // Keep enough room for the inline editor of a route and its cascade warning. Wider windows use the
+    // middle, while narrower two-column windows give the right pane the space it needs.
+    let standard_at = whole / 2 + 1;
+    let at = if two && editing.is_some() && whole < 118 {
+        whole.saturating_sub(58).max(28).min(standard_at)
+    } else {
+        standard_at
+    };
+    let left_width = if two {
+        match at == standard_at {
+            true => width / 2 - 2,
+            false => at.saturating_sub(2),
+        }
+    } else {
+        width
+    };
+    if let Some(edit) = editing.filter(|_| !two) {
+        if let Some(setting) = role.settings.iter().find(|s| s.key == edit.key) {
+            let mut page = Page::new();
+            put(
+                &mut page,
+                setting_edit_details(setting, edit, pending, width),
+            );
+            return page;
+        }
+    }
+    let highlight = editing.map(|e| e.key);
+    let (mut page, right_from) = role_body(name, role, pending, width, left_width, highlight);
     if !two {
         gap(&mut page);
         put(&mut page, role_prompt(role, left_width));
@@ -866,27 +1194,35 @@ pub fn role(
         put(&mut page, role_details(role, left_width));
         return page;
     }
-    let at = whole / 2 + 1;
     let right_width = whole.saturating_sub(at + 2).max(16);
-    let right = match selected {
-        Some(Target::Set(key)) => role
-            .settings
+    let right = if let Some(edit) = editing {
+        role.settings
             .iter()
-            .find(|s| s.key == *key)
-            .map_or(Vec::new(), |s| setting_details(s, right_width)),
-        Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, right_width),
-        Some(Target::Edit(RoleFile::Settings)) => role_details(role, right_width),
-        _ => [
-            role_prompt(role, right_width),
-            vec![Row::new()],
-            role_details(role, right_width),
-        ]
-        .concat(),
+            .find(|s| s.key == edit.key)
+            .map_or(Vec::new(), |s| {
+                setting_edit_details(s, edit, pending, right_width)
+            })
+    } else {
+        match selected {
+            Some(Target::Set(key)) => role
+                .settings
+                .iter()
+                .find(|s| s.key == *key)
+                .map_or(Vec::new(), |s| setting_details(s, pending, right_width)),
+            Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, right_width),
+            Some(Target::Edit(RoleFile::Settings)) => role_details(role, right_width),
+            _ => [
+                role_prompt(role, right_width),
+                vec![Row::new()],
+                role_details(role, right_width),
+            ]
+            .concat(),
+        }
     };
     // The explanation is next to the settings, separated by a line.
-    page.resize(page.len().max(right.len() + 2), Line::default());
+    page.resize(page.len().max(right_from + right.len()), Line::default());
     let mut right = right.into_iter();
-    for line in page.iter_mut().skip(2) {
+    for line in page.iter_mut().skip(right_from) {
         line.row = crate::text::fit(&line.row, at.saturating_sub(2));
         let space = at.saturating_sub(1).saturating_sub(row_width(&line.row));
         line.row.push(p(S::Plain, " ".repeat(space)));
@@ -902,46 +1238,6 @@ pub(crate) fn role_facts(role: &crate::event::RolePage, what: &str) -> Vec<Strin
         .filter(|f| f.0 == what)
         .map(|f| clean(&f.1))
         .collect()
-}
-
-/// The purpose of a setting, its possible values and the effect of a reset.
-pub(crate) fn setting_details(setting: &crate::event::Setting, width: usize) -> Vec<Row> {
-    let mut out = vec![vec![p(S::Bold, format!("  {}", setting.label))]];
-    out.extend(prose(&setting.description, S::Plain, 2, width));
-    out.push(Row::new());
-    for choice in &setting.choices {
-        let mark = match (setting.many, choice.on) {
-            (true, true) => "[x]",
-            (true, false) => "[ ]",
-            (false, true) => "(•)",
-            (false, false) => "( )",
-        };
-        let style = if choice.on { S::Bold } else { S::Plain };
-        out.push(vec![p(style, format!("  {mark} {}", clean(&choice.value)))]);
-        if !choice.description.is_empty() {
-            out.extend(prose(&clean(&choice.description), S::Dim, 6, width));
-        }
-    }
-    out.push(Row::new());
-    let reset = match &setting.reset {
-        Some(r) => format!("r resets it to: {}", clean(&r.value)),
-        None => "This is the default value.".into(),
-    };
-    out.extend(prose(&reset, S::Dim, 2, width));
-    out
-}
-
-/// The explanation of the selected entry of a role in a window with one column.
-pub fn explain_setting(
-    role: &crate::event::RolePage,
-    selected: Option<&Target>,
-    width: usize,
-) -> Vec<Row> {
-    let Some(Target::Set(key)) = selected.filter(|_| width < ROLE_COLUMNS) else {
-        return Vec::new();
-    };
-    let setting = role.settings.iter().find(|s| s.key == *key);
-    setting.map_or(Vec::new(), |s| prose(&s.description, S::Plain, 2, width))
 }
 
 pub(crate) fn role_prompt(role: &crate::event::RolePage, width: usize) -> Vec<Row> {

@@ -315,6 +315,9 @@ impl App {
             out.extend(rows);
             return (out, at);
         }
+        if self.role_editor.confirm.is_some() {
+            return self.role_confirm_bottom();
+        }
         let mut out =
             if self.separator_shows_context() || (self.term.h >= 8 && !self.is_conversation()) {
                 vec![self.separator()]
@@ -357,10 +360,16 @@ impl App {
             at = (out.len() + cur.0, cur.1);
             out.extend(rows);
         }
-        if self.term.h >= 20 && !self.typing() {
-            if let Destination::Role(..) = self.destination() {
-                let selected = self.stack.last().and_then(|s| s.sel.as_ref());
-                out.extend(view::explain_setting(&self.role, selected, self.term.w));
+        if !self.typing()
+            && matches!(self.destination(), Destination::Role(..))
+            && self.role_editor.confirm.is_none()
+            && !self.role_editor.pending.is_empty()
+        {
+            let summary = view::pending_summary(&self.role, &self.role_editor.pending);
+            for line in wrap_row(&vec![(S::Need, clean(&summary))], self.room()) {
+                let mut row = vec![(S::Plain, "  ".to_string())];
+                row.extend(line);
+                out.push(row);
             }
         }
         let hint = self
@@ -386,6 +395,78 @@ impl App {
                 .map(|r| [vec![(S::Plain, "  ".to_string())], r].concat()),
         );
         (out, at)
+    }
+
+    /// The rows of the unified permission confirmation for saving a role.
+    pub(super) fn role_confirm_rows(&self, width: usize) -> Vec<Row> {
+        let Some(confirm) = &self.role_editor.confirm else {
+            return Vec::new();
+        };
+        let name = match self.destination() {
+            Destination::Role(_, name) => name.as_str(),
+            _ => return Vec::new(),
+        };
+        let room = width.saturating_sub(2).max(10);
+        let mut out = Vec::new();
+        let mut say = |style: S, text: &str| {
+            for row in wrap_row(&vec![(style, clean(text))], room) {
+                let mut line = vec![(S::Plain, "  ".to_string())];
+                line.extend(row);
+                out.push(line);
+            }
+        };
+        say(
+            S::Need,
+            &format!("This gives role {name} additional permissions:"),
+        );
+        for permission in &confirm.preview.adds_permissions {
+            say(S::Need, &format!("  • {permission}"));
+        }
+        if !confirm.preview.pruned.is_empty() {
+            say(
+                S::Dim,
+                &format!("Also pruned: {}", confirm.preview.pruned.join(", ")),
+            );
+        }
+        if !confirm.preview.followers.is_empty() {
+            say(
+                S::Dim,
+                &format!(
+                    "Also applies to inheriting roles: {}",
+                    confirm.preview.followers.join(", ")
+                ),
+            );
+        }
+        if !confirm.preview.is_user_role {
+            say(
+                S::Plain,
+                &format!(
+                    "Saving settings writes ~/.config/skein/roles/{name}.json. Skein keeps updating the built-in prompt until you edit the prompt itself."
+                ),
+            );
+        }
+        say(S::Bold, "Enter saves all changes · Esc goes back");
+        out
+    }
+
+    pub(super) fn role_confirm_fits(&self, width: usize, height: usize) -> bool {
+        let rows = self.role_confirm_rows(width);
+        rows.len() < height && rows.iter().all(|row| row_width(row) <= width)
+    }
+
+    fn role_confirm_bottom(&self) -> (Vec<Row>, (usize, usize)) {
+        let rows = self.role_confirm_rows(self.term.w);
+        let mut out = Vec::new();
+        if self.term.h >= 12 {
+            out.push(self.separator());
+        }
+        if self.role_confirm_fits(self.term.w, self.term.h) {
+            out.extend(rows);
+        } else {
+            let message = "This window is too small to show the full permission confirmation.";
+            out.push(vec![(S::Need, cut(message, self.term.w))]);
+        }
+        (out, (0, 0))
     }
 
     pub(super) fn is_conversation(&self) -> bool {
@@ -656,6 +737,12 @@ impl App {
             menu.blocked_reason = closed;
         }
         if self.term.w < 16 || self.term.h < 6 {
+            if let Some(menu) = self.menus.last_mut() {
+                menu.confirmation_shown.1 = false;
+            }
+            if let Some(confirm) = self.role_editor.confirm.as_mut() {
+                confirm.fits = false;
+            }
             return self.term.draw(
                 &[vec![(S::Plain, "The window is too small.".into())]],
                 (1, 0),
@@ -673,6 +760,12 @@ impl App {
         if let Some(menu) = self.menus.last_mut() {
             menu.confirmation_shown.1 = menu.confirmation_fits(width, height);
             menu.seen = menu.marked().map(|i| (i.id.clone(), i.level));
+        }
+        if self.role_editor.confirm.is_some() {
+            let fits = self.role_confirm_fits(self.term.w, self.term.h);
+            if let Some(confirm) = self.role_editor.confirm.as_mut() {
+                confirm.fits = fits;
+            }
         }
     }
 

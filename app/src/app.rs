@@ -7,8 +7,8 @@ use crate::dogs;
 use crate::edit;
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, SavedView,
-    SessionState, Stats, World,
+    now, Act, Choice, Costs, Diff, Event, Files, Ms, Remedy, RoleFile, RolePage, RolePreview,
+    SavedView, SessionState, Setting, Stats, World,
 };
 use crate::goose;
 use crate::menu::{Menu, MenuKind};
@@ -20,7 +20,8 @@ use crate::term::{Key, Term, Wake};
 use crate::text::{clean, clusters, cut, display_width, row_width, spread, wrap_row, Row, S};
 use crate::view::{self, Page, Target};
 use crate::{Verb, VERBS};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 mod choose;
 mod help;
@@ -271,6 +272,43 @@ impl Editor {
     }
 }
 
+/// Pending changes, inline editing and confirmation for the displayed role.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RoleEditorState {
+    /// The role page to which these edits belong: thread and role name.
+    pub target: Option<(Option<String>, String)>,
+    /// Setting key to the value passed to `skein role -s`. An empty value resets the setting.
+    pub pending: BTreeMap<String, String>,
+    pub editing: Option<RoleInlineEdit>,
+    pub confirm: Option<RoleSaveConfirm>,
+    /// Whether the user was warned once that leaving discards pending edits.
+    pub discard_warned: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RoleInlineEdit {
+    pub key: String,
+    /// The highlighted choice, or the reset row after the choices.
+    pub cursor: usize,
+    /// A custom number typed for a numeric setting.
+    pub typed: String,
+    /// A cascade warning or an inline error.
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RoleSaveConfirm {
+    pub preview: RolePreview,
+    pub changes: Vec<String>,
+    pub shown_at: Instant,
+    pub fits: bool,
+    /// The role state displayed when Save was pressed, for concurrent-edit detection.
+    pub snapshot: Vec<Setting>,
+    pub followers: Vec<String>,
+    pub is_user_role: bool,
+    pub project: bool,
+}
+
 /// The action of Enter. The hint below the input line is derived from the same value, so that they always
 /// agree.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,6 +384,8 @@ pub struct App {
     stats: Stats,
     /// The role being displayed, with its permissions and prompt.
     role: RolePage,
+    /// Pending edits and inline editing of the displayed role.
+    role_editor: RoleEditorState,
     /// Last formatted output of `/mcp` or `/tools`.
     info_page: (String, String),
     /// The open menus, with the topmost one last.
@@ -445,6 +485,7 @@ impl App {
             costs: Costs::default(),
             stats: Stats::default(),
             role: Default::default(),
+            role_editor: Default::default(),
             info_page: Default::default(),
             menus: Vec::new(),
             disallowed_models: Vec::new(),

@@ -36,6 +36,9 @@ impl App {
 
     /// Returns `None` if the key has the same meaning as in a conversation.
     pub(super) fn page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
+        if let Some(done) = self.role_page_key(key)? {
+            return Ok(Some(done));
+        }
         let height = self.body_height() as isize;
         match key {
             Key::Text(text) => {
@@ -130,7 +133,13 @@ impl App {
             {
                 self.open_in_editor()
             }
+            "E" if matches!(self.destination(), Destination::Role(..)) => {
+                if let Destination::Role(_, name) = self.destination().clone() {
+                    self.write_role(name, RoleFile::Settings);
+                }
+            }
             "r" if matches!(self.destination(), Destination::Role(..)) => self.reset_setting(),
+            "s" if matches!(self.destination(), Destination::Role(..)) => self.save_role(),
             "v" if matches!(self.destination(), Destination::Code(..)) => self.tab()?,
             _ => {
                 self.note = Some(format!(

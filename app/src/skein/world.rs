@@ -694,12 +694,21 @@ impl World for Skein {
             .collect::<Result<_, String>>()?;
         let bad = || OTHER_VERSION.to_string();
         let pick = |c: &Value| {
+            let removes_from = c["removes_from"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             Ok(SettingChoice {
                 value: some(&c["value"])?,
                 sets: c["sets"].as_str().map(str::to_string),
                 description: some(&c["description"])?,
                 on: c["on"].as_bool().ok_or_else(bad)?,
                 extends: c["adds_permissions"].as_str().map(str::to_string),
+                removes_from,
             })
         };
         let setting = |s: &Value| {
@@ -737,6 +746,47 @@ impl World for Skein {
             followers: followers.iter().map(some).collect::<Result<_, String>>()?,
             is_user_role: document["user"] == true,
             project: document["project"] == true,
+            inherits: document["inherits"].as_str().map(str::to_string),
+            prompt_source: document["prompt_source"].as_str().unwrap_or("").to_string(),
+        })
+    }
+
+    fn preview_role(
+        &self,
+        name: &str,
+        folder: Option<&str>,
+        changes: &[String],
+        prune: bool,
+    ) -> Result<RolePreview, String> {
+        let prune = prune.then_some("--prune");
+        let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
+        let args: Vec<&str> = ["role", "--preview", "-j"]
+            .into_iter()
+            .chain(prune)
+            .chain(changes)
+            .chain([name])
+            .collect();
+        let all = ask_in(folder, &self.program, &args).map_err(String::from)?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_role_preview"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let list = |key: &str| -> Result<Vec<String>, String> {
+            let items = document[key].as_array().ok_or(OTHER_VERSION)?;
+            items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| OTHER_VERSION.into())
+                })
+                .collect()
+        };
+        Ok(RolePreview {
+            adds_permissions: list("adds_permissions")?,
+            followers: list("followers")?,
+            pruned: list("pruned")?,
+            is_user_role: document["user"] == true,
         })
     }
 
@@ -747,10 +797,23 @@ impl World for Skein {
         like: Option<&str>,
         changes: &[String],
     ) -> Result<(), String> {
+        self.set_role_pruned(name, folder, like, changes, false)
+    }
+
+    fn set_role_pruned(
+        &mut self,
+        name: &str,
+        folder: Option<&str>,
+        like: Option<&str>,
+        changes: &[String],
+        prune: bool,
+    ) -> Result<(), String> {
+        let prune = prune.then_some("--prune");
         let like = like.iter().flat_map(|l| ["-r", l]);
         let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
         let args: Vec<&str> = ["role"]
             .into_iter()
+            .chain(prune)
             .chain(like)
             .chain(changes)
             .chain([name])

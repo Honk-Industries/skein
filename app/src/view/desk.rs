@@ -876,6 +876,19 @@ pub fn head(model: &Model, agent: &Agent, route: &str, width: usize) -> Vec<Row>
         row.extend(wrapped);
         out.push(row);
     }
+    if let Some(notice) = &agent.view_notice {
+        let notice = one_line(notice);
+        if !notice.is_empty() {
+            for wrapped in wrap_row(
+                &vec![p(S::Need, format!("! {notice}"))],
+                width.saturating_sub(3).max(8),
+            ) {
+                let mut row = vec![p(S::Plain, "   ")];
+                row.extend(wrapped);
+                out.push(row);
+            }
+        }
+    }
     out
 }
 

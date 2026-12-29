@@ -33,8 +33,10 @@ impl App {
         ("n i", "in the list: a new thread", "="),
         ("i", "write a message about the selection. Esc returns to the page", "="),
         (":", "a command", "="),
-        ("r", "on the page of a role: reset the selected setting", "="),
-        ("e", "open the file or role in your editor, $VISUAL or $EDITOR", "="),
+        ("r", "on the page of a role: queue a reset of the selected setting, or of the choice under the cursor", "="),
+        ("s", "on the page of a role: save all pending changes. Added permissions are confirmed first", "="),
+        ("e", "open the file or the prompt of a role in your editor, $VISUAL or $EDITOR", "="),
+        ("E", "on the page of a role: edit its JSON settings file", "="),
         ("v", "mark lines of a file to ask about them", "="),
         ("│ ┊", "next to a source line: it was mentioned in this thread. Dashed: only the line number matches, and it may be a different line", "="),
     ];
@@ -204,7 +206,16 @@ impl App {
             Destination::Turns(_) | Destination::Lines(..) | Destination::Subagents(_) => {
                 vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "/", "n N", "i"]
             }
-            Destination::Role(..) => vec!["j k  ↑ ↓", "l  → Enter", "q  Esc h ←", "r", "e", "role"],
+            Destination::Role(..) => vec![
+                "j k  ↑ ↓",
+                "l  → Enter",
+                "q  Esc h ←",
+                "r",
+                "s",
+                "e",
+                "E",
+                "role",
+            ],
             _ => vec!["j k  ↑ ↓", "Space b", "q  Esc h ←", "/", "n N", "i"],
         }
     }

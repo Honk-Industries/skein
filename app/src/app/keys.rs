@@ -657,6 +657,7 @@ impl App {
         self.visible_question = None;
         let looked = self.need_roles();
         if done.is_ok() {
+            self.clear_role_editor();
             self.show_role(who, name);
             // Display the edited file next to the settings.
             if let Some(frame) = self.stack.last_mut() {

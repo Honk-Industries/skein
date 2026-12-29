@@ -150,7 +150,16 @@ impl App {
                 .world
                 .role_page(name, self.folder_of(who.as_deref()).as_deref())
             {
-                Ok(page) => self.role = page,
+                Ok(page) => {
+                    self.role = page;
+                    let target = (who.clone(), name.clone());
+                    if self.role_editor.target.as_ref() != Some(&target) {
+                        self.role_editor = RoleEditorState {
+                            target: Some(target),
+                            ..RoleEditorState::default()
+                        };
+                    }
+                }
                 Err(error) => {
                     self.note = Some(error);
                     return false;
@@ -321,6 +330,9 @@ impl App {
                 let _ = self.act(Act::Seen { who: who.clone() });
             }
         }
+        if !matches!(self.destination(), Destination::Role(..)) {
+            self.clear_role_editor();
+        }
     }
 
     /// In the list, select the thread from which the user came, like going up in a file manager. Ctrl-N finds
@@ -347,6 +359,23 @@ impl App {
     }
 
     pub(super) fn back(&mut self) {
+        if let Destination::Role(_, name) = self.destination().clone() {
+            if self.role_editor.confirm.is_some() {
+                self.role_editor.confirm = None;
+                self.note = Some("Not saved. Your changes are still pending.".into());
+                return;
+            }
+            if !self.role_editor.pending.is_empty() {
+                if !self.role_editor.discard_warned {
+                    self.role_editor.discard_warned = true;
+                    self.note = Some(format!(
+                        "Unsaved edits in role {name}. Press s to save, or ← again to discard."
+                    ));
+                    return;
+                }
+                self.clear_role_editor();
+            }
+        }
         self.remember_current_view();
         if self.stack.len() > 1 {
             // Updates that arrived while it was open have been seen.
@@ -378,6 +407,9 @@ impl App {
                 self.load_page(&here);
                 self.use_thread_folder();
             }
+            if !matches!(self.destination(), Destination::Role(..)) {
+                self.clear_role_editor();
+            }
         }
     }
 
@@ -405,6 +437,9 @@ impl App {
         self.stack.push(frame);
         self.use_thread_folder();
         self.show_selected();
+        if !matches!(self.destination(), Destination::Role(..)) {
+            self.clear_role_editor();
+        }
     }
 
     /// The open pages, from the list to the current one.
@@ -540,7 +575,7 @@ impl App {
             }
             Target::Page(who, file, line, end) => self.go(Destination::Page(who, file, line, end)),
             Target::Line(_) => {}
-            Target::Set(key) => self.choose(MenuKind::Setting(key), ""),
+            Target::Set(key) => self.begin_role_edit(&key),
             Target::Edit(file) => {
                 if let Destination::Role(_, name) = self.destination().clone() {
                     self.write_role(name, file);
@@ -740,12 +775,26 @@ impl App {
             Destination::Cost(who) => view::cost_page(&self.m, lookup_agent(who)?, width),
             Destination::Costs => view::costs(&self.costs, width),
             Destination::Stats => view::stats(&self.stats, &self.m, width),
-            Destination::Role(_, name) => view::role(
-                name,
-                &self.role,
-                self.stack.last().and_then(|frame| frame.sel.as_ref()),
-                width,
-            ),
+            Destination::Role(_, name) => {
+                let editing = self
+                    .role_editor
+                    .editing
+                    .as_ref()
+                    .map(|edit| view::RoleEditing {
+                        key: &edit.key,
+                        cursor: edit.cursor,
+                        typed: &edit.typed,
+                        note: edit.note.as_deref(),
+                    });
+                view::role(
+                    name,
+                    &self.role,
+                    self.stack.last().and_then(|frame| frame.sel.as_ref()),
+                    width,
+                    &self.role_editor.pending,
+                    editing,
+                )
+            }
             Destination::Page(..) => view::read_page(&self.stack.last()?.web_page, width).0,
             Destination::Diff(who) => view::diff(
                 lookup_agent(who)?,

@@ -33,6 +33,7 @@ pub struct ThreadHistory {
     folder: String,
     reach: String,
     blind: bool,
+    view_notice: Option<String>,
     /// Whether the last failure was reported because the user stopped the step.
     stopped: bool,
     route: Option<String>,
@@ -195,6 +196,7 @@ impl ThreadHistory {
             folder: String::new(),
             reach: String::new(),
             blind: false,
+            view_notice: None,
             stopped: false,
             route: None,
             answers: None,
@@ -490,6 +492,7 @@ impl ThreadHistory {
                     now: now.into(),
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    view_notice: self.view_notice.clone(),
                 });
             }
             "not_copied" => {
@@ -509,6 +512,7 @@ impl ThreadHistory {
                     now,
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    view_notice: self.view_notice.clone(),
                 });
             }
             "search" => self.put(Ev::Searched(number(value, "price")?)),
@@ -523,6 +527,7 @@ impl ThreadHistory {
                     now,
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    view_notice: self.view_notice.clone(),
                 });
             }
             "undone" => {
@@ -734,7 +739,12 @@ impl ThreadHistory {
             format!("{folder} · ")
         };
         let reach = format!("{at}{}{sees}", self.role);
+        let notice = value["view_notice"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
         let (moved, other) = (folder != self.folder, sees != self.permissions);
+        let notice_changed = notice != self.view_notice;
         let may = if sees.is_empty() {
             "can only read this folder"
         } else {
@@ -745,8 +755,11 @@ impl ThreadHistory {
             (true, _) => ("folder", format!("now in {folder}")),
             _ => ("reach", may.to_string()),
         };
-        (self.folder, self.reach, self.permissions, self.blind) =
-            (folder, reach.clone(), sees, reads.is_empty());
+        self.folder.clone_from(&folder);
+        self.reach.clone_from(&reach);
+        self.permissions.clone_from(&sees);
+        self.blind = reads.is_empty();
+        self.view_notice.clone_from(&notice);
         self.answers = Some((model.into(), text(value, "base_url")?.into()));
         if self.open.is_some() {
             if self.route.as_ref() != Some(&route) {
@@ -758,6 +771,15 @@ impl ThreadHistory {
                     now,
                     reach,
                     blind: self.blind,
+                    view_notice: notice,
+                });
+            } else if notice_changed {
+                self.put(Ev::Moved {
+                    what: "notice",
+                    now: String::new(),
+                    reach,
+                    blind: self.blind,
+                    view_notice: notice,
                 });
             }
         }
@@ -812,6 +834,15 @@ impl ThreadHistory {
                 lead,
                 timed: value["at"].is_u64(),
             });
+            if let Some(notice) = self.view_notice.clone() {
+                self.put(Ev::Moved {
+                    what: "notice",
+                    now: String::new(),
+                    reach: self.reach.clone(),
+                    blind: self.blind,
+                    view_notice: Some(notice),
+                });
+            }
             if let Some(spend) = self.not_copied.clone() {
                 self.put(Ev::NotCopied(spend));
             }

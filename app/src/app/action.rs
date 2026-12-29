@@ -102,7 +102,7 @@ impl App {
                         Target::At(..) | Target::Turn(_) | Target::Line(_) => {
                             "Enter opens it".into()
                         }
-                        Target::Set(_) => "Enter change".into(),
+                        Target::Set(_) => "Enter edits it".into(),
                         Target::Edit(_) => "Enter open in your editor".into(),
                         Target::Undo => {
                             "Enter restores the files to their state before this change".into()
@@ -310,6 +310,26 @@ impl App {
     /// The hint line: the action of Enter, threads that need attention, and relevant keys. If there isn't
     /// enough space, the least important keys are omitted first.
     pub(super) fn hint_line(&self, first: &str) -> String {
+        if let Some(edit) = &self.role_editor.editing {
+            let numeric = view::role_numeric_setting(&edit.key);
+            let many = self
+                .role
+                .settings
+                .iter()
+                .find(|setting| setting.key == edit.key)
+                .is_some_and(|setting| setting.many);
+            let choose = if numeric {
+                "type a number, then Enter · Space/Enter selects a preset"
+            } else if many {
+                "Space/Enter toggle"
+            } else {
+                "Space/Enter selects"
+            };
+            return format!("↑ ↓ choose · {choose} · ← / Esc done");
+        }
+        if self.role_editor.confirm.is_some() {
+            return "Enter saves all changes · Esc goes back".into();
+        }
         const ALWAYS: u8 = 0;
         const HELP: u8 = 1;
         const BACK: u8 = 2;
@@ -398,14 +418,21 @@ impl App {
                 (MORE, "q quit".into()),
             ]),
             Destination::Role(..) if !self.typing() => {
+                if self.role_editor.editing.is_some() {
+                    return "↑ ↓ choose · Space/Enter select or toggle · ← / Esc done".into();
+                }
                 if matches!(
                     self.stack.last().and_then(|s| s.sel.as_ref()),
                     Some(Target::Set(_))
                 ) {
                     toolbar.push((OPEN, "r reset".into()));
                 }
+                if !self.role_editor.pending.is_empty() {
+                    toolbar.push((ALWAYS, "s save".into()));
+                }
                 if !self.role.project {
                     toolbar.push((MORE, "e edit prompt".into()));
+                    toolbar.push((MORE, "E edit JSON".into()));
                 }
             }
             _ if self.is_conversation() || self.typing() => {}
@@ -786,9 +813,12 @@ impl App {
                 let all = self.routes("");
                 if let Some(name) = with
                     .iter()
-                    .find(|name| !all.is_empty() && !all.iter().any(|r| r.name == **name))
+                    .find(|name| !all.iter().any(|r| r.name == **name))
                 {
-                    return no(&format!("This role doesn't allow a model named {name}."));
+                    if let Some(did) = suggest_route(&all, name) {
+                        return no(&format!("No route named {name:?}; did you mean {did:?}?"));
+                    }
+                    return no(&format!("This role doesn't allow a route named {name:?}."));
                 }
                 if let Some((name, why)) = all
                     .iter()
@@ -1243,5 +1273,34 @@ impl App {
             .map(|i| format!("{base}-{i}"))
             .find(|candidate| !taken(candidate))
             .unwrap_or(base)
+    }
+}
+
+/// A unique route matching a typed shorthand, ignoring case, by prefix or by a token separated by `-`, `/`
+/// or `_`.
+fn suggest_route(all: &[Choice], name: &str) -> Option<String> {
+    let query = name.to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    let mut matches: Vec<&str> = Vec::new();
+    for route in all {
+        if route.name == name {
+            continue;
+        }
+        let candidate = route.name.to_lowercase();
+        let prefix = candidate.starts_with(&query);
+        let token = candidate
+            .split(['-', '/', '_'])
+            .any(|part| part == query || part.starts_with(&query));
+        if prefix || token {
+            matches.push(&route.name);
+        }
+    }
+    matches.sort_unstable();
+    matches.dedup();
+    match matches.as_slice() {
+        [only] => Some((*only).to_string()),
+        _ => None,
     }
 }

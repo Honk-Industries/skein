@@ -1039,7 +1039,7 @@ fn role_two_column_separator_has_space_on_both_sides() {
         is_user_role: true,
         ..Default::default()
     };
-    let page = role("test", &role_page, None, 120);
+    let page = role("test", &role_page, None, 120, &Default::default(), None);
     let text = all_of(&page);
     let mut seen = false;
     for line in text.lines() {
@@ -1060,4 +1060,301 @@ fn role_two_column_separator_has_space_on_both_sides() {
         22,
         "{setting_line:?}"
     );
+}
+
+fn role_fixture() -> crate::event::RolePage {
+    use crate::event::{RolePage, Setting, SettingChoice, SettingReset};
+    let choice = |value: &str, on: bool, removes_from: &[&str]| SettingChoice {
+        value: value.into(),
+        sets: Some(value.into()),
+        description: format!("uses {value}"),
+        on,
+        extends: None,
+        removes_from: removes_from.iter().map(|s| (*s).to_string()).collect(),
+    };
+    let setting = |group: &str,
+                   key: &str,
+                   label: &str,
+                   current_value: &str,
+                   choices: Vec<SettingChoice>|
+     -> Setting {
+        Setting {
+            group: group.into(),
+            key: key.into(),
+            label: label.into(),
+            description: format!("Description of {label}."),
+            current_value: current_value.into(),
+            choices,
+            reset: None,
+            many: false,
+        }
+    };
+    let mut routes = setting(
+        "Lead & Models",
+        "routes",
+        "Allowed models",
+        "deepseek, mistral-5-flash",
+        vec![
+            choice("deepseek", true, &["Worker models"]),
+            choice("mistral-5-flash", true, &[]),
+            choice("neon", false, &[]),
+        ],
+    );
+    routes.many = true;
+    routes.reset = Some(SettingReset {
+        value: "deepseek".into(),
+        extends: None,
+    });
+    let default = setting(
+        "Lead & Models",
+        "default",
+        "Lead model",
+        "deepseek",
+        vec![
+            choice("deepseek", true, &[]),
+            choice("mistral-5-flash", false, &[]),
+            choice("neon", false, &[]),
+        ],
+    );
+    let mut subagents = setting(
+        "Delegation",
+        "subagents",
+        "Worker models",
+        "deepseek, mistral-5-flash",
+        vec![
+            choice("deepseek", true, &[]),
+            choice("mistral-5-flash", true, &[]),
+            choice("neon", false, &[]),
+        ],
+    );
+    subagents.many = true;
+    let files = setting(
+        "Capabilities",
+        "files",
+        "Local files",
+        "can read this directory",
+        vec![
+            choice("none", false, &[]),
+            choice("read", true, &[]),
+            choice("change", false, &[]),
+        ],
+    );
+    let web = setting(
+        "Capabilities",
+        "web",
+        "Web pages",
+        "off",
+        vec![choice("off", true, &[]), choice("on", false, &[])],
+    );
+    let search = setting(
+        "Capabilities",
+        "search",
+        "Web search",
+        "not configured",
+        Vec::new(),
+    );
+    let mut minutes = setting(
+        "Limits & Spending",
+        "minutes",
+        "Time limit",
+        "20 minutes",
+        vec![
+            choice("5", false, &[]),
+            choice("10", false, &[]),
+            choice("20", true, &[]),
+        ],
+    );
+    minutes.reset = Some(SettingReset {
+        value: "10 minutes".into(),
+        extends: None,
+    });
+    RolePage {
+        facts: vec![("for".into(), "Tests a role".into())],
+        prompt: "Be brief.".into(),
+        settings: vec![routes, default, subagents, files, web, search, minutes],
+        followers: vec!["review".into()],
+        is_user_role: true,
+        project: false,
+        inherits: Some("look".into()),
+        prompt_source: "built-in".into(),
+    }
+}
+
+#[test]
+fn role_editor_is_readable_at_narrow_and_wide_widths() {
+    let role_page = role_fixture();
+    let editing = |key: &'static str, cursor: usize, typed: &'static str| RoleEditing {
+        key,
+        cursor,
+        typed,
+        note: None,
+    };
+    for width in [96, 120, 160] {
+        let page = role(
+            "test",
+            &role_page,
+            Some(&Target::Set("routes".into())),
+            width,
+            &Default::default(),
+            Some(editing("routes", 0, "")),
+        );
+        let text = all_of(&page);
+        assert!(text.contains("Role test"), "{width}: {text}");
+        assert!(text.contains("inherits look"), "{width}: {text}");
+        assert!(text.contains("(built-in prompt)"), "{width}: {text}");
+        assert!(text.contains("applies to new threads"), "{width}: {text}");
+        assert!(
+            text.contains("Web search") && text.contains("not configured — Enter to set up"),
+            "{width}: {text}"
+        );
+        assert!(text.contains('│'), "{width}: {text}");
+        assert!(
+            text.contains('›') && text.contains("[x] deepseek"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.replace('\n', " ")
+                .contains("Removing deepseek also removes it from Worker models"),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("Source & Files")
+                && text.contains("Edit prompt (e)")
+                && text.contains("Edit JSON (E)"),
+            "{width}: {text}"
+        );
+        assert!(
+            page.iter().all(|line| row_width(&line.row) <= width),
+            "{width}: {text}"
+        );
+    }
+    // A narrow window shows only the edited setting, at full width.
+    let page = role(
+        "test",
+        &role_page,
+        Some(&Target::Set("routes".into())),
+        80,
+        &Default::default(),
+        Some(editing("routes", 0, "")),
+    );
+    let text = all_of(&page);
+    assert!(text.contains("Allowed models"), "{text}");
+    assert!(text.contains("Description of Allowed models."), "{text}");
+    assert!(
+        text.contains('›') && text.contains("[x] deepseek"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Removing deepseek also removes it from Worker models"),
+        "{text}"
+    );
+    assert!(
+        text.contains("← / Esc done") && text.contains("Space/Enter toggle"),
+        "{text}"
+    );
+    assert!(!text.contains("Source & Files"), "{text}");
+    assert!(!text.contains(" │ "), "{text}");
+    assert!(page.iter().all(|line| row_width(&line.row) <= 80), "{text}");
+    // Numeric settings show an inline number entry.
+    let page = role(
+        "test",
+        &role_page,
+        Some(&Target::Set("minutes".into())),
+        80,
+        &Default::default(),
+        Some(editing("minutes", 2, "7")),
+    );
+    let text = all_of(&page);
+    assert!(text.contains("[ 7▏ ]"), "{text}");
+    assert!(text.contains("Time limit"), "{text}");
+    // The always-visible search setting explains how to configure it.
+    let page = role(
+        "test",
+        &role_page,
+        Some(&Target::Set("search".into())),
+        80,
+        &Default::default(),
+        Some(editing("search", 0, "")),
+    );
+    let text = all_of(&page);
+    assert!(
+        text.contains("~/.config/skein/search/parallel.json"),
+        "{text}"
+    );
+    // A project role is read-only.
+    let project = crate::event::RolePage {
+        project: true,
+        ..role_fixture()
+    };
+    let text = all_of(&role(
+        "notes",
+        &project,
+        None,
+        120,
+        &Default::default(),
+        None,
+    ));
+    assert!(text.contains("Role notes"), "{text}");
+    assert!(text.contains("project role · read-only"), "{text}");
+    assert!(!text.contains("Edit JSON"), "{text}");
+}
+
+#[test]
+fn role_pending_summary_is_human_readable() {
+    let role_page = role_fixture();
+    let mut pending = std::collections::BTreeMap::new();
+    pending.insert("default".into(), "neon".into());
+    pending.insert("subagents".into(), "deepseek,mistral-5-flash".into());
+    pending.insert("web".into(), "on".into());
+    assert_eq!(
+        pending_summary(&role_page, &pending),
+        "Pending: Lead model → neon, Worker models → deepseek, mistral-5-flash, Web pages → on"
+    );
+}
+
+#[test]
+fn view_notice_is_shown_in_header_and_status_line() {
+    let notice = "no local files here (home directory excluded; web subagents only)";
+    let events = vec![
+        Event {
+            at: 0,
+            who: "t".into(),
+            ev: Ev::Open {
+                title: "Look".into(),
+                role: "role research".into(),
+                route: "mock-local · on this computer".into(),
+                reach: "role research · no file access".into(),
+                blind: true,
+                lead: false,
+                timed: true,
+            },
+        },
+        Event {
+            at: 1,
+            who: "t".into(),
+            ev: Ev::Turn,
+        },
+        Event {
+            at: 2,
+            who: "t".into(),
+            ev: Ev::Moved {
+                what: "notice",
+                now: String::new(),
+                reach: "role research · no file access".into(),
+                blind: true,
+                view_notice: Some(notice.into()),
+            },
+        },
+    ];
+    let m = model_of(events, 1000);
+    let agent = m.get("t").unwrap();
+    assert_eq!(agent.view_notice.as_deref(), Some(notice));
+    let header = row_text(&head(&m, agent, "mock-local · on this computer", 78));
+    assert!(header.contains("role research"), "{header}");
+    assert!(header.contains(notice), "{header}");
+    for rows in [1, 2, 4] {
+        let status = row_text(&status_line(&m, agent, 78, rows, true));
+        assert!(status.contains(notice), "{rows}: {status}");
+        assert!(status.contains("mock-local"), "{rows}: {status}");
+    }
 }

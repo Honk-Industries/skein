@@ -12,8 +12,6 @@ const WHOLE: &str = "the whole thread";
 /// The entry that requests the current models of the subscriptions.
 const REFRESH: &str = "…refresh";
 const NEW: &str = "…new";
-/// The entry that resets a setting of a role.
-pub(super) const RESET: &str = "…reset";
 /// The default base for a new role.
 const PLAIN: &str = "look";
 
@@ -139,33 +137,7 @@ impl App {
                 ];
                 Ok(menu)
             }
-            MenuKind::Setting(key) => {
-                let Destination::Role(_, name) = self.destination() else {
-                    return Err("Open a role first.".into());
-                };
-                if self.role.project {
-                    return Err(format!(
-                        "{name} is defined in this project and can only be changed in its files."
-                    ));
-                }
-                let setting = self
-                    .role
-                    .settings
-                    .iter()
-                    .find(|setting| setting.key == *key)
-                    .ok_or("This setting can't be changed here.")?;
-                let mut menu = Menu::new(
-                    what.clone(),
-                    format!("{name}: {}", setting.label),
-                    self.picks(key, ""),
-                );
-                if setting.many {
-                    menu.sign = "✓";
-                    menu.can_mark_favorites = true;
-                    menu.keys = vec!["Enter turns it on or off", "Esc closes"];
-                }
-                Ok(menu)
-            }
+            MenuKind::Setting(_) => Err("Settings are edited on the role page.".into()),
             MenuKind::Catalogue => {
                 if self.catalogue.is_empty() {
                     self.show_progress(
@@ -556,84 +528,6 @@ impl App {
         out
     }
 
-    /// The possible values of a setting of the displayed role.
-    fn picks(&self, key: &str, text: &str) -> Vec<Item> {
-        let Some(s) = self.role.settings.iter().find(|s| s.key == key) else {
-            return Vec::new();
-        };
-        let with = match self.role.followers.as_slice() {
-            [] => String::new(),
-            all => format!(
-                " This also applies to {}, unless they override it.",
-                all.join(", ")
-            ),
-        };
-        let asks =
-            |gains: &str| format!("This gives the role additional permissions: {gains}.{with}");
-        let mut about = vec![(S::Dim, with.trim().to_string())];
-        if !self.role.is_user_role {
-            about.push((
-                S::Dim,
-                "This is a built-in role. Changing it creates your own copy, which Skein no longer updates.".into(),
-            ));
-        }
-        let one = |p: &crate::event::SettingChoice| Item {
-            cols: vec![p.description.clone()],
-            now: p.on && !s.many,
-            mark: p.on && s.many,
-            about: [vec![(S::Plain, p.description.clone())], about.clone()].concat(),
-            needs_consent: p.extends.as_deref().map(asks),
-            ..item(&p.value)
-        };
-        let mut out: Vec<Item> = s.choices.iter().map(one).collect();
-        if let Some(r) = &s.reset {
-            out.push(Item {
-                cols: vec![r.value.clone()],
-                about: about.clone(),
-                needs_consent: r.extends.as_deref().map(asks),
-                name: "reset".into(),
-                ..item(RESET)
-            });
-        }
-        // Any number is accepted, not only those in the list.
-        let number = text.trim().parse::<f64>().ok().filter(|n| *n > 0.0);
-        let counts = ["minutes", "requests", "commands", "warn", "stop"].contains(&key);
-        if let Some(n) =
-            number.filter(|_| counts && !s.choices.iter().any(|c| c.value == text.trim()))
-        {
-            let money = ["warn", "stop"].contains(&key);
-            let now = s
-                .choices
-                .iter()
-                .find(|c| c.on)
-                .and_then(|c| c.value.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let effect_text = if money {
-                format!("{} at ${}", s.label, text.trim())
-            } else {
-                format!(
-                    "{} {}",
-                    text.trim(),
-                    if key == "minutes" { "minutes" } else { key }
-                )
-            };
-            let gains = match key {
-                "warn" => format!("a thread warns at ${n} instead of ${now}"),
-                "stop" => format!("a thread stops at an estimated ${n} instead of ${now}"),
-                _ => format!("a turn can use {effect_text} instead of {now}"),
-            };
-            let permissions_gained = (n > now).then(|| asks(&gains));
-            out.push(Item {
-                cols: vec![effect_text],
-                about: about.clone(),
-                needs_consent: permissions_gained,
-                opens_menu: true,
-                ..item(text.trim())
-            });
-        }
-        out
-    }
-
     /// Update the entries that depend on the filter text.
     fn as_typed(&mut self) {
         let Some((what, text)) = self.menus.last().map(|m| (m.what.clone(), m.text.clone())) else {
@@ -641,7 +535,6 @@ impl App {
         };
         let items = match &what {
             MenuKind::Role => self.role_items(&text),
-            MenuKind::Setting(key) => self.picks(key, &text),
             _ => return,
         };
         if let Some(m) = self.menus.last_mut() {
@@ -688,17 +581,13 @@ impl App {
             Key::Right if what == MenuKind::Role => self.show_selected_role(),
             Key::Left => menu.turn(-1),
             Key::Right => menu.turn(1),
-            Key::Tab => match &what {
-                MenuKind::Model => {
-                    if let Some(entry) = menu.marked_mut().filter(|entry| !entry.opens_menu) {
-                        entry.mark = !entry.mark;
-                        let (name, on) = (entry.id.clone(), entry.mark);
-                        self.note = self.world.favor(&name, on).err();
-                    }
+            Key::Tab if what == MenuKind::Model => {
+                if let Some(entry) = menu.marked_mut().filter(|entry| !entry.opens_menu) {
+                    entry.mark = !entry.mark;
+                    let (name, on) = (entry.id.clone(), entry.mark);
+                    self.note = self.world.favor(&name, on).err();
                 }
-                MenuKind::Setting(_) if menu.sign == "✓" => return self.take(),
-                _ => {}
-            },
+            }
             Key::Enter => return self.take(),
             Key::Esc if menu.confirmation.is_some() => menu.confirmation = None,
             Key::Esc => drop(self.menus.pop()),
@@ -924,7 +813,7 @@ impl App {
                     }
                 }
             }
-            MenuKind::Setting(key) => self.set(&key, &i),
+            MenuKind::Setting(_) => {}
             MenuKind::Help => {
                 self.menus.clear();
                 if i.id.starts_with('/') {
@@ -1052,76 +941,552 @@ impl App {
             self.note = Some("Select a setting first.".into());
             return;
         };
-        let Some(s) = self.role.settings.iter().find(|s| s.key == key) else {
-            return;
-        };
-        if s.reset.is_none() {
-            self.note = Some(format!("{} already has its default value.", s.label));
-            return;
-        }
-        self.choose(MenuKind::Setting(key), "");
-        if let Some(m) = self.menus.last_mut() {
-            m.go_to(RESET);
+        self.queue_role_reset(&key);
+    }
+
+    /// Discard pending edits of the displayed role.
+    pub(super) fn clear_role_editor(&mut self) {
+        self.role_editor = RoleEditorState::default();
+    }
+
+    fn role_destination(&self) -> Option<(Option<String>, String)> {
+        match self.destination() {
+            Destination::Role(who, name) => Some((who.clone(), name.clone())),
+            _ => None,
         }
     }
 
-    fn set(&mut self, key: &str, item: &Item) {
-        let Destination::Role(who, name) = self.destination().clone() else {
+    fn queue_role_reset(&mut self, key: &str) {
+        let Some((_, name)) = self.role_destination() else {
             return;
         };
-        let Some(s) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
+        if self.role.project {
+            self.note = Some(format!(
+                "{name} is defined in this project and can only be changed in its files."
+            ));
+            return;
+        }
+        let Some(setting) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
             return;
         };
-        let value = match s.choices.iter().find(|c| c.value == item.id) {
-            // An empty value resets the setting.
-            None if item.id == RESET => String::new(),
-            None => item.id.clone(),
-            Some(_) if item.now => {
-                self.menus.pop();
+        if setting.reset.is_none() {
+            self.note = Some(format!("{} already has its default value.", setting.label));
+            return;
+        }
+        self.role_editor.pending.insert(setting.key, String::new());
+        self.role_editor.discard_warned = false;
+    }
+
+    /// Start the inline editor for one setting of the displayed role.
+    pub(super) fn begin_role_edit(&mut self, key: &str) {
+        let Some((_, name)) = self.role_destination() else {
+            return;
+        };
+        if self.role.project {
+            self.note = Some(format!(
+                "{name} is defined in this project and can only be changed in its files."
+            ));
+            return;
+        }
+        let Some(setting) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
+            return;
+        };
+        let cursor = setting.choices.iter().position(|c| c.on).unwrap_or(0);
+        let note = if setting.key == "search" && setting.choices.is_empty() {
+            self.note = Some(
+                "Web search is not configured. Create ~/.config/skein/search/parallel.json in the shell to add a search service."
+                    .into(),
+            );
+            Some(
+                "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price.",
+            )
+        } else {
+            None
+        };
+        self.role_editor.editing = Some(RoleInlineEdit {
+            key: setting.key,
+            cursor,
+            typed: String::new(),
+            note: note.map(str::to_string),
+        });
+        self.role_editor.discard_warned = false;
+    }
+
+    /// Keys while the role page displays a confirmation or inline edit. Returns `None` if the key belongs to
+    /// the ordinary page.
+    pub(super) fn role_page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
+        if self.typing() || !matches!(self.destination(), Destination::Role(..)) {
+            return Ok(None);
+        }
+        if self.role_editor.confirm.is_some() {
+            match key {
+                Key::Enter => self.confirm_role_save(),
+                Key::Esc | Key::Ctrl('c') => {
+                    self.role_editor.confirm = None;
+                    self.note = Some("Not saved. Your changes are still pending.".into());
+                }
+                Key::Ctrl('l') => self.term.resized(),
+                _ => {}
+            }
+            return Ok(Some(false));
+        }
+        if self.role_editor.editing.is_none() {
+            return Ok(None);
+        }
+        let Some(mut edit) = self.role_editor.editing.take() else {
+            return Ok(Some(false));
+        };
+        let close = self.role_edit_key(&mut edit, key);
+        if close {
+            self.note = None;
+        } else {
+            self.role_editor.editing = Some(edit);
+        }
+        Ok(Some(false))
+    }
+
+    fn role_edit_key(&mut self, edit: &mut RoleInlineEdit, key: &Key) -> bool {
+        let Some(setting) = self
+            .role
+            .settings
+            .iter()
+            .find(|s| s.key == edit.key)
+            .cloned()
+        else {
+            return true;
+        };
+        let numeric = view::role_numeric_setting(&edit.key);
+        let rows = setting.choices.len() + usize::from(setting.reset.is_some());
+        let max_cursor = rows.saturating_sub(1);
+        match key {
+            Key::Up | Key::Ctrl('p') => {
+                edit.cursor = edit.cursor.saturating_sub(1);
+                edit.note = None;
+            }
+            Key::Down | Key::Ctrl('n') => {
+                edit.cursor = edit.cursor.saturating_add(1).min(max_cursor);
+                edit.note = None;
+            }
+            Key::Left | Key::Esc => return true,
+            Key::Backspace | Key::Delete => {
+                if numeric {
+                    edit.typed.pop();
+                    edit.note = None;
+                }
+            }
+            Key::Paste(text) => {
+                if numeric {
+                    for character in text.chars() {
+                        if character.is_ascii_digit() || character == '.' {
+                            edit.typed.push(character);
+                        }
+                    }
+                }
+            }
+            Key::Enter => return self.role_edit_activate(&setting, edit),
+            Key::Text(text) => match text.as_str() {
+                " " => return self.role_edit_activate(&setting, edit),
+                "j" => {
+                    edit.cursor = edit.cursor.saturating_add(1).min(max_cursor);
+                    edit.note = None;
+                }
+                "k" => {
+                    edit.cursor = edit.cursor.saturating_sub(1);
+                    edit.note = None;
+                }
+                "r" => self.role_edit_reset(&setting, edit),
+                _ if numeric => {
+                    for character in text.chars() {
+                        if character.is_ascii_digit() || character == '.' {
+                            edit.typed.push(character);
+                        }
+                    }
+                    edit.note = None;
+                }
+                _ => {}
+            },
+            Key::Ctrl('l') => self.term.resized(),
+            _ => {}
+        }
+        false
+    }
+
+    fn role_edit_activate(&mut self, setting: &Setting, edit: &mut RoleInlineEdit) -> bool {
+        let numeric = view::role_numeric_setting(&edit.key);
+        if numeric && !edit.typed.is_empty() {
+            let text = edit.typed.trim().to_string();
+            let valid = text.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0);
+            if !valid {
+                edit.note = Some("Enter a positive number.".into());
+                return false;
+            }
+            self.role_editor.pending.insert(setting.key.clone(), text);
+            self.role_editor.discard_warned = false;
+            return true;
+        }
+        if edit.cursor < setting.choices.len() {
+            let choice = setting.choices[edit.cursor].clone();
+            if setting.many {
+                self.role_toggle_choice(setting, &choice, edit);
+                return false;
+            }
+            return self.role_select_choice(setting, &choice, edit);
+        }
+        if edit.cursor == setting.choices.len() && setting.reset.is_some() {
+            self.role_edit_reset(setting, edit);
+            return true;
+        }
+        false
+    }
+
+    fn role_select_choice(
+        &mut self,
+        setting: &Setting,
+        choice: &crate::event::SettingChoice,
+        edit: &mut RoleInlineEdit,
+    ) -> bool {
+        if choice.on && !self.role_editor.pending.contains_key(&setting.key) {
+            return true;
+        }
+        let Some(value) = choice.sets.clone() else {
+            edit.note = Some(if setting.key == "routes" {
+                "At least one route is required.".into()
+            } else {
+                "At least one is required.".into()
+            });
+            return false;
+        };
+        self.role_editor.pending.insert(setting.key.clone(), value);
+        self.role_editor.discard_warned = false;
+        true
+    }
+
+    fn role_edit_reset(&mut self, setting: &Setting, edit: &mut RoleInlineEdit) {
+        let Some(reset) = &setting.reset else {
+            edit.note = Some(format!("{} already has its default value.", setting.label));
+            return;
+        };
+        self.role_editor
+            .pending
+            .insert(setting.key.clone(), String::new());
+        self.role_editor.discard_warned = false;
+        edit.note = Some(format!(
+            "Reset queued to {}.",
+            crate::text::clean(&reset.value)
+        ));
+    }
+
+    fn role_effective_many(&self, setting: &Setting) -> Vec<String> {
+        if let Some(value) = self.role_editor.pending.get(&setting.key) {
+            if !value.is_empty() {
+                return role_split_many(&setting.key, value);
+            }
+        }
+        let mut out = Vec::new();
+        for choice in &setting.choices {
+            if choice.on && !role_special_many(&setting.key, &choice.value) {
+                out.push(choice.value.clone());
+            }
+        }
+        out
+    }
+
+    fn role_effective_many_for(&self, key: &str) -> Vec<String> {
+        match self.role.settings.iter().find(|s| s.key == key) {
+            Some(setting) => self.role_effective_many(setting),
+            None => Vec::new(),
+        }
+    }
+
+    fn role_effective_default(&self) -> Option<String> {
+        if let Some(value) = self.role_editor.pending.get("default") {
+            if !value.is_empty() {
+                return Some(value.clone());
+            }
+        }
+        let setting = self.role.settings.iter().find(|s| s.key == "default")?;
+        setting
+            .choices
+            .iter()
+            .find(|c| c.on)
+            .map(|c| c.value.clone())
+    }
+
+    fn role_toggle_choice(
+        &mut self,
+        setting: &Setting,
+        choice: &crate::event::SettingChoice,
+        edit: &mut RoleInlineEdit,
+    ) {
+        let key = setting.key.as_str();
+        if key == "subagents" && (choice.value == "auto" || choice.value == "none") {
+            self.role_editor
+                .pending
+                .insert(setting.key.clone(), choice.value.clone());
+            self.role_editor.discard_warned = false;
+            edit.note = None;
+            return;
+        }
+        if (key == "delegate_roles" || key == "allow_project_roles") && choice.value == "none" {
+            if self.role_effective_many(setting).is_empty() {
+                edit.note = None;
                 return;
             }
-            // Already selected, and not a choice that can be turned off.
-            Some(c) if c.on && c.sets.as_ref() == Some(&c.value) => return,
-            Some(c) => match &c.sets {
-                Some(value) => value.clone(),
-                None => {
-                    self.note = Some("At least one is required.".into());
+            self.role_editor
+                .pending
+                .insert(setting.key.clone(), "none".into());
+            self.role_editor.discard_warned = false;
+            edit.note = None;
+            return;
+        }
+        let mut current = self.role_effective_many(setting);
+        let removed = if let Some(at) = current.iter().position(|v| *v == choice.value) {
+            current.remove(at);
+            true
+        } else {
+            current.push(choice.value.clone());
+            false
+        };
+        if current.is_empty() {
+            match key {
+                "routes" => {
+                    edit.note = Some("At least one route is required.".into());
                     return;
                 }
-            },
+                "subagents" | "delegate_roles" | "allow_project_roles" => {
+                    self.role_editor
+                        .pending
+                        .insert(setting.key.clone(), "none".into());
+                }
+                _ => {
+                    edit.note = Some("At least one is required.".into());
+                    return;
+                }
+            }
+        } else {
+            self.role_editor
+                .pending
+                .insert(setting.key.clone(), current.join(","));
+        }
+        self.role_editor.discard_warned = false;
+        edit.note = None;
+        if !removed || key != "routes" {
+            return;
+        }
+        let worker_has = self
+            .role_effective_many_for("subagents")
+            .contains(&choice.value);
+        let lead_is = self.role_effective_default().as_deref() == Some(choice.value.as_str());
+        let mut labels = choice.removes_from.clone();
+        if labels.is_empty() {
+            if worker_has {
+                labels.push("Worker models".into());
+            }
+            if lead_is {
+                labels.push("Lead model".into());
+            }
+        }
+        if !labels.is_empty() {
+            edit.note = Some(format!(
+                "Removing {} also removes it from {}",
+                choice.value,
+                labels.join(" and ")
+            ));
+        }
+        if worker_has || labels.iter().any(|l| l == "Worker models") {
+            if let Some(pending_sub) = self.role_editor.pending.get("subagents").cloned() {
+                if pending_sub != "auto" && pending_sub != "none" {
+                    let mut list = role_split_many("subagents", &pending_sub);
+                    list.retain(|v| *v != choice.value);
+                    let value = if list.is_empty() {
+                        "none".to_string()
+                    } else {
+                        list.join(",")
+                    };
+                    self.role_editor.pending.insert("subagents".into(), value);
+                }
+            }
+        }
+        if (lead_is || labels.iter().any(|l| l == "Lead model"))
+            && self
+                .role_editor
+                .pending
+                .get("default")
+                .is_some_and(|v| *v == choice.value)
+        {
+            self.role_editor.pending.remove("default");
+        }
+    }
+
+    fn role_pending_changes(&self) -> Vec<String> {
+        let mut keys: Vec<&String> = self.role_editor.pending.keys().collect();
+        keys.sort_by_key(|key| match key.as_str() {
+            "routes" => 0,
+            "default" => 1,
+            _ => 2,
+        });
+        keys.into_iter()
+            .map(|key| format!("{key}={}", self.role_editor.pending[key]))
+            .collect()
+    }
+
+    /// Save all pending changes to the displayed role, asking for confirmation of added permissions first.
+    pub(super) fn save_role(&mut self) {
+        let Some((who, name)) = self.role_destination() else {
+            return;
         };
-        // Apply the change only if the role is still as displayed when the user confirmed.
-        let shown = self.role.settings.clone();
-        self.load_page(&Destination::Role(who.clone(), name.clone()));
-        if self.role.settings != shown {
-            self.menus.clear();
-            self.note =
-                Some(format!("Role {name} was changed elsewhere. This is its current state. Check it and try again."));
+        if self.role.project {
+            self.note = Some(format!(
+                "{name} is defined in this project and can only be changed in its files."
+            ));
+            return;
+        }
+        if self.role_editor.pending.is_empty() {
+            self.note = Some("No pending changes to save.".into());
             return;
         }
         let folder = self.folder_of(who.as_deref());
-        if let Err(e) =
-            self.world
-                .set_role(&name, folder.as_deref(), None, &[format!("{key}={value}")])
+        match self.world.role_page(&name, folder.as_deref()) {
+            Ok(page)
+                if page.settings != self.role.settings
+                    || page.followers != self.role.followers
+                    || page.is_user_role != self.role.is_user_role
+                    || page.project != self.role.project =>
+            {
+                self.role = page;
+                self.clear_role_editor();
+                self.note = Some(format!(
+                    "Role {name} was changed elsewhere and has been reloaded. Review it before saving again."
+                ));
+                return;
+            }
+            Err(error) => {
+                self.note = Some(error);
+                return;
+            }
+            Ok(_) => {}
+        }
+        let changes = self.role_pending_changes();
+        let preview = match self
+            .world
+            .preview_role(&name, folder.as_deref(), &changes, true)
         {
-            self.note = Some(e);
+            Ok(preview) => preview,
+            Err(error) => {
+                self.note = Some(error);
+                return;
+            }
+        };
+        if preview.adds_permissions.is_empty() {
+            match self
+                .world
+                .set_role_pruned(&name, folder.as_deref(), None, &changes, true)
+            {
+                Ok(()) => self.finished_role_save(&who, &name, &preview),
+                Err(error) => self.note = Some(error),
+            }
             return;
         }
-        self.load_page(&Destination::Role(who, name.clone()));
-        if s.many {
-            self.as_typed();
-            if let Some(m) = self.menus.last_mut() {
-                m.go_to(&item.id);
+        self.role_editor.editing = None;
+        self.role_editor.discard_warned = false;
+        self.role_editor.confirm = Some(RoleSaveConfirm {
+            preview,
+            changes,
+            shown_at: Instant::now(),
+            fits: false,
+            snapshot: self.role.settings.clone(),
+            followers: self.role.followers.clone(),
+            is_user_role: self.role.is_user_role,
+            project: self.role.project,
+        });
+        self.note = None;
+    }
+
+    fn confirm_role_save(&mut self) {
+        let Some(mut confirm) = self.role_editor.confirm.take() else {
+            return;
+        };
+        let Some((who, name)) = self.role_destination() else {
+            return;
+        };
+        let waited = confirm.shown_at.elapsed();
+        if waited < Duration::from_millis(500) || !confirm.fits {
+            if waited < Duration::from_millis(500) {
+                confirm.shown_at = Instant::now();
             }
-        } else {
-            self.menus.pop();
-            let is = self
-                .role
-                .settings
-                .iter()
-                .find(|x| x.key == key)
-                .map_or(String::new(), |x| x.current_value.clone());
-            self.note = Some(format!("Saved in role {name}. {}: {is}.", s.label));
+            self.note = Some("Check the confirmation, then press Enter again.".into());
+            self.role_editor.confirm = Some(confirm);
+            return;
+        }
+        let folder = self.folder_of(who.as_deref());
+        match self.world.role_page(&name, folder.as_deref()) {
+            Ok(page)
+                if page.settings != confirm.snapshot
+                    || page.followers != confirm.followers
+                    || page.is_user_role != confirm.is_user_role
+                    || page.project != confirm.project =>
+            {
+                self.role = page;
+                self.clear_role_editor();
+                self.note = Some(format!(
+                    "Role {name} was changed elsewhere and has been reloaded. Review it before saving again."
+                ));
+                return;
+            }
+            Err(error) => {
+                self.note = Some(error);
+                self.role_editor.confirm = Some(confirm);
+                return;
+            }
+            Ok(_) => {}
+        }
+        match self
+            .world
+            .set_role_pruned(&name, folder.as_deref(), None, &confirm.changes, true)
+        {
+            Ok(()) => self.finished_role_save(&who, &name, &confirm.preview),
+            Err(error) => {
+                self.note = Some(error);
+                self.role_editor.confirm = Some(confirm);
+            }
         }
     }
+
+    fn finished_role_save(&mut self, who: &Option<String>, name: &str, preview: &RolePreview) {
+        let destination = Destination::Role(who.clone(), name.to_string());
+        self.clear_role_editor();
+        if !self.load_page(&destination) {
+            return;
+        }
+        if let Some(who) = who {
+            if let Err(error) = self.world.need_routes(who) {
+                self.note = Some(error);
+                return;
+            }
+        }
+        self.note = Some(if preview.is_user_role {
+            format!("Saved in role {name}.")
+        } else {
+            format!(
+                "Saved in role {name}. Wrote ~/.config/skein/roles/{name}.json; Skein keeps updating the built-in prompt until you edit it."
+            )
+        });
+    }
+}
+
+fn role_special_many(key: &str, value: &str) -> bool {
+    (key == "subagents" && (value == "auto" || value == "none"))
+        || (["delegate_roles", "allow_project_roles"].contains(&key) && value == "none")
+}
+
+fn role_split_many(key: &str, value: &str) -> Vec<String> {
+    if role_special_many(key, value) {
+        return Vec::new();
+    }
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect()
 }

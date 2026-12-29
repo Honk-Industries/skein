@@ -8,7 +8,7 @@
 use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RoleFile, RolePage, SavedView, SessionState, Setting, SettingChoice, SettingReset,
+    RoleFile, RolePage, RolePreview, SavedView, SessionState, Setting, SettingChoice, SettingReset,
     StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;

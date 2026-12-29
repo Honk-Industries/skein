@@ -151,6 +151,7 @@ pub enum Ev {
         now: String,
         reach: String,
         blind: bool,
+        view_notice: Option<String>,
     },
     Text(String),
     Tool {
@@ -570,6 +571,8 @@ pub struct SettingChoice {
     pub on: bool,
     /// The additional permissions or the higher limit that this value would give the role, if any.
     pub extends: Option<String>,
+    /// Settings that also change when this choice is removed, for example `Worker models`.
+    pub removes_from: Vec<String>,
 }
 
 /// All information about a role.
@@ -584,6 +587,19 @@ pub struct RolePage {
     /// except for project roles, which can't be changed.
     pub is_user_role: bool,
     pub project: bool,
+    /// The role whose settings this role inherits, if any.
+    pub inherits: Option<String>,
+    /// Where the prompt comes from: `built-in`, `user` or `project`.
+    pub prompt_source: String,
+}
+
+/// The effect of saving a set of changes to a role without changing it.
+#[derive(Default, Clone, Debug)]
+pub struct RolePreview {
+    pub adds_permissions: Vec<String>,
+    pub followers: Vec<String>,
+    pub pruned: Vec<String>,
+    pub is_user_role: bool,
 }
 
 /// Saved reading position and selection for one destination, persisted across thread switches and restarts.
@@ -718,6 +734,16 @@ pub trait World {
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
         Err("This information is not available here.".into())
     }
+    /// Determine what a set of changes would do without changing the role.
+    fn preview_role(
+        &self,
+        _name: &str,
+        _folder: Option<&str>,
+        _changes: &[String],
+        _prune: bool,
+    ) -> Result<RolePreview, String> {
+        Err("This information is not available here.".into())
+    }
     /// Change settings of a role, each as `key=value`. `like`: create the role, based on this one.
     fn set_role(
         &mut self,
@@ -727,6 +753,18 @@ pub trait World {
         _changes: &[String],
     ) -> Result<(), String> {
         Err("This is not supported here.".into())
+    }
+    /// Change settings of a role in one atomic operation, optionally pruning removed routes from dependent
+    /// settings.
+    fn set_role_pruned(
+        &mut self,
+        name: &str,
+        folder: Option<&str>,
+        like: Option<&str>,
+        changes: &[String],
+        _prune: bool,
+    ) -> Result<(), String> {
+        self.set_role(name, folder, like, changes)
     }
     /// Models that the role of a thread doesn't allow yet, and the role that has to allow them.
     fn others(&self, _who: &str) -> Result<(Vec<Choice>, String), String> {

@@ -151,6 +151,39 @@ def wait_for(is_so, seconds=20):
     return is_so()
 
 
+def role_setting(t, label, attempts=30):
+    """Select a setting in the left pane of a role page."""
+    t.key("g", wait=0.1)
+    for _ in range(attempts):
+        if re.search(rf"(?m)^› {re.escape(label)}(?:$|\s)", t.screen()):
+            return True
+        t.key("j", wait=0.04)
+    return False
+
+
+def on_role_choice(t, value):
+    """Whether the inline editor cursor is on the choice with this value."""
+    for line in t.screen().split("\n"):
+        if "│" in line:
+            right = line.split("│", 1)[1]
+            if "›" in right and re.search(r"\b" + re.escape(value) + r"\b", right):
+                return True
+        elif re.match(r"^\s*›", line) and re.search(r"\b" + re.escape(value) + r"\b", line):
+            return True
+    return False
+
+
+def role_choice(t, value, attempts=20):
+    """Move the inline editor cursor to a choice and return whether it was found."""
+    for _ in range(attempts):
+        t.key("k", wait=0.02)
+    for _ in range(attempts):
+        if on_role_choice(t, value):
+            return True
+        t.key("j", wait=0.03)
+    return False
+
+
 def upgraded(url):
     """Homebrew installs each version in its own directory, updates the links to it, and deletes the old one."""
     h = Home(url)
@@ -932,48 +965,126 @@ def picking(url):
     # Create a role without an editor.
     t.type("/role mine", wait=0.4)
     t.key("Enter", wait=0.8)
-    ok("typing a new name creates a role", "Role mine" in t.screen() and "Role mine was created" in t.flat(), t.screen())
-    def to(row):
-        t.key("g")
-        for _ in range(14):
-            if re.search(f"(?m)^› {row}", t.screen()):
-                return
-            t.key("j")
-    to("Files")
+    ok(
+        "typing a new name creates a role",
+        "Role mine" in t.screen()
+        and "Role mine was created" in t.flat()
+        and "inherits look" in t.flat()
+        and "applies to new threads" in t.flat(),
+        t.screen(),
+    )
+    ok(
+        "the role editor groups settings under five sections and shows Web search",
+        all(
+            word in t.flat()
+            for word in (
+                "Lead & Models",
+                "Delegation",
+                "Capabilities",
+                "Limits & Spending",
+                "Source & Files",
+                "Web search",
+                "not configured — Enter to set up",
+            )
+        ),
+        t.screen(),
+    )
+    ok("Local files is selected", role_setting(t, "Local files"))
     t.key("Enter", wait=0.3)
-    t.type("chang", wait=0.3)
-    t.key("Enter", wait=0.6)
-    before = h.run("role", "mine")[1]
-    ok("an increase in permissions is listed before confirmation", "This gives the role additional permissions" in t.flat() and "can change" not in before, t.screen() + before)
-    t.key("Enter", wait=0.6)
-    ok("the permission is added after a second Enter", "Saved in role mine" in t.flat() and "can change" in h.run("role", "mine")[1], t.screen())
-    to("Files")
-    t.key("r", wait=0.4)
-    t.key("Enter", wait=0.6)
-    ok("a setting can be reset to its inherited value", "Saved in role mine. Files: can read this directory" in t.flat() and "can change" not in h.run("role", "mine")[1], t.screen())
-    to("Subagent models")
+    ok(
+        "Enter edits a setting inline without a popup menu",
+        "mine: Local files" not in t.flat()
+        and "Enter turns it on or off" not in t.flat()
+        and "│" in t.screen()
+        and role_choice(t, "change"),
+        t.screen(),
+    )
     t.key("Enter", wait=0.3)
-    t.type("near", wait=0.3)
+    ok(
+        "a pending change is summarized above the hint bar",
+        "Pending: Local files → change" in t.flat() and "Local files" in t.screen(),
+        t.screen(),
+    )
+    t.key("s", wait=0.5)
+    ok(
+        "Save lists the added permission in one confirmation",
+        "This gives role mine additional permissions:" in t.flat()
+        and "commands can change this directory" in t.flat()
+        and "Enter saves all changes · Esc goes back" in t.flat()
+        and "can change" not in h.run("role", "mine")[1],
+        t.screen(),
+    )
+    time.sleep(0.6)
     t.key("Enter", wait=0.6)
-    t.key("C-u", wait=0.2)
-    t.type("mock", wait=0.3)
-    t.key("Enter", wait=0.6)
-    ok("several models can be selected for subagents", allowed("mine").get("subagents") == ["near", "mock"], (allowed("mine"), t.screen()))
-    t.key("Escape", wait=0.3)
-    to("Time")
+    ok(
+        "Enter saves the pending setting",
+        "Saved in role mine." in t.flat()
+        and "can change" in h.run("role", "mine")[1]
+        and "Pending:" not in t.flat(),
+        t.screen(),
+    )
+    ok("Local files is selected again", role_setting(t, "Local files"))
+    t.key("r", wait=0.3)
+    ok("r queues a reset", "Pending: Local files → default" in t.flat(), t.screen())
+    t.key("s", wait=0.5)
+    ok(
+        "a reset that removes a permission saves without confirmation",
+        "Saved in role mine." in t.flat() and "can change" not in h.run("role", "mine")[1],
+        t.screen(),
+    )
+    ok("Worker models is selected", role_setting(t, "Worker models"))
     t.key("Enter", wait=0.3)
-    t.type("7", wait=0.3)
+    ok("Worker models opens inline with checkboxes", role_choice(t, "near"), t.screen())
+    t.key(" ", wait=0.2)
+    ok(
+        "Space toggles a choice without leaving the inline editor",
+        "[x] near" in t.screen() and role_choice(t, "mock"),
+        t.screen(),
+    )
+    t.key(" ", wait=0.2)
+    t.key("Left", wait=0.3)
+    ok(
+        "several models can be queued for subagents",
+        "Pending: Worker models → near, mock" in t.flat(),
+        t.screen(),
+    )
+    t.key("s", wait=0.5)
+    ok(
+        "several models are saved in one batch",
+        "Saved in role mine." in t.flat() and allowed("mine").get("subagents") == ["near", "mock"],
+        (allowed("mine"), t.screen()),
+    )
+    ok("Time limit is selected", role_setting(t, "Time limit"))
+    t.key("Enter", wait=0.3)
+    t.type("7", wait=0.2)
     h.run("role", "-s", "requests=9", "mine")
-    t.key("Enter", wait=0.6)
-    ok("a role that was changed elsewhere is reloaded before saving", "was changed elsewhere" in t.flat() and "9 requests" in t.screen() and "7 minutes" not in t.screen(), t.screen())
+    t.key("Enter", wait=0.4)
+    ok("a number outside the list is queued", "Pending: Time limit → 7" in t.flat(), t.screen())
+    t.key("s", wait=0.5)
+    ok(
+        "a role that was changed elsewhere is reloaded before saving",
+        "was changed elsewhere" in t.flat()
+        and "9 requests" in t.screen()
+        and "7 minutes" not in t.screen()
+        and "Pending:" not in t.flat(),
+        t.screen(),
+    )
+    ok("Time limit is selected after the reload", role_setting(t, "Time limit"))
     t.key("Enter", wait=0.3)
-    t.type("7", wait=0.3)
-    t.key("Enter", wait=0.6)
-    ok("a number outside the list can be typed", re.search("(?m)^› Time +7 minutes", t.screen()), t.screen())
+    t.type("7", wait=0.2)
+    t.key("Enter", wait=0.4)
+    t.key("s", wait=0.5)
+    ok(
+        "a number outside the list can be typed and saved",
+        "Saved in role mine." in t.flat()
+        and re.search(r"(?m)^.*Time limit.*7 minutes", t.screen())
+        and json.load(open(conf + "roles/mine.json")).get("limits", {}).get("max_wall_seconds") == 420,
+        (allowed("mine"), t.screen()),
+    )
     ok("the parent role is unchanged", "write" not in allowed()["view"] and "after 7" not in h.run("role", "look")[1], allowed())
-    for w, w_h in ((60, 20), (170, 46), (100, 40)):
+    for w, w_h in ((80, 24), (120, 32), (160, 40), (100, 40)):
         t.size(w, w_h)
-        ok(f"{w}x{w_h}: the selected row is preserved", re.search("(?m)^› Time", t.screen()), t.screen())
+        ok(f"{w}x{w_h}: the selected row is preserved", re.search("(?m)^› Time limit", t.screen()), t.screen())
     ok("editing roles sends no request", Model.asked == n + 1)
     t.close()
     shutil.rmtree(h.dir)
@@ -994,19 +1105,40 @@ def roles(url):
     t.type("rev", wait=0.3)
     t.key("Right", wait=0.4)
     s = t.screen()
-    ok("→ shows all permissions of a role before it is selected", all(w in s for w in ("Role review", "can read this directory", "Web access          off", "Requests            20 requests", "What commands can do", "Edit JSON")), s)
+    ok(
+        "→ shows all permissions of a role before it is selected",
+        all(
+            word in s
+            for word in (
+                "Role review",
+                "inherits look (built-in prompt)",
+                "applies to new threads",
+                "Lead & Models",
+                "Delegation",
+                "Capabilities",
+                "Limits & Spending",
+                "Local files",
+                "Web pages",
+                "Request limit",
+                "Source & Files",
+                "Edit prompt (e)",
+                "Edit JSON (E)",
+            )
+        ),
+        s,
+    )
     ok("the page of a role shows no conversation statistics", "role review" in t.screen().rstrip().split("\n")[-1] and "a new thread in" not in t.screen(), t.screen())
-    t.key("Down", wait=0.3)
-    ok("the right column explains the selected setting", "subagents can read public web pages" in t.flat() and "What commands can do" not in t.flat(), t.screen())
+    ok("Web pages is selected", role_setting(t, "Web pages"))
+    ok("the right column explains the selected setting", "Whether subagents can read public web pages" in t.flat() and "Enter turns it on or off" not in t.flat(), t.screen())
     t.key("r", wait=0.3)
-    ok("resetting a setting with its default value says so", "Web access already has its default value" in t.flat(), t.screen())
-    for w, wide in ((40, 12), (160, 50), (110, 44)):
+    ok("resetting a setting with its default value says so", "Web pages already has its default value" in t.flat(), t.screen())
+    for w, wide in ((80, 24), (120, 32), (160, 40)):
         t.size(w, wide)
-        ok(f"{w} columns: the role page can be displayed", "Web access" in t.flat() and "role review" in t.screen(), t.screen())
+        ok(f"{w} columns: the role page can be displayed", "Web pages" in t.flat() and "role review" in t.screen(), t.screen())
     t.key("Left", wait=0.3)
     ok("viewing a role does not select it", "role review" not in t.flat(), t.screen())
     t.key("M-Right", wait=0.4)
-    ok("Alt-→ reopens the page with its selection", "Role review" in t.screen() and re.search("(?m)^› Web access", t.screen()), t.screen())
+    ok("Alt-→ reopens the page with its selection", "Role review" in t.screen() and re.search("(?m)^› Web pages", t.screen()), t.screen())
     t.key("M-Left", wait=0.3)
     t.type("/role review", wait=0.4)
     t.key("Enter", wait=0.4)
@@ -1029,7 +1161,7 @@ def roles(url):
     # Within a thread, this offers a copy of that thread.
     t.type("/role notes", wait=0.4)
     t.key("Right", wait=0.4)
-    ok("the page of a project role shows its prompt", "As CHANGES.md does." in t.screen() and "defined in this project" in t.screen(), t.screen())
+    ok("the page of a project role shows its prompt", "As CHANGES.md does." in t.screen() and "project role · read-only" in t.screen(), t.screen())
     t.key("Left", wait=0.3)
     ok("← returns to the thread", "Say something to" in t.screen(), t.screen())
     t.key("Left", wait=0.4)
@@ -1299,6 +1431,13 @@ def helping(url):
     t.key("n", wait=0.2)
     t.type("/with ")
     ok("/with lists the models that can be used", re.search(r"mock .*\n.*\n +small", t.screen()) and "Separate several with commas" in t.flat(), t.screen())
+    t.type("sma What is new?")
+    ok("a mistyped route in /with suggests the only matching route", 'No route named "sma"; did you mean "small"?' in t.flat(), t.screen())
+    t.key("C-u")
+    t.type("/with nope What is new?")
+    ok("an unknown route in /with names the refusal", 'This role doesn\'t allow a route named "nope".' in t.flat(), t.screen())
+    t.key("C-u")
+    t.type("/with ")
     show(t, "with")
     t.type("sm")
     t.key("Tab", wait=0.2)
@@ -1459,11 +1598,28 @@ def conversing(url):
     # Web access can be allowed with one confirmation on the page of the role.
     t.type("/role talk", wait=0.6)
     t.key("Right", wait=0.8)
-    t.key("Down", wait=0.4)
-    t.key("Enter", wait=0.6)
-    t.key("Down", wait=0.5)
-    t.key("Enter", wait=1.0)
-    ok("enabling web access for talk lists the new permission first", "This gives the role additional permissions: subagents can read public pages" in t.flat() and not os.path.exists(conf + "talk.json"), t.screen())
+    ok("Web pages is selected on the page of talk", role_setting(t, "Web pages"))
+    t.key("Enter", wait=0.3)
+    ok(
+        "Enter edits Web pages inline without a popup",
+        "talk: Web pages" not in t.flat()
+        and "Enter turns it on or off" not in t.flat()
+        and role_choice(t, "on"),
+        t.screen(),
+    )
+    t.key("Enter", wait=0.3)
+    ok("the pending web setting is shown", "Pending: Web pages → on" in t.flat(), t.screen())
+    t.key("s", wait=0.5)
+    s = t.flat()
+    ok(
+        "enabling web access for talk lists the new permission first and notes the built-in prompt",
+        "This gives role talk additional permissions:" in s
+        and "subagents can read public pages" in s
+        and "Saving settings writes ~/.config/skein/roles/talk.json. Skein keeps updating the built-in prompt until you edit the prompt itself." in s
+        and not os.path.exists(conf + "talk.json"),
+        t.screen(),
+    )
+    time.sleep(0.6)
     t.key("Enter", wait=1.0)
     ok("web access for talk is stored after confirmation", t.until("Saved in role talk") and json.load(open(conf + "talk.json")) == {"like": "look", "view": None, "web": True}, t.screen())
     t.key("Left", wait=0.5)
@@ -1807,6 +1963,22 @@ def editing(url):
     subprocess.run([SKEIN, "config"], env=h.env, cwd=h.work, stdin=subprocess.DEVNULL, capture_output=True)
     t.type("/role edit", wait=0.4)
     ok("edit is available without restarting the application", re.search(r"(?m)^› +edit +changes files", t.screen()), t.screen())
+    t.key("Right", wait=0.5)
+    ok(
+        "the role page shows its sections and always-visible Web search",
+        "Role edit" in t.screen() and "Source & Files" in t.flat() and "Web search" in t.flat(),
+        t.screen(),
+    )
+    ok("Local files is selected", role_setting(t, "Local files"))
+    t.key("Enter", wait=0.3)
+    ok(
+        "Enter opens the inline editor without a popup menu",
+        role_choice(t, "read") and "edit: Local files" not in t.flat(),
+        t.screen(),
+    )
+    t.key("Left", wait=0.3)
+    t.key("s", wait=0.3)
+    ok("Save with no pending changes says so", "No pending changes to save." in t.flat(), t.screen())
     t.close()
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
     file = h.work + "/lib/a.rs"
@@ -2797,6 +2969,192 @@ def records(url):
     shutil.rmtree(h.dir)
 
 
+def batching(url):
+    """Several settings of a role are edited inline and saved with one confirmation."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    json.dump({"base_url": url, "model": "neon", "billing": "local", "stream": True}, open(conf + "routes/neon.json", "w"))
+    json.dump({"routes": ["mock", "neon"], "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
+    n = Model.asked
+    t = Window(h, 120, 32, desk=False)
+    t.until("What shall we do")
+    t.type("/role review", wait=0.5)
+    t.key("Right", wait=0.8)
+    ok(
+        "the role page shows inheritance, prompt source and scope",
+        "Role review · inherits look (built-in prompt) · applies to new threads" in t.flat(),
+        t.screen(),
+    )
+    ok("Lead model is selected", role_setting(t, "Lead model"))
+    t.key("Enter", wait=0.3)
+    ok("the Lead model choices are shown inline", role_choice(t, "neon"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("the lead model is queued", "Pending: Lead model → neon" in t.flat(), t.screen())
+    ok("Worker models is selected", role_setting(t, "Worker models"))
+    t.key("Enter", wait=0.3)
+    ok("Worker models choices are shown inline", role_choice(t, "mock"), t.screen())
+    t.key(" ", wait=0.2)
+    ok("another worker model is selected", role_choice(t, "neon"), t.screen())
+    t.key(" ", wait=0.2)
+    t.size(80, 24)
+    s = t.screen()
+    ok(
+        "80x24: the edited setting is shown at full width without a popup",
+        "Worker models" in s
+        and "[x] mock" in s
+        and "[x] neon" in s
+        and "← / Esc done" in s
+        and "│" not in s
+        and "Enter turns it on or off" not in t.flat()
+        and "Pending: Lead model → neon, Worker models → mock, neon" in t.flat(),
+        s,
+    )
+    for w, high in ((120, 32), (160, 40)):
+        t.size(w, high)
+        s = t.screen()
+        ok(
+            f"{w}x{high}: the left settings and the inline editor stay visible side by side",
+            "Role review" in s
+            and "│" in s
+            and "Worker models" in s
+            and re.search(r"(?m)│.*\[x\] mock", s)
+            and re.search(r"(?m)│.*› \[x\] neon", s)
+            and "Pending: Lead model → neon" in t.flat()
+            and "Enter turns it on or off" not in t.flat(),
+            s,
+        )
+    t.key("Left", wait=0.3)
+    ok("Web pages is selected", role_setting(t, "Web pages"))
+    t.key("Enter", wait=0.3)
+    ok("the Web pages choices are shown inline", role_choice(t, "on"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok(
+        "all pending changes are summarized in one line",
+        "Pending: Lead model → neon, Worker models → mock, neon, Web pages → on" in t.flat(),
+        t.screen(),
+    )
+    t.key("s")
+    t.key("Enter", wait=0.4)
+    s = t.screen()
+    flat = t.flat()
+    ok(
+        "one unified confirmation lists every added permission and the built-in notice",
+        flat.count("This gives role review additional permissions:") == 1
+        and "subagents can read public pages, without access to your files" in flat
+        and "Saving settings writes ~/.config/skein/roles/review.json. Skein keeps updating the built-in prompt until you edit the prompt itself." in flat
+        and "Enter saves all changes · Esc goes back" in flat
+        and not os.path.exists(conf + "roles/review.json"),
+        s,
+    )
+    time.sleep(0.6)
+    t.key("Enter", wait=0.8)
+    ok(
+        "one Enter saves the complete batch",
+        "Saved in role review" in t.flat()
+        and "keeps updating the built-in prompt" in t.flat()
+        and os.path.exists(conf + "roles/review.json"),
+        t.screen(),
+    )
+    page = json.loads(h.run("role", "-j", "review")[1])
+    settings = {row["key"]: row["is"] for row in page["settings"]}
+    ok(
+        "the saved role has the lead model, worker models and web access",
+        settings["default"] == "neon"
+        and "mock" in settings["subagents"]
+        and "neon" in settings["subagents"]
+        and settings["web"].startswith("on"),
+        settings,
+    )
+    ok("saving several settings sends no model request", Model.asked == n)
+    # An external change while the confirmation is visible is reloaded and not overwritten.
+    ok("Local files is selected", role_setting(t, "Local files"))
+    t.key("Enter", wait=0.3)
+    ok("Local files opens inline", role_choice(t, "change"), t.screen())
+    t.key("Enter", wait=0.3)
+    t.key("s", wait=0.4)
+    ok("the confirmation is shown for the file change", "This gives role review additional permissions:" in t.flat(), t.screen())
+    h.run("role", "-s", "requests=11", "review")
+    time.sleep(0.6)
+    t.key("Enter", wait=0.6)
+    ok(
+        "a role changed elsewhere during confirmation is reloaded instead of saved",
+        "was changed elsewhere and has been reloaded" in t.flat()
+        and "Pending:" not in t.flat()
+        and "commands can change this directory" not in h.run("role", "review")[1],
+        t.screen(),
+    )
+    ok("the external change is shown", "11 requests" in t.screen(), t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
+def preferred_tui(url):
+    """The Lead model setting overrides an inherited preferred_model from the role editor."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    json.dump({"base_url": url, "model": "neon", "billing": "local", "stream": True}, open(conf + "routes/neon.json", "w"))
+    json.dump({"routes": ["mock", "neon"], "preferred_model": "mock", "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
+    json.dump({"like": "look"}, open(conf + "roles/mine.json", "w"))
+    t = Window(h, 120, 32, desk=False)
+    t.until("What shall we do")
+    t.type("/role mine", wait=0.5)
+    t.key("Right", wait=0.8)
+    ok("the role page shows the inherited preferred model as the lead model", re.search(r"Lead model\s+mock", t.screen()), t.screen())
+    ok("Lead model is selected", role_setting(t, "Lead model"))
+    t.key("Enter", wait=0.3)
+    ok("Lead model choices include neon", role_choice(t, "neon"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("the new lead model is queued", "Pending: Lead model → neon" in t.flat(), t.screen())
+    t.key("s", wait=0.6)
+    ok("saving the lead model needs no permission confirmation", "Saved in role mine." in t.flat() and "additional permissions" not in t.flat(), t.screen())
+    page = json.loads(h.run("role", "-j", "mine")[1])
+    settings = {row["key"]: row["is"] for row in page["settings"]}
+    data = json.load(open(conf + "roles/mine.json"))
+    ok(
+        "the lead model overrides preferred_model",
+        settings["default"] == "neon" and data.get("preferred_model") == "neon" and data.get("routes", [None])[0] == "neon",
+        (settings, data),
+    )
+    t.close()
+    shutil.rmtree(h.dir)
+
+
+def research_home(url):
+    """In the home directory, research with web access runs web-only with an explicit notice."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    code, _, err = h.run("role", "-s", "web=on", "research")
+    ok("web access can be enabled for research", code == 0, err)
+    h.work = h.dir
+    Model.replies[:] = ["I can only read public pages here."]
+    n = Model.asked
+    t = Window(h, 120, 32, desk=False)
+    t.until("What shall we do")
+    t.type("/role research", wait=0.4)
+    t.key("Enter", wait=0.4)
+    t.type("Look something up")
+    t.key("Enter", wait=0.5)
+    ok("a research thread in the home directory answers in web-only mode", t.until("I can only read public pages here\\.") and Model.asked == n + 1, t.screen())
+    notice = "home directory excluded; running without local file access (web subagents only)"
+    ok("the conversation header shows the web-only notice", notice in t.history(), t.history()[-3000:])
+    ok("the status line shows the web-only notice and no file access", notice in t.flat() and "no file access" in t.history(), (t.screen(), t.history()[-1200:]))
+    body = Model.bodies[-1]
+    tools = [x["function"]["name"] for x in body.get("tools", [])]
+    ok("the web-only role has no file tools", "exec" not in tools and "read" not in tools and h.dir not in json.dumps(body), (tools, body))
+    t.close()
+    code, _, err = h.run("role", "-s", "web=off", "research")
+    ok("web access can be disabled for research", code == 0, err)
+    Model.replies[:] = ["This must not be sent."]
+    n = Model.asked
+    code, out, err = h.run("ask", "-r", "research", "-n", "noweb", "Try it")
+    ok(
+        "research without web access fails cleanly in the home directory",
+        code != 0 and "cannot expose home directory" in err and "research" in err and Model.asked == n,
+        (code, out, err),
+    )
+    shutil.rmtree(h.dir)
+
+
 def extending(url):
     """Permissions added in the editor have to be confirmed, also when it is opened from the application."""
     h = Home(url)
@@ -2877,7 +3235,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring"]]
+PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:
