@@ -131,6 +131,7 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
                 "reach": ok.map(|r| single_line(&brief_reach(r))),
                 "files": ok.map(Files::of),
                 "web": ok.is_some_and(Role::subagents_can_go_online),
+                "search": ok.is_some_and(|r| r.search.is_some()),
             });
             if let Some(r) = ok {
                 let obj = row.as_object_mut().expect("role row is an object");
@@ -362,7 +363,15 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     let default_route = role.default_route().map(str::to_string);
     for route in &role.routes {
         let read = role::settings(config, name, Some(route), here);
-        let read = read.and_then(|(c, _)| find_files(&c.route).map(|()| c));
+        let read = read.and_then(|(c, _)| {
+            find_files(&c.route)?;
+            if let role::RouteReadiness::NotReady(reason) =
+                role::check_route_readiness(config, &c.route)
+            {
+                return Err(reason);
+            }
+            Ok(c)
+        });
         let words = match read {
             Ok(cfg) => {
                 spends |= cfg.spends_money();
@@ -522,16 +531,23 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
     out.push((
         "search",
         match &cfg.search {
-            Some(s) => format!(
-                "subagents can search with {}, up to {} per turn in total. The service receives their queries, which \
-                 are based on your messages and public information; it {}. Price: ${} per search according to your \
-                 settings of {}; the service doesn't report one",
-                s.recipient(),
-                skein::spend::searches(limits.max_searches),
-                s.retention(),
-                s.price_usd,
-                s.checked_on
-            ),
+            Some(s) => {
+                let mut text = format!(
+                    "subagents can search with {}, up to {} per turn in total. The service receives their queries, which \
+                     are based on your messages and public information; it {}. Price: ${} per search according to your \
+                     settings of {}; the service doesn't report one",
+                    s.recipient(),
+                    skein::spend::searches(limits.max_searches),
+                    s.retention(),
+                    s.price_usd,
+                    s.checked_on
+                );
+                if let Err(e) = skein::search::check_credential_file(s) {
+                    text += &format!(" · not ready: {e}");
+                    errors.push(e);
+                }
+                text
+            }
             None => "none".into(),
         },
     ));
@@ -674,9 +690,27 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
                    about: &str,
                    is: String,
                    all: Vec<(String, String, bool)>| {
+        let route_setting = matches!(key, "default" | "routes" | "subagents");
         let all: Vec<Value> = all
             .into_iter()
-            .map(|(v, description, on)| json!({"value": v, "description": single_line(&description), "on": on}))
+            .map(|(v, description, on)| {
+                let readiness =
+                    (route_setting && !matches!(v.as_str(), "auto" | "none")).then(|| {
+                        match role::route_file(config, &v) {
+                            Some(route) => role::check_route_readiness(config, &route),
+                            None => {
+                                role::RouteReadiness::NotReady("route file can't be read".into())
+                            }
+                        }
+                    });
+                let mut choice =
+                    json!({"value": v, "description": single_line(&description), "on": on});
+                if let Some(readiness) = readiness {
+                    choice["readiness"] = json!(readiness.as_str());
+                    choice["readiness_note"] = json!(readiness.note());
+                }
+                choice
+            })
             .collect();
         let many = [
             "routes",
@@ -740,10 +774,21 @@ fn setting_rows(config: &Path, role: &Role, cwd: &Path) -> Vec<Value> {
         let mut all = vec![(to_text("off"), to_text("no search"), role.search.is_none())];
         all.extend(has.into_iter().map(|n| {
             let on = role.search.as_ref() == Some(&n);
-            let who = role::search_file(config, &n).map_or(n.clone(), |x| x.recipient());
+            let (who, note) = match role::search_file(config, &n) {
+                Ok(service) => {
+                    let note = skein::search::check_credential_file(&service)
+                        .err()
+                        .map_or(String::new(), |e| format!(" · not ready: {e}"));
+                    (service.recipient(), note)
+                }
+                Err(e) => (
+                    n.clone(),
+                    format!(" · not ready: {}", single_line(plain(&e))),
+                ),
+            };
             (
                 n,
-                format!("subagents can search with {who}, which receives their queries"),
+                format!("subagents can search with {who}, which receives their queries{note}"),
                 on,
             )
         }));

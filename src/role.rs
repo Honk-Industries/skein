@@ -1281,12 +1281,15 @@ impl Role {
     /// The metered routes that subagents could use if the thread itself uses `own`.
     pub fn paid_subagents(&self, config: &Path, own: &str) -> Vec<String> {
         let all = if self.can_start_subagents() {
-            offers(config, self, own)
+            let (included, excluded) = offers(config, self, own);
+            let mut routes: Vec<String> = included.into_iter().map(|o| o.route).collect();
+            routes.extend(excluded.into_iter().map(|(route, _)| route));
+            routes
         } else {
             Vec::new()
         };
         let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
-        all.into_iter().map(|o| o.route).filter(paid).collect()
+        all.into_iter().filter(paid).collect()
     }
 
     /// A description of the role's file access.
@@ -1424,15 +1427,171 @@ fn apply_preferred_effort(route: &mut RouteConfig, effort: Option<&str>) {
     }
 }
 
+/// What local checks say about whether a route can be used. Remote account or balance status cannot be
+/// verified without a live request and is therefore never guessed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteReadiness {
+    /// Local checks pass and no remote check is needed (e.g. a local route) or a cached account verification
+    /// succeeded.
+    Ready,
+    /// Known unready from concrete local evidence: missing key or token, bad permissions, expired sign-in
+    /// without renewal, missing binary, lockout, or an unconfirmed subscription route.
+    NotReady(String),
+    /// Local files and permissions are valid, but remote provider, account or plan status cannot be verified
+    /// offline without a live request.
+    UnverifiableOffline(String),
+}
+
+impl RouteReadiness {
+    pub fn is_known_unready(&self) -> bool {
+        matches!(self, Self::NotReady(_))
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NotReady(_) => "not_ready",
+            Self::UnverifiableOffline(_) => "unverifiable_offline",
+        }
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::NotReady(note) | Self::UnverifiableOffline(note) => Some(note),
+        }
+    }
+}
+
+fn cached_account_has_model(config: &Path, model: &str) -> bool {
+    let Some(file) = config
+        .parent()
+        .and_then(Path::parent)
+        .map(|home| home.join(".local/state/skein/models.json"))
+    else {
+        return false;
+    };
+    let saved = crate::provider::models::saved_models(&file);
+    saved
+        .get(&crate::provider::models::SubscriptionService::of(model))
+        .is_some_and(|account| account.models.iter().any(|m| m.model == model))
+}
+
+/// Check route readiness using only local evidence. Never contacts a provider.
+pub fn check_route_readiness(config: &Path, cfg: &RouteConfig) -> RouteReadiness {
+    // Validate the route structure first, using the same checks as a run configuration.
+    let template = RunConfig {
+        route: cfg.clone(),
+        system_prompt: None,
+        authority: AuthorityConfig::default(),
+        view: None,
+        limits: None,
+        stop: None,
+        subagents: Vec::new(),
+        specialists: Vec::new(),
+        delegate_roles: Vec::new(),
+        auto_delegate: false,
+        allow_project_roles: Vec::new(),
+        subagent: false,
+        web: false,
+        search: None,
+        pages: None,
+        clarify: false,
+        mcp: Vec::new(),
+        custom_tools: Vec::new(),
+        tool_guidance_enabled: false,
+        tool_guidance: None,
+        config_dir: None,
+        origin: None,
+        view_notice: None,
+        excluded_subagent_routes: Vec::new(),
+    };
+    if let Err(e) = template.validate() {
+        return RouteReadiness::NotReady(e);
+    }
+    if cfg.claude_code.is_some() {
+        if let Some(program) = cfg.claude_code.as_deref() {
+            if !Path::new(program).is_file() {
+                return RouteReadiness::NotReady(format!("Claude Code was not found at {program}"));
+            }
+        }
+        if let Err(e) = crate::provider::claude_code::check_lockout() {
+            return RouteReadiness::NotReady(e);
+        }
+        if let Err(e) = crate::provider::claude_code::validate_route(cfg) {
+            return RouteReadiness::NotReady(e);
+        }
+        if cached_account_has_model(config, &cfg.model) {
+            RouteReadiness::Ready
+        } else {
+            RouteReadiness::UnverifiableOffline(
+                "subscription plan not verified offline".to_string(),
+            )
+        }
+    } else if cfg.billing == Billing::Subscription {
+        if let Err(e) = crate::provider::responses::validate_subscription_route(cfg) {
+            return RouteReadiness::NotReady(e);
+        }
+        let file = cfg.credential_file.as_deref().unwrap_or("");
+        if file.is_empty() || !Path::new(file).is_file() {
+            return RouteReadiness::NotReady(
+                "chatgpt_sign_in_required: sign in with: skein login chatgpt".to_string(),
+            );
+        }
+        if let Err(e) = crate::provider::chatgpt_auth::check_stored_readiness(file) {
+            return RouteReadiness::NotReady(e);
+        }
+        if cached_account_has_model(config, &cfg.model) {
+            RouteReadiness::Ready
+        } else {
+            RouteReadiness::UnverifiableOffline("account status not verified offline".to_string())
+        }
+    } else if cfg.billing == Billing::Metered {
+        if let Some(path) = cfg.credential_file.as_deref() {
+            if !Path::new(path).exists() {
+                if Path::new(path)
+                    .file_name()
+                    .is_some_and(|name| name == "openrouter.key")
+                {
+                    return RouteReadiness::NotReady(
+                        "save the key with: skein login openrouter".to_string(),
+                    );
+                }
+                return RouteReadiness::NotReady(format!("the key file is missing: {path}"));
+            }
+            if let Err(e) = crate::credential::read_key(path) {
+                return RouteReadiness::NotReady(e);
+            }
+        }
+        RouteReadiness::UnverifiableOffline("API key and balance not verified offline".to_string())
+    } else {
+        if let Some(path) = cfg.credential_file.as_deref() {
+            if let Err(e) = crate::credential::read_key(path) {
+                return RouteReadiness::NotReady(e);
+            }
+        }
+        RouteReadiness::Ready
+    }
+}
+
 /// The routes available for subagents of a thread that uses `own`, with the descriptions given to the model.
-/// Unreadable routes are omitted.
-fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
+/// Unreadable routes are omitted, and routes that local checks show to be unready are excluded with the reason.
+fn offers(folder: &Path, file: &Role, own: &str) -> (Vec<Offer>, Vec<(String, String)>) {
     let all = file.subagents.as_ref().unwrap_or(&file.routes).iter();
-    let one = |name: &String| {
-        let route = route_file(folder, name)?;
+    let mut offers = Vec::new();
+    let mut excluded = Vec::new();
+    for name in all {
+        let Some(route) = route_file(folder, name) else {
+            continue;
+        };
         // Metered routes other than the thread's own require explicit permission in the role.
         if file.subagents.is_none() && name != own && route.spends_money() {
-            return None;
+            continue;
+        }
+        let readiness = check_route_readiness(folder, &route);
+        if let RouteReadiness::NotReady(reason) = readiness {
+            excluded.push((name.clone(), reason));
+            continue;
         }
         let known = subscription_model(&route.model)
             .filter(|_| route.billing == Billing::Subscription)
@@ -1443,7 +1602,7 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
                 Some(crate::prompts::tools::METERED_MODEL_OFFER_LABEL.into())
             }
             (Billing::Local, _) => Some(crate::prompts::tools::LOCAL_MODEL_OFFER_LABEL.into()),
-            (Billing::Subscription, _) => None,
+            (Billing::Subscription, _) => Some("subscription".into()),
         };
         let levels = route.levels();
         let efforts = (!levels.is_empty()).then(|| format!("effort {}", levels.join("/")));
@@ -1453,12 +1612,12 @@ fn offers(folder: &Path, file: &Role, own: &str) -> Vec<Offer> {
             paid,
             efforts,
         ];
-        Some(Offer {
+        offers.push(Offer {
             route: name.clone(),
             words: words.into_iter().flatten().collect::<Vec<_>>().join("; "),
-        })
-    };
-    all.filter_map(one).collect()
+        });
+    }
+    (offers, excluded)
 }
 
 /// Evaluate whether a named specialist role can be delegated to by `lead` under `lead_subagent_routes`,
@@ -1504,6 +1663,10 @@ pub fn evaluate_specialist(
             eligible_routes.push(route_name.clone());
         }
     }
+    eligible_routes.retain(|name| {
+        route_file(folder, name)
+            .is_some_and(|route| !check_route_readiness(folder, &route).is_known_unready())
+    });
     if eligible_routes.is_empty() {
         return Err("shares no allowed subagent routes with this lead".to_string());
     }
@@ -1595,7 +1758,7 @@ pub fn evaluate_specialist(
                         crate::prompts::tools::METERED_MODEL_OFFER_LABEL.into()
                     }
                     (Billing::Local, _) => crate::prompts::tools::LOCAL_MODEL_OFFER_LABEL.into(),
-                    (Billing::Subscription, _) => "plan".into(),
+                    (Billing::Subscription, _) => "subscription".into(),
                 };
                 format!("{}, {cost}", r.model)
             });
@@ -1750,10 +1913,10 @@ fn settings_of(
     let mut route = load_route(folder, &route_name)?;
     apply_preferred_effort(&mut route, file.effort.as_deref());
     // Without a view and without subagents, the model has no tools and can only answer.
-    let subagents = if file.can_start_subagents() {
+    let (subagents, excluded_subagent_routes) = if file.can_start_subagents() {
         offers(folder, &file, &route_name)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let specialists = specialist_offers(folder, &file, &subagents, here);
     if let Some(stop) = &file.stop {
@@ -1793,6 +1956,7 @@ fn settings_of(
         config_dir: Some(folder.to_path_buf()),
         origin,
         view_notice: None,
+        excluded_subagent_routes,
     };
     // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.
     if !cfg.spends_money() && cfg.search.is_none() {

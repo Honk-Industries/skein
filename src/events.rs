@@ -225,6 +225,12 @@ pub enum Event<'a> {
         /// The step failed because the user stopped it.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// The request ID when a model request was never sent (`not_sent: true`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<&'a str>,
+        /// Set when a model attempt failed local preflight before anything was sent.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        not_sent: bool,
     },
     Stopped {
         reason: Reason,
@@ -790,6 +796,8 @@ impl EventBuilder {
                     Why::Failed => Event::Failed {
                         why: plain(detail).into(),
                         stopped: stopped_by_user(detail),
+                        id: None,
+                        not_sent: false,
                     },
                 });
             }
@@ -844,8 +852,20 @@ impl EventBuilder {
     ) {
         match outcome {
             Outcome::Model(m) => {
-                // A request that was never sent used no tokens.
-                let count = |n: Option<u64>| n.or((m.status == ReplyStatus::NotSent).then_some(0));
+                if m.status == ReplyStatus::NotSent {
+                    // Nothing was sent, so this is not a request in the output or turn accounting.
+                    let why =
+                        reply_problem(m).unwrap_or_else(|| "nothing was sent".to_string().into());
+                    let stopped = m.error.as_deref().is_some_and(stopped_by_user);
+                    out.push(Event::Failed {
+                        why,
+                        stopped,
+                        id: Some(id),
+                        not_sent: true,
+                    });
+                    self.over = true;
+                    return;
+                }
                 let (used, differs, differs_kind) = deviations(&self.requested, m);
                 self.effort_used.clone_from(&used);
                 out.push(Event::Reply {
@@ -853,10 +873,10 @@ impl EventBuilder {
                     ms,
                     text: &m.text,
                     cost: cost(&m.billing),
-                    tokens_in: count(m.prompt_tokens),
-                    tokens_cached: count(m.cached_tokens),
-                    tokens_cache_written: count(m.cache_write_tokens),
-                    tokens_out: count(m.completion_tokens),
+                    tokens_in: m.prompt_tokens,
+                    tokens_cached: m.cached_tokens,
+                    tokens_cache_written: m.cache_write_tokens,
+                    tokens_out: m.completion_tokens,
                     context_measured: self.context.measured,
                     context_estimated: self.context.estimated,
                     effort_used: used,
@@ -884,7 +904,12 @@ impl EventBuilder {
                             ReplyStatus::Incomplete | ReplyStatus::NoReply | ReplyStatus::NotSent
                         );
                         let stopped = is_own && m.error.as_deref().is_some_and(stopped_by_user);
-                        out.push(Event::Failed { why, stopped });
+                        out.push(Event::Failed {
+                            why,
+                            stopped,
+                            id: None,
+                            not_sent: false,
+                        });
                     }
                     None if m.tool_calls.is_empty() => out.push(Event::Finished),
                     None => return,
@@ -968,6 +993,8 @@ impl EventBuilder {
                 out.push(Event::Failed {
                     why: plain(error).into(),
                     stopped: stopped_by_user(error),
+                    id: None,
+                    not_sent: false,
                 });
             }
             Outcome::Renewal { error: None, .. } => out.push(Event::Renewed),

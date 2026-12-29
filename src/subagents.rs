@@ -877,17 +877,23 @@ impl Lead<'_> {
                         }
                         req
                     } else {
-                        spec.default_route()
+                        let preferred = spec
+                            .preferred_model
+                            .as_deref()
                             .filter(|p| eligible_routes.iter().any(|r| r == p))
-                            .map(str::to_string)
-                            .or_else(|| {
-                                eligible_routes
-                                    .iter()
-                                    .find(|r| *r == &terms.route.name)
-                                    .cloned()
-                            })
-                            .or_else(|| eligible_routes.first().cloned())
-                            .ok_or_else(|| errors::subagent_specialist_no_common_route(spec_name))?
+                            .map(str::to_string);
+                        let lead = eligible_routes
+                            .iter()
+                            .find(|r| *r == &terms.route.name)
+                            .cloned();
+                        preferred.or(lead).ok_or_else(|| {
+                            format!(
+                                "subagent {:?} omitted \"model\" for specialist role {:?} and neither its preferred model nor the lead's route is eligible; specify one of: {}",
+                                job.name,
+                                spec_name,
+                                eligible_routes.join(", ")
+                            )
+                        })?
                     };
                     job_role = spec_name.clone();
                     job_requests = job_requests.min(spec_limits.max_requests);
@@ -933,9 +939,23 @@ impl Lead<'_> {
                     }
                     let lead_route = Some(&terms.route.name)
                         .filter(|route_name| parent_route_allowed(route_name));
-                    requested_route.or(lead_route
-                        .or(self.cfg.subagents.first().map(|entry| &entry.route))
-                        .cloned())
+                    match requested_route.or(lead_route.cloned()) {
+                        Some(route) => Some(route),
+                        None => {
+                            let allowed: Vec<&str> = self
+                                .cfg
+                                .subagents
+                                .iter()
+                                .map(|entry| entry.route.as_str())
+                                .collect();
+                            return Err(format!(
+                                "subagent {:?} omitted \"model\" and the lead's route {:?} is not allowed for subagents; specify one of: {}",
+                                job.name,
+                                terms.route.name,
+                                allowed.join(", ")
+                            ));
+                        }
+                    }
                 }
             };
             prepared.push(SubagentJob {
@@ -1365,16 +1385,24 @@ fn result(sent: &mut Sent) -> SubagentResult {
         .terms()
         .map_or(String::new(), |terms| terms.route.model.clone());
     back.effort = thread.terms().and_then(|terms| terms.route.effort.clone());
+    let is_not_sent = |id: &str| {
+        new.iter().any(|record| match record {
+            Record::Receipt {
+                id: receipt_id,
+                outcome: Outcome::Model(reply),
+                ..
+            } => receipt_id == id && reply.status == ReplyStatus::NotSent,
+            _ => false,
+        })
+    };
     back.requests = new
         .iter()
-        .filter(|record| {
-            matches!(
-                record,
-                Record::Intent {
-                    effect: Effect::Model(_),
-                    ..
-                }
-            )
+        .filter(|record| match record {
+            Record::Intent {
+                id,
+                effect: Effect::Model(_),
+            } => !is_not_sent(id),
+            _ => false,
         })
         .count() as u32;
     let new_spend = Spend::of_records(new, &thread).unwrap_or_default();

@@ -2323,7 +2323,7 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         "esc",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "p1", "role": "proj-arch", "task": "Audit invariants"}]})
+            json!({"subagents": [{"name": "p1", "role": "proj-arch", "model": "small", "task": "Audit invariants"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
@@ -2559,7 +2559,7 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "fk",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "s", "role": "small-only", "task": "Check"}]})
+            json!({"subagents": [{"name": "s", "role": "small-only", "model": "small", "task": "Check"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
@@ -2676,7 +2676,7 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "clamped",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "b", "role": "broad-view", "task": "First check"}]})
+            json!({"subagents": [{"name": "b", "role": "broad-view", "model": "small", "task": "First check"}]})
         ),
     ]);
     assert!(start_broad.status.success(), "{start_broad:?}");
@@ -2712,4 +2712,323 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         sub_terms_2.reads, sub_terms_1.reads,
         "reply -C on specialist subagent must remain clamped to lead's view"
     );
+}
+
+#[test]
+fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_available() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    let missing = home.0.join("missing.key");
+    let weak = home.0.join("weak.key");
+    fs::write(&weak, "parallel-key-0123456789\n").unwrap();
+    fs::set_permissions(&weak, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    let good = home.0.join("good.key");
+    fs::write(&good, "parallel-key-0123456789\n").unwrap();
+    fs::set_permissions(&good, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    home.write(
+        "routes/unready-missing.json",
+        &json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered",
+            "credential_file": missing}),
+    );
+    home.write(
+        "routes/unready-mode.json",
+        &json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered",
+            "credential_file": weak}),
+    );
+    home.write(
+        "routes/offline-ok.json",
+        &json!({"base_url": url, "model": "ok-model", "billing": "metered",
+            "credential_file": good}),
+    );
+    let program = home.0.join("claude-mock");
+    fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    home.write(
+        "routes/claude-unconfirmed.json",
+        &json!({"base_url": "https://api.anthropic.com", "model": "claude-opus-5-6",
+            "billing": "subscription", "claude_code": program}),
+    );
+    let claude_ready =
+        skein::provider::claude_code::route_template("claude-sonnet-5-6", &program, "2026-12-24");
+    home.write("routes/claude-ready.json", &claude_ready);
+    home.role(
+        "look",
+        json!({
+            "routes": ["strong", "small", "unready-missing", "unready-mode", "offline-ok", "claude-unconfirmed", "claude-ready"],
+            "subagents": ["strong", "small", "unready-missing", "unready-mode", "offline-ok", "claude-unconfirmed", "claude-ready"],
+            "delegate_roles": ["review"],
+            "view": {"read": ["."]}
+        }),
+    );
+    home.write(
+        "roles/review.json",
+        &json!({"routes": ["claude-ready"], "preferred_model": "claude-ready",
+            "system_prompt": "Review.", "view": {"read": ["."]}}),
+    );
+    let o = home.send(json!([
+        {"name": "one", "task": "RUN echo one", "model": "strong"},
+        {"name": "ok", "task": "RUN echo ok", "model": "offline-ok"}
+    ]));
+    assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    for sub in back["subagents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected subagents result: {back}"))
+    {
+        assert_eq!(sub["state"], "finished", "{back}");
+    }
+    let notice = text(&o.stderr);
+    assert!(
+        notice.contains("excluded unready subagent routes:"),
+        "{notice}"
+    );
+    for name in ["unready-missing", "unready-mode", "claude-unconfirmed"] {
+        assert!(notice.contains(name), "{name}: {notice}");
+    }
+    assert!(!notice.contains("offline-ok ("), "{notice}");
+    assert!(!notice.contains("claude-ready ("), "{notice}");
+    let lead = seen.lock().unwrap()[0].clone();
+    let tool = lead["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "delegate")
+        .unwrap()
+        .to_string();
+    for name in ["strong", "small", "offline-ok", "claude-ready"] {
+        assert!(tool.contains(name), "{name} must remain offered: {tool}");
+    }
+    for name in ["unready-missing", "unready-mode", "claude-unconfirmed"] {
+        assert!(!tool.contains(name), "{name} must be excluded: {tool}");
+    }
+    assert!(
+        tool.contains("claude-sonnet-5-6; general work, fast and capable; subscription"),
+        "subscription billing must be labelled subscription in offers: {tool}"
+    );
+    assert!(!tool.contains("plan"), "{tool}");
+    let page = text(&home.skein(&["role", "look"]).stdout);
+    assert!(
+        page.contains("claude-ready (claude-sonnet-5-6, subscription)"),
+        "specialist route summaries must use subscription: {page}"
+    );
+    // A lockout disables Claude routes without any network request.
+    fs::create_dir_all(home.0.join(".local/state/skein")).unwrap();
+    fs::write(home.0.join(".local/state/skein/claude-extra-usage"), "").unwrap();
+    let words = format!(
+        "SEND {}",
+        json!({"subagents": [{"name": "locked", "task": "RUN echo x", "model": "strong"}]})
+    );
+    let o = home.skein(&["ask", "-r", "look", "-n", "locked-turn", &words]);
+    assert!(o.status.success(), "{o:?}");
+    let notice = text(&o.stderr);
+    assert!(
+        notice.contains("claude-ready") && notice.contains("extra usage was reported"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn omitted_model_with_disallowed_lead_route_is_an_explicit_error() {
+    let (url, _) = serve();
+    let home = Home::new(&url);
+    home.role(
+        "look",
+        json!({"routes": ["strong", "small"], "subagents": ["small"], "view": {"read": ["."]},
+            "delegate_roles": ["small-only"]}),
+    );
+    home.write(
+        "roles/small-only.json",
+        &json!({"routes": ["small"], "system_prompt": "Small only.", "view": {"read": ["."]}}),
+    );
+    let o = home.send(json!([{"name": "one", "task": "RUN true"}]));
+    assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    let error = back["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("omitted \"model\"")
+            && error.contains("\"strong\"")
+            && error.contains("small"),
+        "{back}"
+    );
+    assert!(!home.dir("t/one").exists(), "no subagent may start");
+    let words = format!(
+        "SEND {}",
+        json!({"subagents": [{"name": "s", "role": "small-only", "task": "RUN true"}]})
+    );
+    let o = home.skein(&["ask", "-n", "spec", &words]);
+    assert!(o.status.success(), "{o:?}");
+    let records = home.records("spec");
+    let back: Value = records
+        .iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
+            _ => None,
+        })
+        .unwrap();
+    let error = back["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("omitted \"model\"")
+            && error.contains("small-only")
+            && error.contains("small"),
+        "{back}"
+    );
+}
+
+#[test]
+fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
+    let (url, _) = serve();
+    let home = Home::new(&url);
+    let dead_key = home.0.join("dead.key");
+    fs::write(&dead_key, "sk-dead-key-0123456789").unwrap();
+    fs::set_permissions(
+        &dead_key,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    home.write(
+        "routes/dead.json",
+        &json!({"base_url": "https://skein-test.invalid/v1", "model": "dead",
+            "billing": "metered", "credential_file": dead_key}),
+    );
+    home.role(
+        "look",
+        json!({"routes": ["strong", "small", "dead"], "subagents": ["dead"],
+            "view": {"read": ["."]},
+            "limits": {"max_requests": 20, "max_tool_calls": 30, "max_subagent_requests": 4}}),
+    );
+    let o = home.send(json!([{"name": "one", "task": "hello", "model": "dead"}]));
+    assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    let sub = &back["subagents"][0];
+    assert_eq!(
+        sub["requests"], 0,
+        "not_sent attempts must not burn requests: {back}"
+    );
+    assert!(
+        sub["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("local rejections")
+                || why.contains("local_rejection_limit_exceeded")),
+        "{back}"
+    );
+    // The lead's subagent budget was not consumed, so another delegation can still run.
+    let words = format!(
+        "SEND {}",
+        json!({"subagents": [{"name": "two", "task": "hello", "model": "dead"}]})
+    );
+    let o = home.skein(&["reply", "t", &words]);
+    assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    assert_eq!(back["subagents"][0]["name"], "two", "{back}");
+    assert_eq!(back["subagents"][0]["requests"], 0, "{back}");
+    assert!(
+        !back["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("max_subagent_requests"),
+        "{back}"
+    );
+    // A lead whose own route is unreachable retries locally only a bounded number of times.
+    home.role(
+        "dead-lead",
+        json!({"routes": ["dead"], "view": {"read": ["."]},
+            "limits": {"max_requests": 2, "max_tool_calls": 4}}),
+    );
+    let o = home.skein(&["ask", "-r", "dead-lead", "-n", "dead", "hello"]);
+    let err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && err.contains("local rejections")
+            && !err.contains("request_limit_exceeded"),
+        "{err}"
+    );
+    let dead_dir = home.0.join(".local/state/skein/threads/dead-lead/dead");
+    let records = journal::read(&dead_dir)
+        .unwrap()
+        .0
+        .records
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Model(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(records, 8, "bounded local rejections");
+}
+
+#[test]
+fn repeated_not_sent_delegations_are_bounded() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let home = Home::new(&url);
+    home.role(
+        "look",
+        json!({"routes": ["strong", "small"], "subagents": ["small"], "view": {"read": ["."]},
+            "limits": {"max_requests": 50, "max_tool_calls": 100, "max_wall_seconds": 60}}),
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let n = Arc::clone(&count);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut s = stream.unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut len, mut line) = (0, String::new());
+            while r.read_line(&mut line).unwrap() > 2 {
+                if let Some(len_value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = len_value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let index = n.fetch_add(1, Ordering::SeqCst);
+            let message = json!({"tool_calls": [{"id": format!("c{index}"), "type": "function",
+                "function": {"name": "delegate",
+                    "arguments": format!("{{\"subagents\":[{{\"name\":\"x{index}\",\"task\":\"hello\"}}]}}")}}]});
+            let reply = json!({"model": body["model"], "choices": [{"message": message}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+            .to_string();
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    let o = home.skein(&["ask", "-n", "t", "loop"]);
+    let err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && err.contains("failed subagent delegations")
+            && err.contains("MAX_LOCAL_REJECTIONS"),
+        "{err}"
+    );
+    let records = home.records("t");
+    let delegations = records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Tool(call),
+                    ..
+                } if call.function.name == "delegate"
+            )
+        })
+        .count();
+    assert_eq!(delegations, 8, "bounded not_sent delegations");
 }

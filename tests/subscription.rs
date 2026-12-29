@@ -1198,3 +1198,53 @@ fn sign_in_file_written_by_login_program_is_accepted_for_renewal() {
         &fixture_value["ext_agent_host_id"]
     );
 }
+
+#[test]
+fn stored_sign_in_and_route_readiness_are_checked_locally() {
+    let dir = Dir::new();
+    let path = dir.sign_in();
+    let file = path.to_str().unwrap();
+    assert_eq!(chatgpt_auth::check_stored_readiness(file), Ok(()));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(chatgpt_auth::check_stored_readiness(file)
+        .unwrap_err()
+        .contains("chmod 600"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let started = json!({"access_token": TOKEN, "expires_at": 99_999_999_999u64,
+        "renewal_started": 1});
+    fs::write(&path, started.to_string()).unwrap();
+    assert!(chatgpt_auth::check_stored_readiness(file)
+        .unwrap_err()
+        .contains("previous renewal was not completed"));
+    let expired = json!({"access_token": TOKEN, "expires_at": 1});
+    fs::write(&path, expired.to_string()).unwrap();
+    assert!(chatgpt_auth::check_stored_readiness(file)
+        .unwrap_err()
+        .contains("the ChatGPT sign-in has expired"));
+    let refreshable = json!({"access_token": TOKEN, "expires_at": 1,
+        "refresh_token": "refresh-token-0123"});
+    fs::write(&path, refreshable.to_string()).unwrap();
+    assert_eq!(chatgpt_auth::check_stored_readiness(file), Ok(()));
+
+    let cfg = parse(config("https://api.openai.com/v1", &path)).unwrap();
+    assert_eq!(
+        skein::role::check_route_readiness(&dir.0, &cfg.route),
+        skein::role::RouteReadiness::UnverifiableOffline(
+            "account status not verified offline".into()
+        )
+    );
+    let missing = dir.0.join("absent.json");
+    let cfg = parse(config("https://api.openai.com/v1", &missing)).unwrap();
+    assert_eq!(
+        skein::role::check_route_readiness(&dir.0, &cfg.route),
+        skein::role::RouteReadiness::NotReady(
+            "chatgpt_sign_in_required: sign in with: skein login chatgpt".into()
+        )
+    );
+    fs::write(&path, started.to_string()).unwrap();
+    let cfg = parse(config("https://api.openai.com/v1", &path)).unwrap();
+    assert!(matches!(
+        skein::role::check_route_readiness(&dir.0, &cfg.route),
+        skein::role::RouteReadiness::NotReady(note) if note.contains("previous renewal was not completed")
+    ));
+}

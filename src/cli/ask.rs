@@ -1711,6 +1711,25 @@ fn begin(order: &Order) -> Result<i32, Fail> {
             if let Some(what) = &price_change {
                 write_stderr(&format!("  {what}"));
             }
+            if !settled.cfg.excluded_subagent_routes.is_empty() {
+                let list = settled
+                    .cfg
+                    .excluded_subagent_routes
+                    .iter()
+                    .map(|(name, reason)| format!("{name} ({})", single_line(reason)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write_stderr(&format!("excluded unready subagent routes: {list}"));
+            }
+            if settled.cfg.web && settled.cfg.search.is_none() && !settled.cfg.subagent {
+                let text = order.say.as_deref().unwrap_or("");
+                let piped = order.piped.as_deref().unwrap_or("");
+                if skein::web::written(text).is_empty() && skein::web::written(piped).is_empty() {
+                    write_stderr(
+                        "Web pages are enabled (can open URLs you share), but web search is off",
+                    );
+                }
+            }
         }
     };
     let settled = turn_plan.settled.clone();
@@ -2268,10 +2287,12 @@ fn choices(
         let recorded = terms
             .filter(|_| selected)
             .map(|terms| terms.route.effort.as_deref());
+        let readiness = routes::route_readiness(&config, &name);
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "selected": selected,
             "levels": effort_choices(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null,
             "trouble_kind": null, "model": null, "payer": null, "metered": false, "add": null,
-            "only_effort": false, "source": "added by you", "description": null});
+            "only_effort": false, "source": "added by you", "description": null,
+            "readiness": readiness.as_str(), "readiness_note": readiness.note()});
         if let Ok((cfg, _)) = &read {
             if let Some(source) = missing_from_account(&cfg.route, &saved) {
                 out["source"] = json!(source);
@@ -2364,10 +2385,15 @@ fn missing_from_account(r: &RouteConfig, saved: &SavedModels) -> Option<String> 
 fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
     let (folder, saved) = (config.join("routes"), super::add::saved_lists());
     let row = |name: &str, add: &str, r: Result<RouteConfig, String>| {
+        let readiness = match &r {
+            Ok(route) => role::check_route_readiness(config, route),
+            Err(e) => role::RouteReadiness::NotReady(single_line(plain(e))),
+        };
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "selected": false,
             "levels": [], "new_provider": null, "changed": null, "trouble": null, "trouble_kind": null,
             "model": null, "payer": null, "metered": false, "add": add, "only_effort": false,
-            "source": "added by you", "description": null});
+            "source": "added by you", "description": null,
+            "readiness": readiness.as_str(), "readiness_note": readiness.note()});
         match r {
             Ok(r) => {
                 if let Some(source) = missing_from_account(&r, &saved) {

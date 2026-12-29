@@ -212,6 +212,8 @@ fn record_next_message(
 
 /// The maximum time reserved for the answer.
 const MAX_ANSWER_TIME: Duration = Duration::from_secs(180);
+/// The maximum number of local rejections (model requests that were never sent) in one turn.
+const MAX_LOCAL_REJECTIONS: u32 = 8;
 
 /// The parameters of a model call, apart from its content.
 struct Call<'a> {
@@ -256,6 +258,56 @@ fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     }
 }
 
+/// A failed model call, and whether nothing was sent to the provider.
+struct CallFailed {
+    error: String,
+    not_sent: bool,
+}
+
+impl From<String> for CallFailed {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            not_sent: false,
+        }
+    }
+}
+
+/// Count model requests that were sent and tool calls in the current turn, excluding local rejections that
+/// were never sent.
+fn turn_counts(thread: &crate::journal::Thread) -> (u32, u32) {
+    let start = thread.turn_starts().last().copied().unwrap_or(0);
+    let records = &thread.records[start..];
+    let was_not_sent = |id: &str| {
+        records.iter().any(|record| {
+            matches!(
+                record,
+                Record::Receipt {
+                    id: receipt_id,
+                    outcome: Outcome::Model(reply),
+                    ..
+                } if receipt_id == id && reply.status == ReplyStatus::NotSent
+            )
+        })
+    };
+    let mut requests = 0u32;
+    let mut tools = 0u32;
+    for record in records {
+        match record {
+            Record::Intent {
+                id,
+                effect: Effect::Model(_),
+            } if !was_not_sent(id) => requests = requests.saturating_add(1),
+            Record::Intent {
+                effect: Effect::Tool(_),
+                ..
+            } => tools = tools.saturating_add(1),
+            _ => {}
+        }
+    }
+    (requests, tools)
+}
+
 /// Perform one model call, from intent to receipt. All inference requests are sent from here.
 fn call_model(
     call: &Call,
@@ -263,7 +315,7 @@ fn call_model(
     journal: &mut Journal,
     timeout: Duration,
     claude: &mut Option<claude_code::Session>,
-) -> Result<Step, String> {
+) -> Result<Step, CallFailed> {
     let Call {
         cfg,
         api_key,
@@ -454,24 +506,33 @@ fn call_model(
     {
         errors = vec![format!("upstream HTTP {http}: {}", errors.join("; "))];
     }
+    let not_sent = reply.status == ReplyStatus::NotSent;
     let kept = journal.append(receipt(&reply));
     Live::end(live);
     if let Err(e) = kept {
         // Without a durable receipt, the outcome is unknown.
         errors.push(format!("failed to persist receipt: {e}"));
-        return Err(errors.join("; "));
+        return Err(CallFailed {
+            error: errors.join("; "),
+            not_sent: false,
+        });
     }
     if crash_step == CrashStep::AfterReceipt {
         trigger_sigkill();
     }
-    if errors.is_empty() || reply.again_in.is_some() {
+    if (errors.is_empty() || reply.again_in.is_some()) && !not_sent {
         Ok(Step {
             reply,
             request_bytes,
             request_sha256,
         })
     } else {
-        Err(errors.join("; "))
+        let error = if errors.is_empty() {
+            "nothing was sent".to_string()
+        } else {
+            errors.join("; ")
+        };
+        Err(CallFailed { error, not_sent })
     }
 }
 
@@ -873,11 +934,31 @@ pub fn execute(
                 Some(Record::Answer { .. })
             );
         let (prior_requests, prior_tools) = if resumed_from_answer {
-            journal.thread().current_turn_counts()
+            turn_counts(journal.thread())
         } else {
             (0, 0)
         };
+        let mut model_attempts: u32 = if resumed_from_answer {
+            let start = journal.thread().turn_starts().last().copied().unwrap_or(0);
+            journal.thread().records[start..]
+                .iter()
+                .filter(|record| {
+                    matches!(
+                        record,
+                        Record::Intent {
+                            effect: Effect::Model(_),
+                            ..
+                        }
+                    )
+                })
+                .count() as u32
+        } else {
+            0
+        };
         let mut requests: u32 = prior_requests;
+        let mut local_rejections: u32 = 0;
+        let mut last_local_error: Option<String> = None;
+        let mut subagent_not_sent_rounds: u32 = 0;
         let mut renewals: u32 = 0;
         // The number of consecutive busy responses.
         let mut busy = 0;
@@ -964,6 +1045,16 @@ pub fn execute(
                     });
                 }
                 Next::CallModel => {
+                    if local_rejections >= MAX_LOCAL_REJECTIONS {
+                        return Err(limit(format!(
+                            "local_rejection_limit_exceeded: {} in one turn (MAX_LOCAL_REJECTIONS){}",
+                            counted(MAX_LOCAL_REJECTIONS.into(), "local rejection"),
+                            last_local_error.as_ref().map_or(String::new(), |error| format!(
+                                "; last error: {}",
+                                crate::events::plain(error)
+                            ))
+                        )));
+                    }
                     // An attended run can be stopped before anything was sent.
                     if tool_calls > 0 || attended {
                         check_cancel(
@@ -1022,7 +1113,8 @@ pub fn execute(
                     requests += 1;
                     answer_now =
                         with_tools && (requests + spare >= max_requests || left <= reserve);
-                    let id = model_id(requests);
+                    model_attempts += 1;
+                    let id = model_id(model_attempts);
                     let call = Call {
                         cfg,
                         api_key: api_key.as_deref(),
@@ -1035,16 +1127,30 @@ pub fn execute(
                         last: answer_now,
                         ignored_instruction,
                     };
-                    let step = call_model(&call, &id, &mut journal, timeout, &mut claude).map_err(
-                        |error| Ended {
-                            why: if attended && is_cancelled() {
-                                Why::Stopped
-                            } else {
-                                Why::Failed
-                            },
-                            error,
-                        },
-                    )?;
+                    let step = match call_model(&call, &id, &mut journal, timeout, &mut claude) {
+                        Ok(step) => step,
+                        Err(failed)
+                            if failed.not_sent
+                                && !failed.error.starts_with("stopped_by_owner:") =>
+                        {
+                            // Nothing was sent, so this attempt does not consume the request limit.
+                            requests = requests.saturating_sub(1);
+                            local_rejections += 1;
+                            last_local_error = Some(failed.error);
+                            busy = 0;
+                            continue 'run;
+                        }
+                        Err(failed) => {
+                            return Err(Ended {
+                                why: if attended && is_cancelled() {
+                                    Why::Stopped
+                                } else {
+                                    Why::Failed
+                                },
+                                error: failed.error,
+                            })
+                        }
+                    };
                     settled = match (settled, &step.reply.billing) {
                         (Some(sum), BillingOutcome::Settled { cost_picos }) => {
                             Some(sum.checked_add(*cost_picos)?)
@@ -1082,6 +1188,7 @@ pub fn execute(
                         // The run time of the command only, without waiting for other threads or copying
                         // files for undo.
                         let mut took = Duration::ZERO;
+                        let was_delegate = call.function.name == subagents::NAME;
                         let refuse = |error: String| {
                             let content = json!({"error": error}).to_string();
                             ToolResult {
@@ -1355,6 +1462,18 @@ pub fn execute(
                             ))
                         };
                         let unsent = result.error.clone().filter(|_| is_by_user && !result.ran);
+                        let delegate_not_sent = was_delegate
+                            && (result
+                                .error
+                                .as_deref()
+                                .is_some_and(|error| error.starts_with("not_sent:"))
+                                || serde_json::from_str::<Value>(&result.content)
+                                    .ok()
+                                    .is_some_and(|content| {
+                                        subagents::results_of(&content)
+                                            .iter()
+                                            .any(|entry| entry.state == "not sent")
+                                    }));
                         if crash_step == CrashStep::AfterToolExecBeforeReceipt {
                             trigger_sigkill();
                         }
@@ -1363,6 +1482,15 @@ pub fn execute(
                             duration_ms: took.as_millis() as u64,
                             outcome: Outcome::Tool(result),
                         })?;
+                        if delegate_not_sent {
+                            subagent_not_sent_rounds += 1;
+                            if subagent_not_sent_rounds >= MAX_LOCAL_REJECTIONS {
+                                return Err(limit(format!(
+                                    "subagent_not_sent_limit_exceeded: {} in one turn (MAX_LOCAL_REJECTIONS)",
+                                    counted(MAX_LOCAL_REJECTIONS.into(), "failed subagent delegation")
+                                )));
+                            }
+                        }
                         if let Some(error) = unsent {
                             // The user asked for the answers of these subagents, so the model is not asked
                             // without them.

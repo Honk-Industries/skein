@@ -917,3 +917,51 @@ fn refreshing_models_updates_only_the_saved_list() {
     assert!(!ok);
     assert_eq!(saved(), kept);
 }
+
+#[test]
+fn claude_route_readiness_is_local_and_never_contacts_claude() {
+    let home = Home::new(json!([{"text": "Hi."}]));
+    let raw = fs::read_to_string(home.0.join(".config/skein/routes/claude.json")).unwrap();
+    let config =
+        skein::config::SkeinConfig::parse_strict_json(&format!("{{\"route\":{raw}}}")).unwrap();
+    let config_dir = home.0.join(".config/skein");
+    assert_eq!(
+        skein::role::check_route_readiness(&config_dir, &config.route),
+        skein::role::RouteReadiness::UnverifiableOffline(
+            "subscription plan not verified offline".into()
+        )
+    );
+    fs::create_dir_all(home.0.join(".local/state/skein")).unwrap();
+    fs::write(
+        home.0.join(".local/state/skein/models.json"),
+        json!({"claude": {"checked_on": "2026-12-24", "models": [
+            {"model": "claude-mock", "about": "", "efforts": [], "context_tokens": null, "older": false}
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        skein::role::check_route_readiness(&config_dir, &config.route),
+        skein::role::RouteReadiness::Ready
+    );
+    fs::write(home.0.join(".local/state/skein/claude-extra-usage"), "").unwrap();
+    let (_, out, _) = home.skein(&["config"]);
+    assert!(
+        out.contains("not ready:") && out.contains("extra usage was reported"),
+        "{out}"
+    );
+    fs::remove_file(home.0.join(".local/state/skein/claude-extra-usage")).unwrap();
+    let mut broken = config.route.clone();
+    broken.claude_code = Some("/nowhere/claude".into());
+    assert!(matches!(
+        skein::role::check_route_readiness(&config_dir, &broken),
+        skein::role::RouteReadiness::NotReady(note) if note.contains("Claude Code was not found")
+    ));
+    let mut unconfirmed = config.route.clone();
+    unconfirmed.credits_blocked_on = Some("YYYY-MM-DD".into());
+    assert!(matches!(
+        skein::role::check_route_readiness(&config_dir, &unconfirmed),
+        skein::role::RouteReadiness::NotReady(note) if note.contains("extra usage is turned off")
+    ));
+    assert!(home.handed().is_empty() && home.steps_begun() == 0);
+}

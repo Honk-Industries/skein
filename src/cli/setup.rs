@@ -2,13 +2,12 @@
 
 use super::args::Arguments;
 use super::error::Fail;
-use super::files::{change, names, private_folder, with_value, write_new};
+use super::files::{change, names, private_folder, save, with_value, write_new};
 use super::output::{single_line, write_stdout};
 use super::paths::home;
 use super::prompt::{ask_to_confirm, read_secret};
 use super::routes::{
-    find_files, installed_claude, plan_route, read_route, route_order, route_problem, sign_in,
-    signed_in,
+    installed_claude, plan_route, read_route, route_order, route_problem, sign_in, signed_in,
 };
 use super::threads::{is_interactive, today_date};
 use serde_json::{json, Value};
@@ -17,9 +16,11 @@ use skein::credential::save_key;
 use skein::events::plain;
 use skein::provider::models::SUBSCRIPTION_MODELS;
 use skein::provider::openrouter;
-use skein::role::{self, short};
+use skein::role::{self, short, RouteReadiness};
 use skein::sandbox;
 use std::fs;
+use std::io::BufRead;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -171,7 +172,8 @@ fn subscription_routes(routes: &Path, claude: bool) -> Vec<String> {
         } else {
             route["billing"] == "subscription" && route["credential_file"].is_string()
         };
-        if matches && sign_in(&route).is_some() {
+        let confirmed = route["credits_blocked_on"].as_str().and_then(day).is_some();
+        if matches && sign_in(&route).is_some() && signed_in(&route) && confirmed {
             found.push(name);
         }
     }
@@ -181,22 +183,31 @@ fn subscription_routes(routes: &Path, claude: bool) -> Vec<String> {
 
 /// `skein config`: create missing settings, ask for the necessary confirmations, and print for each route
 /// whether it can be used.
-pub fn config(_: &Arguments) -> Result<i32, Fail> {
+pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
+    if let Some(name) = arguments.value("--test-search") {
+        let service = role::search_file(&config, name)?;
+        skein::search::check_credential_file(&service)?;
+        let result = skein::search::test_query(&service)?;
+        write_stdout(&format!(
+            "search {name}: HTTP {} · {} ms · {} results\n",
+            result.status, result.latency_ms, result.result_count
+        ))?;
+        return Ok(0);
+    }
     let roles = config.join("roles");
     let routes = config.join("routes");
     private_folder(&roles)?;
     private_folder(&routes)?;
     let first = names(&roles).is_empty();
     let chatgpt = config.join("chatgpt.json");
+    let interactive = is_interactive();
+    let claude_installed = installed_claude().is_some() && sandbox::SANDBOX_AVAILABLE;
 
     // All subscription models that don't have a route yet.
     for (is_claude, wanted) in [
-        (
-            true,
-            installed_claude().is_some() && sandbox::SANDBOX_AVAILABLE,
-        ),
-        (false, first || chatgpt.is_file()),
+        (true, claude_installed && interactive),
+        (false, chatgpt.is_file()),
     ] {
         let mut has_route = false;
         for name in names(&routes) {
@@ -231,6 +242,13 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
         if openrouter_route(&routes).is_none() {
             write_stdout("no route uses the OpenRouter key, because routes/openrouter.json already exists for a different purpose\n")?;
         }
+    }
+
+    if interactive {
+        if let Err(e) = confirm_no_extra_cost(&routes) {
+            eprintln!("{e}");
+        }
+        write_stdout("\n")?;
     }
 
     if first {
@@ -284,13 +302,6 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
         }
     }
 
-    if is_interactive() {
-        if let Err(e) = confirm_no_extra_cost(&routes) {
-            eprintln!("{e}");
-        }
-        write_stdout("\n")?;
-    }
-
     // The routes with their status, and the roles to which each status applies.
     let mut found: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut usable = false;
@@ -307,19 +318,33 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
         };
         for route_name in role_routes {
             let settings = role::settings(&config, &role_name, Some(&route_name), Path::new("/"));
-            let ready = match &settings {
-                Ok((cfg, _)) if cfg.spends_money() => "ready, metered",
-                _ => "ready",
-            };
-            let trouble = settings.and_then(|(cfg, _)| find_files(&cfg.route)).err();
-            if trouble.is_none() {
-                usable = true;
-            }
-            let trouble = trouble
-                .map(|e| single_line(plain(&route_problem(&routes, &route_name, e))).to_string());
-            let state = match trouble {
-                Some(e) => format!("not usable: {e}"),
-                None => ready.to_string(),
+            let state = match settings {
+                Ok((cfg, _)) => match role::check_route_readiness(&config, &cfg.route) {
+                    RouteReadiness::Ready => {
+                        usable = true;
+                        if cfg.spends_money() {
+                            "ready, metered".to_string()
+                        } else {
+                            "ready".to_string()
+                        }
+                    }
+                    RouteReadiness::UnverifiableOffline(_) => {
+                        usable = true;
+                        if cfg.spends_money() {
+                            "ready (offline unchecked), metered".to_string()
+                        } else {
+                            "ready (offline unchecked)".to_string()
+                        }
+                    }
+                    RouteReadiness::NotReady(reason) => format!(
+                        "not ready: {}",
+                        single_line(plain(&route_problem(&routes, &route_name, reason)))
+                    ),
+                },
+                Err(e) => format!(
+                    "not ready: {}",
+                    single_line(plain(&route_problem(&routes, &route_name, e)))
+                ),
             };
             let mut grouped = false;
             for (found_route, found_state, roles) in &mut found {
@@ -352,6 +377,29 @@ pub fn config(_: &Arguments) -> Result<i32, Fail> {
     }
     for (roles, state, routes) in &lines {
         write_stdout(&format!("{roles} with {}: {state}\n", routes.join(", ")))?;
+    }
+    for name in names(&config.join("search")) {
+        let checked = role::search_file(&config, &name)
+            .and_then(|service| skein::search::check_credential_file(&service).map(|()| service));
+        match checked {
+            Ok(service) => {
+                write_stdout(&format!("search {name}: ready ({})\n", service.recipient()))?
+            }
+            Err(e) => write_stdout(&format!(
+                "search {name}: not ready: {}\n",
+                single_line(plain(&e))
+            ))?,
+        }
+    }
+    if !chatgpt.is_file() {
+        write_stdout(
+            "ChatGPT subscription: run skein login chatgpt to sign in and add ChatGPT routes\n",
+        )?;
+    }
+    if claude_installed && subscription_routes(&routes, true).is_empty() {
+        write_stdout(
+            "Claude subscription: detected claude — run skein config in a terminal to confirm extra usage is off and enable Claude routes\n",
+        )?;
     }
     let mut unnamed = names(&routes);
     unnamed.retain(|route_name| !found.iter().any(|f| f.0 == *route_name));
@@ -436,10 +484,12 @@ pub fn login(arguments: &Arguments) -> Result<i32, Fail> {
             config(arguments)?;
             return Ok(0);
         }
+        "parallel" => return login_parallel(),
         other => {
-            return Err(
-                format!("unknown service {other:?}; use claude, chatgpt or openrouter").into(),
+            return Err(format!(
+                "unknown service {other:?}; use claude, chatgpt, openrouter or parallel"
             )
+            .into())
         }
     };
     let done = program
@@ -452,5 +502,132 @@ pub fn login(arguments: &Arguments) -> Result<i32, Fail> {
     if is_interactive() {
         config(arguments)?;
     }
+    Ok(0)
+}
+
+fn prompt_line(prompt: &str) -> Result<String, Fail> {
+    write_stdout(prompt)?;
+    let mut line = String::new();
+    let count = std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| format!("standard input: {e}"))?;
+    if count == 0 {
+        return Ok(String::new());
+    }
+    Ok(line.trim().to_string())
+}
+
+/// Guided setup for the native Parallel search service.
+fn login_parallel() -> Result<i32, Fail> {
+    let folder = home()?.join(".config/skein");
+    private_folder(&folder)?;
+    let search_folder = folder.join("search");
+    private_folder(&search_folder)?;
+
+    write_stdout(
+        "\nParallel Search endpoint:\n\
+         \x20 [1] EU ZDR (https://eu.parallel.ai/v1/search) [default, recommended]\n\
+         \x20 [2] US (https://api.parallel.ai/v1/search)\n",
+    )?;
+    let endpoint = prompt_line("Endpoint [1]: ")?;
+    let url = match endpoint.to_ascii_lowercase().as_str() {
+        "" | "1" | "eu" | "eu zdr" => "https://eu.parallel.ai/v1/search",
+        "2" | "us" => "https://api.parallel.ai/v1/search",
+        other => {
+            return Err(format!("unknown endpoint choice {other:?}; use 1 or 2").into());
+        }
+    };
+
+    let checked_on = today_date();
+    write_stdout(&format!(
+        "\nSearch mode and reference price (checked on {checked_on}):\n\
+         \x20 [1] fast ($0.001/search, $1/1k) [default]\n\
+         \x20 [2] turbo ($0.001/search, $1/1k)\n\
+         \x20 [3] basic ($0.005/search, $5/1k)\n"
+    ))?;
+    let chosen_mode = prompt_line("Mode [1]: ")?;
+    let (mode, default_price) = match chosen_mode.to_ascii_lowercase().as_str() {
+        "" | "1" | "fast" => ("fast", "0.001"),
+        "2" | "turbo" => ("turbo", "0.001"),
+        "3" | "basic" => ("basic", "0.005"),
+        other => {
+            return Err(format!("unknown mode choice {other:?}; use 1, 2 or 3").into());
+        }
+    };
+    let entered_price = prompt_line(&format!("Price per search in USD [{default_price}]: "))?;
+    let price_usd = if entered_price.is_empty()
+        || matches!(entered_price.to_ascii_lowercase().as_str(), "y" | "yes")
+    {
+        default_price.to_string()
+    } else {
+        entered_price
+    };
+    let key = read_secret("Parallel API key: ")?;
+    if key.trim().is_empty() {
+        return Err("no API key was entered; nothing was saved".into());
+    }
+
+    let key_path = folder.join("parallel.key");
+    let key_file = key_path
+        .to_str()
+        .ok_or("the path of the home directory is not valid UTF-8")?
+        .to_string();
+    let mut service = skein::search::SearchService {
+        name: String::new(),
+        service: skein::search::Kind::Parallel,
+        url: url.to_string(),
+        mode: mode.to_string(),
+        credential_file: key_file,
+        price_usd,
+        checked_on,
+    };
+    service.check().map_err(Fail::from)?;
+    service.name = "parallel".to_string();
+    save_key(&service.credential_file, &key)?;
+    let _ = fs::set_permissions(&search_folder, fs::Permissions::from_mode(0o700));
+
+    let service_path = search_folder.join("parallel.json");
+    let value = json!({
+        "service": "parallel",
+        "url": service.url,
+        "mode": service.mode,
+        "credential_file": service.credential_file,
+        "price_usd": service.price_usd,
+        "checked_on": service.checked_on,
+    });
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+    );
+    match fs::read_to_string(&service_path) {
+        Ok(before) => change(
+            &service_path,
+            &before,
+            Some(text),
+            "write the search service",
+        )?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            save(&service_path, &text, None)?;
+        }
+        Err(e) => return Err(format!("{}: {e}", short(&service_path)).into()),
+    }
+    fs::set_permissions(&service_path, fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("{}: {e}", short(&service_path)))?;
+
+    let answer = prompt_line("Run one test query now? [y/N]: ")?;
+    if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+        match skein::search::test_query(&service) {
+            Ok(result) => write_stdout(&format!(
+                "HTTP {} · {} ms · {} results\n",
+                result.status, result.latency_ms, result.result_count
+            ))?,
+            Err(e) => write_stdout(&format!("test query failed: {e}\n"))?,
+        }
+    }
+    write_stdout(&format!(
+        "saved {} — enable on a role with: skein role -s search=parallel research\n",
+        short(&service_path)
+    ))?;
     Ok(0)
 }

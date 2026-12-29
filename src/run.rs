@@ -119,6 +119,8 @@ pub struct RunConfig {
     pub origin: Option<Origin>,
     /// A notice for the user when the role runs without local file access because the directory is excluded.
     pub view_notice: Option<String>,
+    /// Subagent routes that were omitted because local readiness checks found them unready.
+    pub excluded_subagent_routes: Vec<(String, String)>,
 }
 
 impl From<SkeinConfig> for RunConfig {
@@ -147,6 +149,7 @@ impl From<SkeinConfig> for RunConfig {
             config_dir: None,
             origin: None,
             view_notice: None,
+            excluded_subagent_routes: Vec::new(),
         }
     }
 }

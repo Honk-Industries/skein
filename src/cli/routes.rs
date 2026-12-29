@@ -8,6 +8,7 @@ use skein::config::{day, Billing, RouteConfig};
 use skein::events;
 use skein::provider::models::SUBSCRIPTION_MODELS;
 use skein::provider::{claude_code, responses};
+use skein::role::{self, RouteReadiness};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -86,6 +87,14 @@ pub(super) fn route_order(route: &Value) -> usize {
         .iter()
         .position(|m| route["model"] == m.1)
         .unwrap_or(SUBSCRIPTION_MODELS.len())
+}
+
+/// Read a route file and check its local readiness without contacting a provider.
+pub fn route_readiness(config: &Path, route: &str) -> RouteReadiness {
+    match role::route_file(config, route) {
+        Some(cfg) => role::check_route_readiness(config, &cfg),
+        None => RouteReadiness::NotReady("route file can't be read".to_string()),
+    }
 }
 
 /// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing route for that

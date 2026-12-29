@@ -241,6 +241,9 @@ fn resolve_settings(
         ));
     }
     if subagent.is_none() {
+        if let Some(service) = &cfg.search {
+            crate::search::check_credential_file(service)?;
+        }
         let excluded = cfg
             .view
             .as_ref()

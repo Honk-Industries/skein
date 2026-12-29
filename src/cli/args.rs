@@ -68,7 +68,14 @@ pub(super) const COMMANDS: &[Command] = &[
         optional_operands: 0,
         run: super::ask::ask,
     },
-    Command { name: "config", usage: "", options: &[], takes: &[], optional_operands: 0, run: super::setup::config },
+    Command {
+        name: "config",
+        usage: "[--test-search service]",
+        options: &["--test-search:"],
+        takes: &[],
+        optional_operands: 0,
+        run: super::setup::config,
+    },
     Command { name: "cost", usage: "[-j]", options: &["-j"], takes: &[], optional_operands: 0, run: super::cost::cost },
     Command { name: "diff", usage: "[-j] thread", options: &["-j"], takes: &["a thread"], optional_operands: 0, run: super::desk::diff },
     Command {
@@ -97,9 +104,9 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "login",
-        usage: "claude | chatgpt | openrouter",
+        usage: "claude | chatgpt | openrouter | parallel",
         options: &[],
-        takes: &["claude, chatgpt or openrouter"],
+        takes: &["claude, chatgpt, openrouter or parallel"],
         optional_operands: 0,
         run: super::setup::login,
     },

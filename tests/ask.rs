@@ -2479,14 +2479,27 @@ fn first_run_suggests_config_which_creates_the_settings() {
         Some(1),
         "no role may be usable yet: {said}"
     );
+    // Clean seeding: no unauthenticated ChatGPT or unconfirmed Claude routes are created.
     assert!(
-        said.contains("edit, look with sonnet, opus, haiku, fable: not usable")
-            && said.contains("extra usage is turned off"),
+        said.contains(
+            "ChatGPT subscription: run skein login chatgpt to sign in and add ChatGPT routes"
+        ),
         "{said}"
     );
-    let plan =
-        "edit, look with sol, astra, terra, luna: not usable: sign in with: skein login chatgpt";
-    assert!(said.contains(plan), "{said}");
+    assert!(
+        said.contains(
+            "Claude subscription: detected claude — run skein config in a terminal to confirm extra usage is off and enable Claude routes"
+        ),
+        "{said}"
+    );
+    assert!(!home.config().join("routes/sonnet.json").exists());
+    assert!(!home.config().join("routes/sol.json").exists());
+    let look: Value =
+        serde_json::from_slice(&fs::read(home.config().join("roles/look.json")).unwrap()).unwrap();
+    assert_eq!(look["routes"], json!([]), "{look}");
+    let edit: Value =
+        serde_json::from_slice(&fs::read(home.config().join("roles/edit.json")).unwrap()).unwrap();
+    assert_eq!(edit["routes"], json!([]), "{edit}");
     // Without a terminal, no confirmation is requested, and piped input isn't accepted as one.
     let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
     config
@@ -2502,15 +2515,52 @@ fn first_run_suggests_config_which_creates_the_settings() {
         "{o:?}"
     );
 
-    // The user has to enter the date. The route is then ready, and existing settings aren't replaced.
+    // ChatGPT route files are seeded only when chatgpt.json exists; unconfirmed routes stay out of look.json.
+    fs::remove_dir_all(home.config()).unwrap();
+    home.write(
+        "chatgpt.json",
+        &json!({"access_token": "eyJ.plan-token.sig", "expires_at": 99_999_999_999u64}),
+    );
+    let said = text(&home.skein(&["config"]).stdout);
+    assert!(
+        said.contains("no role allows") && said.contains("astra"),
+        "{said}"
+    );
+    for name in ["sol", "astra", "terra", "luna"] {
+        assert!(
+            home.config().join(format!("routes/{name}.json")).is_file(),
+            "{name}"
+        );
+    }
+    let look: Value =
+        serde_json::from_slice(&fs::read(home.config().join("roles/look.json")).unwrap()).unwrap();
+    assert_eq!(look["routes"], json!([]), "{look}");
+
+    // A confirmed Claude route is used for the first role, and an unconfirmed route is not ready.
+    fs::remove_dir_all(home.config()).unwrap();
+    fs::create_dir_all(home.config().join("routes")).unwrap();
+    let program = home.0.join(".local/bin/claude");
+    let route =
+        skein::provider::claude_code::route_template("claude-sonnet-5-6", &program, "2026-12-24");
+    home.write("routes/sonnet.json", &route);
+    let said = text(&home.skein(&["config"]).stdout);
+    assert!(said.contains("look with sonnet: ready"), "{said}");
     let file = home.config().join("routes/sonnet.json");
     let mut route: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    route["credits_blocked_on"] =
+        json!("YYYY-MM-DD, the date you confirmed that extra usage or credits are off");
+    fs::write(&file, route.to_string()).unwrap();
+    let said = text(&home.skein(&["config"]).stdout);
+    assert!(
+        said.contains("not ready:") && said.contains("extra usage is turned off"),
+        "{said}"
+    );
     route["credits_blocked_on"] = json!("2026-12-24");
     let installed = route["claude_code"].take();
     for (program, said) in [
         (
             json!("/nowhere/claude"),
-            "Claude Code was not found at /nowhere/claude",
+            "not ready: Claude Code was not found at /nowhere/claude",
         ),
         (installed, "ready"),
     ] {
@@ -2529,7 +2579,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), route.to_string());
 
-    // Existing settings: the new route is added, and the output names the line to add to the role.
+    // Existing settings: a new local route is usable and no route files are auto-seeded for it.
     fs::remove_file(&file).unwrap();
     fs::remove_file(home.config().join("roles/edit.json")).unwrap();
     home.write(
@@ -2539,13 +2589,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     home.write("roles/look.json", &json!({"routes": ["mine"]}));
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains("edit, look with mine: ready") && said.contains("no role allows astra"),
-        "{said}"
-    );
-    assert!(
-        said.contains(
-            "also included in your Claude subscription: sonnet; to add one: skein add sonnet"
-        ),
+        said.contains("edit, look with mine: ready") && !said.contains("no role allows"),
         "{said}"
     );
     // A Claude route with a different name is used for the first role.
@@ -2588,7 +2632,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     );
     // Its route specifies one provider and is metered. A subscription would come first, but there is none.
     assert!(
-        said.contains("look with openrouter: ready, metered"),
+        said.contains("look with openrouter: ready (offline unchecked), metered"),
         "{said}"
     );
     let route: Value =
@@ -2620,7 +2664,8 @@ fn first_run_suggests_config_which_creates_the_settings() {
     .unwrap();
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains("look with opus: ready") && !said.contains("openrouter.json"),
+        said.contains("look with opus: ready (offline unchecked), metered")
+            && !said.contains("openrouter.json"),
         "{said}"
     );
 }

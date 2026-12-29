@@ -62,6 +62,31 @@ fn valid_token(record: &Map<String, Value>, needed_for: Duration) -> Option<Stri
         .flatten()
 }
 
+/// Check that a stored sign-in can be used locally, without renewing it. This verifies the file's private
+/// permissions, valid JSON and tokens, that no earlier renewal was interrupted, and that an expired access
+/// token still has a refresh token.
+pub fn check_stored_readiness(path: &str) -> Result<(), String> {
+    let record = load(path)?;
+    if record.contains_key(STARTED) {
+        return Err(bad(
+            path,
+            "a previous renewal was not completed, so its token may no longer be valid; sign in again with: skein login chatgpt",
+        ));
+    }
+    if valid_token(&record, Duration::ZERO).is_none()
+        && !record
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .is_some_and(is_plain)
+    {
+        return Err(bad(
+            path,
+            "the ChatGPT sign-in has expired; sign in again with: skein login chatgpt",
+        ));
+    }
+    Ok(())
+}
+
 /// The access token, or `None` if it has to be renewed first. An incomplete renewal is irrelevant as long as
 /// the access token is valid, because using it doesn't involve the refresh token.
 pub fn read_token(path: &str, needed_for: Duration) -> Result<Option<String>, String> {

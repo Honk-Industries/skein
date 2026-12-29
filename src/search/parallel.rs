@@ -66,6 +66,11 @@ pub fn body(s: &SearchService, q: &Question) -> Value {
     body
 }
 
+/// The results in a response, for a test query.
+pub fn results(raw: &str) -> Result<Vec<Found>, String> {
+    Ok(read(raw.as_bytes())?.found)
+}
+
 pub fn read(raw: &[u8]) -> Result<Reply, String> {
     #[derive(Deserialize)]
     struct Response {

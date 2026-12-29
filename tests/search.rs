@@ -1071,7 +1071,7 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
             s.spawn(move || each(case));
         }
     });
-    let (url, _) = models();
+    let (url, seen) = models();
     let (at, web) = world(answer);
     let home = Home::new(&url, &at);
     // A temporary error doesn't end the work of any subagent.
@@ -1091,16 +1091,22 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
     fs::write(home.key(), "another-key-0123456789").unwrap();
     home.send("q", "search a; say done");
     assert!(text(&home.results("t/w")[0]["error"]).contains("HTTP 401: Invalid API key (C.1)"));
-    // Without a key, nothing is sent.
+    // Without a key, the next turn fails at preflight before any model request is sent.
     fs::remove_file(home.key()).unwrap();
     web.lock().unwrap().clear();
-    home.send("q", "search b; say done");
+    let before = seen.lock().unwrap().len();
+    let o = home.skein(&["reply", "t", "search b; say done"]);
+    let err = out(&o);
     assert!(
-        text(&home.results("t/w")[1]["error"]).starts_with("nothing was sent: credential_file"),
-        "{:?}",
-        home.results("t/w")
+        !o.status.success() && err.contains("key file") && err.contains("skein login parallel"),
+        "{o:?}"
     );
     assert_eq!(queries(&web).len(), 0);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        before,
+        "no model request may be sent"
+    );
 }
 
 #[test]
@@ -1431,4 +1437,253 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
                 && b["tools"].as_array().unwrap().len() == 1
         )
     });
+}
+
+#[test]
+fn login_parallel_guided_setup_creates_private_files_and_optional_test_query() {
+    let (url, _) = models();
+    let (at, web) = world(|_, _| {
+        found(json!([
+            one("https://a.example/", "first"),
+            one("https://b.example/", "second")
+        ]))
+    });
+    let home = Home::new(&url, &at);
+    fs::remove_dir_all(home.0.join(".config/skein")).unwrap();
+    let mut command = home.command(&["login", "parallel"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"1\n1\n\nparallel-key-0123456789\ny\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(
+        said.contains(
+            "saved ~/.config/skein/search/parallel.json — enable on a role with: skein role -s search=parallel research"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("HTTP 200") && said.contains(" ms · ") && said.contains("2 results"),
+        "{said}"
+    );
+    assert!(!said.contains(KEY), "the key must not be echoed: {said}");
+    let key = home.key();
+    assert!(key.is_file());
+    assert_eq!(fs::metadata(&key).unwrap().permissions().mode() & 0o077, 0);
+    let service_file = home.0.join(".config/skein/search/parallel.json");
+    assert_eq!(
+        fs::metadata(&service_file).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let service: Value = serde_json::from_slice(&fs::read(&service_file).unwrap()).unwrap();
+    assert_eq!(service["service"], "parallel");
+    assert_eq!(service["url"], "https://eu.parallel.ai/v1/search");
+    assert_eq!(service["mode"], "fast");
+    assert_eq!(service["credential_file"], key.to_str().unwrap());
+    assert_eq!(service["price_usd"], "0.001");
+    assert_eq!(service["checked_on"], skein::time::today_date());
+    assert_eq!(
+        skein::credential::read_key(key.to_str().unwrap()).unwrap(),
+        KEY
+    );
+    let received = web.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0][1]["search_queries"], json!(["skein"]));
+    assert_eq!(received[0][1]["advanced_settings"]["max_results"], json!(3));
+    drop(received);
+    // A second run with an explicit US endpoint, turbo mode and custom price replaces the files.
+    let mut command = home.command(&["login", "parallel"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"2\n2\n0.002\nparallel-key-0123456789\nn\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let service: Value = serde_json::from_slice(&fs::read(&service_file).unwrap()).unwrap();
+    assert_eq!(service["url"], "https://api.parallel.ai/v1/search");
+    assert_eq!(service["mode"], "turbo");
+    assert_eq!(service["price_usd"], "0.002");
+    assert_eq!(
+        fs::metadata(&service_file).unwrap().permissions().mode() & 0o077,
+        0
+    );
+}
+
+#[test]
+fn config_test_search_reports_status_latency_and_results() {
+    let (url, _) = models();
+    let (at, web) = world(|_, _| {
+        found(json!([
+            one("https://a.example/", "first"),
+            one("https://b.example/", "second"),
+            one("https://c.example/", "third")
+        ]))
+    });
+    let home = Home::new(&url, &at);
+    let o = home.skein(&["config", "--test-search", "parallel"]);
+    let said = out(&o);
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        said.contains("search parallel: HTTP 200 · ") && said.contains(" ms · 3 results"),
+        "{said}"
+    );
+    assert_eq!(queries(&web), vec![json!(["skein"])]);
+    // A rejected key is reported with HTTP status, latency and the service message.
+    let (at, _) = world(|_, _| refused(401, "Invalid API key"));
+    let home = Home::new(&url, &at);
+    let o = home.skein(&["config", "--test-search", "parallel"]);
+    let said = out(&o);
+    assert!(
+        !o.status.success() && said.contains("HTTP 401 after "),
+        "{o:?}"
+    );
+    assert!(said.contains("Invalid API key"), "{said}");
+}
+
+#[test]
+fn search_credential_checks_reject_before_model_requests() {
+    let (url, seen) = models();
+    let (at, _) = world(|_, _| found(json!([])));
+    let home = Home::new(&url, &at);
+    let said = out(&home.skein(&["config"]));
+    assert!(
+        said.contains("search parallel: ready (Parallel (eu.parallel.ai, fast))"),
+        "{said}"
+    );
+    // Missing key.
+    fs::remove_file(home.key()).unwrap();
+    let before = seen.lock().unwrap().len();
+    let o = home.skein(&["ask", "-n", "missing", "hello"]);
+    let said = out(&o);
+    assert!(
+        !o.status.success()
+            && said.contains("key file")
+            && said.contains("is missing")
+            && said.contains("skein login parallel"),
+        "{said}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), before);
+    let said = out(&home.skein(&["config"]));
+    assert!(said.contains("search parallel: not ready: "), "{said}");
+    assert!(said.contains("is missing"), "{said}");
+    let role = out(&home.skein(&["role", "look"]));
+    assert!(role.contains("not ready:"), "{role}");
+    // Key accessible to other users.
+    fs::write(home.key(), format!("{KEY}\n")).unwrap();
+    fs::set_permissions(home.key(), fs::Permissions::from_mode(0o644)).unwrap();
+    let before = seen.lock().unwrap().len();
+    let o = home.skein(&["ask", "-n", "mode", "hello"]);
+    let said = out(&o);
+    assert!(
+        !o.status.success()
+            && said.contains("accessible to other users")
+            && said.contains("chmod 600"),
+        "{said}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), before);
+    let said = out(&home.skein(&["config"]));
+    assert!(
+        said.contains("search parallel: not ready: ") && said.contains("accessible to other users"),
+        "{said}"
+    );
+    let role = out(&home.skein(&["role", "look"]));
+    assert!(role.contains("accessible to other users"), "{role}");
+}
+
+#[test]
+fn missing_search_key_mid_turn_is_rejected_without_sending() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (at, web) = world(|_, _| found(json!([])));
+    let home = Home::new(&url, &at);
+    let key_file = home.key();
+    let deleted = Arc::new(AtomicUsize::new(0));
+    let flag = Arc::clone(&deleted);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut s = stream.unwrap();
+            let (_head, raw) = request(&s);
+            let body: Value = serde_json::from_str(&raw).unwrap();
+            let is_lead = body["tools"].to_string().contains("\"delegate\"");
+            let message = if is_lead && flag.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = fs::remove_file(&key_file);
+                json!({"tool_calls": [{"id": "c0", "type": "function",
+                    "function": {"name": "delegate",
+                        "arguments": json!({"subagents": [{"name": "w", "task": "search deep; say done", "web": false, "search": true}]}).to_string()}}]})
+            } else if body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["role"] == "tool")
+            {
+                json!({"content": "done"})
+            } else {
+                json!({"tool_calls": [{"id": "c1", "type": "function",
+                    "function": {"name": "search",
+                        "arguments": json!({"queries": ["deep"]}).to_string()}}]})
+            };
+            let whole = json!({"model": body["model"], "choices": [{"message": message}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 5}});
+            reply(
+                &mut s,
+                200,
+                "content-type: application/json",
+                &whole.to_string(),
+            );
+        }
+    });
+    let o = home.skein(&["ask", "-n", "t", "LEAD"]);
+    assert!(o.status.success(), "{o:?}");
+    let results = home.results("t/w");
+    assert!(
+        text(&results[0]["error"]).starts_with("nothing was sent: credential_file"),
+        "{results:?}"
+    );
+    assert_eq!(queries(&web).len(), 0);
+}
+
+#[test]
+fn web_without_search_shows_dim_hint_only_when_prompt_has_no_urls() {
+    let (url, _) = models();
+    let (at, _) = world(|_, _| found(json!([])));
+    let home = Home::new(&url, &at);
+    home.role(json!({"web": true, "search": null}));
+    let o = home.skein(&["ask", "-n", "hint", "hello"]);
+    assert!(o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("Web pages are enabled (can open URLs you share), but web search is off"),
+        "{err}"
+    );
+    let o = home.skein(&["ask", "-n", "url", "see https://example.com"]);
+    assert!(o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !err.contains("Web pages are enabled (can open URLs you share), but web search is off"),
+        "{err}"
+    );
+    home.role(json!({}));
+    let o = home.skein(&["ask", "-n", "search", "hello"]);
+    assert!(o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !err.contains("Web pages are enabled (can open URLs you share), but web search is off"),
+        "{err}"
+    );
 }

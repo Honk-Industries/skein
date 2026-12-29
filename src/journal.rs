@@ -869,14 +869,27 @@ impl Thread {
     /// clarification pause enforces the per-turn `max_requests` and `max_tool_calls` limits.
     pub fn current_turn_counts(&self) -> (u32, u32) {
         let start = self.turn_starts().last().copied().unwrap_or(0);
+        let records = &self.records[start..];
+        let was_not_sent = |id: &str| {
+            records.iter().any(|record| {
+                matches!(
+                    record,
+                    Record::Receipt {
+                        id: receipt_id,
+                        outcome: Outcome::Model(reply),
+                        ..
+                    } if receipt_id == id && reply.status == ReplyStatus::NotSent
+                )
+            })
+        };
         let mut requests = 0u32;
         let mut tools = 0u32;
-        for record in &self.records[start..] {
+        for record in records {
             match record {
                 Record::Intent {
+                    id,
                     effect: Effect::Model(_),
-                    ..
-                } => requests = requests.saturating_add(1),
+                } if !was_not_sent(id) => requests = requests.saturating_add(1),
                 Record::Intent {
                     effect: Effect::Tool(_),
                     ..

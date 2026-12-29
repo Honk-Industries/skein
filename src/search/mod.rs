@@ -27,6 +27,7 @@ use crate::web::{self, Address, PageCache};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +50,99 @@ const MAX_RESPONSE_BYTES: usize = 2 << 20;
 const REST_OF_TURN: u64 = 24 * 3600;
 /// The number of seconds to wait after an error if the service doesn't specify a delay.
 const DEFAULT_DELAY: u64 = 5;
+
+// ---- credential and test checks ----
+
+/// The result of a single test query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestSearchResult {
+    pub status: u16,
+    pub latency_ms: u64,
+    pub result_count: usize,
+}
+
+/// Check that a search service has a private, non-empty key file before a turn or delegate starts.
+pub fn check_credential_file(service: &SearchService) -> Result<(), String> {
+    if !Path::new(&service.credential_file).is_absolute() {
+        return Err(format!(
+            "search service {:?}: key file {:?} must be an absolute path; run skein login parallel",
+            service.name, service.credential_file
+        ));
+    }
+    match read_key(&service.credential_file) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            if Path::new(&service.credential_file).metadata().is_err() {
+                Err(format!(
+                    "search service {:?}: key file {:?} is missing; run skein login parallel",
+                    service.name, service.credential_file
+                ))
+            } else if e.contains("chmod 600") || e.contains("accessible to other users") {
+                Err(format!(
+                    "search service {:?}: key file {:?} is accessible to other users; run chmod 600 {:?}",
+                    service.name, service.credential_file, service.credential_file
+                ))
+            } else {
+                Err(format!("search service {:?}: {e}", service.name))
+            }
+        }
+    }
+}
+
+/// Send one minimal search query to verify the service and key. This is only called when the user asks for it.
+pub fn test_query(service: &SearchService) -> Result<TestSearchResult, String> {
+    check_credential_file(service)?;
+    let key = read_key(&service.credential_file)?;
+    let question = Question {
+        queries: vec!["skein".to_string()],
+        goal: None,
+    };
+    let mut body = service.body(&question);
+    body["advanced_settings"]["max_results"] = json!(3);
+    let header = match service.service {
+        Kind::Parallel => parallel::KEY,
+    };
+    let began = Instant::now();
+    let reply = crate::web::post(
+        &service.url,
+        (header, &key),
+        &body,
+        Duration::from_secs(15),
+        MAX_RESPONSE_BYTES,
+    );
+    let latency_ms = began.elapsed().as_millis() as u64;
+    match reply {
+        Ok((status, _, raw)) => {
+            let text = String::from_utf8_lossy(&raw).replace(&key, "[key]");
+            if status != 200 {
+                let said = match service.service {
+                    Kind::Parallel => parallel::why(raw.as_slice()),
+                };
+                let detail = said.map_or(String::new(), |words| {
+                    format!(": {}", short(&words.replace(&key, "[key]"), 300))
+                });
+                return Err(format!("HTTP {status} after {latency_ms} ms{detail}"));
+            }
+            match service.service {
+                Kind::Parallel => match parallel::results(&text) {
+                    Ok(found) => Ok(TestSearchResult {
+                        status,
+                        latency_ms,
+                        result_count: found.len(),
+                    }),
+                    Err(e) => Err(format!("HTTP {status} after {latency_ms} ms: {e}")),
+                },
+            }
+        }
+        Err((sent, e)) => {
+            if sent {
+                Err(format!("request failed after {latency_ms} ms: {e}"))
+            } else {
+                Err(format!("nothing was sent after {latency_ms} ms: {e}"))
+            }
+        }
+    }
+}
 
 // ---- services ----
 

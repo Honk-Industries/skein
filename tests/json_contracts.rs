@@ -12,6 +12,7 @@ use skein::terms::{Route, Terms};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -281,8 +282,15 @@ fn route_choice(value: &Value, what: &str) {
             ("only_effort", "boolean"),
             ("source", "string"),
             ("description", "string|null"),
+            ("readiness", "string"),
+            ("readiness_note", "string|null"),
         ],
         what,
+    );
+    check_enum(
+        &value["readiness"],
+        &["ready", "not_ready", "unverifiable_offline"],
+        &format!("{what}.readiness"),
     );
     for (index, level) in value["levels"].as_array().unwrap().iter().enumerate() {
         effort_level(level, &format!("{what}.levels[{index}]"));
@@ -838,6 +846,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
                 ("reach", "string|null"),
                 ("files", "string|null"),
                 ("web", "boolean"),
+                ("search", "boolean"),
             ],
             &what,
         );
@@ -920,6 +929,23 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
                 ],
                 &format!("{what}.choices[{choice_index}]"),
             );
+            if let Some(readiness) = choice.get("readiness") {
+                check_type(
+                    readiness,
+                    "string",
+                    &format!("{what}.choices[{choice_index}].readiness"),
+                );
+                check_enum(
+                    readiness,
+                    &["ready", "not_ready", "unverifiable_offline"],
+                    &format!("{what}.choices[{choice_index}].readiness"),
+                );
+                check_type(
+                    &choice["readiness_note"],
+                    "string|null",
+                    &format!("{what}.choices[{choice_index}].readiness_note"),
+                );
+            }
             if let Some(removes) = choice.get("removes_from") {
                 check_type(
                     removes,
@@ -1098,4 +1124,91 @@ fn add_document_has_its_version_for_search_and_providers() {
             &format!("skein_add.providers[{index}]"),
         );
     }
+}
+
+#[test]
+fn model_and_role_choices_distinguish_route_readiness_without_live_checks() {
+    let home = Home::new();
+    let key = home.dir.join("metered.key");
+    fs::write(&key, "sk-planted-key-0123").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let missing = home.dir.join("missing.key");
+    home.write(
+        "routes/local.json",
+        &json!({"base_url": "http://127.0.0.1:9/v1", "model": "local-model", "billing": "local"})
+            .to_string(),
+    );
+    home.write(
+        "routes/offline.json",
+        &json!({"base_url": "https://example.invalid/v1", "model": "offline-model",
+            "billing": "metered", "credential_file": key})
+        .to_string(),
+    );
+    home.write(
+        "routes/missing.json",
+        &json!({"base_url": "https://example.invalid/v1", "model": "missing-model",
+            "billing": "metered", "credential_file": missing})
+        .to_string(),
+    );
+    home.write(
+        "roles/look.json",
+        &json!({"routes": ["local", "offline", "missing"], "view": {"read": ["."]}}).to_string(),
+    );
+    let model = home.data(&["model", "-j"]);
+    let readiness = |name: &str| -> (String, Value) {
+        let row = model["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("missing route {name}: {model}"))
+            .clone();
+        (
+            row["readiness"].as_str().unwrap().to_string(),
+            row["readiness_note"].clone(),
+        )
+    };
+    assert_eq!(readiness("local"), ("ready".into(), Value::Null));
+    assert_eq!(
+        readiness("offline"),
+        (
+            "unverifiable_offline".into(),
+            json!("API key and balance not verified offline")
+        )
+    );
+    let (state, note) = readiness("missing");
+    assert_eq!(state, "not_ready");
+    assert!(note.as_str().unwrap().contains("missing"));
+    let role = home.data(&["role", "-j", "look"]);
+    let default = role["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "default")
+        .unwrap();
+    for (name, expected) in [
+        ("local", "ready"),
+        ("offline", "unverifiable_offline"),
+        ("missing", "not_ready"),
+    ] {
+        let choice = default["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|choice| choice["value"] == name)
+            .unwrap();
+        assert_eq!(choice["readiness"], expected, "{choice}");
+        assert!(choice.get("readiness_note").is_some(), "{choice}");
+    }
+    let allowed = role["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "routes")
+        .unwrap();
+    assert!(allowed["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|choice| choice["readiness"].is_string()));
 }
