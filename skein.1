@@ -40,6 +40,7 @@
 .Ar question
 .Nm
 .Cm config
+.Op Fl -test-search Ar service
 .Nm
 .Cm cost
 .Op Fl j
@@ -62,7 +63,7 @@
 .Op Ar thread
 .Nm
 .Cm login
-.Cm claude | chatgpt | openrouter
+.Cm claude | chatgpt | openrouter | parallel
 .Nm
 .Cm mcp
 .Op Fl j
@@ -243,12 +244,40 @@ or is the question if
 is
 .Sq - .
 .It Cm config
-Create the initial settings if there are none, and print for each role and route
-whether it can be used and, if not, why.
-On a terminal, it also asks whether a subscription can incur additional charges.
+Create the initial settings if there are none, and print the readiness of each
+route allowed by a role and of each configured search service.
+Route checks use local evidence only; they do not contact a provider.
+.Sq ready
+means that local checks pass and either no remote check is needed or cached
+account evidence includes the model.
+.Sq ready (offline unchecked)
+means that local files and permissions are valid, but remote key, balance,
+account or plan status was not verified.
+.Sq not ready
+gives the local reason.
+Metered routes are also marked as metered.
+For a search service,
+.Sq ready
+means that its settings and private, non-empty key file pass local checks.
+It does not prove that the service accepts the key.
+.Sq not ready
+gives the reason.
+.Pp
+On a terminal,
+.Cm config
+also asks whether a subscription can incur additional charges.
 Only if you confirm that it can't is the date recorded in the file of that
 route, unless a date is already there.
 Nothing else in an existing file is changed.
+.Pp
+With
+.Fl -test-search Ar service ,
+send one live test query for
+.Sq skein
+to the named search service instead of doing the normal configuration.
+The query requests at most three results.
+On success, the command prints the HTTP status, latency in milliseconds and
+number of results.
 .It Cm cost
 Print the usage of all threads by day, model and provider:
 the amount the providers charged, the number of requests whose cost is unknown,
@@ -314,7 +343,7 @@ With a
 .Ar thread ,
 list all of its subagents.
 .It Cm login
-Sign in to a subscription, or store an OpenRouter API key.
+Sign in to a subscription, or store an API key for OpenRouter or Parallel.
 For
 .Cm claude ,
 Claude Code performs the sign-in and keeps the credentials.
@@ -328,6 +357,36 @@ is not echoed when typed, and can also be read from a pipe.
 .Nm
 then creates a route for OpenRouter if there is none.
 That route names one provider, and no other provider can serve its requests.
+.Pp
+For
+.Cm parallel ,
+guided setup asks for an endpoint, a mode, a reference price and an API key.
+The default is the recommended EU ZDR endpoint,
+.Li https://eu.parallel.ai/v1/search .
+The US endpoint is
+.Li https://api.parallel.ai/v1/search .
+The default mode is
+.Cm fast .
+Its reference price and that of
+.Cm turbo
+are $0.001 per search ($1 per 1,000 searches).
+.Cm basic
+has a reference price of $0.005 per search ($5 per 1,000 searches).
+You can confirm or replace the offered price.
+.Nm
+records the date, but can't verify the price.
+.Pp
+The Parallel key is not echoed when typed.
+It is saved with mode
+.Li 0600
+in
+.Pa ~/.config/skein/parallel.key .
+The command writes the service settings with the same mode in
+.Pa ~/.config/skein/search/parallel.json .
+It then offers to send one live test query; the default is not to send it.
+The command prints the
+.Cm role Fl s
+command that enables the service for a role.
 .It Cm mcp
 Configure and inspect external local stdio MCP servers stored in
 .Pa ~/.config/skein/mcp/ .
@@ -674,6 +733,11 @@ remove deleted routes from dependent settings; see
 With
 .Cm role ,
 print a JSON preview of the requested changes without writing any files.
+.It Fl -test-search Ar service
+With
+.Cm config ,
+send one live test query to the named search service; see
+.Cm config .
 .It Fl a
 Include threads that were put away or, with
 .Cm model ,
@@ -914,6 +978,21 @@ Numeric settings also accept a typed positive number.
 .Ql r
 queues a reset of the selected setting.
 .Pp
+On your own role page, Web search shows
+.Ql not configured — Enter to set up
+when no search service is configured.
+Pressing
+.Aq Enter
+on that row suspends the application and runs
+.Ic skein login parallel
+in the terminal.
+After successful setup, the application reloads the role and opens the Web
+search editor with an available service highlighted.
+Choose a service and press
+.Ql s
+to save it.
+Setup alone does not change the role.
+.Pp
 Changes remain pending until you press
 .Ql s .
 This saves all pending changes as one atomic batch.
@@ -983,6 +1062,26 @@ Project-defined roles in
 require explicit per-project, per-role opt-in in
 .Cm allow_project_roles .
 Existing subagent threads keep their recorded role on continuation and fork.
+.Pp
+Before it builds
+.Cm delegate
+offers, Skein checks route readiness using local evidence only.
+Routes known to be not ready are excluded, and the turn prints a notice that
+names each excluded route and the reason.
+Routes whose remote status can't be verified offline remain eligible for
+offers and use; their remote status is still unverified.
+.Pp
+An automatic
+.Cm delegate
+request must name a
+.Cm model
+when the lead's current route is not allowed for subagents.
+For a specialist role, a request without
+.Cm model
+is also rejected when neither the specialist's
+.Cm preferred_model
+nor the lead's route is eligible.
+Skein lists the eligible routes instead of silently selecting another one.
 .Pp
 In a role with
 .Cm web ,
@@ -1095,6 +1194,8 @@ start the application without its goose.
 The sign-in token for the ChatGPT subscription.
 .It Pa ~/.config/skein/openrouter.key
 The API key for OpenRouter.
+.It Pa ~/.config/skein/parallel.key
+The API key for Parallel search.
 .It Pa ~/.config/skein/roles
 Roles: prompts, permissions, limits and spending thresholds.
 .It Pa ~/.config/skein/routes
@@ -1122,11 +1223,18 @@ Threads.
 Settings are JSON files.
 An unknown setting is an error, and nothing is sent.
 .Cm config
-creates a route for each of your subscriptions, and two roles:
+creates missing settings and two roles:
 .Cm look ,
 which can read the current directory, and
 .Cm edit ,
 which can also change files in it.
+When it creates
+.Cm look ,
+it adds only subscription routes with a stored sign-in and a recorded
+confirmation that additional charges are disabled.
+Unauthenticated or unconfirmed subscription routes are not automatically added
+to
+.Cm look .
 .Ss Routes
 A route defines one way to reach one model:
 .Pp
@@ -1476,6 +1584,20 @@ its time, up to three minutes.
 The model is then told to answer with what it has, and no more commands are run.
 If more than two requests are allowed, one is held back to repeat this
 instruction in case the model requests a command anyway.
+.Pp
+A model attempt that local preflight rejects before anything is sent has
+.Li not_sent
+status.
+These attempts do not count towards
+.Cm max_requests
+or
+.Cm max_subagent_requests .
+Skein allows at most eight such local rejections in one turn.
+A lead turn also ends after eight
+.Cm delegate
+calls that report
+.Li not_sent .
+These separate bounds prevent endless retries; all other limits still apply.
 .It Cm stop
 The spending thresholds for metered routes:
 .Cm warn_usd ,
@@ -1540,9 +1662,16 @@ The modes are
 .Cm basic
 and, outside the EU,
 .Cm advanced .
-Enter the current price yourself;
+Check the current price yourself and confirm or replace the offered value;
 .Nm
 can't verify it.
+.Pp
+Before a lead turn with search enabled, Skein checks that
+.Cm credential_file
+is an absolute path to a private
+.Li 0600
+key file that contains one non-empty key.
+If this check fails, Skein rejects the turn before sending a model request.
 .Sh EXIT STATUS
 .Ex -std
 In particular:

@@ -34,6 +34,8 @@ its exact string values.
 - `name: T|null` means the key is required; the value is either `T` or `null`.
 - `[name: T]` means the key is optional and omitted when not applicable. An omitted key is not the same
   as a key whose value is `null`.
+- `[name: T|null]` means the key is optional and omitted when not applicable, but its value can be `null`
+  when the key is present.
 - `[name: true]` means an optional boolean that is present only when it is `true`.
 
 All keys not listed are optional additions and are ignored. Arrays are always present when listed
@@ -55,7 +57,14 @@ without brackets, including when empty.
 `selected: boolean`, `levels: array<EffortLevel>`, `new_provider: string|null`,
 `changed: string|null`, `trouble: string|null`, `trouble_kind: string|null`, `model: string|null`,
 `payer: string|null`, `metered: boolean`, `add: string|null`, `only_effort: boolean`,
-`source: string`, `description: string|null`.
+`source: string`, `description: string|null`, `readiness: Readiness`,
+`readiness_note: string|null`.
+
+`Readiness`: `"ready"|"not_ready"|"unverifiable_offline"`. The check uses local evidence only and never
+contacts a provider. `ready` means that local checks pass and either no remote check is needed or cached
+account evidence includes the model. `not_ready` identifies a concrete local problem.
+`unverifiable_offline` means that local files and permissions are valid, but remote provider, key, balance,
+account or plan status is unknown. `readiness_note` is null for `ready` and contains an explanation for the other states.
 
 `EffortLevel`: `level: string`, `note: string`, `counts: boolean`.
 
@@ -168,7 +177,7 @@ The event bodies are:
 | `busy` | `why: string`, `seconds: integer` |
 | `renewed` | no additional fields |
 | `lost` | `id: string`, `cost: Cost\|null` |
-| `failed` | `why: string`, `[stopped: true]` |
+| `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed local preflight before anything was sent |
 | `stopped` | `reason: Reason`, `by_user: boolean`, `why: string` |
 | `finished` | no additional fields |
 | `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
@@ -251,11 +260,14 @@ List form, `skein role -j`, version 1:
 
 `RoleChoice`: `name: string`, `about: string|null`, `trouble: string|null`, `project: boolean`,
 `for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
-`files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`,
+`files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`, `search: boolean`,
 `[source: "user"|"project"|"built-in"]`, `[inherits: string]`, `[routes: array<string>]`,
 `[preferred_model: string]`, `[delegate_roles: array<string>]`, `[auto_delegate: boolean]`,
 `[allow_project_roles: array<string>]`, `[precedence_shadowed: array<string>]`,
 `[delegatable_by: array<string>]`.
+
+`search` is true when the role loads successfully and names a search service. It does not report whether that
+service is ready.
 
 Page form, `skein role -j NAME`, version 3:
 
@@ -276,9 +288,13 @@ Page form, `skein role -j NAME`, version 3:
 `Setting`: `group: string`, `key: string`, `label: string`, `about: string`, `is: string`,
 `choices: array<SettingChoice>`, `many: boolean`, `reset: SettingReset|null`.
 `SettingChoice`: `value: string`, `description: string`, `on: boolean`,
-`adds_permissions: string|null`, `sets: string|null`, `[removes_from: array<string>]`.
+`adds_permissions: string|null`, `sets: string|null`, `[removes_from: array<string>]`,
+`[readiness: Readiness]`, `[readiness_note: string|null]`.
 `removes_from` is present only when removing the selected route also affects dependent settings. Its entries are
 display labels such as `Lead model` and `Worker models`.
+For route choices in the `default`, `routes` and `subagents` settings, `readiness` and `readiness_note` are
+both present. They are omitted together for other setting choices and for the `auto` and `none` choices.
+When present, `readiness_note` is null if `readiness` is `ready`, as it is for `RouteChoice`.
 `SettingReset`: `is: string|null`, `adds_permissions: string|null`.
 
 ## `skein_role_preview` (version 1)
@@ -387,7 +403,9 @@ Returned by `skein tools -j` for each subcommand:
 ## Stability rules
 
 Version numbers are separate for each document. Adding an optional field does not change a version.
+The `readiness`, `readiness_note` and `RoleChoice.search` additions do not change their document versions.
 Changing a required field's meaning, type or nullability, or removing a field, requires a new version.
-Writers must keep required nullable fields present as `null`; optional fields are omitted when
-inapplicable and must not appear as `null`. `tests/json_contracts.rs` checks versions, field types,
-required presence, the nullable/optional distinction, nested objects and representative errors.
+Writers must keep required nullable fields present as `null`. Optional fields are omitted when inapplicable;
+an optional field whose type does not include `null` must not appear as `null`. `tests/json_contracts.rs`
+checks versions, field types, required presence, the nullable/optional distinction, nested objects and
+representative errors.
