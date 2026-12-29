@@ -1,0 +1,30 @@
+(import (chezscheme))
+;; Test helper: list record index and request_sha256 of each model intent in an IPC stream.
+(include "util.scm")
+(include "ipc.scm")
+
+(define (main)
+  (let ((args (cdr (command-line))))
+    (if (not (= (length args) 1))
+        (begin (display "usage: list_intents.scm IPC_FILE\n" (current-error-port))
+               (exit 2))
+        (let* ((text (read-all-text (car args)))
+               (parsed (if text (ipc-parse text) (cons 'err "invalid UTF-8")))
+               (frames (if (eq? (car parsed) 'ok)
+                           (ipc-stream-frames (cdr parsed))
+                           '())))
+          (let loop ((fs frames) (i 0))
+            (if (null? fs)
+                #t
+                (let* ((v (ipc-frame-value (car fs)))
+                       (effect (jget v "effect")))
+                  (if (and (equal? (jget v "kind") "intent")
+                           (equal? (jget effect "effect") "model"))
+                      (begin
+                        (display (number->string i))
+                        (display " ")
+                        (display (jget effect "request_sha256"))
+                        (newline)))
+                  (loop (cdr fs) (+ i 1)))))))))
+
+(main)

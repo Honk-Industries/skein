@@ -1,0 +1,23 @@
+# Build products and compiler-generated artifacts
+build/
+*_dats.c
+mercury/tests/*.err
+ats/src/*.c
+ats/tests/*.c
+mercury/Mercury/
+mercury/*.c
+mercury/*.o
+mercury/*.d
+mercury/*.int
+mercury/*.int2
+mercury/*.int3
+mercury/*.mh
+mercury/*.mih
+mercury/*.err
+mercury/*.date
+mercury/*.date3
+mercury/*.c_date
+mercury/skein_mercury
+scheme/Mercury/
+scheme/*.so
+scheme/*.o
