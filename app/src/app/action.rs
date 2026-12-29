@@ -30,6 +30,40 @@ impl App {
         }
     }
 
+    /// The role of the new thread or open conversation, if it is known.
+    fn active_role(&self) -> Option<Choice> {
+        let all = self.world.roles();
+        match self.destination() {
+            Destination::Start { .. } => all.into_iter().find(|role| role.selected),
+            Destination::Talk(who) => {
+                let name = self.world.role_of(who)?;
+                all.into_iter().find(|role| role.name == name)
+            }
+            _ => None,
+        }
+    }
+
+    /// A dim hint when the active role allows web pages without search, and the message contains no URL.
+    pub(super) fn web_without_search_hint(&self) -> Option<String> {
+        let line = self.line();
+        if line.trim().is_empty() || line.trim_start().starts_with('/') {
+            return None;
+        }
+        if !matches!(
+            self.destination(),
+            Destination::Start { .. } | Destination::Talk(_)
+        ) {
+            return None;
+        }
+        if crate::event::has_url(line) {
+            return None;
+        }
+        let role = self.active_role()?;
+        (role.web && !role.search).then(|| {
+            "Web pages are enabled (can open URLs you share), but web search is off".to_string()
+        })
+    }
+
     /// What the user has to be informed about before an action: a provider that receives the thread for the
     /// first time, or a changed price.
     pub(super) fn required_notice(&self, act: &Act) -> Option<String> {

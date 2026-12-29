@@ -213,6 +213,8 @@ pub enum Ev {
         id: String,
         why: String,
     },
+    /// A model request failed local preflight before anything was sent; closes the pending request without billing.
+    NotSent(String),
     Failed {
         why: String,
         way: String,
@@ -367,6 +369,50 @@ pub struct Fact {
     pub limit: Option<u64>,
 }
 
+/// Whether a route or search service can be used according to the checks that can run without a network
+/// request.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Readiness {
+    #[default]
+    Unknown,
+    Ready,
+    NotReady,
+    UnverifiableOffline,
+}
+
+impl Readiness {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("ready") => Self::Ready,
+            Some("not_ready") => Self::NotReady,
+            Some("unverifiable_offline") => Self::UnverifiableOffline,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// A short label that distinguishes known problems from checks that need network access.
+    pub fn badge(self, note: Option<&str>) -> Option<String> {
+        match self {
+            Self::Unknown => None,
+            Self::Ready => Some("ready".into()),
+            Self::UnverifiableOffline => Some("ready (offline unchecked)".into()),
+            Self::NotReady => {
+                let note = note.map(str::trim).filter(|note| !note.is_empty());
+                Some(match note {
+                    Some(note) => format!("not ready: {note}"),
+                    None => "not ready".into(),
+                })
+            }
+        }
+    }
+}
+
+/// Whether a message contains a URL that a web subagent can open.
+pub fn has_url(text: &str) -> bool {
+    let lowercase = text.to_ascii_lowercase();
+    lowercase.contains("https://") || lowercase.contains("http://") || lowercase.contains("www.")
+}
+
 /// A model that can be selected, with all information relevant to the decision, as reported by Skein.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
@@ -408,6 +454,11 @@ pub struct Choice {
     /// Its access to files, if the role can be read, and whether it can use the web.
     pub files: Option<Files>,
     pub web: bool,
+    /// Whether the role has a search service configured.
+    pub search: bool,
+    /// Whether a route can be used, and why not or what can't be checked offline.
+    pub readiness: Readiness,
+    pub readiness_note: Option<String>,
 }
 
 /// The access of a role to files.
@@ -573,6 +624,9 @@ pub struct SettingChoice {
     pub extends: Option<String>,
     /// Settings that also change when this choice is removed, for example `Worker models`.
     pub removes_from: Vec<String>,
+    /// For a route or search service: whether it can be used, and why not or what can't be checked offline.
+    pub readiness: Readiness,
+    pub readiness_note: Option<String>,
 }
 
 /// All information about a role.
@@ -679,6 +733,18 @@ pub trait World {
     /// The title and text of a web page as read by a subagent, or `None` if there is no such page.
     fn page(&self, _who: &str, _file: &str) -> Result<Option<(String, String)>, String> {
         Err("Pages are not available here.".into())
+    }
+    /// Fetch several pages. The default reads them one after another; implementations may read them in
+    /// parallel. The result has the same order as `requests`.
+    fn pages(
+        &self,
+        requests: &[(String, String)],
+    ) -> Result<Vec<Option<(String, String)>>, String> {
+        let mut out = Vec::with_capacity(requests.len());
+        for (who, file) in requests {
+            out.push(self.page(who, file)?);
+        }
+        Ok(out)
     }
 
     fn diff(&self, _who: &str) -> Result<Diff, String> {
@@ -810,6 +876,10 @@ pub trait World {
         _folder: Option<&str>,
     ) -> Result<(), String> {
         Err("This is not supported here.".into())
+    }
+    /// Run the interactive guided setup for the Parallel search service.
+    fn setup_search(&mut self) -> Result<(), String> {
+        Err("Interactive search setup is not available here.".into())
     }
     /// The unsent draft for a thread, or for a new one.
     fn draft(&self, _who: &str) -> String {

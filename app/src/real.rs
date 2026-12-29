@@ -592,6 +592,11 @@ impl ThreadHistory {
                 )));
             }
             "failed" => {
+                if value["not_sent"] == true {
+                    if let Some(id) = value["id"].as_str() {
+                        self.put(Ev::NotSent(id.to_string()));
+                    }
+                }
                 // The reason is written as part of a sentence for the shell, but displayed separately here.
                 // An address or file name is left unchanged.
                 let why = text(value, "why")?;

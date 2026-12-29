@@ -2,7 +2,7 @@
 //! through `skein`, so the same names can be used in the shell.
 
 use super::*;
-use crate::event::RoleFile;
+use crate::event::{Readiness, RoleFile};
 use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
@@ -348,6 +348,24 @@ impl App {
             if !origin.is_empty() {
                 about.push((S::Dim, origin.join(" · ")));
             }
+            let badge = c.readiness.badge(c.readiness_note.as_deref());
+            if let Some(badge) = &badge {
+                let style = match c.readiness {
+                    Readiness::NotReady => S::Bad,
+                    _ => S::Dim,
+                };
+                about.push((style, badge.clone()));
+            }
+            if c.readiness == Readiness::UnverifiableOffline {
+                if let Some(note) = c
+                    .readiness_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty())
+                {
+                    about.push((S::Dim, note.to_string()));
+                }
+            }
             about.extend(
                 c.new_provider
                     .as_deref()
@@ -367,16 +385,26 @@ impl App {
                 )
             });
             let accent = crate::colors::resolve_route_accent(&c.name, &c.model);
+            let row_badge = match c.readiness {
+                Readiness::Ready => Some("ready"),
+                Readiness::UnverifiableOffline => Some("ready (offline unchecked)"),
+                Readiness::NotReady => Some("not ready"),
+                Readiness::Unknown => None,
+            };
+            let mut model = c.model;
+            if let Some(badge) = row_badge {
+                if !model.is_empty() {
+                    model = format!("{model} · {badge}");
+                }
+            }
+            let payer = if c.add.is_some() && group < 3 {
+                format!("{} · not allowed by {role}", c.payer)
+            } else {
+                c.payer
+            };
             Item {
                 id: c.name.clone(),
-                cols: vec![
-                    c.model,
-                    if c.add.is_some() && group < 3 {
-                        format!("{} · not allowed by {role}", c.payer)
-                    } else {
-                        c.payer
-                    },
-                ],
+                cols: vec![model, payer],
                 group: match group {
                     0 => "Your favorites".into(),
                     1 => "Recently used".into(),
@@ -991,23 +1019,16 @@ impl App {
         let Some(setting) = self.role.settings.iter().find(|s| s.key == key).cloned() else {
             return;
         };
+        if setting.key == "search" && setting.choices.is_empty() && !self.role.project {
+            self.run_search_setup();
+            return;
+        }
         let cursor = setting.choices.iter().position(|c| c.on).unwrap_or(0);
-        let note = if setting.key == "search" && setting.choices.is_empty() {
-            self.note = Some(
-                "Web search is not configured. Create ~/.config/skein/search/parallel.json in the shell to add a search service."
-                    .into(),
-            );
-            Some(
-                "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price.",
-            )
-        } else {
-            None
-        };
         self.role_editor.editing = Some(RoleInlineEdit {
             key: setting.key,
             cursor,
             typed: String::new(),
-            note: note.map(str::to_string),
+            note: None,
         });
         self.role_editor.discard_warned = false;
     }

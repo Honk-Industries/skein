@@ -389,6 +389,13 @@ impl App {
             row.extend(line);
             out.push(row);
         }
+        if let Some(notice) = self.web_without_search_hint() {
+            for line in wrap_row(&vec![(S::Dim, notice)], self.room()) {
+                let mut row = vec![(S::Plain, "  ".to_string())];
+                row.extend(line);
+                out.push(row);
+            }
+        }
         out.extend(
             self.status_line()
                 .into_iter()

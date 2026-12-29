@@ -777,6 +777,18 @@ impl Model {
                 agent.ask = None;
                 put(agent, Entry::Withdrawn(why.clone()));
             }
+            Ev::NotSent(id) => {
+                // Nothing was sent, so close the pending request without counting it as billed, unknown, or plan usage.
+                for spend in [&mut agent.spend, &mut agent.turn_spend] {
+                    if let Some(pos) = spend.asked.iter().position(|(k, _)| k == id) {
+                        let (_, owed) = spend.asked.remove(pos);
+                        spend.open = spend.open.saturating_sub(1);
+                        if owed {
+                            spend.owed = spend.owed.saturating_sub(1);
+                        }
+                    }
+                }
+            }
             Ev::Failed { why, way } => {
                 put(
                     agent,

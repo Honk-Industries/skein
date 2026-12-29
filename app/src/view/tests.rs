@@ -1071,6 +1071,8 @@ fn role_fixture() -> crate::event::RolePage {
         on,
         extends: None,
         removes_from: removes_from.iter().map(|s| (*s).to_string()).collect(),
+        readiness: crate::event::Readiness::Unknown,
+        readiness_note: None,
     };
     let setting = |group: &str,
                    key: &str,
@@ -1281,6 +1283,11 @@ fn role_editor_is_readable_at_narrow_and_wide_widths() {
         text.contains("~/.config/skein/search/parallel.json"),
         "{text}"
     );
+    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flattened.contains("Press Enter to run guided Parallel search setup (EU ZDR default, 0600 key file, optional test query)."),
+        "{text}"
+    );
     // A project role is read-only.
     let project = crate::event::RolePage {
         project: true,
@@ -1297,6 +1304,116 @@ fn role_editor_is_readable_at_narrow_and_wide_widths() {
     assert!(text.contains("Role notes"), "{text}");
     assert!(text.contains("project role · read-only"), "{text}");
     assert!(!text.contains("Edit JSON"), "{text}");
+}
+
+#[test]
+fn role_editor_choices_show_readiness_badges_and_notes() {
+    use crate::event::{Readiness, Setting, SettingChoice};
+    let choice = |value: &str, readiness, note: Option<&str>| SettingChoice {
+        value: value.into(),
+        sets: Some(value.into()),
+        description: format!("uses {value}"),
+        on: false,
+        extends: None,
+        removes_from: Vec::new(),
+        readiness,
+        readiness_note: note.map(str::to_string),
+    };
+    let setting = Setting {
+        group: "Lead & Models".into(),
+        key: "routes".into(),
+        label: "Allowed models".into(),
+        description: "The models that a thread can use.".into(),
+        current_value: "good".into(),
+        many: true,
+        reset: None,
+        choices: vec![
+            choice("good", Readiness::Ready, None),
+            choice(
+                "remote",
+                Readiness::UnverifiableOffline,
+                Some("network access is not checked offline"),
+            ),
+            choice(
+                "broken",
+                Readiness::NotReady,
+                Some("the key file is missing"),
+            ),
+        ],
+    };
+    let page = crate::event::RolePage {
+        settings: vec![setting.clone()],
+        is_user_role: true,
+        ..Default::default()
+    };
+    let details = all_of(&role(
+        "test",
+        &page,
+        Some(&Target::Set("routes".into())),
+        140,
+        &Default::default(),
+        None,
+    ));
+    assert!(details.contains("good  ready"), "{details}");
+    assert!(
+        details.contains("remote  ready (offline unchecked)"),
+        "{details}"
+    );
+    assert!(
+        details.contains("network access is not checked offline"),
+        "{details}"
+    );
+    assert!(
+        details.contains("broken  not ready: the key file is missing"),
+        "{details}"
+    );
+    let edit = RoleEditing {
+        key: "routes",
+        cursor: 1,
+        typed: "",
+        note: None,
+    };
+    let editing = all_of(&role(
+        "test",
+        &page,
+        Some(&Target::Set("routes".into())),
+        80,
+        &Default::default(),
+        Some(edit),
+    ));
+    assert!(
+        editing.contains("remote  ready (offline unchecked)"),
+        "{editing}"
+    );
+    assert!(
+        editing.contains("network access is not checked offline"),
+        "{editing}"
+    );
+    assert!(
+        editing.contains("broken  not ready: the key file is missing"),
+        "{editing}"
+    );
+    let rows = setting_details(&setting, &Default::default(), 100);
+    let text: String = rows
+        .iter()
+        .map(|row| row.iter().map(|(_, t)| t.as_str()).collect::<String>() + "\n")
+        .collect();
+    assert!(text.contains("good  ready"), "{text}");
+    assert!(
+        text.contains("broken  not ready: the key file is missing"),
+        "{text}"
+    );
+}
+
+#[test]
+fn url_detection_ignores_plain_text_and_finds_common_url_forms() {
+    assert!(crate::event::has_url("Open https://example.com now"));
+    assert!(crate::event::has_url("HTTP://EXAMPLE.COM/path"));
+    assert!(crate::event::has_url("visit www.Example.com"));
+    assert!(!crate::event::has_url(
+        "Explain example.com without a scheme"
+    ));
+    assert!(!crate::event::has_url("What is the capital of France?"));
 }
 
 #[test]
@@ -1357,4 +1474,65 @@ fn view_notice_is_shown_in_header_and_status_line() {
         assert!(status.contains(notice), "{rows}: {status}");
         assert!(status.contains("mock-local"), "{rows}: {status}");
     }
+}
+
+#[test]
+fn not_sent_closes_pending_request_without_billing_or_unknown_cost() {
+    let events = vec![
+        Event {
+            at: 0,
+            who: "t".into(),
+            ev: Ev::Open {
+                title: "Check".into(),
+                role: "role look".into(),
+                route: "mock · metered".into(),
+                reach: "role look · can read".into(),
+                blind: false,
+                lead: false,
+                timed: true,
+            },
+        },
+        Event {
+            at: 1,
+            who: "t".into(),
+            ev: Ev::Turn,
+        },
+        Event {
+            at: 2,
+            who: "t".into(),
+            ev: Ev::Request {
+                id: "req-1".into(),
+                owed: true,
+            },
+        },
+        Event {
+            at: 3,
+            who: "t".into(),
+            ev: Ev::NotSent("req-1".into()),
+        },
+        Event {
+            at: 4,
+            who: "t".into(),
+            ev: Ev::Failed {
+                why: "nothing was sent: local preflight failed".into(),
+                way: String::new(),
+            },
+        },
+        Event {
+            at: 5,
+            who: "t".into(),
+            ev: Ev::Stopped {
+                by_user: false,
+                why: "local rejection limit".into(),
+            },
+        },
+    ];
+    let m = model_of(events, 1000);
+    let agent = m.get("t").unwrap();
+    assert_eq!(agent.spend.open, 0);
+    assert_eq!(agent.spend.owed, 0);
+    assert_eq!(agent.spend.unknown, 0);
+    assert_eq!(agent.spend.plan, 0);
+    assert_eq!(agent.spend.settled, 0);
+    assert_eq!(cost(&agent.spend), "no cost yet");
 }

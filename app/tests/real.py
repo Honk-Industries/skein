@@ -31,8 +31,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         first = next((m["content"] for m in body["messages"] if m["role"] == "user" and isinstance(m["content"], str)), "")
         say = Model.to.get(first, Model.replies).pop(0)
         first = ""
+        split = False
         if isinstance(say, tuple):
             first, say = say
+            split = True
         if say in ("FAIL", "BUSY"):
             self.send_response(500 if say == "FAIL" else 429)
             self.send_header("Retry-After", "2")
@@ -48,7 +50,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         call = {"index": 0, "id": f"c{Model.asked}", "type": "function", "function": {"name": "delegate" if "subagents" in say else "open" if "number" in say else "search" if "queries" in say else "ask_user" if "title" in say else "exec", "arguments": json.dumps(say)}}
-        parts = [{"tool_calls": [call]}] if isinstance(say, dict) else [{"content": first}, {"content": say}] if first else [{"content": say}]
+        if isinstance(say, dict):
+            parts = ([{"content": first}] if split else []) + [{"tool_calls": [call]}]
+        else:
+            parts = [{"content": first}, {"content": say}] if first else [{"content": say}]
         usage = {"prompt_tokens": 1200, "completion_tokens": 34, "total_tokens": 1234, "prompt_tokens_details": Model.cache}
         if self.model == "paid-mock":
             usage["cost"] = Model.cost
@@ -1481,11 +1486,29 @@ def helping(url):
     json.dump({"routes": ["mock"], "web": True, "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/far.json", "w"))
     out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"subagents": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
     ok("skein show lists the pages a web subagent requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "could not be resolved" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
-    # A search subagent. The key file doesn't exist, so no request is sent.
+    # A search subagent. Preflight requires a 0600 key at the start of the turn. Remove it while the
+    # search subagent's first response is held, so the search cannot reach the network.
     os.makedirs(h.dir + "/.config/skein/search", exist_ok=True)
-    json.dump({"service": "parallel", "url": "https://eu.parallel.ai/v1/search", "mode": "fast", "credential_file": h.dir + "/none.key", "price_usd": "0.001", "checked_on": "2026-12-26"}, open(h.dir + "/.config/skein/search/parallel.json", "w"))
+    key = h.dir + "/parallel.key"
+    open(key, "w").write("dummy-parallel-key\n")
+    os.chmod(key, 0o600)
+    json.dump({"service": "parallel", "url": "https://eu.parallel.ai/v1/search", "mode": "fast", "credential_file": key, "price_usd": "0.001", "checked_on": "2026-12-26"}, open(h.dir + "/.config/skein/search/parallel.json", "w"))
     json.dump({"routes": ["mock"], "search": "parallel", "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/seek.json", "w"))
-    out = h.ask("-r", "seek", "-n", "seek", "Who made the goose?", replies=[{"subagents": [{"name": "who", "task": "Find it.", "search": True}]}, {"queries": ["goose maker", "goose origin"]}, "I could not search.", "Nobody knows."])
+    Model.hold.clear()
+    Model.replies[:] = [{"subagents": [{"name": "who", "task": "Find it.", "search": True}]}, ("", {"queries": ["goose maker", "goose origin"]}), "I could not search.", "Nobody knows."]
+    before = Model.asked
+    asking = h.run("ask", "-r", "seek", "-n", "seek", "Who made the goose?", wait=False)
+    deadline = time.time() + 10
+    while Model.asked < before + 2 and time.time() < deadline:
+        time.sleep(0.05)
+    os.remove(key)
+    Model.hold.set()
+    try:
+        out_text, err_text = asking.communicate(timeout=60)
+    finally:
+        Model.hold.clear()
+    found = re.search(r"thread ([\w-]+)", err_text)
+    out = (found and found[1], asking.returncode, out_text, err_text)
     shown = h.run("show", "seek/who")[1]
     ok("skein show lists queries, service and error of a search subagent", out[1] == 0 and "goose maker · goose origin" in shown and "eu.parallel.ai, fast" in shown and "nothing was sent" in shown, (out, shown))
     t = Window(h, 100, 34)
@@ -1723,8 +1746,12 @@ def beginning(url):
     answer(t, "y")
     ok("setup asks the user to confirm that extra usage is off", t.until("Is extra usage off") and "claude.ai/settings/usage" in t.screen() and "credit purchases" not in t.screen(), t.screen())
     answer(t, "")
-    ok("without an explicit yes the subscription stays disabled", t.until("What shall we do") and "stay disabled" in t.flat() and re.search(r"Or sign in[\s▀▄█]+with:[\s▀▄█]+skein login chatgpt\.", t.screen()) and "credits_blocked_on" not in t.flat() and "you haven't confirmed yet" in t.flat().lower() and "YYYY-MM-DD" in open(file).read(), t.screen())
+    ok("without an explicit yes the subscription stays disabled", t.until("What shall we do") and "stay disabled" in t.flat() and "YYYY-MM-DD" in open(file).read() and time.strftime("%Y-%m-%d") not in open(file).read(), t.screen())
     t.close()
+    look_file = conf + "/roles/look.json"
+    look_role = json.load(open(look_file))
+    look_role["routes"] = ["sonnet", "opus", "haiku", "fable"]
+    json.dump(look_role, open(look_file, "w"))
 
     # A symbolic link into another directory of the user, with other text in place of the date.
     os.rename(file, h.dir + "/mine.json")
@@ -1747,14 +1774,15 @@ def beginning(url):
     t.key("Enter")
     t.until("Is extra usage off")
     answer(t, "y")
-    t.until("look with sonnet, opus, haiku, fable: ready")
+    t.until("look with sonnet, opus, haiku, fable: ready (offline unchecked)")
     after, day = open(file).read(), time.strftime("%Y-%m-%d")
-    ok("confirmation writes the date to the route file and changes nothing else", "look with sonnet, opus, haiku, fable: ready" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], (t.screen(), after))
+    ok("confirmation writes the date to the route file and changes nothing else", "look with sonnet, opus, haiku, fable: ready (offline unchecked)" in t.screen() and [l for l in after.split("\n") if l not in before.split("\n")] == [f'  "credits_blocked_on": "{day}",'] and os.path.islink(file) and os.stat(file).st_mode & 0o777 == 0o644 and sorted(os.listdir(conf + "/routes")) == ["fable.json", "haiku.json", "opus.json", "sonnet.json"], (t.screen(), after))
     open(conf + "/chatgpt.json", "w").write("{}")
     t.type(f"clear; {SKEIN} config")
     t.key("Enter")
     ok("after a ChatGPT sign-in only that subscription is asked about", t.until("Are all three so") and "Is extra usage off" not in t.screen(), t.screen())
     answer(t, "n")
+    ok("after a ChatGPT sign-in its four routes are created", sorted(os.listdir(conf + "/routes")) == ["astra.json", "fable.json", "haiku.json", "luna.json", "opus.json", "sol.json", "sonnet.json", "terra.json"], os.listdir(conf + "/routes"))
     t.close()
     t = Window(h, desk=False)
     ok("the user can start a thread after setup", t.until("What shall we do") and "Ask about this directory" in t.flat() and "claude-sonnet-5-6 · your Claude plan" in t.flat(), t.screen())
@@ -3119,6 +3147,120 @@ def preferred_tui(url):
     shutil.rmtree(h.dir)
 
 
+def phase3(url):
+    """Readiness badges, the web-without-search hint, and guided Parallel search setup from /role."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    key = conf + "remote.key"
+    open(key, "w").write("sk-remote-test-key\n")
+    os.chmod(key, 0o600)
+    price = {"input_usd": "0.10", "output_usd": "0.20", "checked_on": "2026-12-26"}
+    json.dump({"base_url": "https://api.example.com/v1", "model": "swift-2", "billing": "metered", "stream": True, "credential_file": key, "price": price}, open(conf + "routes/remote.json", "w"))
+    json.dump({"base_url": "https://api.example.com/v1", "model": "swift-2", "billing": "metered", "stream": True, "credential_file": conf + "gone.key", "price": price}, open(conf + "routes/broken.json", "w"))
+    open(conf + "chatgpt.json", "w").write("{}")
+    os.chmod(conf + "chatgpt.json", 0o600)
+    json.dump({"base_url": "https://api.openai.com/v1", "model": "gpt-5", "billing": "subscription", "stream": True, "credential_file": conf + "chatgpt.json", "credits_blocked_on": "2026-12-24"}, open(conf + "routes/plan.json", "w"))
+    routes = ["mock", "remote", "broken", "plan"]
+    json.dump({"routes": routes, "web": True, "system_prompt": "Be brief.", "view": {"read": ["."]}}, open(conf + "roles/look.json", "w"))
+
+    doc = json.loads(h.run("model", "-j")[1])
+    by_name = {r["name"]: r for r in doc["routes"]}
+
+    def badge(route):
+        state = route.get("readiness")
+        note = route.get("readiness_note")
+        if state == "ready":
+            return "ready"
+        if state == "unverifiable_offline":
+            return "ready (offline unchecked)"
+        if state == "not_ready":
+            return "not ready" + (": " + note if note else "")
+        return None
+
+    def compact(text):
+        return "".join(text.split())
+
+    def state_badge(route):
+        state = route.get("readiness")
+        if state == "ready":
+            return "ready"
+        if state == "unverifiable_offline":
+            return "ready (offline unchecked)"
+        if state == "not_ready":
+            return "not ready:"
+        return None
+
+    states = {by_name[name].get("readiness") for name in routes}
+    ok("skein model -j reports ready, not-ready and offline-unverifiable routes", {"ready", "not_ready", "unverifiable_offline"} <= states, by_name)
+
+    thread, code, out, err = h.ask("-n", "webby", "Hello", replies=["Hi."])
+    ok("the phase3 test thread starts", code == 0 and thread, (code, out, err))
+
+    hint = "Web pages are enabled (can open URLs you share), but web search is off"
+    t = Window(h, 140, 50, desk=False)
+    t.until("What shall we do")
+    t.type("Tell me about geese", wait=0.3)
+    ok("a web role without search shows the dim hint for a URL-less prompt", hint in t.flat(), t.screen())
+    t.type(" https://example.com", wait=0.3)
+    ok("the dim hint disappears when the prompt contains a URL", hint not in t.flat(), t.screen())
+    t.key("C-u", wait=0.2)
+
+    t.type("/model ", wait=0.4)
+    listing = t.flat()
+    for name in routes:
+        expected = badge(by_name[name])
+        if expected and by_name[name].get("readiness") != "not_ready":
+            ok(f"/model shows the readiness badge of {name}", compact(expected) in compact(listing), t.screen())
+    t.type("broken", wait=0.3)
+    ok("/model shows not ready with its reason when the broken route is selected", compact(badge(by_name["broken"])) in compact(t.flat()), t.screen())
+    t.key("Escape", wait=0.2)
+
+    t.type("/role look", wait=0.5)
+    t.key("Right", wait=0.8)
+    ok("Allowed models is selected on the role page", role_setting(t, "Allowed models"))
+    t.key("Enter", wait=0.4)
+    choices = t.screen()
+    for name in routes:
+        expected = state_badge(by_name[name])
+        if expected:
+            ok(f"/role shows the readiness badge of {name}", re.search(rf"\[x\] {re.escape(name)}  {re.escape(expected)}", choices), t.screen())
+    t.key("Left", wait=0.3)
+
+    ok("Web search is selected on the role page", role_setting(t, "Web search"))
+    t.key("Enter", wait=0.3)
+    search_config = conf + "search/parallel.json"
+    ok("guided setup offers the EU endpoint by default", t.until(r"Endpoint \[1\]:"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("guided setup asks for the search mode", t.until(r"Mode \[1\]:"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("guided setup asks for the price with the mode default", t.until(r"Price per search in USD \[0\.001\]:"), t.screen())
+    t.key("Enter", wait=0.3)
+    ok("guided setup asks for the Parallel API key without echo", t.until("Parallel API key:"), t.screen())
+    key = "sk-parallel-test-key-0123456789"
+    t.type(key, wait=0.2)
+    t.key("Enter", wait=0.3)
+    ok("guided setup offers an optional test query", t.until(r"Run one test query now\? \[y/N\]:"), t.screen())
+    t.type("n", wait=0.2)
+    t.key("Enter", wait=0.3)
+    ok("the role page reloads the Web search choices after setup", t.until("Web search configured. Select a service and press s to save.", 10) and "parallel" in t.screen(), t.screen())
+    ok("pressing Enter on Web search runs skein login parallel", os.path.exists(search_config), (t.screen(), os.listdir(conf)))
+    saved = json.load(open(search_config)) if os.path.exists(search_config) else {}
+    credential = saved.get("credential_file", "")
+    ok("guided setup stores the Parallel key in a 0600 parallel.key file", credential.endswith("parallel.key") and os.path.exists(credential) and os.stat(credential).st_mode & 0o777 == 0o600, (saved, credential))
+    t.close()
+
+    t = Window(h, 100, 34, desk=False)
+    t.type("/show webby", wait=0.4)
+    t.key("Enter", wait=0.6)
+    t.until("Hi\\.")
+    t.type("Another question", wait=0.3)
+    ok("a conversation in a web role without search shows the dim hint", hint in t.flat(), t.screen())
+    t.type(" www.example.org", wait=0.3)
+    ok("the conversation dim hint disappears when a URL is typed", hint not in t.flat(), t.screen())
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def research_home(url):
     """In the home directory, research with web access runs web-only with an explicit notice."""
     h = Home(url)
@@ -3235,7 +3377,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui"]]
+PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:

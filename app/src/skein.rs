@@ -7,9 +7,9 @@
 
 use crate::event::ForkPoint;
 use crate::event::{
-    now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct, Remedy,
-    RoleFile, RolePage, RolePreview, SavedView, SessionState, Setting, SettingChoice, SettingReset,
-    StartProblem, Stats, Sum, Usage, World,
+    now, Act, Ask, Choice, CostRow, Costs, Diff, Ev, Event, Fact, Files, Ms, PerformedAct,
+    Readiness, Remedy, RoleFile, RolePage, RolePreview, SavedView, SessionState, Setting,
+    SettingChoice, SettingReset, StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;
 use crate::real::{self, ThreadHistory};
@@ -292,6 +292,8 @@ fn models(
             only_effort: route["only_effort"] == true,
             source: some(&route["source"]).unwrap_or_default(),
             description: some(&route["description"]).unwrap_or_default(),
+            readiness: Readiness::parse(route["readiness"].as_str()),
+            readiness_note: route["readiness_note"].as_str().map(str::to_string),
             ..Choice::default()
         })
     };
@@ -409,6 +411,7 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
             remedy,
             files,
             web: role["web"].as_bool()?,
+            search: role["search"].as_bool().unwrap_or(false),
             ..Choice::default()
         })
     };
@@ -431,6 +434,8 @@ impl Skein {
             skein.role = None;
         }
         skein.refresh_threads()?;
+        // Cache the roles so that hints and menus can inspect their capabilities without another command.
+        let _ = skein.need_roles(None);
         Ok(skein)
     }
 

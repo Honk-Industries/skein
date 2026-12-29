@@ -64,21 +64,7 @@ impl App {
         };
         let (named, count) = (view::cited_pages(agent), agent.entries.len());
         self.source_pages_for = (who.to_string(), count);
-        // If there are more, the page states that they were not loaded.
-        for (who, file) in named.into_iter().take(60) {
-            let key = (who, file);
-            // A page never changes, but a missing one may become available.
-            if self.source_pages.get(&key).is_some_and(Option::is_some) {
-                continue;
-            }
-            self.source_pages.remove(&key);
-            let text = self
-                .world
-                .page(&key.0, &key.1)?
-                .map(|(_, text)| view::SearchableText::of(&text));
-            self.source_pages.insert(key, text);
-        }
-        Ok(())
+        load_missing_cited_pages(&*self.world, &mut self.source_pages, named)
     }
 
     /// Load the content of a page. Returns `false` and displays a note if it isn't available.
@@ -1011,6 +997,44 @@ impl App {
     }
 }
 
+/// Fetch all missing cited pages in one batch. If there are more than 60 pages, the rest are reported as not
+/// loaded by the page.
+fn load_missing_cited_pages(
+    world: &dyn World,
+    pages: &mut view::Pages,
+    named: Vec<(String, String)>,
+) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for (who, file) in named.into_iter().take(60) {
+        let key = (who, file);
+        // A page never changes, but a missing one may become available.
+        if pages.get(&key).is_some_and(Option::is_some) {
+            continue;
+        }
+        if missing.contains(&key) {
+            continue;
+        }
+        pages.remove(&key);
+        missing.push(key);
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let loaded = world.pages(&missing)?;
+    if loaded.len() != missing.len() {
+        return Err(format!(
+            "loaded {} pages for {} requested",
+            loaded.len(),
+            missing.len()
+        ));
+    }
+    for (key, page) in missing.into_iter().zip(loaded) {
+        let text = page.map(|(_, text)| view::SearchableText::of(&text));
+        pages.insert(key, text);
+    }
+    Ok(())
+}
+
 pub(super) fn view_key_matches(key: &str, who: &str) -> bool {
     key == who || key.starts_with(&format!("{who}:")) || key.starts_with(&format!("{who}/"))
 }
@@ -1111,4 +1135,115 @@ fn decode_target(encoded: &str) -> Option<Target> {
         return Some(Target::Turn(i));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::PerformedAct;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    struct PageWorld {
+        answers: HashMap<(String, String), Option<(String, String)>>,
+        page_calls: Cell<usize>,
+        batch_calls: RefCell<Vec<Vec<(String, String)>>>,
+    }
+
+    impl World for PageWorld {
+        fn events(&self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn act(&mut self, _: Act) -> Result<PerformedAct, String> {
+            Err("not supported here".into())
+        }
+
+        fn page(&self, who: &str, file: &str) -> Result<Option<(String, String)>, String> {
+            self.page_calls.set(self.page_calls.get() + 1);
+            Ok(self
+                .answers
+                .get(&(who.to_string(), file.to_string()))
+                .cloned()
+                .flatten())
+        }
+
+        fn pages(
+            &self,
+            requests: &[(String, String)],
+        ) -> Result<Vec<Option<(String, String)>>, String> {
+            self.batch_calls.borrow_mut().push(requests.to_vec());
+            Ok(requests
+                .iter()
+                .map(|key| self.answers.get(key).cloned().flatten())
+                .collect())
+        }
+    }
+
+    #[test]
+    fn cited_pages_are_fetched_in_one_batch_in_order() {
+        let page = |title: &str, text: &str| Some((title.to_string(), text.to_string()));
+        let world = PageWorld {
+            answers: [
+                (
+                    ("t/w".to_string(), "1.txt".to_string()),
+                    page("One", "Alpha"),
+                ),
+                (("t/w".to_string(), "2.txt".to_string()), None),
+                (
+                    ("t/w".to_string(), "3.txt".to_string()),
+                    page("Three", "Gamma"),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            page_calls: Cell::new(0),
+            batch_calls: RefCell::new(Vec::new()),
+        };
+        let mut pages: view::Pages = [
+            (
+                ("t/w".to_string(), "0.txt".to_string()),
+                Some(view::SearchableText::of("already loaded")),
+            ),
+            (
+                ("t/w".to_string(), "1.txt".to_string()),
+                Some(view::SearchableText::of("also loaded")),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let named = vec![
+            ("t/w".to_string(), "0.txt".to_string()),
+            ("t/w".to_string(), "1.txt".to_string()),
+            ("t/w".to_string(), "2.txt".to_string()),
+            ("t/w".to_string(), "3.txt".to_string()),
+        ];
+        load_missing_cited_pages(&world, &mut pages, named).unwrap();
+        assert_eq!(
+            world.page_calls.get(),
+            0,
+            "the sequential page method must not be called"
+        );
+        let calls = world.batch_calls.borrow();
+        assert_eq!(calls.len(), 1, "all missing pages are fetched in one call");
+        assert_eq!(
+            calls[0],
+            vec![
+                ("t/w".to_string(), "2.txt".to_string()),
+                ("t/w".to_string(), "3.txt".to_string()),
+            ]
+        );
+        assert!(pages
+            .get(&("t/w".into(), "0.txt".into()))
+            .is_some_and(Option::is_some));
+        assert!(pages
+            .get(&("t/w".into(), "1.txt".into()))
+            .is_some_and(Option::is_some));
+        assert!(pages
+            .get(&("t/w".into(), "2.txt".into()))
+            .is_some_and(Option::is_none));
+        assert!(pages
+            .get(&("t/w".into(), "3.txt".into()))
+            .is_some_and(Option::is_some));
+    }
 }

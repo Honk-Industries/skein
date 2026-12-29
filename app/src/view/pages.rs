@@ -890,6 +890,36 @@ fn search_not_configured(setting: &crate::event::Setting) -> bool {
     setting.key == "search" && setting.choices.is_empty()
 }
 
+fn not_configured_description() -> &'static str {
+    "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price to let \
+     subagents search the web. Press Enter to run guided Parallel search setup (EU ZDR default, 0600 key file, \
+     optional test query)."
+}
+
+fn choice_badge(choice: &crate::event::SettingChoice) -> Option<(S, String)> {
+    let badge = choice.readiness.badge(choice.readiness_note.as_deref())?;
+    let style = match choice.readiness {
+        crate::event::Readiness::NotReady => S::Bad,
+        _ => S::Dim,
+    };
+    Some((style, badge))
+}
+
+fn readiness_note(choice: &crate::event::SettingChoice) -> Option<&str> {
+    choice
+        .readiness_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+}
+
+fn current_readiness(setting: &crate::event::Setting) -> Option<(S, String)> {
+    let choice = setting.choices.iter().find(|choice| {
+        choice.on && (choice.value == setting.current_value || setting.key == "default")
+    })?;
+    choice_badge(choice)
+}
+
 /// The explanation of a setting, its possible values and the effect of a reset.
 pub(crate) fn setting_details(
     setting: &crate::event::Setting,
@@ -900,12 +930,7 @@ pub(crate) fn setting_details(
     out.extend(prose(&setting.description, S::Plain, 2, width));
     if search_not_configured(setting) {
         out.push(Row::new());
-        out.extend(prose(
-            "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price to let subagents search the web. Interactive setup is not available yet.",
-            S::Plain,
-            2,
-            width,
-        ));
+        out.extend(prose(not_configured_description(), S::Plain, 2, width));
         return out;
     }
     out.push(Row::new());
@@ -918,9 +943,19 @@ pub(crate) fn setting_details(
             (false, false) => "( )",
         };
         let style = if on { S::Bold } else { S::Plain };
-        out.push(vec![p(style, format!("  {mark} {}", clean(&choice.value)))]);
+        let mut row = vec![p(style, format!("  {mark} {}", clean(&choice.value)))];
+        if let Some((badge_style, badge)) = choice_badge(choice) {
+            row.push(p(S::Plain, "  "));
+            row.push(p(badge_style, badge));
+        }
+        out.extend(wrap_row(&row, width));
         if !choice.description.is_empty() {
             out.extend(prose(&clean(&choice.description), S::Dim, 6, width));
+        }
+        if choice.readiness == crate::event::Readiness::UnverifiableOffline {
+            if let Some(note) = readiness_note(choice) {
+                out.extend(prose(&clean(note), S::Dim, 6, width));
+            }
         }
         if let Some(extends) = &choice.extends {
             if !choice.on || pending.contains_key(&setting.key) {
@@ -949,12 +984,7 @@ pub(crate) fn setting_edit_details(
     out.extend(prose(&setting.description, S::Plain, 2, width));
     if search_not_configured(setting) {
         out.push(Row::new());
-        out.extend(prose(
-            "Not configured. Create ~/.config/skein/search/parallel.json with your Parallel API key and price to let subagents search the web. Interactive setup is not available yet.",
-            S::Plain,
-            2,
-            width,
-        ));
+        out.extend(prose(not_configured_description(), S::Plain, 2, width));
         if let Some(note) = edit.note {
             out.push(Row::new());
             out.extend(prose(note, S::Need, 2, width));
@@ -979,13 +1009,22 @@ pub(crate) fn setting_edit_details(
             (false, true) => S::Bold,
             (false, false) => S::Plain,
         };
-        let row = vec![p(
+        let mut row = vec![p(
             style,
             format!("  {marker}{mark} {}", clean(&choice.value)),
         )];
+        if let Some((badge_style, badge)) = choice_badge(choice) {
+            row.push(p(S::Plain, "  "));
+            row.push(p(badge_style, badge));
+        }
         out.extend(wrap_row(&row, width));
         if !choice.description.is_empty() {
             out.extend(prose(&clean(&choice.description), S::Dim, 6, width));
+        }
+        if cursor && choice.readiness == crate::event::Readiness::UnverifiableOffline {
+            if let Some(note) = readiness_note(choice) {
+                out.extend(prose(&clean(note), S::Dim, 6, width));
+            }
         }
         if let Some(extends) = &choice.extends {
             if cursor || active {
@@ -1102,7 +1141,7 @@ fn role_body(
         } else {
             base_value
         };
-        let rows = if left_width < 46 || is_search {
+        let mut rows = if left_width < 46 || is_search {
             let mut rows = vec![vec![
                 p(label_style, "  "),
                 p(label_style, setting.label.clone()),
@@ -1122,6 +1161,29 @@ fn role_body(
             }
             rows
         };
+        if let Some((badge_style, badge)) = current_readiness(setting) {
+            let indent = if left_width < 46 || is_search {
+                4
+            } else {
+                2 + L
+            };
+            let placed = rows
+                .iter_mut()
+                .rev()
+                .find(|row| row.iter().any(|(_, text)| !text.trim().is_empty()))
+                .is_some_and(|row| {
+                    if row_width(row) + 2 + display_width(&badge) <= left_width {
+                        row.push(p(S::Plain, "  "));
+                        row.push(p(badge_style, badge.clone()));
+                        true
+                    } else {
+                        false
+                    }
+                });
+            if !placed {
+                rows.extend(prose(&badge, badge_style, indent, left_width));
+            }
+        }
         if role.project {
             put(&mut page, rows)
         } else {

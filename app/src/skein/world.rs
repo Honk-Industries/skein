@@ -709,6 +709,8 @@ impl World for Skein {
                 on: c["on"].as_bool().ok_or_else(bad)?,
                 extends: c["adds_permissions"].as_str().map(str::to_string),
                 removes_from,
+                readiness: Readiness::parse(c["readiness"].as_str()),
+                readiness_note: c["readiness_note"].as_str().map(str::to_string),
             })
         };
         let setting = |s: &Value| {
@@ -915,6 +917,23 @@ impl World for Skein {
         Err(Failure::of(&out.stderr).error)
     }
 
+    fn setup_search(&mut self) -> Result<(), String> {
+        let run = command(&self.program)
+            .args(["login", "parallel"])
+            .stderr(Stdio::piped())
+            .spawn();
+        let out = run
+            .and_then(Child::wait_with_output)
+            .map_err(|e| not_started(&self.program, &e))?;
+        if !out.status.success() {
+            return Err(Failure::of(&out.stderr).error);
+        }
+        (self.new_thread_models, self.new_role_shown) =
+            (self.load_new_thread_models(), self.load_new_thread_role());
+        self.need_roles(None)?;
+        Ok(())
+    }
+
     fn costs(&self) -> Result<Costs, String> {
         let out = command(&self.program)
             .args(["cost", "-j"])
@@ -990,20 +1009,33 @@ impl World for Skein {
     }
 
     fn page(&self, who: &str, file: &str) -> Result<Option<(String, String)>, String> {
-        let out = command(&self.program)
-            .args(["show", who, file])
-            .stdin(Stdio::null())
-            .output();
-        let out = out.map_err(|e| not_started(&self.program, &e))?;
-        if out.status.success() {
-            let [said, text] =
-                [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());
-            return Ok(Some((said, text)));
+        read_page(&self.program, who, file)
+    }
+
+    fn pages(
+        &self,
+        requests: &[(String, String)],
+    ) -> Result<Vec<Option<(String, String)>>, String> {
+        let mut out = Vec::with_capacity(requests.len());
+        for some in requests.chunks(8) {
+            let program = &self.program;
+            let read: Vec<_> = std::thread::scope(|s| {
+                let all: Vec<_> = some
+                    .iter()
+                    .map(|(who, file)| {
+                        let (who, file) = (who.as_str(), file.as_str());
+                        s.spawn(move || read_page(program, who, file))
+                    })
+                    .collect();
+                all.into_iter()
+                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            });
+            for got in read {
+                out.push(got?);
+            }
         }
-        match Failure::of(&out.stderr) {
-            f if f.is("page_not_found") => Ok(None),
-            f => Err(f.error),
-        }
+        Ok(out)
     }
 
     fn diff(&self, who: &str) -> Result<Diff, String> {
@@ -1179,5 +1211,22 @@ impl World for Skein {
 
     fn folder(&self) -> Option<String> {
         std::env::current_dir().ok()?.to_str().map(real::short)
+    }
+}
+
+fn read_page(program: &Path, who: &str, file: &str) -> Result<Option<(String, String)>, String> {
+    let out = command(program)
+        .args(["show", who, file])
+        .stdin(Stdio::null())
+        .output();
+    let out = out.map_err(|e| not_started(program, &e))?;
+    if out.status.success() {
+        let [said, text] =
+            [&out.stderr, &out.stdout].map(|t| String::from_utf8_lossy(t).into_owned());
+        return Ok(Some((said, text)));
+    }
+    match Failure::of(&out.stderr) {
+        f if f.is("page_not_found") => Ok(None),
+        f => Err(f.error),
     }
 }

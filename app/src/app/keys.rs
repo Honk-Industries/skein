@@ -667,6 +667,72 @@ impl App {
         self.note = done.and(looked).err().or(self.note.take());
     }
 
+    /// Run the guided Parallel search setup in the terminal, reload roles, and open Web search for selection.
+    pub(super) fn run_search_setup(&mut self) {
+        let role_destination = match self.destination() {
+            Destination::Role(who, name) => Some((who.clone(), name.clone())),
+            _ => None,
+        };
+        let done = self.term.suspend_for(|| self.world.setup_search());
+        self.visible_question = None;
+        let looked = self.need_roles();
+        if let Err(error) = done {
+            self.note = Some(error);
+            return;
+        }
+        if let Err(error) = looked {
+            self.note = Some(error);
+            return;
+        }
+        if let Some((who, name)) = role_destination {
+            let destination = Destination::Role(who, name);
+            if !self.load_page(&destination) {
+                return;
+            }
+            if let Some(frame) = self.stack.last_mut() {
+                if frame.destination == destination {
+                    frame.sel = Some(Target::Set("search".into()));
+                }
+            }
+        }
+        let configured = self
+            .role
+            .settings
+            .iter()
+            .find(|setting| setting.key == "search")
+            .is_some_and(|setting| !setting.choices.is_empty());
+        if !configured {
+            self.note = Some(
+                "Web search is still not configured. Run skein login parallel in the shell.".into(),
+            );
+            return;
+        }
+        let message = "Web search configured. Select a service and press s to save.";
+        if matches!(self.destination(), Destination::Role(..)) {
+            self.begin_role_edit("search");
+            if let Some(edit) = self.role_editor.editing.as_mut() {
+                if let Some(setting) = self.role.settings.iter().find(|s| s.key == "search") {
+                    if let Some(index) = setting
+                        .choices
+                        .iter()
+                        .position(|choice| choice.value == "parallel" && !choice.on)
+                        .or_else(|| {
+                            setting
+                                .choices
+                                .iter()
+                                .position(|choice| choice.value != "off" && !choice.on)
+                        })
+                    {
+                        edit.cursor = index;
+                    }
+                }
+                edit.note = Some(message.into());
+                return;
+            }
+        }
+        self.note = Some(message.into());
+    }
+
     pub(super) fn show_role(&mut self, who: Option<String>, name: String) {
         // The selection in the list doesn't apply to the page.
         self.selected_index = None;
