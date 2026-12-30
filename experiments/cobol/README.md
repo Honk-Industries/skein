@@ -24,10 +24,17 @@ Implemented and tested:
   `posix_spawn` supervision, process groups, nonblocking stdin/stdout/stderr,
   `poll` plus self-pipe event loop, cancellation, SIGTERM-to-SIGKILL
   escalation, role concurrency caps, wait limits, reaping and result assembly.
+- Subagent worker (`src/worker.cob`): reads a subagent job from stdin, calls
+  the COBOL provider client in-process, and appends Open, Terms, Say, Intent
+  and Receipt records through the COBOL journal writer. An end-to-end test
+  launches the COBOL lead with this COBOL worker against a deterministic
+  loopback mock provider and verifies the journal with the production Rust
+  journal reader.
 - Streaming provider client (`src/provider.cob`): HTTP/1.1 chat request
   construction, plain JSON and SSE streaming, Content-Length and chunked
   decoding, usage/cost extraction, tool calls, redirect/proxy refusal and
-  provider/model checks.
+  provider/model checks. Also exposes a callable `PROVIDER-CALL` entry for the
+  COBOL worker while preserving the standalone command.
 - Configuration validation (`src/config.cob`): strict `SkeinConfig` and
   `RouteConfig` parsing, unknown-field and duplicate-key rejection, route
   destination/request/effort/subscription/Claude Code checks, view and limit
@@ -41,9 +48,10 @@ Implemented and tested:
   input, input editing, transcript rendering, sanitization and terminal
   restoration.
 
-Partial or not ported: role/route file resolution and inheritance, MCP/custom
-tools,
-web/search, full thread navigation/CLI, and the worker-side engine. See
+Partial or not ported: role/route file resolution and inheritance (design plan
+in [docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
+tools, web/search, full thread navigation/CLI, and the full worker-side engine
+(tool loop, context rendering, lead-death watching). See
 [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 
@@ -72,9 +80,11 @@ python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 
 The suite covers the JSON parser, native SHA-256, journal reader/writer,
 ending/result derivation, orchestrator concurrency/cancellation/escalation,
-provider protocol, sandbox confinement/validation/termination, and terminal
-PTY behavior. Rust differential tests use `diff/`, a small harness linked
-against the real `skein` crate.
+COBOL lead plus COBOL worker end-to-end journal production against a mock
+provider, provider protocol, configuration validation, sandbox
+confinement/validation/termination, and terminal PTY behavior. Rust
+differential tests use `diff/`, a small harness linked against the real
+`skein` crate.
 
 ## Benchmarks and reports
 

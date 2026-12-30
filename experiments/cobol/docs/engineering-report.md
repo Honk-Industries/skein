@@ -9,12 +9,15 @@ streaming provider protocol handling, strict configuration validation, macOS
 Seatbelt command sandboxing, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 58 automated tests, including differential tests against
+shims in C. It passes 61 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
 sandbox confinement/validation/termination, configuration validation, and a
-protocol test suite for the streaming provider. It is not a complete port of
-Skein.
+protocol test suite for the streaming provider. The end-to-end acceptance test
+launches the COBOL lead orchestrator with the COBOL subagent worker against a
+deterministic loopback mock provider and verifies the journal written by the
+COBOL journal writer with the production Rust `journal::read` and
+`events::ending`. It is not a complete port of Skein.
 
 ## Size and interoperability
 
@@ -28,15 +31,16 @@ Source lines (excluding tests, harness, and build artifacts):
 | `src/journal_write.cob` | 369 | Hash-chained append, blobs, writer lock |
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
+| `src/worker.cob` | 1,549 | Subagent worker: job input, provider call, journal records |
 | `src/provider.cob` | 1,694 | HTTP/1.1 chat and SSE/chunked protocol |
 | `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonical JSON |
 | `src/sandbox.cob` | 3,506 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL total** | **18,341** | |
-| `src/osshim.c` | 895 | POSIX syscall/spawn/poll/signal/file/sandbox/CommonCrypto shim |
+| **COBOL total** | **19,890** | |
+| `src/osshim.c` | 909 | POSIX syscall/spawn/poll/signal/file/sandbox/CommonCrypto shim |
 | `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
-| **C shim total** | **1,217** | 6.2% of source lines |
+| **C shim total** | **1,231** | 5.8% of source lines |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, or terminal state logic. It only exposes system interfaces that

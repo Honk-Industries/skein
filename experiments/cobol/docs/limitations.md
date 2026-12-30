@@ -43,11 +43,20 @@ Exceeding these limits returns an explicit `resource_limit:` or
 ## Orchestration gaps
 
 - The lead-side orchestrator is implemented and differentially tested against
-  `skein::subagents::send`. The subagent worker engine is not ported; the
-  test worker is the Rust differential harness.
-- Consequently `SUB-09` worker-side lead-death watching is not implemented in
-  COBOL. The orchestrator does implement the renewal exception check during
-  SIGKILL escalation, but that path is not covered by an automated test.
+  `skein::subagents::send` using the Rust test worker. A native COBOL worker
+  (`src/worker.cob`) is implemented for the end-to-end acceptance path: it
+  reads the job from stdin, calls the COBOL provider client in-process, and
+  writes Open, Terms, Say, Intent and Receipt records through the COBOL
+  journal writer. The Rust reader validates the resulting journal.
+- The COBOL worker is a single-turn chat engine, not the full Rust worker
+  engine. It does not render prior conversation history, run a tool loop,
+  apply role/delegation policy, shorten context, or watch its lead's death
+  (`SUB-09`). Its job JSON extends the Rust `SubagentJob` shape with an object
+  `route` plus optional `folder`, `system` and `timeout_ms` fields for direct
+  routing to the mock provider.
+- `SUB-09` worker-side lead-death watching is not implemented in COBOL. The
+  orchestrator does implement the renewal exception check during SIGKILL
+  escalation, but that path is not covered by an automated test.
 - The wait-limit fallback path is implemented but not covered by a timed
   differential test; cancellation and SIGKILL escalation are covered.
 - Worker stdout is drained into a bounded buffer but not reported in results,
@@ -82,9 +91,10 @@ Exceeding these limits returns an explicit `resource_limit:` or
   stop thresholds, and price amounts/dates.
 - Role files, user/project/built-in precedence, inheritance merging, built-in
   prompts, route file loading, route selection, subagent offers/specialists,
-  and `role::settings` assembly are not ported yet. Configuration schema
-  diagnostics differ from Rust's serde wording and omit line/column numbers;
-  validation diagnostics match for the tested cases.
+  and `role::settings` assembly are not ported yet. A source-grounded
+  implementation plan is in `docs/role-resolution-plan.md`. Configuration
+  schema diagnostics differ from Rust's serde wording and omit line/column
+  numbers; validation diagnostics match for the tested cases.
 - Price conditional days/hours are type-checked but not value-normalized or
   displayed; price and request objects are emitted as validated raw JSON.
 
