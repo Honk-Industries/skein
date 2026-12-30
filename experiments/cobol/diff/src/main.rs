@@ -128,6 +128,7 @@ fn worker(job: &SubagentJob) {
             if count >= n { met = true; break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        if met { std::thread::sleep(std::time::Duration::from_millis(150)); }
         let _ = std::fs::remove_file(&mine);
         j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
         j.append(intent(&mid)).unwrap();

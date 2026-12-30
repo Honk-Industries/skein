@@ -1,0 +1,255 @@
+{
+  "basic_2_answer": {
+    "rust": [
+      {
+        "wall_s": 0.06024312500085216,
+        "time_real_s": 0.05,
+        "max_rss_bytes": 3129344,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.04309995800576871,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3129344,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.043785082998510916,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3129344,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.043636374997731764,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3129344,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.043119125002704095,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3112960,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.0438235000037821,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3112960,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.04397912500280654,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 3129344,
+        "rc": 0
+      }
+    ],
+    "cobol": [
+      {
+        "wall_s": 0.053427999999257736,
+        "time_real_s": 0.05,
+        "max_rss_bytes": 69107712,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.05651483299880056,
+        "time_real_s": 0.05,
+        "max_rss_bytes": 69107712,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.05667383300169604,
+        "time_real_s": 0.05,
+        "max_rss_bytes": 69074944,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.04710941699886462,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 69107712,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.05740670899831457,
+        "time_real_s": 0.05,
+        "max_rss_bytes": 69074944,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.043387666999478824,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 69091328,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.04315025000687456,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 69074944,
+        "rc": 0
+      }
+    ],
+    "rust_median_wall_s": 0.043785082998510916,
+    "rust_median_rss_bytes": 3129344,
+    "cobol_median_wall_s": 0.053427999999257736,
+    "cobol_median_rss_bytes": 69091328
+  },
+  "meet_2_concurrent": {
+    "rust": [
+      {
+        "wall_s": 0.21054904199991142,
+        "time_real_s": 0.2,
+        "max_rss_bytes": 3145728,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.20649991700338433,
+        "time_real_s": 0.2,
+        "max_rss_bytes": 3112960,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.20609441599663114,
+        "time_real_s": 0.2,
+        "max_rss_bytes": 3145728,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.2093562079971889,
+        "time_real_s": 0.2,
+        "max_rss_bytes": 3145728,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.197361209000519,
+        "time_real_s": 0.19,
+        "max_rss_bytes": 3145728,
+        "rc": 0
+      }
+    ],
+    "cobol": [
+      {
+        "wall_s": 0.22482358399429359,
+        "time_real_s": 0.21,
+        "max_rss_bytes": 69124096,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.22539570899971295,
+        "time_real_s": 0.21,
+        "max_rss_bytes": 69091328,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.22339679199649254,
+        "time_real_s": 0.21,
+        "max_rss_bytes": 69074944,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.2301315830045496,
+        "time_real_s": 0.22,
+        "max_rss_bytes": 69107712,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.23855370800447417,
+        "time_real_s": 0.23,
+        "max_rss_bytes": 69124096,
+        "rc": 0
+      }
+    ],
+    "rust_median_wall_s": 0.20649991700338433,
+    "rust_median_rss_bytes": 3145728,
+    "cobol_median_wall_s": 0.22539570899971295,
+    "cobol_median_rss_bytes": 69107712
+  },
+  "cancel_2_hang": {
+    "rust": [
+      {
+        "wall_s": 0.31433533399831504,
+        "time_real_s": 0.3,
+        "max_rss_bytes": 3047424,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.32052624999778345,
+        "time_real_s": 0.31,
+        "max_rss_bytes": 3080192,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.3192127080037608,
+        "time_real_s": 0.31,
+        "max_rss_bytes": 3080192,
+        "rc": 0
+      }
+    ],
+    "cobol": [
+      {
+        "wall_s": 0.32564650000131223,
+        "time_real_s": 0.32,
+        "max_rss_bytes": 69091328,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.33853041700058384,
+        "time_real_s": 0.33,
+        "max_rss_bytes": 69091328,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.33468454100511735,
+        "time_real_s": 0.32,
+        "max_rss_bytes": 69042176,
+        "rc": 0
+      }
+    ],
+    "rust_median_wall_s": 0.3192127080037608,
+    "rust_median_rss_bytes": 3080192,
+    "cobol_median_wall_s": 0.33468454100511735,
+    "cobol_median_rss_bytes": 69091328
+  },
+  "flood_200k": {
+    "rust": [],
+    "cobol": [
+      {
+        "wall_s": 0.049826415997813456,
+        "time_real_s": 0.04,
+        "max_rss_bytes": 69042176,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.038439541996922344,
+        "time_real_s": 0.03,
+        "max_rss_bytes": 69042176,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.0370245000012801,
+        "time_real_s": 0.03,
+        "max_rss_bytes": 69074944,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.03585483400092926,
+        "time_real_s": 0.03,
+        "max_rss_bytes": 69058560,
+        "rc": 0
+      },
+      {
+        "wall_s": 0.03651045900187455,
+        "time_real_s": 0.03,
+        "max_rss_bytes": 69042176,
+        "rc": 0
+      }
+    ],
+    "cobol_median_wall_s": 0.0370245000012801,
+    "cobol_median_rss_bytes": 69042176
+  },
+  "environment": {
+    "machine": "arm64 Darwin",
+    "cobc": "cobc (GnuCOBOL) 3.2.0",
+    "rust": "cargo 1.101.0 (6b5fa4792 2026-12-16) (Homebrew)",
+    "note": "Rust is the release build of experiments/cobol/diff; COBOL is cobc -x -fixed -Wcolumn-overflow. cancel_2_hang COBOL uses a /bin/sh wrapper to deliver SIGTERM; flood_200k is COBOL-only because the Rust subagent path reads stderr after exit and would block on 200 KiB."
+  }
+}
