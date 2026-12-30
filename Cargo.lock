@@ -399,7 +399,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "skein"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "html5gum",
  "libc",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "skein-app"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "skein-shared"
-version = "0.3.1"
+version = "0.4.0"
 
 [[package]]
 name = "smallvec"
