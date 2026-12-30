@@ -6,7 +6,7 @@ Apple Silicon macOS releases are published as standalone archives on GitHub Rele
 
 A release is one archive, `skein-VERSION-SYSTEM-ARCH.tar.gz`, that contains `bin` and `share`. Unpacking it in `~/.local` installs or upgrades Skein, and deleting those files removes Skein. There is no installer and no service, and administrator rights are not needed. The archive contains nothing that belongs in the settings or thread directories.
 
-`scripts/release.py` builds the archive from a commit in a temporary directory. `--twice` builds it in two directories and compares every byte. `scripts/test_archive.py` installs, uses, upgrades, and uninstalls the archive in a temporary home directory. Whether two different computers produce identical archives has not been tested.
+`scripts/release.py` builds the archive from a commit in a temporary directory and owns archive naming, SHA-256 parsing, required-file checks, formula data, and GitHub release metadata. `--twice` builds it in two directories and compares every byte. `scripts/publish.sh` orchestrates external commands and delegates release data to `release.py`. `scripts/test_archive.py` installs, uses, upgrades, and uninstalls the archive in a temporary home directory. Whether two different computers produce identical archives has not been tested.
 
 Defects found while preparing the release process:
 

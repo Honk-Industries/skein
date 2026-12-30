@@ -73,7 +73,7 @@ install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion
 install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion
 ```
 
-To build a reproducible standalone archive for a Mac without Rust:
+To build a reproducible standalone archive for a Mac without Rust or Python:
 
 ```sh
 python3 scripts/release.py out                              # builds from HEAD with SHA-256 checksum
