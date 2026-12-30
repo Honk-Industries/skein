@@ -111,6 +111,7 @@ fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+// DESIGN.md PERM-01 PERM-02
 #[test]
 fn project_role_sets_a_prompt_and_inherits_permissions() {
     let home = Home::new();
@@ -143,6 +144,7 @@ fn project_role_sets_a_prompt_and_inherits_permissions() {
     assert!(about.ends_with("built in'”"), "{about}");
 }
 
+// DESIGN.md PERM-01 PERM-02
 #[test]
 fn project_role_cannot_grant_permissions() {
     let home = Home::new();
@@ -229,6 +231,7 @@ fn symlinked_project_role_is_rejected() {
     assert!(!String::from_utf8_lossy(&all.stdout).contains("planted"));
 }
 
+// DESIGN.md PERM-03
 #[test]
 fn user_roles_override_project_roles_which_override_builtin_roles() {
     let home = Home::new();
@@ -252,7 +255,7 @@ fn user_roles_override_project_roles_which_override_builtin_roles() {
     );
     home.project("look.md", "# Not the user's look");
     assert!(
-        !home.about("look").contains("Not what"),
+        !home.about("look").contains("Not the user's look"),
         "{}",
         home.about("look")
     );
@@ -422,6 +425,7 @@ fn role_is_created_only_if_the_template_was_edited() {
     assert!(said.contains("/roles/review.md"), "{said}");
 }
 
+// DESIGN.md PERM-04
 #[test]
 fn thread_does_not_continue_in_a_different_role_with_the_same_name() {
     let home = Home::new();
@@ -1045,6 +1049,7 @@ fn role_settings_are_saved_atomically() {
     }
 }
 
+// DESIGN.md PERM-03
 #[test]
 fn talk_is_built_in_and_ignores_the_prompt_of_look() {
     let home = Home::new();
@@ -1481,6 +1486,7 @@ fn json_settings_can_be_edited_directly() {
     );
 }
 
+// DESIGN.md PERM-02 PERM-05
 #[test]
 fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency() {
     let home = Home::new();

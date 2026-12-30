@@ -371,6 +371,7 @@ fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
 }
 
+// DESIGN.md SRCH-03 SRCH-06 WEB-04
 #[test]
 fn search_subagent_opens_results_and_everything_is_recorded() {
     let (url, seen) = models();
@@ -572,6 +573,7 @@ fn search_subagent_opens_results_and_everything_is_recorded() {
     );
 }
 
+// DESIGN.md SRCH-02
 #[test]
 fn context_with_private_data_cannot_write_search_queries() {
     let (url, _) = models();
@@ -669,6 +671,7 @@ fn context_with_private_data_cannot_write_search_queries() {
     assert_eq!(queries(&web).len(), 3);
 }
 
+// DESIGN.md SRCH-02
 #[test]
 fn reused_subagent_name_does_not_make_private_answers_public() {
     let (url, _) = models();
@@ -727,6 +730,7 @@ fn reused_subagent_name_does_not_make_private_answers_public() {
     assert_eq!(queries(&web), Vec::<Value>::new());
 }
 
+// DESIGN.md SRCH-02
 #[test]
 fn command_that_did_not_run_still_counts_as_private() {
     let (url, _) = models();
@@ -765,6 +769,7 @@ fn command_that_did_not_run_still_counts_as_private() {
     assert_eq!(queries(&web).len(), 0);
 }
 
+// DESIGN.md SRCH-01 SUB-01
 #[test]
 fn search_and_web_are_separate_permissions() {
     let (url, seen) = models();
@@ -909,6 +914,7 @@ fn search_and_web_are_separate_permissions() {
     assert!(o.contains("a project role can't set \"search\""), "{o}");
 }
 
+// DESIGN.md SRCH-04
 #[test]
 fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
     let (url, _) = models();
@@ -1194,6 +1200,7 @@ fn search_results_cannot_forge_skein_output() {
     assert!(!shown.contains('\u{1b}'), "{shown:?}");
 }
 
+// DESIGN.md SRCH-03
 #[test]
 fn interrupted_search_is_recorded_and_not_resent() {
     for kill in [false, true] {
@@ -1261,6 +1268,7 @@ fn interrupted_search_is_recorded_and_not_resent() {
     }
 }
 
+// DESIGN.md SRCH-05
 #[test]
 fn searches_count_toward_the_threshold_on_unmetered_routes() {
     let (url, _) = models();
@@ -1303,6 +1311,7 @@ fn searches_count_toward_the_threshold_on_unmetered_routes() {
     );
 }
 
+// DESIGN.md SRCH-01
 #[test]
 fn search_settings_are_validated_before_sending() {
     let (url, _) = models();

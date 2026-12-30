@@ -82,6 +82,7 @@ fn refused(view: &View, command: &str, folder: &Path) {
     );
 }
 
+// DESIGN.md CMD-02
 #[test]
 fn ordinary_commands_work() {
     let dir = Dir::new();
@@ -135,6 +136,7 @@ fn ordinary_commands_work() {
     assert_eq!(sh(&view, "echo a; exit 3 # so").0, End::Exited(3));
 }
 
+// DESIGN.md CMD-03
 #[test]
 fn commands_write_only_to_the_temporary_directory() {
     let dir = Dir::new();
@@ -169,6 +171,7 @@ fn commands_write_only_to_the_temporary_directory() {
     );
 }
 
+// DESIGN.md CMD-02
 #[test]
 fn only_configured_directories_are_readable() {
     let dir = Dir::new();
@@ -371,6 +374,7 @@ fn git_works_without_exposing_the_repository_config() {
     refused(&view, "grep -r planted-token .git", &inside);
 }
 
+// DESIGN.md CMD-05
 #[test]
 fn view_exposing_the_home_directory_is_rejected() {
     let home = std::env::var("HOME").unwrap();
@@ -394,6 +398,7 @@ fn view_exposing_the_home_directory_is_rejected() {
     assert_eq!(try_open("/usr/share"), Ok(()));
 }
 
+// DESIGN.md CMD-03
 #[test]
 fn network_including_loopback_is_blocked() {
     let dir = Dir::new();
@@ -627,6 +632,7 @@ fn running(marker: &str) -> bool {
         .success()
 }
 
+// DESIGN.md CMD-10
 #[test]
 fn child_processes_end_with_the_command() {
     let dir = Dir::new();
@@ -733,6 +739,7 @@ fn command_ends_when_skein_exits() {
     stopped_by(libc::SIGKILL, "trap '' ALRM; kill -ALRM 0; ", "7654328");
 }
 
+// DESIGN.md CMD-10
 #[test]
 fn process_outside_the_group_does_not_block_skein() {
     let dir = Dir::new();
@@ -752,6 +759,7 @@ fn process_outside_the_group_does_not_block_skein() {
 
 /// A process ends with its command even if it has changed its group, session, parent and
 /// environment. Processes of other commands, or of none, continue.
+// DESIGN.md CMD-10
 #[test]
 fn fully_detached_process_ends_with_its_command() {
     let dir = Dir::new();
@@ -790,6 +798,7 @@ fn fully_detached_process_ends_with_its_command() {
 
 /// The system adds up the usage of processes for which the command waited. The usage of others is
 /// read before they are killed.
+// DESIGN.md JRN-07
 #[test]
 fn resource_usage_includes_child_processes() {
     let dir = Dir::new();
@@ -1004,6 +1013,7 @@ fn calls(commands: &[&str]) -> Value {
 
 /// End to end with the real program: the model runs commands and receives their results, and even a
 /// command that searches all visible processes does not find the provider key.
+// DESIGN.md CMD-06
 #[test]
 fn commands_run_by_a_model_cannot_read_the_key() {
     let dir = Dir::new();
@@ -1290,6 +1300,7 @@ fn branches_named_like_secrets_remain_visible_to_git() {
 
 /// Compare the rules for the sandbox with `is_hidden` for every combination of a name and an
 /// ending.
+// DESIGN.md CMD-04
 #[test]
 fn sandbox_and_change_tracking_hide_the_same_files() {
     let dir = Dir::new();

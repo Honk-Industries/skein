@@ -142,6 +142,7 @@ fn exec(command: &str) -> Value {
     json!({"name": "mcp__skein__exec", "input": {"command": command}})
 }
 
+// DESIGN.md CC-02
 #[test]
 fn skein_stores_the_conversation_and_runs_all_commands() {
     let home = Home::new(json!([
@@ -267,6 +268,7 @@ fn claude_code_subagent_runs_in_a_separate_process() {
     );
 }
 
+// DESIGN.md CTX-03
 #[test]
 fn compacted_conversation_is_rejected() {
     let home = Home::new(json!([{"compacts": true, "text": "As we said."}]));
@@ -303,6 +305,7 @@ fn kind(r: &Record) -> char {
     }
 }
 
+// DESIGN.md CC-01 CC-04
 #[test]
 fn claude_code_runs_only_on_the_subscription() {
     for account in [
@@ -395,6 +398,7 @@ fn claude_code_runs_only_on_the_subscription() {
     assert!(home.skein(&["ask", "-n", "t", "?"]).0);
 }
 
+// DESIGN.md CC-02 CC-03
 #[test]
 fn builtin_claude_code_tools_are_rejected() {
     let home = Home::new(json!([{"text": "Hm."}]));
@@ -515,6 +519,7 @@ fn incomplete_claude_code_response_is_rejected() {
     }
 }
 
+// DESIGN.md WORK-02
 #[test]
 fn stop_ends_claude_code_and_keeps_partial_text() {
     let home = Home::new(json!([{"text": "Well, ", "hang": true}, {"text": "Now."}]));
@@ -625,6 +630,7 @@ fn text_cannot_close_the_tags_of_the_conversation() {
     );
 }
 
+// DESIGN.md PERM-11
 #[test]
 fn claude_code_route_rejects_unsupported_settings() {
     for (key, value, why) in [

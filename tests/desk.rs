@@ -195,6 +195,7 @@ fn answer(id: &str, text: &str) -> Record {
     reply(id, ReplyStatus::Completed, text, vec![], None)
 }
 
+// DESIGN.md JRN-01
 #[test]
 fn thread_state_is_derived_from_the_journal() {
     let h = Home::new();
@@ -352,6 +353,7 @@ fn thread_state_is_derived_from_the_journal() {
     );
 }
 
+// DESIGN.md JRN-06
 #[test]
 fn reading_neither_requires_nor_creates_a_lock_file() {
     let h = Home::new();
@@ -865,6 +867,7 @@ fn paid(id: &str) -> Record {
     }
 }
 
+// DESIGN.md DEL-01 DEL-02 DEL-03
 #[test]
 fn deleting_a_thread_keeps_only_its_usage() {
     let h = Home::new();
@@ -941,6 +944,7 @@ fn deleting_a_thread_keeps_only_its_usage() {
 }
 
 /// Copies and forks contain the same requests, but not all contain the same information.
+// DESIGN.md DEL-02 COST-06
 #[test]
 fn deleting_copies_and_forks_does_not_change_the_total_cost() {
     let h = Home::new();
@@ -1021,6 +1025,7 @@ fn counted(id: &str, counts: [Option<u64>; 3]) -> Record {
     }
 }
 
+// DESIGN.md COST-08
 #[test]
 fn stats_distinguish_reported_from_unavailable_figures() {
     let h = Home::new();
@@ -1190,6 +1195,39 @@ fn copied_requests_do_not_count_as_work_of_the_fork() {
     assert_eq!(records["longest_working_thread"]["thread"], "first");
 }
 
+// DESIGN.md DEL-01 DEL-02 DEL-04 COST-06
+#[test]
+fn deleting_the_original_keeps_the_fork_and_counts_shared_requests_once() {
+    let home = Home::new();
+    let original = home.dir("look", "original");
+    drop(home.thread(
+        "look",
+        "original",
+        vec![say("Keep this."), request("a"), paid("a")],
+    ));
+    let fork = home.dir("look", "copy");
+    fs::create_dir_all(&fork).unwrap();
+    Journal::fork(&original, &fork, None, None).unwrap();
+    let before = fs::read(fork.join(journal::FILE)).unwrap();
+    let requests = || home.data(&["stats", "-j"])["periods"][3]["usage"]["requests"].clone();
+    assert_eq!(requests(), 1);
+    assert!(home.skein(&["rm", "original"]).status.success());
+    assert!(!original.exists());
+    assert_eq!(fs::read(fork.join(journal::FILE)).unwrap(), before);
+    assert_eq!(requests(), 1);
+
+    // Reports still include the surviving journal after the user removes retained records.
+    let files = fs::read_dir(home.0.join(".local/state/skein/spent"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    skein::accounting::delete_retained_files(&files).unwrap();
+    assert!(!files[0].exists());
+    assert_eq!(requests(), 1);
+}
+
+// DESIGN.md DEL-04
 #[test]
 fn deleting_usage_records_requires_confirmation() {
     let h = Home::new();
@@ -1421,6 +1459,7 @@ fn closed_pipe_and_missing_application_do_not_crash() {
 
 /// A copy that ends before a message contains nothing that came later, also in its subagents. Its
 /// spending total includes what was not copied.
+// DESIGN.md COST-07
 #[test]
 fn fork_before_a_message_omits_later_records_and_keeps_the_spending_total() {
     let h = Home::new();
@@ -1597,6 +1636,7 @@ fn copy_ends_before_everything_sent_with_the_message() {
 }
 
 /// A role without web access cannot have a web subagent, but its cost still counts for the copy.
+// DESIGN.md COST-07
 #[test]
 fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     let h = Home::new();

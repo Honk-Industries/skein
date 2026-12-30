@@ -391,6 +391,7 @@ fn partial_address_is_not_linked() {
     }
 }
 
+// DESIGN.md WEB-08
 #[test]
 fn page_opens_at_the_quoted_text() {
     let m = swarm("Another page: \"a short line and nothing more\".\n\nA 14\" screen. Yes: “a child\ninherits these, and it cannot undo them” (https://docs.example/landlock.html).");
@@ -430,6 +431,7 @@ fn page_opens_at_the_quoted_text() {
     .is_empty());
 }
 
+// DESIGN.md WEB-08
 #[test]
 fn cited_page_that_was_never_read_is_reported() {
     let m = swarm("Yes.");

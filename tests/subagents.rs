@@ -282,6 +282,7 @@ fn of_subagent(seen: &Seen, task: &str) -> Vec<Value> {
     all.iter().filter(is).cloned().collect()
 }
 
+// DESIGN.md SUB-03 SUB-04 SUB-05
 #[test]
 fn subagents_run_concurrently_and_return_only_answers() {
     let (url, seen) = serve();
@@ -482,6 +483,7 @@ fn subagents_at_different_providers_are_isolated() {
     }
 }
 
+// DESIGN.md SUB-04
 #[test]
 fn lead_controls_subagent_context_and_can_continue_a_subagent() {
     let (url, seen) = serve();
@@ -521,6 +523,7 @@ fn lead_controls_subagent_context_and_can_continue_a_subagent() {
     );
 }
 
+// DESIGN.md SUB-02 SUB-07
 #[test]
 fn invalid_delegation_is_rejected_before_any_subagent_starts() {
     let (url, seen) = serve();
@@ -604,6 +607,7 @@ fn truncated_subagent_answer_is_marked() {
     assert!(kept <= 24 << 10);
 }
 
+// DESIGN.md SUB-08 WORK-02
 #[test]
 fn user_can_stop_one_or_all_subagents() {
     let (url, seen) = serve();
@@ -697,6 +701,7 @@ fn subagents_with_equal_names_in_different_threads_are_distinct() {
     );
 }
 
+// DESIGN.md SUB-09 JRN-02
 #[test]
 fn subagent_ends_when_its_lead_is_killed() {
     let (url, seen) = serve();
@@ -728,6 +733,7 @@ fn subagent_ends_when_its_lead_is_killed() {
 
 /// To avoid waiting for hours, the test changes the journal of the lead so that it started two
 /// hours ago.
+// DESIGN.md SUB-09 CMD-07
 #[test]
 fn late_subagent_changes_are_recorded_after_a_kill() {
     let (url, _) = serve();
@@ -832,6 +838,7 @@ fn subagent_renewing_the_token_is_not_killed() {
     );
 }
 
+// DESIGN.md SUB-06 COST-04
 #[test]
 fn limits_apply_to_all_subagents_together() {
     let (url, seen) = serve();
@@ -1089,6 +1096,7 @@ fn provider_retries_do_not_block_commands() {
     );
 }
 
+// DESIGN.md SUB-08
 #[test]
 fn subagents_named_by_the_user_always_start() {
     let (url, seen) = serve();
@@ -1368,6 +1376,7 @@ fn subagent_results_are_delivered_regardless_of_earlier_messages() {
     assert_eq!(again["messages"][0]["content"], asked);
 }
 
+// DESIGN.md SUB-06
 #[test]
 fn thread_and_subagents_share_one_spending_threshold() {
     let (url, _) = serve();
@@ -1499,6 +1508,7 @@ fn forked_subagent_attributes_new_requests_to_the_thread() {
     );
 }
 
+// DESIGN.md DEL-01 DEL-02
 #[test]
 fn deleting_or_renaming_a_thread_includes_its_subagents() {
     let (url, _) = serve();
@@ -1534,6 +1544,7 @@ fn deleting_or_renaming_a_thread_includes_its_subagents() {
     assert_eq!(anchors, 0, "no files of the subagents may remain");
 }
 
+// DESIGN.md SUB-02
 #[test]
 fn writing_subagent_runs_alone_and_is_undone_with_its_lead() {
     let (url, _) = serve();
@@ -1588,6 +1599,7 @@ fn writing_subagent_runs_alone_and_is_undone_with_its_lead() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "forty-two\n");
 }
 
+// DESIGN.md CTX-01 CTX-02 CTX-03
 #[test]
 fn automatic_shortening_applies_only_to_subagents_or_enabled_routes() {
     let (url, seen) = serve();
@@ -1700,6 +1712,7 @@ fn subagent_answer_cannot_impersonate_the_user() {
     );
 }
 
+// DESIGN.md SUB-07
 #[test]
 fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
     let (url, seen) = serve();
@@ -1749,6 +1762,7 @@ fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
     );
 }
 
+// DESIGN.md DEL-01
 #[test]
 fn thread_and_subagents_are_deleted_together_or_not_at_all() {
     let (url, _) = serve();
@@ -2010,6 +2024,7 @@ fn job_from_a_different_version_is_rejected_with_an_explanation() {
     }
 }
 
+// DESIGN.md SUB-01
 #[test]
 fn specialist_delegation_workflows_intersection_and_journaling() {
     let (url, seen) = serve();
@@ -2174,6 +2189,7 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     }
 }
 
+// DESIGN.md SUB-01 PERM-04 PERM-05
 #[test]
 fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced() {
     let (url, seen) = serve();
@@ -2504,6 +2520,7 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
     assert_eq!(states, ["finished", "finished", "finished"]);
 }
 
+// DESIGN.md SUB-07
 #[test]
 fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() {
     let (url, _seen) = serve();

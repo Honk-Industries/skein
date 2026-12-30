@@ -1238,6 +1238,7 @@ pub(crate) fn bound_output(text: &str, max_bytes: usize) -> (String, u64) {
 mod tests {
     use super::*;
 
+    // DESIGN.md TOOL-04
     #[test]
     fn forbidden_env_names_block_credentials_and_allow_safe_vars() {
         for blocked in [
@@ -1278,6 +1279,7 @@ mod tests {
         assert_eq!(parse_model_tool_name("exec"), None);
     }
 
+    // DESIGN.md TOOL-05
     #[test]
     fn bound_output_preserves_head_and_tail_with_omitted_count() {
         let huge = "a".repeat(2000) + &"b".repeat(2000);

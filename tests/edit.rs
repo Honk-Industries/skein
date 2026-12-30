@@ -154,6 +154,7 @@ fn serve_and(
     (url, seen)
 }
 
+// DESIGN.md CMD-03 CMD-04
 #[test]
 fn command_can_change_only_the_writable_directory() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -267,6 +268,7 @@ fn directory_containing_keys_cannot_be_writable() {
     );
 }
 
+// DESIGN.md CMD-07 CMD-08
 #[test]
 fn diff_and_undo_work_turn_by_turn() {
     for with_git in [true, false] {
@@ -417,6 +419,7 @@ fn undo_restores_uncommitted_changes() {
     );
 }
 
+// DESIGN.md CMD-08
 #[test]
 fn undo_keeps_user_edits_made_between_commands() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -455,6 +458,7 @@ fn undo_keeps_user_edits_made_between_commands() {
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
 }
 
+// DESIGN.md CMD-09
 #[test]
 fn threads_in_one_directory_run_commands_in_turn() {
     let (one, _) = serve(vec![
@@ -779,6 +783,7 @@ fn copies_from_another_volume_are_limited_and_reported() {
     assert!(!kept.exists(), "the copies must be deleted after the turn");
 }
 
+// DESIGN.md CMD-08
 #[test]
 fn undo_names_a_large_file_that_was_modified_in_place() {
     let modify = "printf XXXX | dd of=big.db conv=notrunc 2>&1";
@@ -1375,6 +1380,7 @@ fn command_cannot_hide_its_changes() {
     );
 }
 
+// DESIGN.md PERM-04
 #[test]
 fn read_only_thread_can_continue_in_a_writable_fork() {
     let (url, seen) = serve(vec![
@@ -1417,6 +1423,7 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
         .contains("All files are read-only and network access is disabled. If the user asks"));
 }
 
+// DESIGN.md PERM-06
 #[test]
 fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
     let (one, _) = serve(vec![says("private"), says("still private")]);
@@ -1648,6 +1655,7 @@ fn fork_with_another_model_keeps_the_pinned_effort() {
     assert!(home.skein(&["effort", "x-2"]).1.contains("* high  pinned"));
 }
 
+// DESIGN.md CTX-02 CTX-03
 #[test]
 fn shorten_omits_only_command_output() {
     let (url, seen) = serve(vec![

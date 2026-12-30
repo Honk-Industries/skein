@@ -350,6 +350,7 @@ fn thread_keeps_its_directory_prompt_and_route() {
     );
 }
 
+// DESIGN.md PERM-08
 #[test]
 fn missing_or_changed_context_requires_an_explicit_option() {
     let m = Model::new(1, Duration::ZERO);
@@ -456,6 +457,7 @@ fn records_contain_time_process_and_settings() {
     );
 }
 
+// DESIGN.md PERM-08
 #[test]
 fn changed_symlink_does_not_extend_file_access() {
     let m = Model::new(1, Duration::ZERO);
@@ -479,6 +481,7 @@ fn changed_symlink_does_not_extend_file_access() {
     assert_eq!(m.asked(), asked);
 }
 
+// DESIGN.md PERM-08
 #[test]
 fn changed_billing_account_requires_confirmation() {
     let m = Model::new(1, Duration::ZERO);
@@ -502,6 +505,7 @@ fn changed_billing_account_requires_confirmation() {
 }
 
 /// Reported once, before anything is sent, even if the user does not wait for the answer.
+// DESIGN.md PERM-07
 #[test]
 fn new_recipient_is_named_before_receiving_the_thread() {
     let (m, far) = (Model::new(1, Duration::ZERO), Model::new(1, Duration::ZERO));
@@ -675,6 +679,7 @@ fn crafted_thread_cannot_influence_suggested_commands() {
 }
 
 /// Commands cannot read settings, keys of other routes, or other threads.
+// DESIGN.md CMD-05 CMD-06
 #[test]
 fn commands_cannot_read_skein_data() {
     let m = Model::new(1, Duration::ZERO);
@@ -830,6 +835,7 @@ fn in_a_window(h: &Home, args: &str) -> Child {
     c.spawn().unwrap()
 }
 
+// DESIGN.md WORK-01
 #[test]
 fn closing_the_terminal_neither_stops_nor_repeats_work() {
     let m = Model::new(12, Duration::from_millis(40));
@@ -1008,6 +1014,7 @@ fn follower_exits_when_its_reader_or_the_work_ends() {
     );
 }
 
+// DESIGN.md WORK-02
 #[test]
 fn stop_is_prompt_recorded_and_keeps_partial_results() {
     let m = Model::new(1, Duration::ZERO);
@@ -1175,6 +1182,7 @@ fn script_can_stop_work_but_not_lose_it() {
 
 /// A worker is suspended while a stop is requested and then killed, and new work starts in the
 /// thread.
+// DESIGN.md WORK-02
 #[test]
 fn stop_does_not_affect_later_work() {
     let m = Model::new(1, Duration::ZERO);
@@ -1559,6 +1567,7 @@ fn record_without_an_event_does_not_block_the_next_question() {
     assert_eq!(m.asked(), 2);
 }
 
+// DESIGN.md REQ-06 JRN-08
 #[test]
 fn different_piped_input_is_a_different_request() {
     let m = Model::new(1, Duration::ZERO);
@@ -1574,6 +1583,7 @@ fn different_piped_input_is_a_different_request() {
     assert_eq!(m.asked(), 1);
 }
 
+// DESIGN.md REQ-06
 #[test]
 fn identical_request_id_is_sent_once() {
     let m = Model::new(3, Duration::from_millis(50));
@@ -1787,6 +1797,7 @@ fn waits_for(what: impl Fn() -> bool) {
     }
 }
 
+// DESIGN.md WORK-04
 #[test]
 fn queued_messages_are_read_before_the_next_step_or_after_the_turn() {
     let m = Model::new(3, Duration::from_millis(150));
@@ -2069,6 +2080,7 @@ fn times(h: &Home, name: &str, words: &str) -> usize {
         .count()
 }
 
+// DESIGN.md REQ-06
 #[test]
 fn simultaneous_duplicates_are_delivered_once() {
     let m = Model::new(1, Duration::ZERO);
@@ -2137,6 +2149,7 @@ fn duplicate_sent_during_startup_is_delivered_once() {
 }
 
 /// Repeating a message after seeing more of the thread is intentional.
+// DESIGN.md REQ-06
 #[test]
 fn intentionally_repeated_message_is_delivered_twice() {
     let m = Model::new(1, Duration::ZERO);
@@ -2282,6 +2295,7 @@ fn parts(said: &Value) -> (Vec<&str>, Vec<&str>) {
     )
 }
 
+// DESIGN.md JRN-08
 #[test]
 fn image_is_sent_and_stored_with_the_thread() {
     let m = Model::new(1, Duration::ZERO);

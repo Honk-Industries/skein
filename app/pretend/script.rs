@@ -664,22 +664,22 @@ fn mock_flake(w: &Pretend) -> Vec<Event> {
     ));
     t.put(Ev::Turn);
     t.think(Cost::NotMetered, 3_100, 0, 88);
-    t.tool("ran", "cargo test --test b3_b5_invariants", 48_200, ("exit 101", false), "running 22 tests\ntest test_b3_concurrent_cap ... FAILED\n\nfailures:\n    mock server: read: Resource temporarily unavailable (os error 35)\n\ntest result: FAILED. 21 passed; 1 failed", 0);
+    t.tool("ran", "cargo test --test accounting_and_recovery", 48_200, ("exit 101", false), "running 22 tests\ntest test_b3_concurrent_cap ... FAILED\n\nfailures:\n    mock server: read: Resource temporarily unavailable (os error 35)\n\ntest result: FAILED. 21 passed; 1 failed", 0);
     t.think(Cost::NotMetered, 5_900, 3_000, 140);
     t.tool(
         "read",
-        "tests/b3_b5_invariants.rs",
+        "tests/accounting_and_recovery.rs",
         20,
         ("ok, 2,628 lines", true),
         "",
         61_300,
     );
     t.say("Accepted sockets **inherit** the listener's non-blocking mode on macOS, so a read that arrives before the request fails with error 35. The Phase 2A copy of this mock already sets it back; this one never did.");
-    t.tool("edited", "tests/b3_b5_invariants.rs", 15, ("+1 \u{2212}0", true), "@@ fn serve(listener: TcpListener)\n     let (mut s, _) = listener.accept()?;\n+    s.set_nonblocking(false)?;\n     let mut buf = [0u8; 4096];", 0);
+    t.tool("edited", "tests/accounting_and_recovery.rs", 15, ("+1 \u{2212}0", true), "@@ fn serve(listener: TcpListener)\n     let (mut s, _) = listener.accept()?;\n+    s.set_nonblocking(false)?;\n     let mut buf = [0u8; 4096];", 0);
     t.think(Cost::NotMetered, 7_300, 5_800, 61);
     t.tool(
         "ran",
-        "for i in $(seq 120); do cargo test --test b3_b5_invariants; done",
+        "for i in $(seq 120); do cargo test --test accounting_and_recovery; done",
         14 * M,
         ("exit 0", true),
         "120 of 120 runs passed",

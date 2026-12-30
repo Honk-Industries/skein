@@ -248,6 +248,7 @@ fn thread_continues_after_truncation_at_any_record() {
     }
 }
 
+// DESIGN.md JRN-04
 #[test]
 fn truncation_at_any_byte_never_invents_a_record() {
     let dir = Dir::new();
@@ -298,6 +299,7 @@ fn changed_byte_is_always_detected() {
     }
 }
 
+// DESIGN.md JRN-01 CTX-03
 #[test]
 fn requests_are_rebuilt_exactly_and_tool_errors_reach_the_model() {
     let dir = Dir::new();
@@ -400,6 +402,7 @@ fn second_ctrl_c_ends_a_stuck_request() {
     assert!(skein("still there?").output().unwrap().status.success());
 }
 
+// DESIGN.md JRN-03 JRN-06
 #[test]
 fn only_one_writer_and_reading_is_side_effect_free() {
     let dir = Dir::new();

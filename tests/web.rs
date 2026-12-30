@@ -290,6 +290,7 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+// DESIGN.md WEB-04 WEB-07 WEB-08
 #[test]
 fn web_subagent_opens_user_addresses_and_follows_links() {
     let (url, seen) = models();
@@ -403,6 +404,7 @@ fn web_subagent_opens_user_addresses_and_follows_links() {
     assert_eq!(home.left(), (0, false), "no temporary files may remain");
 }
 
+// DESIGN.md WEB-02 WEB-03
 #[test]
 fn web_subagent_commands_see_only_fetched_pages() {
     let (url, _) = models();
@@ -449,6 +451,7 @@ fn web_subagent_commands_see_only_fetched_pages() {
     }
 }
 
+// DESIGN.md WEB-05
 #[test]
 fn only_canonical_public_addresses_are_accepted() {
     for bad in [
@@ -557,6 +560,7 @@ fn only_canonical_public_addresses_are_accepted() {
     }
 }
 
+// DESIGN.md WEB-05
 #[test]
 fn redirect_to_another_site_is_not_followed() {
     let (url, _) = models();
@@ -645,6 +649,7 @@ fn redirect_to_another_site_is_not_followed() {
     assert_eq!(numbers, ["X-Number: 93.184.215.14"]);
 }
 
+// DESIGN.md WEB-07
 #[test]
 fn unreadable_page_content_is_reported() {
     let (url, _) = models();
@@ -709,6 +714,7 @@ fn unreadable_page_content_is_reported() {
     );
 }
 
+// DESIGN.md WEB-04
 #[test]
 fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
     let (url, _) = models();
@@ -741,6 +747,7 @@ fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
     assert_eq!(asked(&web), ["a.example/"]);
 }
 
+// DESIGN.md WEB-09
 #[test]
 fn subagents_share_fetched_pages_and_respect_busy_sites() {
     let (url, _) = models();
@@ -990,6 +997,7 @@ fn truncated_shared_page_is_fetched_again() {
     );
 }
 
+// DESIGN.md WEB-02 WEB-06
 #[test]
 fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
     let (url, _) = models();
@@ -1137,6 +1145,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
 
 /// In a real run, a lead omitted the second mention, and eight subagents tried to use a network
 /// that they could not access.
+// DESIGN.md WEB-01
 #[test]
 fn address_requires_the_web_permission() {
     let (url, seen) = models();
@@ -1160,6 +1169,7 @@ fn address_requires_the_web_permission() {
     assert!(needed.as_array().unwrap().contains(&json!("web")), "{tool}");
 }
 
+// DESIGN.md WEB-01
 #[test]
 fn only_user_roles_can_allow_web_access() {
     let (url, seen) = models();
@@ -1337,6 +1347,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
     assert!(seen.lock().unwrap().last().unwrap().get("tools").is_none());
 }
 
+// DESIGN.md SUB-01 WEB-02
 #[test]
 fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
     let (url, seen) = models();
@@ -1526,6 +1537,7 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
     );
 }
 
+// DESIGN.md WEB-09
 #[test]
 fn page_conversion_ends_with_the_time_of_the_turn() {
     let (url, _) = models();

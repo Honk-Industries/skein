@@ -213,6 +213,7 @@ fn ask_answers_and_continues_a_thread() {
     );
 }
 
+// DESIGN.md CMD-11
 #[test]
 fn model_text_cannot_imitate_skein_output() {
     let (url, _) = serve(vec![says("a\u{1b}[2Jb\rc\u{202e}d\n\ttab\u{7f}")]);
@@ -516,6 +517,7 @@ fn tool_arguments_cannot_break_out_of_their_line() {
 
 /// Resource usage is reported to the user, and only if it is significant.
 #[cfg(target_os = "macos")]
+// DESIGN.md JRN-07
 #[test]
 fn resource_usage_is_shown_to_the_user_but_not_the_model() {
     let runs = |command: &str| {
@@ -554,6 +556,7 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
 
 /// In a real run, a model claimed to have read every line of a file although the output had been
 /// truncated.
+// DESIGN.md CMD-11
 #[test]
 #[cfg(target_os = "macos")]
 fn output_the_model_did_not_see_is_counted_for_both() {
@@ -635,6 +638,7 @@ fn thread_is_bound_to_its_first_directory() {
 }
 
 /// Two copies of a thread that are continued concurrently: only one of them ever sends a request.
+// DESIGN.md JRN-05
 #[test]
 fn concurrent_copies_of_a_thread_cannot_both_continue() {
     for _ in 0..40 {
@@ -695,6 +699,7 @@ fn concurrent_copies_of_a_thread_cannot_both_continue() {
     }
 }
 
+// DESIGN.md COST-08 CMD-11
 #[test]
 fn provider_errors_are_escaped_and_missing_token_counts_are_unknown() {
     let (url, _) = serve(vec![
@@ -735,6 +740,7 @@ fn thread_cost_is_shown_for_every_kind_of_route() {
     );
 }
 
+// DESIGN.md REQ-04
 #[test]
 fn invalid_arguments_are_rejected_before_sending() {
     let (url, seen) = serve(vec![says("no")]);
@@ -782,6 +788,7 @@ fn invalid_arguments_are_rejected_before_sending() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+// DESIGN.md PERM-06
 #[test]
 fn role_allows_only_its_routes_and_resolves_its_directory() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -873,6 +880,7 @@ fn role_allows_only_its_routes_and_resolves_its_directory() {
         .starts_with("there is no route \"near\""));
 }
 
+// DESIGN.md JRN-05
 #[test]
 fn outdated_thread_copy_is_rejected_but_can_be_forked() {
     let (url, seen) = serve(vec![
@@ -955,6 +963,7 @@ fn two_routes(home: &Home, url: &str, checked: &str) {
     );
 }
 
+// DESIGN.md PERM-06
 #[test]
 fn selected_route_persists_in_the_thread() {
     let (url, seen) = serve(vec![says("ok")]);
@@ -1082,6 +1091,7 @@ fn levels(home: &Home, url: &str) {
     );
 }
 
+// DESIGN.md REQ-05
 #[test]
 fn pinned_effort_is_never_substituted() {
     let (url, seen) = serve(vec![says("ok")]);
@@ -1558,6 +1568,7 @@ fn price_requires_a_date_and_a_metered_route() {
     .is_err());
 }
 
+// DESIGN.md CTX-01
 #[test]
 fn full_context_is_reported_but_not_shortened_automatically() {
     let (url, seen) = serve(vec![says("ok")]);
@@ -1638,6 +1649,7 @@ fn store(home: &Home, name: &str, records: &[Value]) {
     fs::write(home.thread(name).join(journal::FILE), out).unwrap();
 }
 
+// DESIGN.md COST-05
 #[test]
 fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -1864,6 +1876,7 @@ fn call(id: &str, api: Api, billing: Option<BillingOutcome>) -> Vec<Record> {
     out
 }
 
+// DESIGN.md COST-02 COST-03
 #[test]
 fn spending_threshold_uses_an_estimate_and_reports_unknown_costs() {
     let usd = |s: &str| PicoUsd::parse_decimal_str(s, false).unwrap();
@@ -2201,6 +2214,7 @@ fn errors_can_be_requested_as_json_with_a_stable_code() {
 }
 
 /// The engine itself checks before every metered request, regardless of the caller.
+// DESIGN.md COST-03
 #[test]
 fn metered_run_stops_at_the_threshold_before_sending() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -2693,6 +2707,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     );
 }
 
+// DESIGN.md CMD-01
 #[test]
 fn role_without_file_access_gets_no_exec_tool() {
     let (url, seen) = serve(vec![says("ok")]);

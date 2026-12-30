@@ -245,6 +245,44 @@ for line in sys.stdin:
     script
 }
 
+/// A clean replay alone would miss an omitted intent and receipt pair.
+fn assert_tool_calls(home: &Home, thread: &str, expected: &[&str]) {
+    use skein::journal::{Effect, Outcome, Record};
+    let dir = home
+        .dir
+        .0
+        .join(".local/state/skein/threads/look")
+        .join(thread);
+    let (log, tail) = journal::read(&dir).unwrap();
+    assert_eq!(tail, skein::frame::Tail::Clean);
+    assert!(log.open_effects().is_empty());
+    let mut calls = Vec::new();
+    let mut receipts = 0;
+    for record in &log.records {
+        match record {
+            Record::Intent {
+                id,
+                effect: Effect::Tool(call),
+            } => {
+                calls.push((id, call.function.name.as_str()));
+            }
+            Record::Receipt {
+                id,
+                outcome: Outcome::Tool(result),
+                ..
+            } => {
+                assert_eq!(calls.get(receipts).map(|c| c.0), Some(id));
+                assert!(result.ran, "{result:?}");
+                receipts += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(calls.iter().map(|c| c.1).collect::<Vec<_>>(), expected);
+    assert_eq!(receipts, expected.len());
+}
+
+// DESIGN.md TOOL-01 TOOL-02 TOOL-04 TOOL-06
 #[test]
 fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     let (url, seen) = serve(vec![
@@ -348,11 +386,7 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     }
     drop(requests);
 
-    // Journal replays cleanly from disk with exact Intent/Receipt pairs.
-    let thread_dir = home.dir.0.join(".local/state/skein/threads/look/mcp-run");
-    let (replayed, tail) = journal::read(&thread_dir).unwrap();
-    assert_eq!(tail, skein::frame::Tail::Clean);
-    assert!(replayed.open_effects().is_empty());
+    assert_tool_calls(&home, "mcp-run", &["mcp__demo__echo", "mcp__demo__probe"]);
 
     // Revoking immediately removes the server's tools from subsequent turns.
     assert!(home.run(&["mcp", "revoke", "demo"]).status.success());
@@ -362,6 +396,7 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     assert!(!last_tools.contains("mcp__demo__"));
 }
 
+// DESIGN.md TOOL-01 TOOL-02 TOOL-05
 #[test]
 fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools() {
     let (url, _seen) = serve(vec![]);
@@ -420,6 +455,79 @@ fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools()
     );
 }
 
+// DESIGN.md TOOL-01 TOOL-02
+#[test]
+fn custom_tools_require_user_approval_and_role_authority_independently() {
+    let home = Home::new("http://127.0.0.1:9/v1");
+    let config = home.dir.0.join(".config/skein");
+    let project = home.work.join(".skein/tools");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("local.json"),
+        json!({"command": "/usr/bin/true", "description": "local", "approved": true}).to_string(),
+    )
+    .unwrap();
+    let names = ["local".to_owned()];
+    let visible =
+        |allowed: &[String]| skein::tools::authorized_custom_tool_schemas(&config, allowed);
+    let invoke = || {
+        skein::tools::run_custom_tool(&config, "local", "{}", None, None, Duration::from_secs(1))
+    };
+    assert!(visible(&names).is_empty());
+    assert!(home
+        .run(&["tools", "add", "local", "--", "/usr/bin/true"])
+        .status
+        .success());
+    assert!(visible(&names).is_empty());
+    assert!(invoke().unwrap_err().starts_with("tool_not_approved:"));
+
+    assert!(home.run(&["tools", "approve", "local"]).status.success());
+    assert!(visible(&[]).is_empty());
+    assert_eq!(visible(&names).len(), 1);
+    assert!(home.run(&["tools", "revoke", "local"]).status.success());
+    assert!(visible(&names).is_empty());
+    assert!(invoke().unwrap_err().starts_with("tool_not_approved:"));
+}
+
+// DESIGN.md TOOL-04
+#[test]
+fn external_tools_refuse_credential_variables_and_malformed_routes() {
+    let home = Home::new("http://127.0.0.1:9/v1");
+    let config = home.dir.0.join(".config/skein");
+    for kind in ["mcp", "tools"] {
+        let bad = home.run(&[
+            kind,
+            "add",
+            "--env",
+            "OPENAI_API_KEY",
+            "bad",
+            "--",
+            "/usr/bin/true",
+        ]);
+        assert!(!bad.status.success(), "{kind}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("env_allow"),
+            "{bad:?}"
+        );
+        assert!(home
+            .run(&[kind, "add", "--approve", "local", "--", "/usr/bin/true"])
+            .status
+            .success());
+    }
+    fs::write(config.join("routes/broken.json"), "{").unwrap();
+    let server = skein::mcp::discover_tools(&config, "local").unwrap_err();
+    let tool =
+        skein::tools::run_custom_tool(&config, "local", "{}", None, None, Duration::from_secs(1))
+            .unwrap_err();
+    for err in [server, tool] {
+        assert!(
+            err.contains("can't determine which files contain keys"),
+            "{err}"
+        );
+    }
+}
+
+// DESIGN.md TOOL-02 TOOL-04 TOOL-06
 #[test]
 fn custom_executable_tool_registration_discovery_and_execution() {
     let (url, seen) = serve(vec![
@@ -439,7 +547,7 @@ fn custom_executable_tool_registration_discovery_and_execution() {
     let script = home.work.join("upper.py");
     fs::write(
         &script,
-        "#!/usr/bin/env python3\nimport json, sys\nd = json.load(sys.stdin)\nprint(d.get('text', '').upper())\n",
+        "#!/usr/bin/env python3\nimport json, os, sys\nassert 'OPENAI_API_KEY' not in os.environ\nd = json.load(sys.stdin)\nprint(d.get('text', '').upper())\n",
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -486,8 +594,10 @@ fn custom_executable_tool_registration_discovery_and_execution() {
     assert_eq!(payload["untrusted"], true);
     assert_eq!(payload["exit_code"], 0);
     assert_eq!(payload["output"].as_str().unwrap().trim(), "SKEIN");
+    assert_tool_calls(&home, "custom-run", &["tool__upper"]);
 }
 
+// DESIGN.md TOOL-05
 #[test]
 fn mcp_content_length_framing_stderr_drain_ping_pagination_and_errors() {
     let (url, _seen) = serve(vec![]);
@@ -639,6 +749,7 @@ for raw in sys.stdin:
 }
 
 #[cfg(target_os = "macos")]
+// DESIGN.md TOOL-03 TOOL-04
 #[test]
 fn mcp_strips_launchd_reaps_detached_setsid_descendants_and_fails_closed_on_bad_routes() {
     let (url, _seen) = serve(vec![]);

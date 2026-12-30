@@ -153,6 +153,7 @@ fn last_reply(thread: &Path) -> skein::provider::ModelReply {
     }
 }
 
+// DESIGN.md REQ-04
 #[test]
 fn route_requires_an_address_and_billing_type() {
     let key = "/keys/provider";
@@ -307,6 +308,7 @@ fn route_requires_an_address_and_billing_type() {
     }
 }
 
+// DESIGN.md CMD-06
 #[test]
 fn key_file_must_be_private_and_contain_one_key() {
     let dir = Dir::new();
@@ -331,6 +333,7 @@ fn key_file_must_be_private_and_contain_one_key() {
     }
 }
 
+// DESIGN.md CMD-06
 #[test]
 fn key_is_sent_only_to_the_provider_and_never_stored() {
     let dir = Dir::new();
@@ -431,6 +434,7 @@ fn response_containing_the_key_is_discarded_but_its_cost_is_kept() {
     }
 }
 
+// DESIGN.md REQ-03
 #[test]
 fn response_from_another_model_is_rejected_but_its_cost_is_kept() {
     let dir = Dir::new();
@@ -475,6 +479,39 @@ fn response_from_another_model_is_rejected_but_its_cost_is_kept() {
     );
 }
 
+// DESIGN.md REQ-02
+#[test]
+fn model_requests_ignore_proxy_environment_variables() {
+    let home = Dir::new();
+    let (url, target) = serve(vec![reply("mock", "direct")]);
+    let (proxy, forwarded) = serve(vec![reply("mock", "forwarded")]);
+    let config = home.file(
+        "config.json",
+        0o600,
+        &json!({"route": {"base_url": url, "model": "mock", "billing": "local"}}).to_string(),
+    );
+    // Only the child sees these variables. Other tests can run concurrently.
+    let mut cmd = std::process::Command::new(
+        Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"),
+    );
+    for key in ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+        cmd.env(key, proxy.trim_end_matches("/v1"));
+    }
+    let result = cmd
+        .env("HOME", &home.0)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .arg("--config")
+        .arg(config)
+        .args(["--prompt", "test", "--no-store"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(target.lock().unwrap().len(), 1);
+    assert!(forwarded.lock().unwrap().is_empty());
+}
+
+// DESIGN.md REQ-02
 #[test]
 fn redirects_are_not_followed() {
     let dir = Dir::new();
@@ -570,6 +607,7 @@ fn prompt_caching_is_requested_only_if_configured() {
 
 /// Claude through OpenRouter: the effort is sent in a way that no provider can silently ignore, and
 /// the reasoning is returned unchanged, only to the model that produced it.
+// DESIGN.md PERM-06
 #[test]
 fn reasoning_is_returned_only_to_the_model_that_produced_it() {
     let dir = Dir::new();
@@ -766,6 +804,7 @@ fn deepseek_receives_the_reasoning_of_every_response() {
 }
 
 /// Only an explicit overload response is retried, a few times, and only if this costs nothing.
+// DESIGN.md REQ-07 REQ-08 REQ-09 REQ-10
 #[test]
 fn busy_provider_is_retried_but_a_lost_response_is_not() {
     let dir = Dir::new();
@@ -848,6 +887,7 @@ fn busy_provider_is_retried_but_a_lost_response_is_not() {
 }
 
 /// The limits of a role also apply to retries.
+// DESIGN.md REQ-08 COST-04
 #[test]
 fn retries_respect_the_turn_limits() {
     let dir = Dir::new();
@@ -944,6 +984,7 @@ fn rejection_is_free_only_at_openrouter() {
 
 /// Metered HTTP 429s without proof of no charge must record unknown cost and must not auto-retry,
 /// generic 402s must not retry, and local busy retries on 429/503 must remain intact.
+// DESIGN.md REQ-07 REQ-08 COST-02
 #[test]
 fn metered_429_and_402_do_not_auto_retry_and_record_unknown_cost() {
     let openrouter_route = RunConfig::parse_strict_json(

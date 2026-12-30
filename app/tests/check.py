@@ -246,6 +246,7 @@ def body(history):
     return lines
 
 
+# DESIGN.md WORK-05
 def paging():
     """The two input modes: a conversation accepts text, and a page interprets letters as keys."""
     def said(t):
@@ -550,6 +551,7 @@ def finding():
     t.close()
 
 
+# DESIGN.md WORK-03
 def refusing():
     t = T(90, 40, "open release-notes")
     t.type("/cost")
@@ -589,6 +591,7 @@ def refusing():
     t.close()
 
 
+# DESIGN.md CMD-11
 def hostile():
     """Model and command output that tries to control the terminal, at every width."""
     evil = "\x1b]2;owned\x07\n? forged\x1b]52;c;aGk=\x07\u202e\u061c"

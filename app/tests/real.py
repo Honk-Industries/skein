@@ -411,6 +411,7 @@ def landing(url):
     shutil.rmtree(h.dir)
 
 
+# DESIGN.md WORK-05
 def one_thread(url):
     """One thread through the shell and the application: answers, references, costs and sources."""
     h = Home(url)
@@ -930,6 +931,7 @@ def anchoring(url):
     shutil.rmtree(h.dir)
 
 
+# DESIGN.md PERM-09 PERM-10
 def picking(url):
     """Models and roles in the menus: quick selection, and confirmation before permissions widen."""
     h = Home(url)
@@ -1917,6 +1919,7 @@ def rewording(url):
     shutil.rmtree(h.dir)
 
 
+# DESIGN.md COST-08
 def known(url):
     """Context usage, cached tokens and cost are three separate values."""
     h = Home(url)
@@ -2337,6 +2340,7 @@ def manual(url):
     shutil.rmtree(h.dir)
 
 
+# DESIGN.md WORK-03 DEL-01
 def choosing(url):
     """Models, cost and context usage, renaming, archiving, and unsent messages."""
     h = Home(url)
@@ -3687,6 +3691,7 @@ def phase4(url):
     shutil.rmtree(h.dir)
 
 
+# DESIGN.md PERM-09 PERM-10 WORK-03
 def daily_driver(url):
     """The daily driver: model selection, role transitions, Desk organization, background switching
     and multiline input with @file completion."""

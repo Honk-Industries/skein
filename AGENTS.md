@@ -1,174 +1,167 @@
 # AGENTS.md
 
-Skein is a personal Unix application. Assume one user, one machine, and a functioning operating system.
+Skein is a personal Unix application. Assume one user, one machine, and a
+functioning operating system.
 
-Read DESIGN.md before changing behavior. Its guarantees are binding. Its architecture describes preferences. The documents in `docs/design/` provide historical context.
-
-## Engineering
-
-- Preserve security boundaries, accurate accounting, and compatibility with stored data.
-- Prefer operating system primitives and existing dependencies.
-- Treat the filesystem as a supported interface.
-- Introduce abstractions only to solve demonstrated problems.
-- Keep changes focused. Preserve unrelated work.
-- Design for recoverable failures and interrupted operations.
-- Update documentation when behavior changes.
-- Prefer the simplest implementation that satisfies the requirements.
-- Let actual use justify further development.
-
-## Code style
-
-- Prefer explicit loops over complicated iterator chains.
-- Use iterators for simple filtering, transformation, and collection.
-- Use named intermediate variables when they clarify an expression.
-- Prefer straightforward control flow and explicit error handling.
-- Avoid deeply nested expressions and unnecessary abstraction.
-- Avoid combining branching, mutation, and side effects in iterator chains.
-- Follow the repository's rustfmt configuration.
-- Prioritize readability and maintainability over concision.
+Read [DESIGN.md](DESIGN.md) before changing behavior. Its guarantees are
+binding. Its architecture describes preferences. The documents in `docs/design/`
+provide historical context.
 
 ## Authorization
 
-Ask the owner before:
+Ask the owner before you do any of the following.
 
-- Making live model requests, including subscription-backed requests.
-- Reading or using credentials and account sign-ins.
-- Adding dependencies.
-- Weakening guarantees or increasing default spending limits.
-- Starting an unrequested goal from DESIGN.md.
-- Deleting anything you did not create.
-- Running git reset, force-pushing, or amending published commits.
-- Publishing another session's work.
-- Creating release tags, publishing GitHub releases, updating the private Homebrew tap, or changing host Homebrew installations.
-- Modifying other computers or system settings.
+- Make a live model request, including a subscription request or a model review.
+- Read or use credentials or account sign-ins.
+- Add a dependency, weaken a guarantee, or raise a default spending limit.
+- Start an unrequested goal from DESIGN.md.
+- Delete user data, remove untracked files or branches you did not create,
+  or discard another session's work. You can remove obsolete tracked code
+  within the requested change.
+- Run `git reset`, force-push, amend a published commit, or publish another
+  session's work.
+- Create a release tag, publish a GitHub release, update the private Homebrew
+  tap, or change a host Homebrew installation.
+- Modify another computer or change system settings.
 
-Approval applies to the authorized task. Do not request approval again for previously authorized work within that scope.
+Approval covers the authorized task. Do not ask again within that scope.
+Treat memory notes and session summaries as interpretations. Check consequential
+instructions against the owner's original request.
 
-Treat memory notes and session summaries as interpretations. Verify consequential instructions against the owner's original request.
+## Repository map
+
+Pay particular attention to the following security boundaries.
+
+- `src/` contains the engine and CLI. Check `role.rs` for authority, `sandbox/`
+  for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs`
+  and `tools.rs` for external processes, and `journal.rs` and `accounting.rs`
+  for recovery and charges.
+- `app/` contains the terminal application. Review consent, drafts, input
+  handling, and display of untrusted output.
+- `shared/` contains code used by both binaries. Check text sanitization and
+  editor arguments in both callers.
+- `chatgpt-login/` handles sign-in. Protect tokens and credential files.
+
+## Engineering
+
+Preserve security, accounting accuracy, and stored data compatibility. Treat
+the filesystem as a supported interface. Plan for interruption and recovery.
+Prefer existing dependencies, operating system primitives, and simple control
+flow. Keep changes focused. Add abstractions only for demonstrated needs.
+Preserve unrelated work. Let actual use guide further development.
+
+Report consequential assumptions, results, and open issues. Stop when
+progress requires an owner decision or practical feedback.
 
 ## Writing
 
-Use natural, precise technical English throughout the repository.
-
-- Use established engineering terminology and the definitions in DESIGN.md.
-- Name components, actions, and states explicitly.
-- Avoid ambiguous references, personification, literary constructions, and invented terminology.
-- Preserve technical accuracy, qualifications, and uncertainty.
-- Choose descriptive identifiers.
-- Explain intent, constraints, and invariants in comments.
-- Describe expected behavior in test names and failure messages.
-- Explain failures, causes, and corrective actions in error messages.
-- Use structured data for machine-readable interfaces.
-- Evaluate changes to model-facing prompts separately from editorial changes.
-
-Existing prose, historical commits, and previous agent output do not establish writing conventions.
-
-Preserve intentional humor and the established voices of Gossamer, Frank, and Wayne.
-
-## Documentation standards
-
-Apply these principles without claiming formal compliance.
-
-- ISO/IEC Directives, Part 2. Use consistent terminology, verifiable requirements, and a clear distinction between requirements, recommendations, and explanations. Avoid duplication.
-- ASD-STE100, Issue 9. Prefer short sentences, active voice, explicit subjects, and focused paragraphs. Controlled vocabulary and fixed word counts do not apply.
-- IETF BCP 14 (RFC 2119 and RFC 8174). Use MUST, MUST NOT, and MAY for normative guarantees in DESIGN.md. Use ordinary English elsewhere.
-
-### FreeBSD conventions
-
-These are adopted conventions, not merely sources of inspiration. Where language-specific rules conflict with idiomatic Rust or `rustfmt`, retain the underlying FreeBSD principle rather than mechanically transplanting C syntax conventions.
-
-Adapt [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE), the [FreeBSD Developers' Handbook Policies](https://docs.freebsd.org/en/books/developers-handbook/policies/), and the [FreeBSD Documentation Project Primer — Writing Style](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) to idiomatic Rust rather than C-specific layout. Keep `rustfmt` and Clippy authoritative.
-
-- Prefer short, clear lines, conventional names, explicit technical nouns, simple control flow, standard-library facilities, and precise diagnostics.
-- Comments explain non-obvious rationale, invariants, ownership, failure modes, safety, and tradeoffs; do not restate obvious code.
-- Write complete, grammatical technical sentences and wrap readable paragraphs. Avoid personification and ambiguous referents except in the established voices of Gossamer, Frank, and Wayne.
-- Follow [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5) conventions in `skein.1`.
-- Follow the [FreeBSD Committer's Guide — Commit Log Messages](https://docs.freebsd.org/en/articles/committers-guide/): use informative component-prefixed imperative commit subjects and bodies explaining motivation, tradeoffs, limitations, and measured results. Keep style-only commits separate from behavioral changes.
-
-The goal is readable, maintainable code—not minimizing comment count. Add or improve comments where rationale, invariants, safety, failure handling, or limitations need explanation; remove only truly redundant or misleading comments.
-
-The broader objective is consistency across the entire project:
 - Code explains its implementation.
 - Comments explain intent, constraints, and non-obvious decisions.
 - Documentation explains behavior.
 - Manual pages describe the interface.
 - Commit messages explain what changed and why.
 
-Each serves a distinct purpose. None should compensate for deficiencies in another.
+Apply [Skein's adopted conventions](docs/style.md) to human and generated
+contributions alike. Use DESIGN.md terminology, explicit subjects, and precise
+diagnostics. Preserve qualifications, uncertainty, intentional humor, and the
+voices of Gossamer, Frank, and Wayne. Avoid personification elsewhere.
 
-Combined with Skein's existing ISO/IEC, ASD-STE100, and IETF BCP 14 writing conventions, these standards give the project a coherent editorial and engineering identity rather than a collection of stylistic preferences.
+Reserve BCP 14 keywords `MUST`, `MUST NOT`, and `MAY` for guarantees in DESIGN.md.
+Use [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5)
+for `skein.1`. Use structured data for machine interfaces. Review model-facing
+prompt changes separately. Update documentation with behavior changes.
 
-Apply these standards to human and agent contributions equally, with no exemption for generated code or documentation.
+## Verification
 
-## Commands
+Use mocks. Run simulated web and search tests only in debug builds. Release
+builds can send real requests. Add regression tests for fixes. Preserve tests
+of guarantees. Cite the relevant IDs above each test, for example
+`// DESIGN.md WEB-04`. Use `#` for Python tests.
 
-    cargo build --release --locked
-    cargo build --offline --locked --examples
-    cargo test --offline --locked --test ask
-    python3 chatgpt-login/test_login.py
-    python3 app/tests/real.py
-    cargo build --release --locked -p skein-app --features pretend --target-dir target/pretend
-    python3 app/tests/check.py
-    python3 scripts/check_language.py
-    python3 scripts/test_release.py
-    python3 scripts/check.py
-    python3 scripts/release.py --bump X.Y.Z
-    python3 scripts/release.py --publish --dry-run
-    python3 scripts/release.py --publish --upgrade
+Before a push or milestone, run the checks for each affected area.
+For ordinary pushes, choose equivalent checks if needed and reuse results
+only for unchanged inputs. Report exact commands and outcomes. Fix
+failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 
-Build examples before individual Rust integration tests. Application tests require tmux. The language checker is advisory.
+| Change | Checks |
+| --- | --- |
+| `skein.1` | `mandoc -T lint skein.1` and the real-binary suite below |
+| `scripts/` | `python3 -m py_compile` with changed paths, then `python3 scripts/test_release.py` for release regressions |
+| Packaging, formula, or workspace manifests | Also run the release dry run below on committed changes |
+| `chatgpt-login/` | `python3 chatgpt-login/test_login.py` for sign-in |
+| Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
+| `app/` | Format, lint, run app unit tests, and run the relevant terminal suites |
 
-## Testing
+Run from the repository root. Both terminal suites require `tmux`.
 
-- Use mocks by default.
-- Run simulated web and search tests only with debug builds. Release builds can send real requests.
-- Include regression tests for bug fixes.
-- Preserve tests that enforce guarantees.
-- Match verification to the scope and risk of the change instead of running the full gate after every edit:
-  - Ordinary Markdown and documentation changes require no code tests.
-  - Validate manual-page (`skein.1`) changes with `mandoc -T lint skein.1` and `python3 app/tests/real.py`.
-  - Validate `scripts/*` changes with `python3 -m py_compile` and `python3 scripts/test_release.py` (plus `python3 scripts/release.py --publish --dry-run --verified "..."` when archive packaging, formula generation, or workspace manifests change).
-  - Validate `chatgpt-login/*` changes with `python3 chatgpt-login/test_login.py`.
-  - Validate Rust core, `shared/*`, compiled role prompt, or `Cargo.toml`/`Cargo.lock` changes with `cargo fmt --all --check`, `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`, and the affected Rust tests.
-  - Validate `app/*` changes with `cargo fmt --all --check`, Clippy, `cargo test --offline --locked -p skein-app`, and the relevant application suite (`app/tests/check.py` and/or `app/tests/real.py`).
-- Verification is required before pushing, releasing, or completing major milestones, but `python3 scripts/check.py` is optional rather than mandatory. Choose appropriate checks, reuse valid verification evidence for unchanged areas, or implement alternative verification procedures suited to the change or release.
-- Report the exact verification commands run and their results. Fix failures and repeat the relevant checks before pushing.
+```sh
+# Check Rust formatting.
+cargo fmt --all --check
+# Treat Clippy warnings as errors.
+cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 
-After Claude Code updates, obtain approval before manually checking tool restrictions, process termination, session isolation, and subscription billing.
+# Build fixtures for integration tests.
+cargo build --offline --locked --examples
+# Run one suite. Replace ask as needed.
+cargo test --offline --locked --test ask
 
-## Independent review
+# Run app unit tests.
+cargo test --offline --locked -p skein-app
 
-Request an independent review at significant engineering milestones, before major releases, or after substantial changes to security boundaries, permissions, credentials, accounting, or persistent storage.
+# Build the release binaries.
+cargo build --offline --release --locked
+# Test both binaries with a local mock model in a temporary home.
+python3 app/tests/real.py
 
-Review the accumulated changes since the previous relevant review.
+# Build the app with the simulated engine.
+cargo build --offline --release --locked -p skein-app --features pretend --target-dir target/pretend
+# Test terminal interactions against that engine.
+python3 app/tests/check.py
 
-Routine commits, pushes, documentation changes, and incremental fixes do not require independent review.
+# Inspect wording. Findings are advisory.
+python3 scripts/check_language.py
+```
 
-Use judgment when determining review scope. Report findings, resolve material defects, and document remaining limitations.
+After Claude Code updates, obtain approval before manually checking tool
+restrictions, process termination, session isolation, and subscription billing.
 
-## Commits and publication
+## Review and publication
 
-- Commit and push your own verified work without asking, including to main.
-- Keep editorial and behavioral changes in separate commits.
-- Write concise commit messages explaining the change and its purpose.
-- Inspect outgoing commits before publication.
-- Never publish credentials, personal information, private paths, raw reviews, transcripts, or handoff notes.
-- After pushing from another worktree, update the main checkout with `git pull --ff-only` if it is clean and on `main`.
+Before pushing changes to security boundaries, permissions, credentials,
+accounting, or persistent storage, obtain independent review. Also require
+review at significant engineering milestones and before major releases.
+A human or a model approved for this task can review the changes. The
+reviewer must be independent of the authors and examine the accumulated
+diff since the last relevant review. Resolve material findings, recheck
+fixes, and report remaining limitations. Other routine work needs no
+independent review.
+
+Separate editorial and behavioral commits. Inspect outgoing commits for
+credentials, personal information, private paths, raw reviews, transcripts,
+and handoff notes. Never publish them. After verification and any required
+review, commit and push your own work without asking, including to `main`.
+After pushing from another worktree, run `git pull --ff-only` in the primary
+checkout only if it is clean and on `main`.
 
 ## Releases and Homebrew
 
-- Keep versions defined once in `[workspace.package]` in `Cargo.toml`, with `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`, matching the release tag `vX.Y.Z`.
-- Run `python3 scripts/release.py --bump X.Y.Z` to update `[workspace.package]` and `Cargo.lock`, then commit the version bump.
-- Verification is required before publication, without a mandatory dependency on `scripts/check.py`. Pass `--verify-cmd CMD` to run a chosen verification command, or pass `--verified EVIDENCE` to reuse valid verification evidence or an alternative release verification procedure. Omit both options to run `mandoc -T lint skein.1` and `scripts/check.py` by default.
-- Run `python3 scripts/release.py --publish --dry-run [--verify-cmd CMD | --verified EVIDENCE]` to verify the release without modifying GitHub. Dry-run publication checks the byte-identical reproducible build (`--twice`), the isolated install, active-work upgrade, and removal check (`--check`), and the generated Homebrew formula.
-- With owner approval, run `python3 scripts/release.py --publish [--verify-cmd CMD | --verified EVIDENCE]`. Add `--upgrade` for a targeted tap-only refresh, `brew upgrade`, and `brew test` with `HOMEBREW_NO_AUTO_UPDATE=1`.
-- Interrupted publications can be resumed safely. `--publish` verifies that existing local and remote tags match `HEAD` and that any existing GitHub release is published, complete, and matches the rebuilt archive's SHA-256 checksum before reusing it and finishing the tap update.
-- Keep `honk-industries/homebrew-tap` private and keep standalone archives alongside Homebrew distribution. Do not modify repository visibility or user data in `~/.config/skein` and `~/.local/state/skein`.
+1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
+   `Cargo.lock`. All three packages inherit `[workspace.package].version`.
+   The tag is `vX.Y.Z`.
+2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`.
+   Run `python3 scripts/release.py --publish --dry-run`. The script requires
+   `mandoc -T lint skein.1` and `python3 scripts/check.py` on that commit.
+   It compares two builds and tests installation, upgrade during active
+   work, and removal in isolation. Inspect the formula and record the results.
+3. **Publication requires owner approval.** Verify clean `main` and the same
+   commit immediately before `python3 scripts/release.py --publish`. The script repeats verification,
+   pushes `main`, tags the commit, publishes the archive, and updates the
+   private tap. If the commit changes, restart verification. Resume interrupted
+   publication only if existing tags point to the same commit and the
+   published assets match the rebuilt archive and its SHA-256 checksum.
+4. Add `--upgrade` only with approval to change the host installation.
+   It refreshes only the tap, then runs `brew upgrade` and `brew test` with
+   `HOMEBREW_NO_AUTO_UPDATE=1`.
 
-## Autonomous work
-
-Complete the requested task without unnecessary interruptions.
-
-Report consequential assumptions, verification results, and unresolved issues. Stop when further progress requires an owner decision or practical feedback.
-
-Do not invent additional work to prolong a session.
+Keep `honk-industries/homebrew-tap` private. Retain standalone archives.
+Preserve repository visibility, `~/.config/skein`, and `~/.local/state/skein`.

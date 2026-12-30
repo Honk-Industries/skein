@@ -198,6 +198,7 @@ fn assert_rebuilt(thread: &Path, seen: &[String]) {
     assert_eq!(rebuilt, sent);
 }
 
+// DESIGN.md REQ-04 PERM-11
 #[test]
 fn subscription_route_rejects_unsupported_settings() {
     let good = config("https://api.openai.com/v1", Path::new("/keys/chatgpt.json"));
@@ -299,6 +300,7 @@ fn credential_file_and_key_file_are_not_interchangeable() {
     assert!(read(&good, minute).unwrap_err().contains("chmod 600"));
 }
 
+// DESIGN.md COST-01
 #[test]
 fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
     let dir = Dir::new();
@@ -822,6 +824,7 @@ fn token_is_renewed_only_for_a_request() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+// DESIGN.md PERM-12
 #[test]
 fn failed_renewal_never_reuses_an_uncertain_token() {
     let dir = Dir::new();
@@ -902,6 +905,7 @@ fn failed_renewal_never_reuses_an_uncertain_token() {
     assert_eq!(saved(&file)["renewal_started"], Value::Null);
 }
 
+// DESIGN.md PERM-12
 #[test]
 fn renewal_interrupted_by_a_crash_is_not_repeated() {
     let dir = Dir::new();

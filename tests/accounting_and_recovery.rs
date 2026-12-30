@@ -423,6 +423,7 @@ fn spend(thread: &Path) -> Spend {
     Spend::of(&journal::read(thread).unwrap().0).unwrap()
 }
 
+// DESIGN.md COST-01
 #[test]
 fn zero_cost_requires_explicit_valid_token_counts() {
     for u in [
@@ -471,6 +472,7 @@ fn corrupt_length_cannot_erase_committed_frames() {
 
 /// A cost that cannot be parsed exactly is unknown. A valid cost is kept, even for an unusable
 /// response.
+// DESIGN.md COST-01 COST-02
 #[test]
 fn response_cost_is_recorded_or_unknown() {
     let chunk = r#"data: {"choices":[{"delta":{"content":"partial"}}],"usage":{"cost":0.0001}}"#;
@@ -571,6 +573,7 @@ fn interrupted_turn_continues_without_repeating_or_losing_history() {
     assert_eq!(mock.request_count(), 2);
 }
 
+// DESIGN.md JRN-05
 #[test]
 fn restored_backup_cannot_send_after_an_uncertain_request() {
     use std::os::unix::process::ExitStatusExt;
@@ -656,6 +659,7 @@ fn entries_in(dir: &Path) -> usize {
 // 1. Exact PicoUsd conservation, billing classification.
 // ---------------------------------------------------------------------------
 
+// DESIGN.md COST-01 COST-06
 #[test]
 fn pico_usd_amounts_are_exact_and_conserved() {
     // 1,000 fractional $0.000007725 bills aggregate with zero float drift.
@@ -940,6 +944,7 @@ fn pico_usd_amounts_are_exact_and_conserved() {
 
 /// After a kill between any two steps, the journal describes what is known, nothing is
 /// automatically sent or run again, and the thread can continue.
+// DESIGN.md JRN-01 JRN-02 JRN-04 CMD-07
 #[test]
 fn sigkill_at_every_step_is_recoverable() {
     use std::os::unix::process::ExitStatusExt;
@@ -1066,6 +1071,7 @@ fn sigkill_at_every_step_is_recoverable() {
 
 /// SIGTERM during a request lets it finish, and stops before the command that it requests.
 #[cfg(target_os = "macos")]
+// DESIGN.md WORK-02
 #[test]
 fn stop_takes_effect_at_a_step_boundary() {
     let root = TestDir::new("boundary");
@@ -1135,6 +1141,7 @@ fn stop_takes_effect_at_a_step_boundary() {
 }
 
 /// The response never arrived. This is recorded with an unknown cost, and the thread can continue.
+// DESIGN.md REQ-10 JRN-02
 #[test]
 fn lost_connection_is_recorded_with_unknown_cost() {
     let root = TestDir::new("lost");
@@ -1487,6 +1494,7 @@ fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
 }
 
 /// A different provider responded and may have charged for it. The response is not used.
+// DESIGN.md REQ-03
 #[test]
 fn response_from_a_different_provider_is_rejected() {
     let root = TestDir::new("provider-escape");
@@ -1549,6 +1557,7 @@ fn response_from_a_different_provider_is_rejected() {
 // 4. Critical guarantees. The verification gate requires these tests by name.
 // ---------------------------------------------------------------------------
 
+// DESIGN.md REQ-01
 #[test]
 fn no_request_is_sent_without_user_input() {
     let root = TestDir::new("zt-idle");
@@ -1639,6 +1648,7 @@ fn disabled_storage_performs_no_io() {
     assert_eq!(out["billing"]["status"], json!("verified_zero"));
 }
 
+// DESIGN.md REQ-04
 #[test]
 fn invalid_settings_fail_closed() {
     let route_ok = r#"{"base_url":"http://127.0.0.1:9/v1","model":"m","billing":"metered"}"#;
