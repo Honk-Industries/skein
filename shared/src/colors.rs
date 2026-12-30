@@ -6,6 +6,8 @@
 //! and usage views without displacing thread identity (`Yarn`) or status cues (`Need`, `Bad`,
 //! `Good`). Information is never conveyed by color alone.
 
+use std::sync::OnceLock;
+
 /// An 8-bit sRGB color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb {
@@ -727,9 +729,36 @@ fn rgb_to_ansi256_filtered(color: Rgb, accept: impl Fn(Rgb) -> bool) -> u8 {
     best_index.unwrap_or(fallback_index)
 }
 
-/// Format the SGR parameter sequence for `accent` under `mode` and `background` (without the
-/// leading `\x1b[` or the trailing `m`). Returns `None` when color is disabled.
-pub fn sgr_foreground(
+const ACCENT_COUNT: usize = MODEL_COLORS.len();
+const MODE_COUNT: usize = 3;
+const BACKGROUND_COUNT: usize = 3;
+const BOLD_COUNT: usize = 2;
+const SGR_TABLE_LEN: usize = ACCENT_COUNT * MODE_COUNT * BACKGROUND_COUNT * BOLD_COUNT;
+
+fn mode_index(mode: ColorMode) -> usize {
+    match mode {
+        ColorMode::None => 0,
+        ColorMode::Ansi256 => 1,
+        ColorMode::TrueColor => 2,
+    }
+}
+
+fn background_index(background: Background) -> usize {
+    match background {
+        Background::Dark => 0,
+        Background::Light => 1,
+        Background::Unknown => 2,
+    }
+}
+
+fn sgr_index(accent: ModelAccent, mode: ColorMode, background: Background, bold: bool) -> usize {
+    (((accent as usize * MODE_COUNT + mode_index(mode)) * BACKGROUND_COUNT
+        + background_index(background))
+        * BOLD_COUNT)
+        + usize::from(bold)
+}
+
+fn sgr_foreground_direct(
     accent: ModelAccent,
     mode: ColorMode,
     background: Background,
@@ -747,6 +776,47 @@ pub fn sgr_foreground(
     }
 }
 
+fn build_sgr_table() -> Vec<Option<String>> {
+    let mut table = vec![None; SGR_TABLE_LEN];
+    for spec in MODEL_COLORS {
+        for mode in [ColorMode::None, ColorMode::Ansi256, ColorMode::TrueColor] {
+            for background in [Background::Dark, Background::Light, Background::Unknown] {
+                for bold in [false, true] {
+                    table[sgr_index(spec.accent, mode, background, bold)] =
+                        sgr_foreground_direct(spec.accent, mode, background, bold);
+                }
+            }
+        }
+    }
+    table
+}
+
+fn sgr_table() -> &'static [Option<String>] {
+    static TABLE: OnceLock<Vec<Option<String>>> = OnceLock::new();
+    TABLE.get_or_init(build_sgr_table)
+}
+
+/// Format the SGR parameter sequence for `accent` under `mode` and `background` (without the
+/// leading `\x1b[` or the trailing `m`). Returns `None` when color is disabled.
+pub fn sgr_foreground(
+    accent: ModelAccent,
+    mode: ColorMode,
+    background: Background,
+    bold: bool,
+) -> Option<String> {
+    sgr_foreground_str(accent, mode, background, bold).map(str::to_owned)
+}
+
+/// Like [`sgr_foreground`], but borrows the cached parameter sequence without allocating.
+pub fn sgr_foreground_str(
+    accent: ModelAccent,
+    mode: ColorMode,
+    background: Background,
+    bold: bool,
+) -> Option<&'static str> {
+    sgr_table()[sgr_index(accent, mode, background, bold)].as_deref()
+}
+
 /// Wrap `text` with ANSI escape codes for `accent`, or return `text` unchanged when color is
 /// disabled.
 pub fn paint_model_text(
@@ -759,7 +829,7 @@ pub fn paint_model_text(
     let Some(accent) = accent else {
         return text.to_string();
     };
-    let Some(sgr) = sgr_foreground(accent, mode, background, bold) else {
+    let Some(sgr) = sgr_foreground_str(accent, mode, background, bold) else {
         return text.to_string();
     };
     format!("\x1b[{sgr}m{text}\x1b[0m")
@@ -947,5 +1017,31 @@ mod tests {
         )
         .unwrap()
         .starts_with("1;38;5;"));
+    }
+
+    #[test]
+    fn cached_sgr_matches_direct_computation_for_every_parameter_combination() {
+        // DESIGN.md CMD-11
+        for spec in MODEL_COLORS {
+            for mode in [ColorMode::None, ColorMode::Ansi256, ColorMode::TrueColor] {
+                for background in [Background::Dark, Background::Light, Background::Unknown] {
+                    for bold in [false, true] {
+                        let direct = sgr_foreground_direct(spec.accent, mode, background, bold);
+                        assert_eq!(
+                            sgr_foreground(spec.accent, mode, background, bold),
+                            direct,
+                            "owned cache mismatch for {} {mode:?} {background:?} bold={bold}",
+                            spec.display_name
+                        );
+                        assert_eq!(
+                            sgr_foreground_str(spec.accent, mode, background, bold),
+                            direct.as_deref(),
+                            "borrowed cache mismatch for {} {mode:?} {background:?} bold={bold}",
+                            spec.display_name
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,7 +1,8 @@
 //! Text for a terminal: cleaning, measuring, wrapping, styling.
 
 use crate::colors::{
-    resolve_model_accent, resolve_route_accent, sgr_foreground, Background, ColorMode, ModelAccent,
+    resolve_model_accent, resolve_route_accent, sgr_foreground_str, Background, ColorMode,
+    ModelAccent,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
@@ -119,19 +120,23 @@ impl TextStyle {
     }
 
     pub fn paint(&self, row: &Row) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(row.iter().map(|(_, text)| text.len() + 16).sum());
         for (s, text) in row {
             if let S::Pixel(top, bottom) = *s {
                 out += &self.pixel(top, bottom);
                 continue;
             }
             // A final check, so that no text can control the terminal or start a new line.
-            let text = if text.chars().any(is_unsafe) {
-                one_line(text)
+            let text = if has_unsafe(text) {
+                std::borrow::Cow::Owned(one_line(text))
             } else {
-                text.clone()
+                std::borrow::Cow::Borrowed(text.as_str())
             };
-            let text = if self.ascii { ascii(&text) } else { text };
+            let text = if self.ascii {
+                std::borrow::Cow::Owned(ascii(&text))
+            } else {
+                text
+            };
             let yarn = |n: &u8| YARN[*n as usize % YARN.len()];
             let owned_code: String;
             let code = match s {
@@ -144,9 +149,8 @@ impl TextStyle {
                     owned_code.as_str()
                 }
                 S::Model(accent) if self.color => {
-                    owned_code = sgr_foreground(*accent, self.color_mode, self.background, false)
-                        .unwrap_or_default();
-                    owned_code.as_str()
+                    sgr_foreground_str(*accent, self.color_mode, self.background, false)
+                        .unwrap_or_default()
                 }
                 S::Link(n) if self.color => {
                     owned_code = format!("4;38;5;{}", yarn(n));
@@ -171,9 +175,13 @@ impl TextStyle {
                 S::Found => "1;4",
             };
             if code.is_empty() || !self.attrs {
-                out += &text;
+                out.push_str(&text);
             } else {
-                out += &format!("\x1b[{code}m{text}\x1b[0m");
+                out.push_str("\x1b[");
+                out.push_str(code);
+                out.push('m');
+                out.push_str(&text);
+                out.push_str("\x1b[0m");
             }
         }
         out
@@ -214,10 +222,18 @@ fn ascii(text: &str) -> String {
 
 /// Sanitize before measuring, because a replacement can be wider than the original.
 fn sanitized(mut row: Row) -> Row {
-    for (_, t) in row.iter_mut().filter(|x| x.1.chars().any(is_unsafe)) {
+    for (_, t) in row.iter_mut().filter(|x| has_unsafe(&x.1)) {
         *t = one_line(t);
     }
     row
+}
+
+fn has_unsafe(text: &str) -> bool {
+    if text.is_ascii() {
+        text.bytes().any(|byte| byte.is_ascii_control())
+    } else {
+        text.chars().any(is_unsafe)
+    }
 }
 
 /// Characters that move the cursor, change colors, are invisible or reorder a line.
@@ -946,5 +962,36 @@ mod tests {
             painted_nc.contains("deepseek"),
             "text preserved under NO_COLOR: {painted_nc:?}"
         );
+    }
+
+    #[test]
+    fn painted_model_spans_match_cached_sgr_for_every_parameter_combination() {
+        // DESIGN.md CMD-11
+        use crate::colors::{sgr_foreground, MODEL_COLORS};
+        for spec in MODEL_COLORS {
+            for color_mode in [ColorMode::None, ColorMode::Ansi256, ColorMode::TrueColor] {
+                for background in [Background::Dark, Background::Light, Background::Unknown] {
+                    let style = TextStyle {
+                        color: color_mode != ColorMode::None,
+                        color_mode,
+                        background,
+                        attrs: true,
+                        ascii: false,
+                    };
+                    let row = vec![(S::Model(spec.accent), "x".to_string())];
+                    let expected = match sgr_foreground(spec.accent, color_mode, background, false)
+                    {
+                        Some(sgr) => format!("\x1b[{sgr}mx\x1b[0m"),
+                        None => "x".to_string(),
+                    };
+                    assert_eq!(
+                        style.paint(&row),
+                        expected,
+                        "{} {color_mode:?} {background:?}",
+                        spec.display_name
+                    );
+                }
+            }
+        }
     }
 }
