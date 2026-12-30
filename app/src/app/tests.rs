@@ -1518,15 +1518,9 @@ fn verify_emitted_stream(
             let params = &emitted[start + 2..i];
             i += 1;
             let allowed = match final_byte {
-                // SGR styling: reject hostile blink (`5`) unless it is the 256-color introducer
-                // immediately following `38` or `48`.
-                b'm' => {
-                    let parts: Vec<&str> = params.split(';').collect();
-                    parts.iter().enumerate().all(|(idx, p)| {
-                        p.bytes().all(|c| c.is_ascii_digit())
-                            && (*p != "5" || idx > 0 && matches!(parts[idx - 1], "38" | "48"))
-                    })
-                }
+                // SGR styling: parse extended color clauses (`38;5;n`, `38;2;r;g;b`, `48;...`)
+                // and Skein's own attributes, rejecting blink (`5`/`6`) and unknown SGR codes.
+                b'm' => is_allowed_sgr(params),
                 // Erase line (`K` / `2K`) and erase below (`J` / `0J`), plus `2J` only on alt-screen.
                 b'K' => matches!(params, "" | "0" | "2"),
                 b'J' => matches!(params, "" | "0") || (allow_alt_screen && params == "2"),
@@ -1564,6 +1558,49 @@ fn verify_emitted_stream(
         );
         i += ch.len_utf8();
     }
+}
+
+fn is_allowed_sgr(params: &str) -> bool {
+    if params.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = params.split(';').collect();
+    let mut i = 0;
+    while i < parts.len() {
+        let Ok(code) = parts[i].parse::<u16>() else {
+            return false;
+        };
+        match code {
+            38 | 48 => match parts.get(i + 1).copied() {
+                Some("5") => {
+                    if parts
+                        .get(i + 2)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .is_none()
+                    {
+                        return false;
+                    }
+                    i += 3;
+                }
+                Some("2") => {
+                    let valid_rgb = (2..=4).all(|off| {
+                        parts
+                            .get(i + off)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .is_some()
+                    });
+                    if !valid_rgb {
+                        return false;
+                    }
+                    i += 5;
+                }
+                _ => return false,
+            },
+            0..=4 | 7 | 30..=37 | 39 | 40..=47 | 49 | 90..=97 | 100..=107 => i += 1,
+            _ => return false,
+        }
+    }
+    true
 }
 
 // ---- 9. /model menu consent (Ctrl-S, disallowed route, readiness badges, web-without-search hint) ----
