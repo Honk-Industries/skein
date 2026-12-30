@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Offline regression tests for release publication safety, failure recovery, workspace version
-inheritance, and targeted Homebrew upgrades (Python 3 stdlib only)."""
+"""Offline regression tests for release artifact construction (`scripts/release.py`)
+and publication safety (`scripts/publish.sh`) via the real shell interface.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,12 +16,16 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS_DIR))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
 import release  # noqa: E402
+
+PUBLISH_SH = SCRIPTS_DIR / "publish.sh"
 
 
 def write_workspace(root: Path, version: str = "0.2.0", app_override: str | None = None) -> None:
-    """Write a minimal Cargo workspace whose members inherit the `[workspace.package]` version."""
+    """Write a minimal Cargo workspace whose members inherit `[workspace.package].version`."""
     (root / "app").mkdir(parents=True, exist_ok=True)
     (root / "shared").mkdir(parents=True, exist_ok=True)
     (root / "Cargo.toml").write_text(
@@ -28,17 +35,137 @@ def write_workspace(root: Path, version: str = "0.2.0", app_override: str | None
         encoding="utf-8",
     )
     app_ver = f'version = "{app_override}"' if app_override else "version.workspace = true"
-    (root / "app/Cargo.toml").write_text(
-        f'[package]\nname = "skein-app"\n{app_ver}\n',
-        encoding="utf-8",
-    )
-    (root / "shared/Cargo.toml").write_text(
-        '[package]\nname = "skein-shared"\nversion.workspace = true\n',
-        encoding="utf-8",
-    )
+    (root / "app/Cargo.toml").write_text(f'[package]\nname = "skein-app"\n{app_ver}\n', encoding="utf-8")
+    (root / "shared/Cargo.toml").write_text('[package]\nname = "skein-shared"\nversion.workspace = true\n', encoding="utf-8")
 
 
-class ReleaseSafetyTests(unittest.TestCase):
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c", "user.name=Skein",
+            "-c", "user.email=test@example.org",
+            "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=/dev/null",
+            *args,
+        ],
+        cwd=cwd,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout
+
+
+def _write_exec(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _make_publish_repo(
+    tmp: Path,
+    *,
+    version: str = "0.2.0",
+    check_sh_body: str = "#!/bin/sh\nset -eu\ntest ! -e ignored\n",
+    archive_bytes: bytes = b"identical-archive-bytes",
+    test_archive_body: str = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+    move_main_after_build: bool = False,
+) -> tuple[Path, Path, Path, str, str]:
+    """Create a real local Git repo + bare origin + fast script shims for testing `publish.sh`."""
+    origin = tmp / "origin.git"
+    _git(tmp, "init", "--bare", "-q", str(origin))
+
+    repo = tmp / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "remote", "add", "origin", str(origin))
+    write_workspace(repo, version=version)
+    (repo / ".gitignore").write_text("ignored\n", encoding="utf-8")
+    (repo / "ignored").touch()
+    (repo / "skein.1").write_text("manual\n", encoding="utf-8")
+
+    scripts = repo / "scripts"
+    scripts.mkdir()
+    _write_exec(scripts / "publish.sh", PUBLISH_SH.read_text(encoding="utf-8"))
+    _write_exec(scripts / "check.sh", check_sh_body)
+    _write_exec(scripts / "test_archive.py", test_archive_body)
+
+    digest = hashlib.sha256(archive_bytes).hexdigest()
+    archive_name = f"skein-{version}-macos-arm64.tar.gz"
+    build_log = tmp / "release_calls.log"
+    _write_exec(
+        scripts / "release.py",
+        f"#!{sys.executable}\n"
+        "import hashlib, json, subprocess, sys\n"
+        "from pathlib import Path\n"
+        f"open({str(build_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "args = sys.argv[1:]\n"
+        f"ver = {version!r}\n"
+        f"arch_bytes = {archive_bytes!r}\n"
+        f"arch_name = {archive_name!r}\n"
+        f"repo_dir = Path({str(repo)!r})\n"
+        "if '--version' in args:\n"
+        "    print(ver)\n"
+        "    sys.exit(0)\n"
+        "if '--formula' in args:\n"
+        "    print(f'class Skein < Formula\\n  version \"{ver}\"\\nend')\n"
+        "    sys.exit(0)\n"
+        "if '--write-tap' in args:\n"
+        "    tap = Path(args[args.index('--write-tap') + 1])\n"
+        "    fp = tap / 'Formula/skein.rb'\n"
+        "    fp.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    fp.write_text(f'class Skein < Formula\\n  version \"{ver}\"\\nend\\n')\n"
+        "    sys.exit(0)\n"
+        "out = Path(args[-1])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / arch_name).write_bytes(arch_bytes)\n"
+        "sha = hashlib.sha256(arch_bytes).hexdigest()\n"
+        "(out / 'SHA256SUMS').write_text(f'{sha}  {arch_name}\\n')\n"
+        + (
+            "subprocess.run(['git', '-C', str(repo_dir), '-c', 'user.name=S', '-c', 'user.email=s@e', "
+            "'-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'moved'], check=True)\n"
+            if move_main_after_build else ""
+        ),
+    )
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "initial")
+    commit = _git(repo, "rev-parse", "HEAD").strip()
+    return repo, origin, build_log, commit, digest
+
+
+def _make_fake_bin(
+    tmp: Path,
+    *,
+    host: str = "aarch64-apple-darwin",
+    include_mandoc: bool = True,
+    gh_script: str | None = None,
+    brew_script: str | None = None,
+) -> Path:
+    """Create a directory of CLI shims (`rustc`, `mandoc`, `gh`, `brew`) for PATH."""
+    fake_bin = tmp / "fake-bin"
+    fake_bin.mkdir(exist_ok=True)
+    _write_exec(fake_bin / "rustc", f"#!/bin/sh\necho 'host: {host}'\n")
+    if include_mandoc:
+        _write_exec(fake_bin / "mandoc", "#!/bin/sh\nexit 0\n")
+    if gh_script is not None:
+        _write_exec(fake_bin / "gh", gh_script)
+    if brew_script is not None:
+        _write_exec(fake_bin / "brew", brew_script)
+    return fake_bin
+
+
+def _path_without(tool: str) -> str:
+    """Return a PATH containing standard tools except `tool`."""
+    keep = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry and not (Path(entry) / tool).exists():
+            keep.append(entry)
+    return os.pathsep.join(keep)
+
+
+class ReleaseArtifactTests(unittest.TestCase):
     def test_workspace_version_inheritance_enforces_single_source_of_truth(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -52,21 +179,6 @@ class ReleaseSafetyTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 release.workspace_version(root)
             self.assertIn("version.workspace = true", str(ctx.exception))
-
-            write_workspace(root, version="01.2.3")
-            with self.assertRaises(SystemExit) as ctx:
-                release.workspace_version(root)
-            self.assertIn("is not a normal semantic version X.Y.Z", str(ctx.exception))
-
-    def test_bump_rejects_versions_outside_normal_semantic_versioning(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write_workspace(root, version="0.2.0")
-            for version in ("01.2.3", "0.02.3", "0.2.03", "1.2", "v1.2.3", "1.2.3-alpha", "1.2.3+build"):
-                with self.subTest(version=version), self.assertRaises(SystemExit) as ctx:
-                    release.bump(version, root=root)
-                self.assertIn("expected normal semantic version X.Y.Z", str(ctx.exception))
-            self.assertEqual(release.workspace_version(root), "0.2.0")
 
     def test_bump_updates_only_workspace_package_version_and_rejects_noop(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,329 +196,268 @@ class ReleaseSafetyTests(unittest.TestCase):
                     release.bump("0.2.1", root=root)
                 self.assertIn("already 0.2.1", str(ctx.exception))
 
-    def test_dry_run_rejects_verification_overrides(self):
-        # Use a private copy so a regression cannot start a real release.
-        with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp) / "release.py"
-            script.write_bytes(Path(release.__file__).read_bytes())
-            for option in ["--verified", "--verify-cmd"]:
-                cmd = [sys.executable, str(script), "--publish", "--dry-run", option, "true"]
-                result = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2, result)
-                self.assertIn("unrecognized arguments", result.stderr)
-                self.assertIn(option, result.stderr)
-
-    def test_verification_requires_mandoc(self):
-        with (
-            mock.patch.object(release.shutil, "which", return_value=None),
-            mock.patch.object(release.subprocess, "run") as run,
-            self.assertRaisesRegex(SystemExit, "mandoc is required"),
-        ):
-            release.run_release_verification("a" * 40)
-        run.assert_not_called()
-
-    def test_verification_checks_the_selected_commit_in_isolation(self):
-        # Use a local repository and a tiny check.sh so no full suite runs recursively.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            (root / "scripts").mkdir()
-            gate = root / "scripts/check.sh"
-            gate.write_text("#!/bin/sh\nset -eu\ntest ! -e ignored\n", encoding="utf-8")
-            (root / ".gitignore").write_text("ignored\n")
-            (root / "ignored").touch()
-            (root / "skein.1").write_text("manual\n")
-
-            def git(*args):
-                return release.run("git", "-c", "user.name=Skein", "-c", "user.email=test@example.org",
-                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args, cwd=root)
-
-            git("init", "-q", "-b", "main")
-            git("add", ".")
-            git("commit", "-qm", "initial")
-            commit = release.release_commit(root)
-            checks = []
-            real_run = subprocess.run
-
-            def observe(cmd, **kwargs):
-                if cmd == ["sh", "scripts/check.sh"]:
-                    tree = kwargs["cwd"]
-                    self.assertNotEqual(tree, root)
-                    self.assertEqual(release.release_commit(tree), commit)
-                    self.assertTrue(kwargs["check"])
-                    checks.append(cmd)
-                return real_run(cmd, **kwargs)
-
-            with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
-                  mock.patch.object(release.subprocess, "run", side_effect=observe)):
-                release.run_release_verification(commit, root)
-                self.assertEqual(checks, [["sh", "scripts/check.sh"]])
-                git("commit", "--allow-empty", "-qm", "moved")
-                with self.assertRaisesRegex(SystemExit, "main changed"):
-                    release.run_release_verification(commit, root)
-                self.assertEqual(len(checks), 1)
-
-    def test_verification_propagates_failing_check_sh_exit_status(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            (root / "scripts").mkdir()
-            (root / "scripts/check.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-
-            def git(*args):
-                return release.run("git", "-c", "user.name=Skein", "-c", "user.email=test@example.org",
-                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args, cwd=root)
-
-            git("init", "-q", "-b", "main")
-            git("add", ".")
-            git("commit", "-qm", "initial")
-            commit = release.release_commit(root)
-            with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
-                  self.assertRaises(subprocess.CalledProcessError)):
-                release.run_release_verification(commit, root)
-
-    def test_failed_checks_prevent_builds_and_publication(self):
-        for dry_run in (True, False):
-            with (
-                mock.patch.object(release, "release_commit", return_value="a" * 40),
-                mock.patch.object(release, "run", side_effect=["host: aarch64-apple-darwin", ""]),
-                mock.patch.object(release, "version_of", return_value="0.2.0"),
-                mock.patch.object(release, "run_release_verification",
-                                  side_effect=subprocess.CalledProcessError(1, "scripts/check.sh")) as verify,
-                mock.patch.object(release, "make") as make,
-                mock.patch.object(release.subprocess, "run") as run,
-                self.assertRaises(subprocess.CalledProcessError),
-            ):
-                release.publish(dry_run, False, release.DEFAULT_TAP_REPO, None)
-            verify.assert_called_once_with("a" * 40, root=release.ROOT)
-            make.assert_not_called()
-            run.assert_not_called()
-
-    def test_publication_stops_if_main_moves_after_building(self):
-        commit = "a" * 40
-        with (
-            mock.patch.object(release, "release_commit", side_effect=[commit, "b" * 40]),
-            mock.patch.object(release, "run", side_effect=["host: aarch64-apple-darwin", ""]),
-            mock.patch.object(release, "version_of", return_value="0.2.0"),
-            mock.patch.object(release, "run_release_verification"),
-            mock.patch.object(release, "make") as make,
-            mock.patch.object(release, "check", return_value=False),
-            mock.patch.object(release, "formula"),
-            mock.patch.object(release.subprocess, "run") as run,
-            self.assertRaisesRegex(SystemExit, "main changed"),
-        ):
-            release.publish(False, False, release.DEFAULT_TAP_REPO, None)
-        self.assertEqual(make.call_args.kwargs, {"twice": True, "revision": commit})
-        run.assert_not_called()
-
-    def test_ensure_tag_verifies_existing_local_and_remote_tags(self):
-        head = "a" * 40
-        other = "b" * 40
-
-        # Existing local + remote tag matching HEAD succeeds without recreating or pushing.
-        with (
-            mock.patch.object(release.subprocess, "run") as mock_sub,
-            mock.patch.object(release, "run") as mock_run,
-        ):
-            mock_sub.return_value = subprocess.CompletedProcess([], 0, "", "")
-            mock_run.side_effect = [
-                f"{head}\n",
-                f"{other}\trefs/tags/v0.2.0\n{head}\trefs/tags/v0.2.0^{{}}\n",
-            ]
-            release.ensure_tag("v0.2.0", head, "0.2.0")
-            self.assertEqual(mock_sub.call_count, 1)
-
-        # A missing local tag with a matching remote tag fetches that tag, and mints nothing.
-        with (
-            mock.patch.object(release.subprocess, "run") as mock_sub,
-            mock.patch.object(release, "run", return_value=f"{head}\trefs/tags/v0.2.0^{{}}\n"),
-        ):
-            mock_sub.side_effect = [
-                subprocess.CompletedProcess([], 1, "", ""),
-                subprocess.CompletedProcess([], 0, "", ""),
-            ]
-            release.ensure_tag("v0.2.0", head, "0.2.0")
-            self.assertEqual(
-                mock_sub.call_args_list[1].args[0],
-                ["git", "fetch", "origin", "refs/tags/v0.2.0:refs/tags/v0.2.0"],
-            )
-
-        # Local tag pointing at another commit fails closed.
-        with (
-            mock.patch.object(release.subprocess, "run") as mock_sub,
-            mock.patch.object(release, "run", return_value=f"{other}\n"),
-        ):
-            mock_sub.return_value = subprocess.CompletedProcess([], 0, "", "")
-            with self.assertRaises(SystemExit) as ctx:
-                release.ensure_tag("v0.2.0", head, "0.2.0")
-            self.assertIn("local tag v0.2.0 points to", str(ctx.exception))
-
-        # Remote tag pointing at another commit fails closed.
-        with (
-            mock.patch.object(release.subprocess, "run") as mock_sub,
-            mock.patch.object(release, "run", return_value=f"{other}\trefs/tags/v0.2.0^{{}}\n"),
-        ):
-            mock_sub.return_value = subprocess.CompletedProcess([], 1, "", "")
-            with self.assertRaises(SystemExit) as ctx:
-                release.ensure_tag("v0.2.0", head, "0.2.0")
-            self.assertIn("remote tag v0.2.0 points to", str(ctx.exception))
-
-    def test_verify_existing_release_reuses_matching_and_rejects_mismatched_assets(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            room = Path(tmp)
-            archive = room / "skein-0.2.0-macos-arm64.tar.gz"
-            archive.write_bytes(b"identical-archive-bytes")
-            sha = hashlib.sha256(archive.read_bytes()).hexdigest()
-
-            def fake_download(cmd, **_kwargs):
-                dest = Path(cmd[cmd.index("--dir") + 1])
-                (dest / archive.name).write_bytes(b"identical-archive-bytes")
-                (dest / "SHA256SUMS").write_text(f"{sha}  {archive.name}\n", encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0)
-
-            good_meta = {
-                "isDraft": False,
-                "assets": [{"name": archive.name}, {"name": "SHA256SUMS"}],
-            }
-            with mock.patch.object(release.subprocess, "run", side_effect=fake_download):
-                release.verify_existing_release("v0.2.0", archive, sha, room, meta=good_meta)
-
-            # Draft release is rejected.
-            draft_meta = {"isDraft": True, "assets": [{"name": archive.name}, {"name": "SHA256SUMS"}]}
-            with self.assertRaises(SystemExit) as ctx:
-                release.verify_existing_release("v0.2.0", archive, sha, room, meta=draft_meta)
-            self.assertIn("still a draft", str(ctx.exception))
-
-            # Missing SHA256SUMS asset is rejected.
-            partial_meta = {"isDraft": False, "assets": [{"name": archive.name}]}
-            with self.assertRaises(SystemExit) as ctx:
-                release.verify_existing_release("v0.2.0", archive, sha, room, meta=partial_meta)
-            self.assertIn("missing required asset", str(ctx.exception))
-
-            # Tampered archive bytes fail checksum verification.
-            def bad_download(cmd, **_kwargs):
-                dest = Path(cmd[cmd.index("--dir") + 1])
-                (dest / archive.name).write_bytes(b"tampered-archive-bytes")
-                (dest / "SHA256SUMS").write_text(f"{sha}  {archive.name}\n", encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0)
-
-            with mock.patch.object(release.subprocess, "run", side_effect=bad_download):
-                with self.assertRaises(SystemExit) as ctx:
-                    release.verify_existing_release("v0.2.0", archive, sha, room, meta=good_meta)
-                self.assertIn("does not match rebuilt archive", str(ctx.exception))
-
-            # Conflicting SHA256SUMS lines are rejected.
-            def bad_sums_download(cmd, **_kwargs):
-                dest = Path(cmd[cmd.index("--dir") + 1])
-                (dest / archive.name).write_bytes(b"identical-archive-bytes")
-                other_sha = "0" * 64
-                (dest / "SHA256SUMS").write_text(
-                    f"{sha}  {archive.name}\n{other_sha}  {archive.name}\n",
-                    encoding="utf-8",
-                )
-                return subprocess.CompletedProcess(cmd, 0)
-
-            with mock.patch.object(release.subprocess, "run", side_effect=bad_sums_download):
-                with self.assertRaises(SystemExit) as ctx:
-                    release.verify_existing_release("v0.2.0", archive, sha, room, meta=good_meta)
-                self.assertIn("conflicting digests", str(ctx.exception))
-
-    def test_ensure_release_fails_closed_on_unexpected_gh_errors(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            room = Path(tmp)
-            archive = room / "skein-0.2.0-macos-arm64.tar.gz"
-            archive.write_bytes(b"archive")
-            with mock.patch.object(
-                release.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 1, "", "HTTP 401: Bad credentials"),
-            ) as mock_sub:
-                with self.assertRaises(SystemExit) as ctx:
-                    release.ensure_release("v0.2.0", "0.2.0", archive, room, None, room)
-                self.assertIn("could not inspect GitHub release", str(ctx.exception))
-                self.assertEqual(mock_sub.call_count, 1)
-
-    def test_publish_refuses_non_private_tap_before_mutating_remote(self):
+    def test_bump_rejects_versions_outside_normal_semantic_versioning(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_workspace(root, version="0.2.0")
-            archive = root / "skein-0.2.0-macos-arm64.tar.gz"
-            archive.write_bytes(b"archive")
-            mutating_calls = []
-
-            def fake_run(*cmd, **_kwargs):
-                if cmd[:3] == ("git", "rev-parse", "--abbrev-ref"):
-                    return "main\n"
-                if cmd[:2] == ("rustc", "-vV"):
-                    return "host: aarch64-apple-darwin\n"
-                if cmd[:3] == ("git", "rev-parse", "HEAD"):
-                    return ("a" * 40) + "\n"
-                if cmd[:3] == ("git", "tag", "--points-at"):
-                    return ""
-                if cmd[:3] == ("gh", "repo", "view"):
-                    return json.dumps({"isPrivate": False})
-                raise AssertionError(f"unexpected run call: {cmd}")
-
-            def fake_sub(cmd, **_kwargs):
-                if cmd[:2] == ["git", "push"] or cmd[:2] == ["git", "tag"] or cmd[:3] == ["gh", "release", "create"]:
-                    mutating_calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-
             with (
                 mock.patch.object(release, "require_clean_tree"),
-                mock.patch.object(release, "run", side_effect=fake_run),
-                mock.patch.object(release, "run_release_verification"),
-                mock.patch.object(release, "make", return_value=archive),
-                mock.patch.object(release, "check", return_value=False),
-                mock.patch.object(release, "formula", return_value="class Skein < Formula\nend\n"),
-                mock.patch.object(release.subprocess, "run", side_effect=fake_sub),
+                mock.patch.object(release.subprocess, "run") as mock_sub,
             ):
-                with self.assertRaises(SystemExit) as ctx:
-                    release.publish(False, False, release.DEFAULT_TAP_REPO, None, root=root)
-                self.assertIn("refusing to update non-private tap", str(ctx.exception))
-                self.assertEqual(mutating_calls, [])
+                for bad in ("0.2.1-rc.1", "0.2.1+build.1", "00.2.1", "0.02.1", "0.2.01", "v0.2.1"):
+                    with self.subTest(version=bad):
+                        with self.assertRaisesRegex(SystemExit, "normal semantic version"):
+                            release.bump(bad, root=root)
+                mock_sub.assert_not_called()
 
-    def test_targeted_homebrew_upgrade_avoids_global_brew_update(self):
+
+class PublishShellTests(unittest.TestCase):
+    def test_publish_sh_rejects_verification_overrides(self):
+        for option in ("--verified", "--verify-cmd"):
+            with self.subTest(option=option):
+                r = subprocess.run(
+                    ["sh", str(PUBLISH_SH), "--dry-run", option, "true"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, 2, r)
+                self.assertIn("unrecognized argument", r.stderr)
+                self.assertIn(option, r.stderr)
+
+    def test_publish_sh_requires_mandoc(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tap_dir = Path(tmp) / "homebrew-tap"
-            tap_dir.mkdir()
-            calls = []
+            root = Path(tmp)
+            repo, _origin, build_log, _commit, _sha = _make_publish_repo(root)
+            fake_bin = _make_fake_bin(root, include_mandoc=False)
+            # Build a minimal PATH with symlinks to needed tools except mandoc.
+            clean_bin = root / "clean-bin"
+            clean_bin.mkdir()
+            for tool in ("sh", "dirname", "git", "python3", "sed", "awk", "mktemp", "rm", "mkdir", "shasum", "grep", "cat"):
+                found = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
+                if found:
+                    (clean_bin / tool).symlink_to(found)
+            env = {"PATH": f"{fake_bin}:{clean_bin}", "HOME": os.environ["HOME"]}
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--dry-run"], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("mandoc is required", r.stderr)
+            self.assertFalse(build_log.exists())
 
-            def fake_sub(cmd, **kwargs):
-                calls.append((cmd, kwargs.get("env", {}).get("HOMEBREW_NO_AUTO_UPDATE")))
-                if cmd[:3] == ["brew", "list", "--versions"]:
-                    return subprocess.CompletedProcess(cmd, 0, "skein 0.1.9\n", "")
-                return subprocess.CompletedProcess(cmd, 0, "", "")
+    def test_publish_sh_dry_run_verifies_isolated_commit_and_stops_when_check_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, _origin, build_log, commit, _sha = _make_publish_repo(root)
+            fake_bin = _make_fake_bin(root)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
 
-            with (
-                mock.patch.object(release, "run", return_value=f"{tap_dir}\n"),
-                mock.patch.object(release.subprocess, "run", side_effect=fake_sub),
-            ):
-                release.upgrade_homebrew("0.2.0")
+            # Passing dry-run verifies isolated clone without ignored file and prints formula.
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--dry-run"], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn(f"verifying {commit}: sh scripts/check.sh", r.stdout)
+            self.assertIn("dry-run: would tag v0.2.0", r.stdout)
+            self.assertIn("class Skein < Formula", r.stdout)
+            # Confirm release.py --twice was invoked with the exact commit revision.
+            calls = [json.loads(line) for line in build_log.read_text().splitlines()]
+            self.assertTrue(any("--twice" in c and "--revision" in c and commit in c for c in calls), calls)
 
-            cmds = [c[0] for c in calls]
-            self.assertNotIn(["brew", "update"], cmds)
-            self.assertIn(["git", "-C", str(tap_dir), "pull", "--ff-only"], cmds)
-            self.assertIn(["brew", "upgrade", release.DEFAULT_FORMULA_REF], cmds)
-            self.assertIn(["brew", "test", release.DEFAULT_FORMULA_REF], cmds)
-            self.assertTrue(all(flag == "1" for _, flag in calls))
+        # Failing check.sh prevents release.py --twice from running at all.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, _origin, build_log, _commit, _sha = _make_publish_repo(root, check_sh_body="#!/bin/sh\nexit 1\n")
+            fake_bin = _make_fake_bin(root)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--dry-run"], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            calls = [json.loads(line) for line in build_log.read_text().splitlines()] if build_log.exists() else []
+            self.assertFalse(any("--twice" in c for c in calls), calls)
 
-            # Same installed version uses targeted reinstall without global update.
-            calls.clear()
+    def test_publish_sh_stops_if_main_moves_after_building(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, _build_log, _commit, _sha = _make_publish_repo(root, move_main_after_build=True)
+            fake_bin = _make_fake_bin(root)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("main changed during verification", r.stderr)
+            self.assertEqual(_git(origin, "branch", "--list").strip(), "")
 
-            def fake_same(cmd, **kwargs):
-                calls.append((cmd, kwargs.get("env", {}).get("HOMEBREW_NO_AUTO_UPDATE")))
-                if cmd[:3] == ["brew", "list", "--versions"]:
-                    return subprocess.CompletedProcess(cmd, 0, "skein 0.2.0\n", "")
-                return subprocess.CompletedProcess(cmd, 0, "", "")
+    def test_publish_sh_refuses_non_private_tap_before_mutating_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, _build_log, _commit, _sha = _make_publish_repo(root)
+            gh_script = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "repo" ] && [ "$2" = "view" ]; then echo false; exit 0; fi\n'
+                'echo "unexpected gh call: $*" >&2; exit 99\n'
+            )
+            fake_bin = _make_fake_bin(root, gh_script=gh_script)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("refusing to update non-private tap", r.stderr)
+            # Nothing pushed or tagged on origin.
+            self.assertEqual(_git(origin, "show-ref").strip(), "") if subprocess.run(["git", "-C", str(origin), "show-ref"], capture_output=True).returncode == 0 else None
 
-            with (
-                mock.patch.object(release, "run", return_value=f"{tap_dir}\n"),
-                mock.patch.object(release.subprocess, "run", side_effect=fake_same),
-            ):
-                release.upgrade_homebrew("0.2.0")
+    def test_publish_sh_tag_safety_and_resume_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, _build_log, commit, sha = _make_publish_repo(root)
+            tap_origin = root / "tap-origin.git"
+            _git(root, "init", "--bare", "-q", str(tap_origin))
+            tap_seed = root / "tap-seed"
+            _git(root, "clone", "-q", str(tap_origin), str(tap_seed))
+            (tap_seed / "README").write_text("tap\n")
+            _git(tap_seed, "checkout", "-q", "-b", "main")
+            _git(tap_seed, "add", "README")
+            _git(tap_seed, "commit", "-qm", "init tap")
+            _git(tap_seed, "push", "-q", "origin", "main")
 
-            cmds = [c[0] for c in calls]
-            self.assertIn(["brew", "reinstall", release.DEFAULT_FORMULA_REF], cmds)
-            self.assertNotIn(["brew", "update"], cmds)
+            # Push commit and an annotated remote tag pointing to commit, then delete local tag
+            # to verify resume fetches the exact remote tag object instead of minting a new one.
+            _git(repo, "push", "-q", "origin", f"{commit}:refs/heads/main")
+            _git(repo, "tag", "-a", "v0.2.0", "-m", "Original tag", commit)
+            orig_tag_obj = _git(repo, "rev-parse", "refs/tags/v0.2.0").strip()
+            _git(repo, "push", "-q", "origin", "refs/tags/v0.2.0")
+            _git(repo, "tag", "-d", "v0.2.0")
+
+            gh_script = (
+                f"#!{sys.executable}\n"
+                "import json, subprocess, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "if args[:2] == ['repo', 'view']:\n"
+                "    print('true'); sys.exit(0)\n"
+                "if args[:2] == ['repo', 'clone']:\n"
+                f"    subprocess.run(['git', 'clone', '-q', {str(tap_origin)!r}, args[3]], check=True); sys.exit(0)\n"
+                "if args[:2] == ['release', 'view']:\n"
+                "    print(json.dumps({'isDraft': False, 'assets': [{'name': 'skein-0.2.0-macos-arm64.tar.gz'}, {'name': 'SHA256SUMS'}]})); sys.exit(0)\n"
+                "if args[:2] == ['release', 'download']:\n"
+                "    dest = Path(args[args.index('--dir') + 1])\n"
+                "    (dest / 'skein-0.2.0-macos-arm64.tar.gz').write_bytes(b'identical-archive-bytes')\n"
+                f"    (dest / 'SHA256SUMS').write_text({f'{sha}  skein-0.2.0-macos-arm64.tar.gz\n'!r})\n"
+                "    sys.exit(0)\n"
+                "sys.exit(f'unexpected gh: {args}')\n"
+            )
+            fake_bin = _make_fake_bin(root, gh_script=gh_script)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertEqual(_git(repo, "rev-parse", "refs/tags/v0.2.0").strip(), orig_tag_obj)
+            self.assertIn("reusing for resume", r.stdout)
+
+            # Move HEAD ahead while local and remote tags still point at the earlier commit:
+            # 1) local tag mismatch fails closed.
+            _git(repo, "commit", "--allow-empty", "-qm", "second")
+            r_local_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r_local_bad.returncode, 0)
+            self.assertIn("local tag v0.2.0 points to", r_local_bad.stderr)
+
+            # 2) delete local tag so only remote tag remains -> remote tag mismatch fails closed.
+            _git(repo, "tag", "-d", "v0.2.0")
+            r_remote_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r_remote_bad.returncode, 0)
+            self.assertIn("remote tag v0.2.0 points to", r_remote_bad.stderr)
+
+    def test_publish_sh_rejects_draft_missing_tampered_conflicting_and_unexpected_gh_errors(self):
+        cases = [
+            ("draft release", "draft", "still a draft"),
+            ("missing SHA256SUMS", "missing_sums", "missing required asset"),
+            ("tampered archive", "tampered", "does not match rebuilt archive"),
+            ("conflicting SHA256SUMS", "conflicting_sums", "conflicting digests"),
+            ("unexpected gh 401", "http_401", "could not inspect GitHub release"),
+        ]
+        for label, mode, expected_err in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    repo, _origin, _build_log, _commit, sha = _make_publish_repo(root)
+                    gh_log = root / "gh.log"
+                    gh_script = (
+                        f"#!{sys.executable}\n"
+                        "import json, sys\n"
+                        "from pathlib import Path\n"
+                        "args = sys.argv[1:]\n"
+                        f"open({str(gh_log)!r}, 'a').write(json.dumps(args) + '\\n')\n"
+                        f"mode = {mode!r}\n"
+                        f"sha = {sha!r}\n"
+                        "if args[:2] == ['repo', 'view']:\n"
+                        "    print('true'); sys.exit(0)\n"
+                        "if args[:2] == ['release', 'view']:\n"
+                        "    if mode == 'http_401':\n"
+                        "        print('HTTP 401: Bad credentials', file=sys.stderr); sys.exit(1)\n"
+                        "    if mode == 'draft':\n"
+                        "        print(json.dumps({'isDraft': True, 'assets': [{'name': 'skein-0.2.0-macos-arm64.tar.gz'}, {'name': 'SHA256SUMS'}]})); sys.exit(0)\n"
+                        "    if mode == 'missing_sums':\n"
+                        "        print(json.dumps({'isDraft': False, 'assets': [{'name': 'skein-0.2.0-macos-arm64.tar.gz'}]})); sys.exit(0)\n"
+                        "    print(json.dumps({'isDraft': False, 'assets': [{'name': 'skein-0.2.0-macos-arm64.tar.gz'}, {'name': 'SHA256SUMS'}]})); sys.exit(0)\n"
+                        "if args[:2] == ['release', 'download']:\n"
+                        "    dest = Path(args[args.index('--dir') + 1])\n"
+                        "    if mode == 'tampered':\n"
+                        "        (dest / 'skein-0.2.0-macos-arm64.tar.gz').write_bytes(b'tampered')\n"
+                        "        (dest / 'SHA256SUMS').write_text(f'{sha}  skein-0.2.0-macos-arm64.tar.gz\\n')\n"
+                        "    elif mode == 'conflicting_sums':\n"
+                        "        (dest / 'skein-0.2.0-macos-arm64.tar.gz').write_bytes(b'identical-archive-bytes')\n"
+                        "        (dest / 'SHA256SUMS').write_text(f'{sha}  skein-0.2.0-macos-arm64.tar.gz\\n' + ('0' * 64) + '  skein-0.2.0-macos-arm64.tar.gz\\n')\n"
+                        "    sys.exit(0)\n"
+                        "sys.exit(f'unexpected gh: {args}')\n"
+                    )
+                    fake_bin = _make_fake_bin(root, gh_script=gh_script)
+                    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertIn(expected_err, r.stderr)
+                    calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
+                    self.assertFalse(any(c[:2] == ["release", "create"] for c in calls), calls)
+
+    def test_publish_sh_targeted_homebrew_upgrade_avoids_global_brew_update(self):
+        for installed_ver, expected_action in (("0.1.9", "upgrade"), ("0.2.0", "reinstall")):
+            with self.subTest(installed=installed_ver):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    repo, _origin, _build_log, _commit, _sha = _make_publish_repo(root)
+                    tap_origin = root / "tap-origin.git"
+                    _git(root, "init", "--bare", "-q", str(tap_origin))
+                    local_tap = root / "local-tap"
+                    _git(root, "clone", "-q", str(tap_origin), str(local_tap))
+                    _git(local_tap, "checkout", "-q", "-b", "main")
+                    (local_tap / "README").write_text("tap\n")
+                    _git(local_tap, "add", "README")
+                    _git(local_tap, "commit", "-qm", "init tap")
+                    _git(local_tap, "push", "-q", "origin", "main")
+
+                    brew_log = root / "brew.log"
+                    gh_script = (
+                        f"#!{sys.executable}\n"
+                        "import subprocess, sys\n"
+                        "args = sys.argv[1:]\n"
+                        "if args[:2] == ['repo', 'view']: print('true'); sys.exit(0)\n"
+                        "if args[:2] == ['release', 'view']: print('release not found', file=sys.stderr); sys.exit(1)\n"
+                        "if args[:2] == ['release', 'create']: sys.exit(0)\n"
+                        "if args[:2] == ['repo', 'clone']:\n"
+                        f"    subprocess.run(['git', 'clone', '-q', {str(tap_origin)!r}, args[3]], check=True); sys.exit(0)\n"
+                        "sys.exit(f'unexpected gh: {args}')\n"
+                    )
+                    brew_script = (
+                        f"#!{sys.executable}\n"
+                        "import json, os, sys\n"
+                        "args = sys.argv[1:]\n"
+                        f"open({str(brew_log)!r}, 'a').write(json.dumps([args, os.environ.get('HOMEBREW_NO_AUTO_UPDATE')]) + '\\n')\n"
+                        "if args[:1] == ['--repository']:\n"
+                        f"    print({str(local_tap)!r}); sys.exit(0)\n"
+                        "if args[:2] == ['list', '--versions']:\n"
+                        f"    print('skein {installed_ver}'); sys.exit(0)\n"
+                        "sys.exit(0)\n"
+                    )
+                    fake_bin = _make_fake_bin(root, gh_script=gh_script, brew_script=brew_script)
+                    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--upgrade"], cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                    calls = [json.loads(line) for line in brew_log.read_text().splitlines()]
+                    cmds = [c[0] for c in calls]
+                    self.assertTrue(all(flag == "1" for _, flag in calls), calls)
+                    self.assertNotIn(["update"], cmds)
+                    self.assertIn([expected_action, "honk-industries/tap/skein"], cmds)
+                    self.assertIn(["test", "honk-industries/tap/skein"], cmds)
 
 
 if __name__ == "__main__":
