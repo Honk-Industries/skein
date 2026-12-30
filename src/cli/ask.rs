@@ -2514,6 +2514,8 @@ fn fill_route_metadata(out: &mut Value, raw: &Value) {
         Some("subscription") => Some("ChatGPT plan".to_string()),
         Some("local") => Some("this computer".to_string()),
         Some("metered") => {
+            // Prices are strings in the route file, and only values that parse as picos are trusted, so an
+            // unknown price is reported rather than a wrong one.
             let input = raw["price"]["input_usd"]
                 .as_str()
                 .filter(|s| skein::price::picos(s).is_some());

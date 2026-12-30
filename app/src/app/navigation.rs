@@ -990,9 +990,8 @@ impl App {
         }
     }
 
-    /// Quick OpenCode-style backgrounding: save the active thread's draft, selection, reading position,
-    /// and sub-page, keep following active work without polling, and return to the start screen ready
-    /// for a new task.
+    /// Background the active thread: save its draft, selection, reading position, and sub-page, keep
+    /// following its active work without polling, and return to the start screen ready for a new task.
     pub(super) fn background_current(&mut self) {
         let Some(who) = self.destination().who().map(str::to_string) else {
             self.restore_or_choose_background();

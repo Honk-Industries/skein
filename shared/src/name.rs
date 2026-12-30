@@ -108,14 +108,20 @@ const NOISE: &[&str] = &[
     "yml", "src",
 ];
 
-/// Strip English apostrophe contractions (`let's` → `let`, `don't` → `don`) before tokenizing so
-/// standalone single-letter names such as `t/one` are preserved verbatim.
+/// Strip English apostrophe contractions (`let's` → `let`, `don't` → `don`) before tokenizing.
+///
+/// Without this step the `s` and `t` tails would look like separate single-letter words and would have to
+/// be listed among the noise tokens, which would also discard genuine single-letter names such as the `t`
+/// in `t/one`.
 fn strip_contractions(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\'' || c == '\u{2019}' {
             let rest: String = chars.clone().take(3).collect();
+            // Drop a suffix only at a word boundary: the character after it must be absent or
+            // non-alphanumeric, so `let's` loses its `s` while a word that merely starts with the same
+            // letters keeps them.
             let drop_len = ["re", "ve", "ll"]
                 .iter()
                 .find(|s| {

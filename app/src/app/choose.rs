@@ -23,6 +23,13 @@ fn item(name: &str) -> Item {
     }
 }
 
+/// Compare the role a thread would leave (`from`) with the role it would enter (`to`), and describe the
+/// change for the confirmation shown before a fork.
+///
+/// Returns whether the switch increases permissions, and the text to present. When both role pages are
+/// available, their settings are compared as well, which catches access that the summarized `Choice` does
+/// not show, such as a raised limit or an added MCP server. `folder` names the directory in which file
+/// access is granted.
 fn describe_role_transition(
     from: Option<&Choice>,
     to: &Choice,
@@ -36,6 +43,8 @@ fn describe_role_transition(
     let from_search = from.is_some_and(|r| r.search);
     let where_text = folder.map_or(String::new(), |f| format!(" in {f}"));
     let mut gained = Vec::new();
+    // Both `Change` and `ChangeElsewhere` write files, but only `Change` writes in the current directory.
+    // A role that already writes there gains nothing; every other move to a writing role does.
     match (from_files, to_files) {
         (Some(Files::Change), Some(Files::Change)) => {}
         (Some(Files::ChangeElsewhere), Some(Files::Change)) => {
@@ -915,6 +924,8 @@ impl App {
         }
         let role = self.granting_role.clone();
         let current_default_metered = allowed_routes.first().is_some_and(|c| c.metered);
+        // A metered default would charge every new thread without a per-thread choice, so treat the change
+        // as a permission increase and send the user to `/role` to confirm it.
         if target_route.as_ref().is_some_and(|c| c.metered) && !current_default_metered {
             self.note = Some(format!(
                 "Setting metered route {route} as default adds permissions (new threads spend money by default). Use /role {role} → Lead model to confirm."
@@ -1397,6 +1408,13 @@ impl App {
         }
     }
 
+    /// Prepare the `Shift-Tab` role-switch confirmation for the open thread `who`.
+    ///
+    /// `after_role` is the role offered the last time, so a repeated `Shift-Tab` advances past it. The
+    /// confirmation stores a snapshot of the thread (entry count and journal records) and of the target
+    /// role's settings, together with the permission delta from `describe_role_transition` and any route
+    /// change the switch would cause. `role_switch_key` compares both snapshots with the current state
+    /// before forking, so the user consents only to what was displayed.
     fn open_role_switch_confirm(&mut self, who: &str, after_role: Option<&str>) {
         let Some(agent) = self.m.get(who).cloned() else {
             return;
@@ -1514,6 +1532,11 @@ impl App {
         self.note = None;
     }
 
+    /// Handle a key while the `Shift-Tab` role-switch confirmation is shown. `BackTab` reopens the
+    /// confirmation for the next role, and `Esc` cancels it. `Enter` forks the thread into the new role,
+    /// but first re-reads the thread state and the target role's settings from disk and proceeds only if
+    /// both still match the snapshot taken when the confirmation opened. Any other key leaves the
+    /// confirmation open.
     pub(super) fn role_switch_key(&mut self, key: Key) {
         let Some(mut confirm) = self.role_switch_confirm.take() else {
             return;

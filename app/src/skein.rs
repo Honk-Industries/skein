@@ -116,7 +116,7 @@ pub struct Skein {
     ended: Vec<(String, String)>,
     /// Threads that could not be read for a search, with the reason.
     unread: HashMap<String, String>,
-    /// The models available for a new thread, and the one selected.
+    /// The models available for a new thread, with the selected one marked.
     new_thread_models: Result<Vec<Choice>, Failure>,
     chosen: Option<String>,
     pinned: Option<String>,
@@ -664,6 +664,8 @@ impl Skein {
     /// were created while the lead ran in the background (so they are not yet in `self.all`).
     fn read_subagents(&mut self, who: &str) -> Result<(), String> {
         let mut names: Vec<String> = Vec::new();
+        // Names found in the thread list must exist on disk, so a failure to read one is reported below;
+        // names seen only in the lead's events may have been rejected before creating a journal.
         let mut known_in_list: std::collections::HashSet<String> = std::collections::HashSet::new();
         for assignment in &self.all {
             let stale = assignment.all.is_none()
