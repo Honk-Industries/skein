@@ -121,7 +121,7 @@ $ skein fork -b 3 parser              # only branch the history
 
 ## Approved guarantee text
 
-This text is quoted for the record and is not in force. Each stage moves the rules that it implements into `DESIGN.md`, with tests that cite their IDs, starting with stage 3. A link then replaces the moved text here. The uppercase keywords have the meanings defined by BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) once a rule is in `DESIGN.md`.
+This text is quoted for the record and is not in force. Each stage moves the rules that it implements into `DESIGN.md`, with tests that cite their IDs, starting with stage 2. A link then replaces the moved text here. The uppercase keywords have the meanings defined by BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) once a rule is in `DESIGN.md`.
 
 - **PERM-01** Only the user's own settings, commands or confirmation MAY increase a thread's access.
 - **PERM-02** A project MAY supply only prompt text, which the user MUST select or allow by name.
@@ -136,7 +136,7 @@ This text is quoted for the record and is not in force. Each stage moves the rul
 
 CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 say "the thread's access" instead of "role". The owner reviews their exact wording before stage 3.
 
-The rules in JRN, COST, CTX, DEL, and WORK, and WEB-02 to WEB-09, stay unchanged. In CMD, only CMD-01 changes its wording, because it refers to roles.
+The rules in JRN, COST, CTX, DEL, and WORK, and WEB-02 to WEB-09, stay unchanged, except the words "role prompt" in WEB-02, which follow the new definition of Role. In CMD, only CMD-01 changes its wording, because it refers to roles.
 
 ## Removals
 
@@ -171,11 +171,11 @@ Correctness, security, and accurate accounting take precedence, as `DESIGN.md` s
 - **One pass over the journal:** `Thread::terms` searches backward through the records at each call, and `Thread::next` searches again. The current and earlier access should be derived once during replay and reused while the journal is unchanged.
 - **One resolution of settings:** a thread continues from its journal, so it does not need to resolve its role. Removing `like`, per-role route lists, and specialist intersections also removes the repeated role and route resolution that the review lists as remaining work.
 - **No process for a comparison:** the engine reports a thread's current access in the document that the application already reads. Marking a choice with `Shift-Tab` starts no process and does not read the journal again.
-- **Linear comparison:** `Access::diff` takes time proportional to the sizes of the two values, except for path containment, where the lists are short.
-- **Fewer uncached tokens:** the access note keeps the request prefix unchanged when files or limits change. This affects cost, energy, and time, and the three are measured separately.
+- **Linear comparison:** `Access::diff` takes time proportional to the sizes of the two values, except for path containment, where the lists are short. Containment compares the recorded canonical paths as text; a consent check does not resolve paths on disk.
+- **Fewer uncached tokens:** the access note keeps the request prefix unchanged when files or limits change. This affects cost, energy, and time, and the three are measured separately. Recorded cached tokens (COST-08) will confirm or refute this in real use.
 - **Idle use stays at zero:** access changes need no daemon, timer, or polling.
 
-Stages 2, 3, and 5 are compared with release builds of the preceding commit: replay of a large journal, `skein list`, `show -j`, start of a turn, and a switch in the application. Tests count journal reads and process starts instead of asserting times. A regression is investigated as a defect, as [`AGENTS.md`](../../AGENTS.md) requires, and resolved before the next stage.
+Stages 2, 3, 4, and 5 are compared with release builds of the preceding commit: replay of a large journal, `skein list`, `show -j`, start of a turn, and a switch in the application. Tests count journal reads and process starts instead of asserting times. A regression is investigated as a defect, as [`AGENTS.md`](../../AGENTS.md) requires, and resolved before the next stage.
 
 ## Open questions and risks
 
@@ -184,12 +184,21 @@ These points were added after the approval. They do not change the approved guar
 ### Details to settle
 
 - **Directory:** `Access` does not list the thread's directory. The directory can stay in `Terms`, but consent and the check of pending commands must compare it, as the current check does.
-- **Increases:** stage 1 defines for each field what counts as an increase. Paths are compared by containment, not as text. A missing limit or spending threshold never counts as lower than a recorded one.
-- **Time limits:** roles store seconds, and the example uses minutes. Some values cannot be converted exactly. Keeping seconds avoids this.
+- **Increases:** stage 1 defines for each field what counts as an increase. Paths are compared by containment of the recorded canonical paths, not by equality. A missing limit or spending threshold never counts as lower than a recorded one.
+- **Time limits:** roles store seconds, and the example uses minutes. Some values cannot be converted exactly. Keeping seconds avoids this; the example and the converter mapping should use seconds.
 - **Stages 2 and 3:** roles keep their authority until stage 4. From stage 2, the recorded access already takes precedence over a later edit of the role.
-- **"This turn" in stage 6:** a message queued during a turn joins that turn. The permission therefore ends with the turn, not with the next message.
-- **Missing text:** the new wording of CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 is not written. The definition of "Role", REQ-05, and the architecture sections about permissions, roles, and routes also need review. The owner reviews all of it before stage 3.
-- **Rule numbers:** the new PERM-04 states a different rule, and `DESIGN.md` forbids reusing a retired ID. The proposal is to retire PERM-04 and give the new rule the next unused number. PERM-02, PERM-03, and PERM-06 keep their subjects and numbers. The owner decides this with the missing text.
+- **Old records:** whether the flat `Terms` fields are accepted only when reading and every new record writes `Access`, or both shapes may be written to old threads.
+- **Old threads and limits:** taking the default limits for a record that lacks them can raise a limit the old role set lower. Migration can take the lower of the old role's limit and the default, because the role files still exist then.
+- **Increasing during work:** an explicit increase from another terminal while the worker has a journaled command pending is not covered by the reduction rule. Either the increase waits for the turn or the pending command does not run.
+- **Provider confirmation:** the design replaces per-role provider lists with confirmation of each new provider for a thread. Where the confirmation is recorded, whether a fork inherits it, and how a new thread's first send and a subagent's first use obtain it are not yet specified.
+- **New thread and provider confirmation:** whether choosing the model on the new-thread screen is the confirmation that PERM-07 requires before the first send, or whether the first send asks.
+- **Subagent models and providers:** a role's subagent list allows models; a provider still needs confirmation before it receives thread material. The first subagent on an unconfirmed provider asks.
+- **Stage 6 record:** "this turn" is a scoped grant with an expiry. Either reserve it in the record design or state that stage 6 adds a record type. A message queued during a turn joins that turn, so the permission ends with the turn, not with the next message.
+- **`-C` display:** moving the thread's own directory removes the old one from the view. The diff should show the removal as well as the addition.
+- **`skein set` names:** the syntax for naming a spending threshold or a provider when the command has to print the command that names everything.
+- **PERM-01:** "settings" seed new threads; existing threads change only by command or confirmation. The wording needs review before the rule moves.
+- **Missing text:** the new wording of CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01, and the words "role prompt" in WEB-02, are not written. The definition of "Role", REQ-05, and the architecture sections about permissions, roles, and routes also need review. The owner reviews all of it before stage 3.
+- **Rule numbers:** the new PERM-04 states a different rule, and `DESIGN.md` forbids reusing a retired ID. The proposal is to retire PERM-04 and give the new rule the next unused number. PERM-02, PERM-03, and PERM-06 keep their subjects and numbers. The new rule lands with stage 2, when recorded access takes precedence over the role. The owner decides this with the missing text.
 
 ### Unverified assumptions
 
