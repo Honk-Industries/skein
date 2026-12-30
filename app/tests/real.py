@@ -161,6 +161,34 @@ class Home:
         return out
 
 
+def unwrap_soft_wrapped(text):
+    """Reconstruct path tokens split across terminal rows while preserving intentional newlines."""
+    lines = text.splitlines()
+    out = []
+    for raw in lines:
+        if out and raw.startswith(" "):
+            prev_core = re.sub(r"\s{2,}\d{2}:\d{2}$", "", out[-1]).rstrip()
+            nxt = raw.lstrip()
+            last_token = prev_core.split()[-1] if prev_core.split() else ""
+            is_new_row = (
+                not nxt
+                or bool(re.match(r"^(?:[a-z_]+:\s|[%›●─│]|Enter\s)", nxt))
+            )
+            if prev_core and not is_new_row:
+                if prev_core[-1] in "/.-_\\":
+                    out[-1] = prev_core + nxt
+                    continue
+                if "/" in last_token and "│" not in prev_core:
+                    # A complete file path (e.g. ending with `.png`) wrapped at whitespace
+                    # needs a space before the following word; mid-segment breaks do not.
+                    complete_path = bool(re.search(r"\.[A-Za-z0-9]{1,5}$", last_token))
+                    sep = " " if complete_path else ""
+                    out[-1] = prev_core + sep + nxt
+                    continue
+        out.append(raw)
+    return "\n".join(out)
+
+
 class Window(check.T):
     def __init__(self, home, w=100, h=34, args="", shell=False, env="", desk=True, folder=None):
         self.dir, self.env = home.dir, home.env
@@ -181,6 +209,9 @@ class Window(check.T):
 
     def flat(self):
         return " ".join(self.screen().split())
+
+    def unwrapped(self):
+        return unwrap_soft_wrapped(self.screen())
 
 
 def wait_for(is_so, seconds=20):
@@ -2207,7 +2238,38 @@ def editing(url):
     ok("a message is not sent if its image no longer exists", "Not sent yet." in t.flat() and Model.asked == n, t.screen())
     Model.replies[:] = ["No idea."]
     t.key("Enter", wait=0)
-    ok("a path within a sentence is not attached as an image", t.until("No idea\\.") and "/out.png and" in t.flat().split("Much.")[1] and "[at 7" not in t.flat().split("Much.")[1], t.screen())
+    replied = t.until("No idea\\.") is not None
+    last_user = next((m["content"] for m in reversed(Model.bodies[-1]["messages"]) if m["role"] == "user"), None) if Model.bodies else None
+    after_much = t.unwrapped().split("Much.")[-1]
+    ok(
+        "a path within a sentence is not attached as an image",
+        replied
+        and isinstance(last_user, str)
+        and f"{h.work}/out.png and" in last_user
+        and "/out.png and" in after_much
+        and "[at 7" not in after_much,
+        t.screen(),
+    )
+    # Regression fixture: verify unwrap_soft_wrapped handles a deliberately long TMPDIR path
+    # across mid-token wraps, word-boundary wraps, and intentional newlines.
+    long_dir = "/private/var/folders/aa/example000000000000000000000000/T/long-tmpdir-regression-fixture-0123456789-abcdefghijklmnopqrstuvwxyz"
+    wrapped_fixture = (
+        f"  % Why no {long_dir}/         01:43\n"
+        f"    work/out.\n"
+        f"    png and {long_dir}/work/other.png\n"
+        f"    and {long_dir}/work/third.png\n\n"
+        f"    command: {long_dir}/\n"
+        f"    mock-mcp.py\n"
+        f"    args: (none)\n"
+        f"    env_allow: (none)\n"
+    )
+    unwrapped_fixture = unwrap_soft_wrapped(wrapped_fixture)
+    ok(
+        "soft-wrapped long temporary directory paths reconstruct while preserving field newlines",
+        f"{long_dir}/work/out.png and {long_dir}/work/other.png and {long_dir}/work/third.png" in unwrapped_fixture
+        and f"command: {long_dir}/mock-mcp.py\n    args: (none)\n    env_allow: (none)" in unwrapped_fixture,
+        unwrapped_fixture,
+    )
     # Interrupted while an image is being sent.
     Model.replies[:] = [{"command": "echo 1 > half"}, {"command": "sleep 60"}, "Never."]
     t.type("Make half of it")
@@ -3627,12 +3689,13 @@ def phase4(url):
     )
     t.key("a", wait=0.3)
     flat = t.flat()
+    unwrapped = t.unwrapped()
     ok(
         "a shows the approval confirmation with exact command, env and sandbox bounds",
         "Approve local stdio MCP server mock?" in flat
         and "Runs inside zero-network Seatbelt sandbox with no Skein credentials." in flat
         and "Enter approves · Esc cancels" in flat
-        and script_path in t.screen()
+        and script_path in unwrapped
         and "env_allow: (none)" in flat
         and "max_output:" in flat,
         t.screen(),
@@ -3952,6 +4015,8 @@ def main(parts):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for part in parts:
         globals()[part](f"http://127.0.0.1:{server.server_port}/v1")
+    if not check.passed and not check.failed:
+        check.failed.append("no checks ran")
     print(f"\n{len(check.failed)} failed" if check.failed else "\nall passed")
     return bool(check.failed)
 
@@ -3964,7 +4029,20 @@ if __name__ == "__main__":
     if sys.argv[2:]:
         sys.exit(main(sys.argv[2:]))
     runs = [subprocess.Popen([sys.executable, "-B", __file__, BIN, *p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
-    ends = [(r.communicate()[0], r.returncode) for r in runs]
+    try:
+        ends = [(r.communicate()[0], r.returncode) for r in runs]
+    except (KeyboardInterrupt, SystemExit):
+        # Signal all part subprocesses so each runs its own tmux/temp-dir cleanup before exiting.
+        for r in runs:
+            if r.poll() is None:
+                r.terminate()
+        for r in runs:
+            try:
+                r.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                r.kill()
+                r.wait(timeout=2)
+        raise
     print("".join(out.replace("\nall passed\n", "") for out, _ in ends))
     bad = sum(code != 0 for _, code in ends)
     print(f"\n{bad} of {len(ends)} parts failed" if bad else "\nall passed")

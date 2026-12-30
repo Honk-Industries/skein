@@ -77,7 +77,7 @@ To build a reproducible standalone archive for a Mac without Rust:
 
 ```sh
 python3 scripts/release.py out                              # builds from HEAD with SHA-256 checksum
-python3 scripts/release.py --check out/skein-*.tar.gz       # tests install, active-work upgrade, reinstall, removal
+python3 scripts/test_archive.py out/skein-*.tar.gz          # tests install, active-work upgrade, reinstall, removal
 tar -xzf out/skein-*.tar.gz --strip-components 1 -C ~/.local
 ```
 

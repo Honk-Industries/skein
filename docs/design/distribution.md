@@ -6,7 +6,7 @@ Apple Silicon macOS releases are published as standalone archives on GitHub Rele
 
 A release is one archive, `skein-VERSION-SYSTEM-ARCH.tar.gz`, that contains `bin` and `share`. Unpacking it in `~/.local` installs or upgrades Skein, and deleting those files removes Skein. There is no installer and no service, and administrator rights are not needed. The archive contains nothing that belongs in the settings or thread directories.
 
-`scripts/release.py` builds the archive from the last commit in a temporary directory. `--twice` builds it in two directories and compares every byte. `--check` installs, uses, upgrades, and uninstalls it in a temporary home directory. Whether two different computers produce identical archives has not been tested.
+`scripts/release.py` builds the archive from a commit in a temporary directory. `--twice` builds it in two directories and compares every byte. `scripts/test_archive.py` installs, uses, upgrades, and uninstalls the archive in a temporary home directory. Whether two different computers produce identical archives has not been tested.
 
 Defects found while preparing the release process:
 
@@ -26,18 +26,18 @@ brew install honk-industries/tap/skein
 
 `Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. Skein follows [Semantic Versioning 2.0.0](https://semver.org/); [AGENTS.md](../../AGENTS.md#releases-and-homebrew) declares the public interface and the increment rules.
 
-Both `--publish --dry-run` and `--publish` require a clean `main` branch.
+Both `scripts/publish.sh --dry-run` and `scripts/publish.sh` require a clean `main` branch.
 The script records its commit, clones the branch locally, and runs
-`mandoc -T lint skein.1` and `python3 scripts/check.py` in that checkout.
-Both checks must pass. The script stops if the branch changes during
+`sh scripts/check.sh` (which includes `mandoc -T lint skein.1`) in that
+checkout. The script stops if verification fails or the branch changes during
 verification. Both archive builds, the push, and the release tag use the
 recorded commit. After a change to `main`, repeat verification.
 
-With `--dry-run`, `--publish` verifies the release, builds it reproducibly with `--twice`, runs the isolated `--check` suite, and prints the generated formula without modifying GitHub. Without `--dry-run`, `--publish [--upgrade]` also verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
+With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproducibly with `scripts/release.py --twice`, runs `scripts/test_archive.py`, and prints the generated formula without modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]` also verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
 
 `scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, and `skein-login`), the manual page (`skein.1`), zsh and Bash completions, and third-party license texts without requiring Rust.
 
-`scripts/release.py --check ARCHIVE` verifies installation, an upgrade while a worker thread is in flight, reinstallation, removal, symbolic-link preservation, and preservation of `~/.config/skein` and `~/.local/state/skein` in an isolated temporary home directory. `brew upgrade` deletes old binaries. After an upgrade, close open Skein windows and start them again. In-flight threads finish cleanly.
+`scripts/test_archive.py ARCHIVE` verifies installation, an upgrade while a worker thread is in flight, reinstallation, removal, symbolic-link preservation, and preservation of `~/.config/skein` and `~/.local/state/skein` in an isolated temporary home directory. `brew upgrade` deletes old binaries. After an upgrade, close open Skein windows and start them again. In-flight threads finish cleanly.
 
 ## Platforms
 

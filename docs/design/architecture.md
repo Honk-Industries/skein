@@ -11,7 +11,7 @@ There are two reasons for the separation:
 
 The interface between them is a versioned stream of JSON events, one per line. The engine computes derived facts, such as the cost of a thread and the way it ended, once. The application rejects events and versions that it does not recognize.
 
-The engine has few direct dependencies and no asynchronous runtime. The application adds two direct dependencies for Unicode. The gate compares all direct dependencies with an allowlist.
+The engine has few direct dependencies and no asynchronous runtime. The application adds two direct dependencies for Unicode, and `skein-shared` has no external dependencies. `scripts/check_deps.py` compares all workspace direct dependencies against explicit allowlists.
 
 ## The journal
 

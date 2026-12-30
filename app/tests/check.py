@@ -46,10 +46,13 @@ def room():
             shutil.rmtree(d, ignore_errors=True)
 
     atexit.register(clear)
+    # Trigger atexit cleanup on SIGTERM as well so tmux servers and temp dirs are removed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
 
 
 room()
 FILES = os.path.realpath(tempfile.mkdtemp(prefix="files-"))
+passed = 0
 failed = []
 
 
@@ -61,8 +64,11 @@ def files():
 
 
 def ok(name, cond, detail=""):
+    global passed
     print(("ok    " if cond else "FAIL  ") + name)
-    if not cond:
+    if cond:
+        passed += 1
+    else:
         failed.append(name)
         if detail:
             print("      " + str(detail).replace("\n", "\n      ")[:3000])
@@ -1361,5 +1367,7 @@ if __name__ == "__main__":
             done.result()
     real(sys.argv[1:])
     shutil.rmtree(FILES)
+    if not passed and not failed:
+        failed.append("no checks ran")
     print(f"\n{len(failed)} failed" if failed else "\nall passed")
     sys.exit(bool(failed))

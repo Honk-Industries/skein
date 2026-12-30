@@ -97,37 +97,52 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 | Change | Checks |
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and the real-binary suite below |
-| `scripts/` | `python3 -m py_compile` with changed paths, then `python3 scripts/test_release.py` for release regressions |
-| Packaging, formula, or workspace manifests | Also run the release dry run below on committed changes |
-| `chatgpt-login/` | `python3 chatgpt-login/test_login.py` for sign-in |
+| `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
+| `chatgpt-login/` | `python3 -B -m unittest chatgpt-login/test_login.py` for sign-in |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run the relevant terminal suites |
+
+### Verification scripts
+
+Verification relies on standard tools (`cargo`, `python3 -m unittest`,
+`mandoc`, and POSIX `sh`) with inherited standard I/O and ordinary exit
+statuses. Custom scripts exist only where standard tools do not cover the
+requirement.
+
+| Script | Responsibility | Exit status |
+| --- | --- | --- |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (forbidding `#[ignore]` tests, requiring five core invariant tests by exact name, and covering `shared/`), Python unit tests (`test_login.py`, `test_deps.py`, `test_release.py`), and both terminal application builds and suites. Requires `mandoc` and `tmux`. | `0` pass, non-zero on first failure |
+| `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
 Run from the repository root. Both terminal suites require `tmux`.
 
 ```sh
-# Check Rust formatting.
+# Run the full mandatory verification suite.
+sh scripts/check.sh
+
+# Check Rust formatting and Clippy warnings.
 cargo fmt --all --check
-# Treat Clippy warnings as errors.
 cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 
-# Build fixtures for integration tests.
+# Audit workspace dependencies and SPDX licenses independently.
+python3 -B scripts/check_deps.py
+
+# Build fixtures for integration tests and run one suite. Replace ask as needed.
 cargo build --offline --locked --examples
-# Run one suite. Replace ask as needed.
 cargo test --offline --locked --test ask
 
-# Run app unit tests.
-cargo test --offline --locked -p skein-app
+# Run workspace Rust unit and integration tests (including app and shared).
+cargo test --offline --locked --workspace --no-fail-fast
 
-# Build the release binaries.
+# Build the release binaries and test both binaries with a local mock model.
 cargo build --offline --release --locked
-# Test both binaries with a local mock model in a temporary home.
-python3 app/tests/real.py
+python3 -B app/tests/real.py
 
-# Build the app with the simulated engine.
+# Build the simulated engine and test terminal interactions against it.
 cargo build --offline --release --locked -p skein-app --features pretend --target-dir target/pretend
-# Test terminal interactions against that engine.
-python3 app/tests/check.py
+python3 -B app/tests/check.py
 
 # Inspect wording. Findings are advisory.
 python3 scripts/check_language.py
@@ -183,12 +198,13 @@ rules.
    `Cargo.lock`. All three packages inherit `[workspace.package].version`.
    The tag is `vX.Y.Z`.
 2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`.
-   Run `python3 scripts/release.py --publish --dry-run`. The script requires
-   `mandoc -T lint skein.1` and `python3 scripts/check.py` on that commit.
-   It compares two builds and tests installation, upgrade during active
-   work, and removal in isolation. Inspect the formula and record the results.
+   Run `sh scripts/publish.sh --dry-run`. The script runs
+   `sh scripts/check.sh` (which includes `mandoc -T lint skein.1`) in a fresh
+   local clone of that commit, compares two builds (`scripts/release.py --twice`),
+   and tests installation, upgrade during active work, and removal in isolation
+   (`scripts/test_archive.py`). Inspect the formula and record the results.
 3. **Publication requires owner approval.** Verify clean `main` and the same
-   commit immediately before `python3 scripts/release.py --publish`. The script repeats verification,
+   commit immediately before `sh scripts/publish.sh`. The script repeats verification,
    pushes `main`, tags the commit, publishes the archive, and updates the
    private tap. If the commit changes, restart verification. Resume interrupted
    publication only if existing tags point to the same commit and the
