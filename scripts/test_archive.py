@@ -99,6 +99,21 @@ def check(archive):
             no_python.stderr,
         )
         ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
+        installed_readme = (local / "share/doc/skein/README.md").read_text()
+        archive_commit = (local / "share/doc/skein/COMMIT").read_text().strip()
+        relative = [
+            target
+            for target in re.findall(r"!?\[[^\]]*\]\(([^)]+)\)", installed_readme)
+            if not target.startswith(("http://", "https://", "mailto:", "#"))
+        ]
+        ok("the installed README has no relative links or images", not relative, relative)
+        ok(
+            "the installed README links are pinned to the archive commit",
+            "@COMMIT@" not in installed_readme
+            and f"/tree/{archive_commit}" in installed_readme
+            and f"/blob/{archive_commit}/" in installed_readme,
+            archive_commit,
+        )
         ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
         code, out, err = skein("ask", "Hello?")
         ok("without settings an error names skein config", code != 0 and "skein config" in err, err)

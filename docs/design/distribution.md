@@ -1,10 +1,10 @@
 # Distribution
 
-Apple Silicon macOS releases are published as standalone archives on GitHub Releases and through the private Homebrew tap `honk-industries/homebrew-tap`.
+Apple Silicon macOS releases are published as standalone archives on GitHub Releases and through the public Homebrew tap `honk-industries/homebrew-tap`.
 
 ## Archives
 
-A release is one archive, `skein-VERSION-SYSTEM-ARCH.tar.gz`, that contains `bin` and `share`. Unpacking it in `~/.local` installs or upgrades Skein, and deleting those files removes Skein. There is no installer and no service, and administrator rights are not needed. The archive contains nothing that belongs in the settings or thread directories.
+A release is one archive, `skein-VERSION-SYSTEM-ARCH.tar.gz`, that contains `bin` and `share`. Unpacking it in `~/.local` installs or upgrades Skein, and deleting those files removes Skein. There is no installer and no service, and administrator rights are not needed. The archive contains nothing that belongs in the settings or thread directories. Its `share/doc/skein/README.md` is generated from `docs/installed.md` with documentation links pinned to the archive commit.
 
 `scripts/release.py` builds the archive from a commit in a temporary directory and owns archive naming, SHA-256 parsing, required-file checks, formula data, and GitHub release metadata. `--twice` builds it in two directories and compares every byte. `scripts/publish.sh` orchestrates external commands and delegates release data to `release.py`. `scripts/test_archive.py` installs, uses, upgrades, and uninstalls the archive in a temporary home directory. Whether two different computers produce identical archives has not been tested.
 
@@ -18,7 +18,7 @@ The script reads the workspace version from `[workspace.package]` in `Cargo.toml
 
 ## Homebrew
 
-Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repository. Install Skein from that tap with:
+Public Apple Silicon distribution uses the `honk-industries/homebrew-tap` repository. Install Skein from that tap with:
 
 ```sh
 brew install honk-industries/tap/skein
@@ -33,7 +33,7 @@ checkout. The script stops if verification fails or the branch changes during
 verification. Both archive builds, the push, and the release tag use the
 recorded commit. After a change to `main`, repeat verification.
 
-With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproducibly with `scripts/release.py --twice`, runs `scripts/test_archive.py`, and prints the generated formula without modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]` also verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
+With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproducibly with `scripts/release.py --twice`, runs `scripts/test_archive.py`, and prints the generated formula without modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]` requires `--notes`, verifies that the tap is public, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
 
 `scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein` and `skein-app`), the manual page (`skein.1`), zsh and Bash completions, and third-party license texts without requiring Rust or Python.
 
@@ -56,7 +56,7 @@ With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproduci
 | Channel | Assessment |
 |---|---|
 | GitHub releases | Primary. Other channels refer to these archives |
-| Homebrew tap | Published privately in `honk-industries/homebrew-tap` for Apple Silicon macOS |
+| Homebrew tap | Published publicly in `honk-industries/homebrew-tap` for Apple Silicon macOS |
 | `cargo install --git` | Works, but installs neither the manual nor `skein-app` |
 | crates.io | Rejected. The name belongs to another package, and Skein is not a library |
 | `curl … \| sh` | Rejected. It requires trust in a script that performs the work of one `tar` command |

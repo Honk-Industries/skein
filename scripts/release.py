@@ -288,7 +288,10 @@ def build(target, revision, root=ROOT):
         files["share/man/man1/skein.1"] = (stated, mode)
         put("share/zsh/site-functions/_skein", "_skein")
         put("share/bash-completion/completions/skein", "skein.bash")
-        put("share/doc/skein/README.md", "README.md")
+        installed = (tree / "docs/installed.md").read_text(encoding="utf-8")
+        if "@COMMIT@" not in installed:
+            sys.exit("release: docs/installed.md has no @COMMIT@ placeholder")
+        files["share/doc/skein/README.md"] = (installed.replace("@COMMIT@", commit).encode("utf-8"), 0o644)
         put("share/doc/skein/LICENSE", "LICENSE")
         files["share/doc/skein/THIRD-PARTY"] = (licences(tree, env, target).encode(), 0o644)
         files["share/doc/skein/COMMIT"] = (f"{commit}\n".encode(), 0o644)

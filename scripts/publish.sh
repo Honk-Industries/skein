@@ -1,5 +1,5 @@
 #!/bin/sh
-# Verify, build reproducibly, tag, publish a GitHub release, and update the private Homebrew tap.
+# Verify, build reproducibly, tag, publish a GitHub release, and update the public Homebrew tap.
 #
 # Usage: scripts/publish.sh [--dry-run] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]
 # Exit status: 0 on success; 2 on invalid arguments; non-zero on any failed check or safety refusal.
@@ -170,7 +170,7 @@ ensure_release() {
 		die "could not inspect GitHub release $tag_name: ${detail:-gh exited $probe_rc}"
 	fi
 	if [ -z "$rel_notes" ]; then
-		rel_notes="Skein $ver (Apple silicon macOS archive and SHA256SUMS)."
+		die "publication requires release notes"
 	fi
 	gh release create "$tag_name" "$arch_path" "$sums_path" --title "Skein $ver" --notes "$rel_notes"
 }
@@ -256,10 +256,14 @@ if [ "$dry_run" -eq 1 ]; then
 	exit 0
 fi
 
-# 3. Verify tap privacy before mutating remote branch, tags, or GitHub releases.
+if [ -z "$notes" ]; then
+	die "publication requires --notes"
+fi
+
+# 3. Verify the tap is public before mutating remote branch, tags, or GitHub releases.
 is_private=$(gh repo view "$tap_repo" --json isPrivate --jq .isPrivate)
-if [ "$is_private" != "true" ]; then
-	die "refusing to update non-private tap repository $tap_repo"
+if [ "$is_private" != "false" ]; then
+	die "refusing to update private tap repository $tap_repo"
 fi
 
 require_candidate "$root" "$commit"

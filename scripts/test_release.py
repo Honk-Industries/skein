@@ -326,25 +326,25 @@ class PublishShellTests(unittest.TestCase):
             repo, origin, _build_log, _commit, _sha = _make_publish_repo(root, move_main_after_build=True)
             fake_bin = _make_fake_bin(root)
             env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
-            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("main changed during verification", r.stderr)
             self.assertEqual(_git(origin, "branch", "--list").strip(), "")
 
-    def test_publish_sh_refuses_non_private_tap_before_mutating_remote(self):
+    def test_publish_sh_refuses_private_tap_before_mutating_remote(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo, origin, _build_log, _commit, _sha = _make_publish_repo(root)
             gh_script = (
                 "#!/bin/sh\n"
-                'if [ "$1" = "repo" ] && [ "$2" = "view" ]; then echo false; exit 0; fi\n'
+                'if [ "$1" = "repo" ] && [ "$2" = "view" ]; then echo true; exit 0; fi\n'
                 'echo "unexpected gh call: $*" >&2; exit 99\n'
             )
             fake_bin = _make_fake_bin(root, gh_script=gh_script)
             env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
-            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn("refusing to update non-private tap", r.stderr)
+            self.assertIn("refusing to update private tap", r.stderr)
             # Nothing pushed or tagged on origin.
             self.assertEqual(_git(origin, "show-ref").strip(), "") if subprocess.run(["git", "-C", str(origin), "show-ref"], capture_output=True).returncode == 0 else None
 
@@ -376,7 +376,7 @@ class PublishShellTests(unittest.TestCase):
                 "from pathlib import Path\n"
                 "args = sys.argv[1:]\n"
                 "if args[:2] == ['repo', 'view']:\n"
-                "    print('true'); sys.exit(0)\n"
+                "    print('false'); sys.exit(0)\n"
                 "if args[:2] == ['repo', 'clone']:\n"
                 f"    subprocess.run(['git', 'clone', '-q', {str(tap_origin)!r}, args[3]], check=True); sys.exit(0)\n"
                 "if args[:2] == ['release', 'view']:\n"
@@ -390,7 +390,7 @@ class PublishShellTests(unittest.TestCase):
             )
             fake_bin = _make_fake_bin(root, gh_script=gh_script)
             env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
-            r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertEqual(_git(repo, "rev-parse", "refs/tags/v0.2.0").strip(), orig_tag_obj)
             self.assertIn("reusing for resume", r.stdout)
@@ -398,13 +398,13 @@ class PublishShellTests(unittest.TestCase):
             # Move HEAD ahead while local and remote tags still point at the earlier commit:
             # 1) local tag mismatch fails closed.
             _git(repo, "commit", "--allow-empty", "-qm", "second")
-            r_local_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            r_local_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(r_local_bad.returncode, 0)
             self.assertIn("local tag v0.2.0 points to", r_local_bad.stderr)
 
             # 2) delete local tag so only remote tag remains -> remote tag mismatch fails closed.
             _git(repo, "tag", "-d", "v0.2.0")
-            r_remote_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+            r_remote_bad = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(r_remote_bad.returncode, 0)
             self.assertIn("remote tag v0.2.0 points to", r_remote_bad.stderr)
 
@@ -432,7 +432,7 @@ class PublishShellTests(unittest.TestCase):
                         f"mode = {mode!r}\n"
                         f"sha = {sha!r}\n"
                         "if args[:2] == ['repo', 'view']:\n"
-                        "    print('true'); sys.exit(0)\n"
+                        "    print('false'); sys.exit(0)\n"
                         "if args[:2] == ['release', 'view']:\n"
                         "    if mode == 'http_401':\n"
                         "        print('HTTP 401: Bad credentials', file=sys.stderr); sys.exit(1)\n"
@@ -457,7 +457,7 @@ class PublishShellTests(unittest.TestCase):
                     )
                     fake_bin = _make_fake_bin(root, gh_script=gh_script)
                     env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
-                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh")], cwd=repo, env=env, capture_output=True, text=True)
+                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release."], cwd=repo, env=env, capture_output=True, text=True)
                     self.assertNotEqual(r.returncode, 0, r.stdout)
                     self.assertIn(expected_err, r.stderr)
                     calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
@@ -484,7 +484,7 @@ class PublishShellTests(unittest.TestCase):
                         f"#!{sys.executable}\n"
                         "import subprocess, sys\n"
                         "args = sys.argv[1:]\n"
-                        "if args[:2] == ['repo', 'view']: print('true'); sys.exit(0)\n"
+                        "if args[:2] == ['repo', 'view']: print('false'); sys.exit(0)\n"
                         "if args[:2] == ['release', 'view']: print('release not found', file=sys.stderr); sys.exit(1)\n"
                         "if args[:2] == ['release', 'create']: sys.exit(0)\n"
                         "if args[:2] == ['repo', 'clone']:\n"
@@ -504,7 +504,7 @@ class PublishShellTests(unittest.TestCase):
                     )
                     fake_bin = _make_fake_bin(root, gh_script=gh_script, brew_script=brew_script)
                     env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
-                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--upgrade"], cwd=repo, env=env, capture_output=True, text=True)
+                    r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--notes", "Test release.", "--upgrade"], cwd=repo, env=env, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
                     calls = [json.loads(line) for line in brew_log.read_text().splitlines()]
                     cmds = [c[0] for c in calls]
