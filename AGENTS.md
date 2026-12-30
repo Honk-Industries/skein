@@ -1,11 +1,29 @@
 # AGENTS.md
 
+This document defines how people and language models develop Skein. It applies
+to human and generated contributions alike. Existing wording and past commits do
+not establish exceptions.
+
+Imperative sentences in this document are instructions. Only uppercase MUST,
+MUST NOT, SHOULD, SHOULD NOT, and MAY have the meanings defined in BCP 14.
+Examples and the [Sources](#sources) section add no requirements.
+
 Skein is a personal Unix application. Assume one user, one machine, and a
 functioning operating system.
 
 Read [DESIGN.md](DESIGN.md) before changing behavior. Its guarantees are
-binding. Its architecture describes preferences. The documents in `docs/design/`
-provide historical context.
+binding. Its architecture describes preferences.
+
+| Document | Contents |
+| --- | --- |
+| [DESIGN.md](DESIGN.md) | Terms, guarantees, architecture, and goals |
+| [skein.1](skein.1) | User interface and command-line interface |
+| [docs/json.md](docs/json.md) | Machine-readable interfaces |
+| [docs/installed.md](docs/installed.md) | README included in release archives; describes an installed release |
+| [docs/design/](docs/design/README.md) | Design history and rationale; not normative |
+
+Give each requirement one authoritative definition. Link to it elsewhere instead
+of copying it.
 
 ## Authorization
 
@@ -14,10 +32,12 @@ Ask the owner before you do any of the following.
 - Make a live model request, including a subscription request or a model review.
 - Read or use credentials or account sign-ins.
 - Add a dependency, weaken a guarantee, or raise a default spending limit.
+- Commit an executable file without its source, or a file under a license that
+  `scripts/check_deps.py` does not accept.
 - Start an unrequested goal from DESIGN.md.
-- Delete user data, remove untracked files or branches you did not create,
-  or discard another session's work. You can remove obsolete tracked code
-  within the requested change.
+- Delete user data, remove untracked files or branches you did not create, or
+  discard another session's work. You can remove obsolete tracked code within
+  the requested change.
 - Run `git reset`, force-push, amend a published commit, or publish another
   session's work.
 - Create a release tag, publish a GitHub release, update the public Homebrew
@@ -25,162 +45,245 @@ Ask the owner before you do any of the following.
 - Modify another computer or change system settings.
 
 Approval covers the authorized task. Do not ask again within that scope.
+
+Research, planning, implementation, committing, pushing, and publication are
+separate activities. Permission for one does not include the others, except that
+a request to change the repository includes the commits and pushes described in
+[Workflow](#workflow), unless the owner limits the request. A request to
+investigate or plan does not permit changes.
+
+An unrelated message from the owner does not approve a pending proposal.
+
 Treat memory notes and session summaries as interpretations. Check consequential
 instructions against the owner's original request.
 
-## Repository organization
+Obtain the owner's approval before you change the meaning of a rule in this
+document.
 
-Pay particular attention to the following security boundaries and ownership
-areas.
+## Workflow
+
+1. Create a Git worktree in `.worktrees/` for each independent task. Separate
+   worktrees keep concurrent sessions from editing the same uncommitted files.
+2. Keep changes focused. Preserve unrelated work. Do not edit or commit another
+   session's uncommitted changes without the owner's approval.
+3. Run the [checks](#verification) for each affected area, and commit the work
+   to the branch of the task.
+4. Fetch and merge `origin/main`. If the merge changes the inputs of a check,
+   repeat that check on the combined result. Correct a failure before you
+   continue.
+5. Obtain an [independent review](#independent-review) if the change requires
+   one. After the review, do not rebase, because the reviewed commits must stay
+   unchanged. If `origin/main` changes before the push, repeat step 4, and have
+   the reviewer examine the merge if it changes a reviewed area.
+6. After verification and any required review, commit and push your own work
+   without asking, including to `main`.
+7. After pushing from another worktree, run `git pull --ff-only` in the primary
+   checkout only if it is clean and on `main`.
+8. After your commits are on `main`, remove your own worktree and branch if the
+   worktree is clean. Ask the owner before removing any other worktree.
+
+Report consequential assumptions, results, and open issues. Stop when progress
+requires an owner decision or practical feedback.
+
+### Independent review
+
+Before pushing changes to security boundaries, permissions, credentials,
+accounting, or persistent storage, obtain independent review. Also require
+review at significant engineering milestones and before major releases. Other
+routine work needs no independent review.
+
+A human or a model approved for this task can review the changes. The reviewer
+must be independent of the authors and examine the accumulated diff since the
+last relevant review. A review is complete when the reviewer states a result.
+Lack of a response is not a result.
+
+Resolve material findings, recheck fixes, and report remaining limitations.
+
+## Engineering
+
+- Preserve security, accounting accuracy, and stored data compatibility.
+- Treat the filesystem as a supported interface.
+- Plan for interruption and recovery.
+- Prefer existing dependencies, operating system primitives, and simple control
+  flow.
+- Add abstractions only for demonstrated needs.
+- Give each responsibility one authoritative implementation.
+- Let actual use guide further development.
+
+### Performance
+
+Performance is a first-class engineering requirement. Preserve responsiveness,
+minimize resource consumption, and avoid unnecessary computational complexity.
+
+Performance improvements MUST NOT compromise correctness, security, durability,
+consent, or accounting guarantees.
+
+Unbounded workloads MUST NOT incur quadratic or worse complexity without a
+justification in a comment beside the code. State the expected input size and
+the reason.
+
+- Measure before optimizing and verify improvements against a baseline. Use
+  `scripts/measure.sh` for the behavior it covers. Run it before and after the
+  change on the same machine.
+- Investigate performance regressions as defects.
+- Prefer simple, efficient implementations over speculative optimization or
+  unnecessary abstraction. Reject an optimization if its complexity outweighs
+  its measured benefit.
+- Review computational complexity across complete execution paths, including
+  transitive function calls.
+- Avoid repeated parsing, resolution, verification, and traversal of unchanged
+  inputs. Avoid unnecessary allocation, process creation, and I/O.
+- Reuse derived state within an explicit validity scope. Use a bounded cache
+  when measurements show that the reduction in computation or I/O outweighs its
+  complexity. A cache must not become a second authoritative source of data.
+- Do not recompute unchanged data only to save memory.
+- Consider latency, processor time, memory, energy, and correct invalidation.
+- Prefer linear algorithms where practical.
+- Eliminate redundant work before introducing parallelism.
+- Preserve integrity, freshness, and concurrency guarantees.
+
+## Repository
+
+Keep files in the directories listed here. Pay particular attention to the
+following security boundaries and ownership areas.
 
 - `src/` contains the engine and CLI. Check `role.rs` for authority, `sandbox/`
-  for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs`
-  and `tools.rs` for external processes, and `journal.rs` and `accounting.rs`
-  for recovery and charges. `provider/chatgpt_signin.rs` and
+  for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs` and
+  `tools.rs` for external processes, and `journal.rs` and `accounting.rs` for
+  recovery and charges. `provider/chatgpt_signin.rs` and
   `provider/chatgpt_auth.rs` share one credential format, lock, and renewal
   protocol.
 - `app/` contains the terminal application. Review consent, drafts, input
   handling, and display of untrusted output.
 - `shared/` contains code used by both binaries. Check text sanitization and
   editor arguments in both callers.
-- `tests/` contains Rust integration tests and their fixtures. `tests/support/`
-  contains generic cross-suite helpers; protocol-specific mocks stay with their
-  tests. `tests/fixtures/` contains shared data and test probes.
-- `examples/` contains Cargo test-fixture programs, not public examples. They
-  are built by `cargo build --examples` and are never installed.
-- `scripts/` contains development and release tools. `scripts/check.sh` is the
-  verification entry point; `scripts/release.py` owns release data;
-  `scripts/publish.sh` orchestrates publication. `scripts/measure.sh` is
-  advisory.
-- `docs/` contains the machine contracts (`json.md`), writing conventions
-  (`style.md`), the README included in release archives (`installed.md`), and
-  non-normative historical rationale (`design/`).
+- `tests/` contains Rust integration tests. `tests/support/` contains generic
+  helpers. `tests/fixtures/` contains shared data and test probes.
+- `examples/` contains test-fixture programs, not public examples.
+  `cargo build --examples` builds them, and they are never installed.
+- `scripts/` contains development and release tools.
+- `docs/` contains the machine contracts, the README included in release
+  archives (`installed.md`), and the design history.
 - `art/` contains documentation screenshots and their source art.
 - `skein.1`, `_skein`, and `skein.bash` are the manual and shell completions.
 
-Directory placement, language selection, naming, fixture rules, generated
-artifacts, and commit atomicity are defined in [docs/style.md](docs/style.md).
-Each responsibility has one authoritative implementation. Do not add
-miscellaneous utility directories, duplicated helpers, compatibility wrappers,
-or speculative abstractions.
+## Languages and files
 
-## Engineering
+Follow established Cargo and Unix conventions.
 
-Preserve security, accounting accuracy, and stored data compatibility. Treat
-the filesystem as a supported interface. Plan for interruption and recovery.
-Prefer existing dependencies, operating system primitives, and simple control
-flow. Keep changes focused. Add abstractions only for demonstrated needs.
-Preserve unrelated work. Let actual use guide further development. Use one
-git worktree per independent task: Git coordinates commits, and separate
-worktrees keep concurrent sessions from editing the same uncommitted files.
+- Use Rust for shipped programs, libraries, and native tests.
+- Use POSIX `sh` for process orchestration and system utilities. Do not parse
+  JSON, checksums, TOML, or archive metadata in shell.
+- Use Python for development tooling only where its standard library provides a
+  material advantage. Python is a development prerequisite for the Python tools.
+  Installed programs must not require it.
+- Use another language only where the operating system interface justifies it.
+- Keep each directory responsible for one kind of artifact.
+- Do not add miscellaneous utility directories, duplicated helpers,
+  compatibility wrappers, or speculative abstractions. Avoid unnecessary
+  nesting.
+- Keep experiments outside tracked source or in an ignored scratch area.
+- Do not commit generated build output, release archives, logs, or temporary
+  files. Commit a generated fixture or document only when it is a repository
+  input.
 
-Performance is a first-class engineering requirement. Preserve responsiveness,
-minimize resource consumption, and avoid unnecessary computational complexity.
+## Code
 
-Measure before optimizing and verify improvements against a baseline. Investigate
-performance regressions as defects. Prefer simple, efficient implementations
-over speculative optimization or unnecessary abstraction.
+`rustfmt.toml` and Clippy govern Rust. Use idiomatic Rust when a C convention
+has no direct equivalent.
 
-Performance improvements MUST NOT compromise correctness, security, durability,
-consent, or accounting guarantees.
+### Layout and names
 
-Review computational complexity across complete execution paths, including
-transitive function calls. Avoid repeated parsing, resolution, verification,
-and traversal of unchanged inputs. Reuse derived state within an explicit
-validity scope. Prefer linear algorithms where practical. Eliminate redundant
-work before introducing parallelism. Preserve integrity, freshness, and
-concurrency guarantees.
+- Indent shell scripts with tabs and Python with four spaces. Do not add
+  whitespace at the end of a line.
+- Keep a diagnostic message on one source line, so that a search can find it.
+- Do not change only the style of existing code without a good reason.
+- Choose descriptive identifiers and conventional names.
+- Keep a function or type private unless another module uses it.
 
-Unbounded workloads MUST NOT incur quadratic or worse complexity without
-documented justification. Test algorithmic scaling where practical by counting
-operations rather than relying solely on elapsed time.
+### Implementation
 
-Report consequential assumptions, results, and open issues. Stop when
-progress requires an owner decision or practical feedback.
+- Prefer the standard library.
+- Name intermediate values when they clarify a decision.
+- Use iterators for simple filtering, transformation, and collection. Use a loop
+  when iteration combines branching, mutation, and side effects.
+- Handle errors explicitly and keep nesting shallow. Use the existing
+  error-reporting functions instead of writing new ones.
+- Check numeric arguments for valid values.
+- Exit with 0 on success and a nonzero status on failure. An advisory script
+  exits with 0 in both cases.
+- Add optimization attributes such as `#[inline]` or `#[cold]` only when a
+  measurement shows a benefit.
 
-## Writing
+Write a usage message in the form of a manual synopsis. List options without
+arguments first, then options with arguments, then required operands, and then
+optional operands. Sort options alphabetically. Put optional items in brackets,
+and separate alternatives with `|`.
 
-- Code explains its implementation.
-- Comments explain intent, constraints, and non-obvious decisions.
-- Documentation explains behavior.
-- Manual pages describe the interface.
-- Commit messages explain what changed and why.
+### Comments
 
-Apply [Skein's adopted conventions](docs/style.md) to human and generated
-contributions alike. Use DESIGN.md terminology, explicit subjects, and precise
-diagnostics. Preserve qualifications, uncertainty, intentional humor, and the
-voices of Gossamer, Frank, and Wayne. Avoid personification elsewhere.
+Code explains its implementation. Comments explain intent, constraints, and
+non-obvious decisions.
 
-Use IETF BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
-and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) in normative
-specifications throughout the repository.
+- Write a comment as one or more complete sentences.
+- Describe a major function briefly unless its name is sufficient. Begin each
+  program and script with a description of what it does.
+- Explain an invariant where a change could break it.
+- Document ownership, safety, recovery, and tradeoffs when the implementation
+  alone leaves a question open.
+- Remove misleading or redundant comments. Keep useful rationale.
 
-Reserve uppercase `MUST`, `MUST NOT`, `SHOULD`, `SHOULD NOT`, and `MAY`
-for their defined meanings. Use them sparingly and consistently. State
-the scope and BCP 14 keywords in each normative document, and explain
-that only uppercase forms carry those meanings.
+For example, `Acquire the lock` adds little beside a lock call.
+`Check for duplicates under the lock because another writer may have accepted the message`
+explains why the order matters.
 
-Use ordinary technical English for explanatory prose, examples,
-implementation comments, manual pages, and historical rationale unless
-quoting a requirement.
+## Tests
 
-Give each requirement one authoritative definition. Reference it
-elsewhere rather than restating it. Where drafting conventions
-conflict, BCP 14 takes precedence for requirement terminology.
-Use [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5)
-for `skein.1`. Use structured data for machine interfaces. Review model-facing
-prompt changes separately. Update documentation with behavior changes.
+- Add regression tests for fixes and preserve tests of guarantees.
+- Name a test for the behavior it verifies.
+- Cite the relevant `DESIGN.md` ID above each guarantee test, for example
+  `// DESIGN.md WEB-04`. Use `#` in Python.
+- Give enough context in a failure message to distinguish the expected result
+  from the observed result.
+- Use loopback mocks only. Tests must not contact real providers or spend money.
+- Do not add ignored tests.
+- Test scaling when work depends on input size or collection cardinality. Where
+  practical, count operations deterministically instead of relying solely on
+  elapsed time.
+- Do not depend on debug-only simulation hooks in release acceptance tests. The
+  simulated web hook is compiled only into debug builds.
 
-Each document has one role: `DESIGN.md` defines guarantees, `skein.1` describes
-the user interface, `docs/json.md` defines machine contracts, `docs/style.md`
-defines writing and code conventions, `docs/installed.md` describes an installed
-release, and `docs/design/` records history. Link to an authoritative rule
-instead of copying it.
+Put tests and their support files in these places.
+
+- Unit tests: beside the code they test.
+- Integration tests: `tests/`.
+- Acceptance tests that need a real terminal, archive, or release: `scripts/`.
+- Generic helpers for temporary directories, processes, and loopback HTTP:
+  `tests/support/`.
+- Protocol-specific mocks: with their suite.
+- Shared fixture data and probes: `tests/fixtures/`.
 
 ## Verification
 
-Follow the test, fixture, and mock conventions in [docs/style.md](docs/style.md).
-Add regression tests for fixes and preserve tests of guarantees. Cite the
-relevant ID above each guarantee test, for example `// DESIGN.md WEB-04`. Use
-`#` for Python tests. Tests use loopback mocks only and must not contact real
-providers or spend money. The simulated web hook is compiled only into debug
-builds; release acceptance tests must not depend on it.
-
 Before a push or milestone, run the checks for each affected area. For ordinary
 pushes, choose equivalent checks if needed and reuse results only for unchanged
-inputs. Report exact commands and outcomes. Fix failures and repeat affected
-checks. Non-normative prose edits need no code tests; changes to guarantees
-require their tests, and interface changes require the manual checks.
+inputs. Report exact commands and outcomes. If you substitute a check, name the
+original check and give the reason. Fix failures and repeat affected checks.
+
+Non-normative prose edits need no code tests. Changes to guarantees require
+their tests, and interface changes require the manual checks.
 
 | Change | Checks |
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
 | `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
-| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and `sh scripts/publish.sh --dry-run` on committed changes |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
-### Verification scripts
-
-Verification relies on standard tools (`cargo`, `python3 -m unittest`,
-`mandoc`, `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit
-statuses. Python is a development prerequisite for the Python tools; it is not
-a runtime prerequisite for installed Skein programs. Custom scripts exist only
-where standard tools do not cover the requirement.
-
-| Script | Responsibility | Exit status |
-| --- | --- | --- |
-| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `python3`, `mandoc`, and `tmux`. | `0` pass, non-zero on first failure |
-| `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
-| `scripts/release.py` | Owns workspace version checks, reproducible archive construction, archive naming, SHA-256 parsing, required archive files, formula data, and GitHub release metadata. | `0` pass, non-zero on failure |
-| `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
-| `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
-| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. | `0` |
-| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
-
-Run from the repository root. Terminal integration tests require `tmux`.
-`scripts/check.sh` is the authoritative full sequence; these are targeted
-development commands.
+Run commands from the repository root. `scripts/check.sh` runs the complete
+mandatory sequence. The other commands are for targeted checks during
+development.
 
 ```sh
 # Run the full mandatory verification suite.
@@ -190,7 +293,7 @@ sh scripts/check.sh
 cargo fmt --all --check
 cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 
-# Audit workspace dependencies and SPDX licenses independently.
+# Audit workspace dependencies and SPDX licenses.
 python3 -B scripts/check_deps.py
 
 # Build fixtures for integration tests and run one suite. Replace ask as needed.
@@ -205,35 +308,197 @@ python3 -B -W ignore -m unittest scripts/test_terminal.py
 python3 scripts/check_language.py
 ```
 
-After Claude Code updates, obtain approval before manually checking tool
-restrictions, process termination, session isolation, and subscription billing.
+| Script | Responsibility | Exit status |
+| --- | --- | --- |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `python3`, `mandoc`, and `tmux`. | `0` pass, non-zero on first failure |
+| `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
+| `scripts/release.py` | Owns workspace version checks, reproducible archive construction, archive naming, SHA-256 parsing, required archive files, formula data, and GitHub release metadata. | `0` pass, non-zero on failure |
+| `scripts/publish.sh` | Order of the publication steps. | `0` pass, non-zero on failure |
+| `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
+| `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
+| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. | `0` |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
-## Commits and review
+Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
+`tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
+Add a custom script only where standard tools do not cover the requirement.
 
-Follow the commit rules in [docs/style.md](docs/style.md).
+Skein runs Claude Code as a provider. After Claude Code updates, obtain approval
+before manually checking the tool restrictions, process termination, session
+isolation, and subscription billing of that transport.
 
-Before pushing changes to security boundaries, permissions, credentials,
-accounting, or persistent storage, obtain independent review. Also require
-review at significant engineering milestones and before major releases.
-A human or a model approved for this task can review the changes. The
-reviewer must be independent of the authors and examine the accumulated
-diff since the last relevant review. Resolve material findings, recheck
-fixes, and report remaining limitations. Other routine work needs no
-independent review.
+## Writing
 
-After verification and any required review, commit and push your own work
-without asking, including to `main`. After pushing from another worktree, run
-`git pull --ff-only` in the primary checkout only if it is clean and on `main`.
+Documentation explains behavior. Manual pages describe the interface. Update
+documentation with behavior changes.
 
-## Releases and Homebrew
+Skein follows the principles of the [sources](#sources) without claiming formal
+compliance. It uses neither a restricted vocabulary nor fixed word counts. The
+rules for sentences, words, and structure apply to technical documentation and
+comments.
 
-Versions follow [Semantic Versioning 2.0.0](https://semver.org/). The public
-interface is the command line, the machine-readable JSON documents in
-[docs/json.md](docs/json.md), the settings and role files in
-`~/.config/skein`, the thread journals and retained records in
-`~/.local/state/skein`, and the archive layout. Human-readable display text
-and the separate document version fields in `docs/json.md` follow their own
-rules.
+### Sentences
+
+- Write complete sentences. Prefer short sentences, the active voice, and
+  explicit subjects.
+- Name the actor, action, and state.
+- Give an instruction in the imperative. Put one instruction in a sentence
+  unless two actions occur together.
+- When an instruction has a condition, state the condition first if the reader
+  needs it before acting.
+- Use a verb for an action instead of a noun.
+- Keep the articles and other words that make a sentence clear. Avoid
+  contractions in documentation.
+- Avoid strings of more than three nouns.
+- Prefer two sentences to a semicolon.
+
+### Words
+
+- Use DESIGN.md terminology and established technical terms. Use the same term
+  for the same thing throughout.
+- Avoid invented terminology, literary constructions, slang, and ambiguous
+  references.
+- Avoid empty phrases, such as "in order to", and words that patronize the
+  reader, such as "basically".
+- Avoid Latin abbreviations.
+- Avoid words that suggest doubt, such as "might" or "should", about known
+  facts. State real uncertainty.
+- Expand an abbreviation at its first use in a document unless it is generally
+  known.
+- Use American English spelling and the serial comma.
+- Avoid redundant words around names. Write `csh(1)`, not "the csh command".
+
+### Structure
+
+- Give each paragraph one topic. Introduce information gradually.
+- Use a list for complex text, and a numbered list for steps in order.
+- State what the reader needs to know. Link to background information instead of
+  repeating it.
+- Give correct, tested examples. Do not show an example of what to avoid without
+  the correct form.
+- Refer to a requirement by its ID or section title, not by its position, such
+  as "above".
+- Put a warning before the step to which it applies. Begin with the command or
+  condition, and then state the risk.
+- Wrap paragraphs for source review.
+
+### Requirements
+
+Use IETF BCP 14 (RFC 2119 and RFC 8174) in normative specifications throughout
+the repository, including the guarantees in DESIGN.md and the JSON interface.
+
+| Word | Meaning |
+| --- | --- |
+| MUST, MUST NOT | An absolute requirement or prohibition. |
+| SHOULD, SHOULD NOT | A requirement or prohibition to which a justified exception is possible. Understand the consequences before making an exception. |
+| MAY | A permitted choice. |
+
+- Reserve the uppercase words for these meanings. Use them sparingly and
+  consistently.
+- State the scope, the binding parts, and the BCP 14 words in each normative
+  document. Explain that only uppercase forms carry the defined meanings.
+- Use a BCP 14 word only to require behavior or to limit harm, not to impose a
+  method that the result does not need.
+- State each requirement once and make it verifiable.
+- Separate requirements, recommendations, and explanations. Do not put a
+  requirement in a note, an example, or a footnote.
+- Use "can" for a possibility. Do not write "may not", which can mean either a
+  prohibition or a possibility.
+- Where the effect on security is not obvious, state what happens when a
+  requirement is not met.
+- Use ordinary technical English in explanations, examples, comments, manual
+  pages, and historical notes unless quoting a requirement.
+
+BCP 14 takes precedence over other drafting conventions for requirement levels.
+
+### Messages, prompts, and structured data
+
+- A diagnostic identifies the failed operation, gives the cause when known, and
+  offers a corrective action when one exists.
+- Preserve qualifications and uncertainty, in particular about outcomes and
+  charges.
+- Use structured data for machine interfaces. Keep machine-readable fields
+  independent of display text.
+- Review model-facing prompt changes separately.
+- Preserve intentional humor and the voices of Gossamer, Frank, and Wayne. Avoid
+  personification elsewhere.
+
+## Manual pages
+
+`skein.1` uses mdoc(7).
+
+- Use semantic macros for commands, options, arguments, and paths.
+- Keep the synopsis, descriptions, and examples consistent with the accepted
+  command line.
+- Describe defaults, side effects, and failure conditions where users need them.
+- Keep the standard sections in this order, and omit those that do not apply:
+  NAME, SYNOPSIS, DESCRIPTION, ENVIRONMENT, EXIT STATUS, EXAMPLES,
+  COMPATIBILITY, SEE ALSO, STANDARDS, HISTORY, BUGS, AUTHORS. Place other
+  sections, such as FILES, SETTINGS, and CAVEATS, where `mandoc -T lint` accepts
+  them.
+- List options in alphabetical order.
+- Mark literal commands and inline fragments with `.Ql`. Do not style the parts
+  of a literal command with other macros.
+- Format each example as an item of a `.Bl -tag -width 0n` list with the heading
+  `.It Sy Example N\&: Title`.
+- Set the `-width` of any other list to its longest item, or to `indent` if that
+  item is too long to read well.
+- Do not put spaces around the `|` between alternatives in the synopsis.
+- Use `.Cm` for characters that modify a command, such as `,`, `@`, or `=`.
+- Quote with `.Dq`, and use `.Sq` for a quotation inside a quotation.
+- Put an argument in angle brackets with `.Aq` when it adjoins text in a similar
+  style.
+
+## Commit messages
+
+Commit messages explain what changed and why.
+
+- Keep each commit focused on one behavior. Include tests for a behavior in the
+  same commit.
+- Keep editorial, formatting, and pure-move changes separate from behavior
+  changes.
+- Add or change a dependency and `Cargo.lock` in the same commit.
+- A commit must build and pass its affected checks so that the history is
+  bisectable.
+- Inspect `git diff --cached` before committing.
+- Never commit credentials, personal information, private paths, raw reviews,
+  transcripts, handoff notes, or generated scratch output.
+
+Write the subject as follows.
+
+- Start with the component and a colon, and then an imperative verb in the
+  present tense. Use the component name that earlier commits to the same files
+  use.
+- Capitalize the first word after the component. Do not end the subject with
+  punctuation.
+- Keep the subject below 67 characters. Aim for 50.
+
+For example:
+`provider: Keep responses if the key resembles the name of a field`.
+
+Separate the body from the subject with a blank line, and wrap it at 72 columns.
+
+- Explain the motivation and the background. Do not describe how the code works,
+  because the diff shows it.
+- Include relevant tradeoffs, limitations, and measured results.
+- Put an explanation of difficult code in a code comment instead.
+- Write for a reader who does not know the discussion and cannot open its links.
+- Cite an earlier commit by its hash and subject.
+- Put metadata, such as `Co-Authored-By`, in lines at the end.
+
+## Releases
+
+Versions follow Semantic Versioning 2.0.0. The public interface consists of the
+following.
+
+- The command line.
+- The JSON documents in [docs/json.md](docs/json.md).
+- The settings and role files in `~/.config/skein`.
+- The thread journals and retained records in `~/.local/state/skein`.
+- The archive layout.
+
+Human-readable display text and the separate document version fields in
+`docs/json.md` follow their own rules.
 
 - Increment MAJOR for a backward-incompatible change to the public interface.
 - Increment MINOR for backward-compatible functionality or a deprecation.
@@ -250,27 +515,62 @@ rules.
   The release script accepts only normal versions, not pre-release identifiers
   or build metadata.
 
+### Procedure
+
 1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
-   `Cargo.lock`. All three packages inherit `[workspace.package].version`.
-   The tag is `vX.Y.Z`.
-2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`.
-   Run `sh scripts/publish.sh --dry-run`. The script runs
-   `sh scripts/check.sh` (which includes `mandoc -T lint skein.1`) in a fresh
-   local clone of that commit, compares two builds (`scripts/release.py --twice`),
-   and tests installation, upgrade during active work, and removal in isolation
+   `Cargo.lock`. All three packages inherit `[workspace.package].version`. The
+   tag is `vX.Y.Z`.
+2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`. Run
+   `sh scripts/publish.sh --dry-run`. The script runs `sh scripts/check.sh`
+   (which includes `mandoc -T lint skein.1`) in a fresh local clone of that
+   commit, compares two builds (`scripts/release.py --twice`), and tests
+   installation, upgrade during active work, and removal in isolation
    (`scripts/test_archive.py`). Inspect the formula and record the results.
 3. **Publication requires owner approval.** Verify clean `main` and the same
    commit immediately before `sh scripts/publish.sh --notes TEXT`, where `TEXT`
-   is the release notes. The script repeats verification, pushes `main`, tags the
-   commit, publishes the archive, and updates the public tap. If the commit
-   changes, restart verification. Resume interrupted publication only if existing
-   tags point to the same commit and the published assets match the rebuilt
-   archive and its SHA-256 checksum.
-4. Add `--upgrade` only with approval to change the host installation.
-   It refreshes only the tap, then runs `brew upgrade` and `brew test` with
+   is the release notes. The script repeats verification, pushes `main`, tags
+   the commit, publishes the archive, and updates the public tap. If the commit
+   changes, restart verification. Resume interrupted publication only if
+   existing tags point to the same commit and the published assets match the
+   rebuilt archive and its SHA-256 checksum.
+4. Add `--upgrade` only with approval to change the host installation. It
+   refreshes only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
 
-Keep `honk-industries/homebrew-tap` public. Only the owner, or a release workflow
-explicitly approved by the owner, may write to the tap. Retain standalone
-archives. Preserve repository visibility, `~/.config/skein`, and
+Keep `honk-industries/homebrew-tap` public. Only the owner, or a release
+workflow explicitly approved by the owner, may write to the tap. Retain
+standalone archives. Preserve repository visibility, `~/.config/skein`, and
 `~/.local/state/skein`.
+
+## Sources
+
+Skein adapted these conventions from the sources below. The rules in this
+repository are complete for work on Skein. Reading the sources is not required.
+
+| Source | Edition | Used for |
+| --- | --- | --- |
+| [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE) | FreeBSD 15.0, July 28, 2025 | Code, comments, and usage messages |
+| [FreeBSD Developers' Handbook, chapter 5](https://docs.freebsd.org/en/books/developers-handbook/policies/) | June 18, 2026 | Files that need approval |
+| [FreeBSD Documentation Project Primer, chapters 11 and 12](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) | November 15, 2026 | Writing and manual pages |
+| [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5) | December 21, 2024 | Manual pages |
+| [FreeBSD Committer's Guide, sections 8 and 10](https://docs.freebsd.org/en/articles/committers-guide/) | Read on December 30, 2026 | Review and commit messages |
+| ISO/IEC Directives, Part 2 | Ninth edition, 2021 | Requirements and structure |
+| ASD-STE100, Simplified Technical English | Issue 9, January 15, 2025 | Sentences and words |
+| BCP 14: [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) | 1997 and 2017 | Requirement levels |
+| [Semantic Versioning](https://semver.org/) | 2.0.0 | Releases |
+
+Skein differs from its sources in these points.
+
+- `rustfmt.toml` sets a line width of 100 characters and four spaces of
+  indentation for Rust. style(9) prefers 80 characters and tabs.
+- Skein expresses requirements with BCP 14 words. ISO/IEC uses "shall", and the
+  Documentation Project advises against "should".
+- Skein wraps paragraphs. The Documentation Project puts one sentence on each
+  line.
+- Skein has no limits on sentence length or paragraph length. ASD-STE100 does.
+- Skein requires review for the changes named in its review rules. The
+  Committer's Guide recommends it for all non-trivial changes.
+- ASD-STE100 principles apply to technical documentation only, not to interface
+  text or commit messages.
+- Interface text can use contractions and humor. The Documentation Project
+  avoids both.
