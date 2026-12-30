@@ -3,6 +3,10 @@ use skein::journal::{self, Effect, Journal, Outcome, Record, Speaker, ToolResult
 use skein::money::BillingOutcome;
 use skein::provider::{ModelReply, ReplyStatus};
 use skein::subagents::{self, SubagentJob};
+use skein::config::SkeinConfig;
+use skein::run::RunConfig;
+use skein::sandbox::{End, View};
+use std::time::Duration;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -436,6 +440,64 @@ fn main() {
             });
             let (result, requests, searches) = subagents::send(&jobs, maxc);
             println!("{}", json!({"content": result.content, "error": result.error, "ran": result.ran, "requests": requests, "searches": searches}));
+        }
+        Some("sandbox-open") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let cred = args.get(3).map(String::as_str).filter(|s| !s.is_empty());
+            let wrapped = format!(
+                "{{\"route\":{{\"base_url\":\"http://127.0.0.1:9/v1\",\"model\":\"mock\",\"billing\":\"local\"}},\"view\":{}}}",
+                raw
+            );
+            let out = match SkeinConfig::parse_strict_json(&wrapped) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok(cfg) => match RunConfig::from(cfg).view {
+                    None => json!({"ok": false, "error": "missing view"}),
+                    Some(vs) => match View::open(&vs, cred) {
+                        Ok(v) => json!({"ok": true, "writes": v.writes()}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    },
+                },
+            };
+            println!("{}", out);
+        }
+        Some("sandbox-run") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let command = std::fs::read_to_string(&args[3]).unwrap();
+            let limit_ms: u64 = args[4].parse().unwrap();
+            let cred = args.get(5).map(String::as_str).filter(|s| !s.is_empty());
+            let wrapped = format!(
+                "{{\"route\":{{\"base_url\":\"http://127.0.0.1:9/v1\",\"model\":\"mock\",\"billing\":\"local\"}},\"view\":{}}}",
+                raw
+            );
+            let cfg = match SkeinConfig::parse_strict_json(&wrapped) {
+                Ok(c) => RunConfig::from(c).view.expect("view"),
+                Err(e) => { println!("{}", json!({"ok": false, "error": e})); return; }
+            };
+            let view = match View::open(&cfg, cred) {
+                Ok(v) => v,
+                Err(e) => { println!("{}", json!({"ok": false, "error": e})); return; }
+            };
+            let done = match view.run(&command, Duration::from_millis(limit_ms), || false) {
+                Ok(d) => d,
+                Err(e) => { println!("{}", json!({"ok": false, "error": e})); return; }
+            };
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+            let end = match done.end {
+                End::Exited(c) => json!({"kind": "exited", "code": c}),
+                End::Signalled(s) => json!({"kind": "signalled", "signal": s}),
+                End::TimedOut => json!({"kind": "timed_out"}),
+                End::Cancelled => json!({"kind": "cancelled"}),
+            };
+            let text = done.output.text();
+            println!("{}", json!({
+                "ok": true,
+                "end": end,
+                "output_hex": hex(text.as_bytes()),
+                "omitted": done.output.omitted(),
+                "left": done.left,
+                "kept": done.kept,
+                "used": done.used,
+            }));
         }
         _ => {
             eprintln!("usage: journal-read DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");

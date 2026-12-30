@@ -5,14 +5,15 @@
 The experiment started with the hardest component, concurrent subagent
 process orchestration, and then ported the next hardest components that were
 practical: JSON, journal integrity and persistence, ending/result derivation,
-streaming provider protocol handling, and a raw-mode terminal prototype.
+streaming provider protocol handling, macOS Seatbelt command sandboxing, and
+a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 43 automated tests, including differential tests against
+shims in C. It passes 53 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
-subagent results, orchestration concurrency/cancellation/escalation, and a
-protocol test suite for the streaming provider. It is not a complete port of
-Skein.
+subagent results, orchestration concurrency/cancellation/escalation, command
+sandbox confinement/validation/termination, and a protocol test suite for the
+streaming provider. It is not a complete port of Skein.
 
 ## Size and interoperability
 
@@ -27,20 +28,23 @@ Source lines (excluding tests, harness, and build artifacts):
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
 | `src/provider.cob` | 1,694 | HTTP/1.1 chat and SSE/chunked protocol |
+| `src/sandbox.cob` | 3,506 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL total** | **10,341** | |
-| `src/osshim.c` | 581 | POSIX syscall/spawn/poll/signal/file/CommonCrypto shim |
+| **COBOL total** | **13,847** | |
+| `src/osshim.c` | 895 | POSIX syscall/spawn/poll/signal/file/sandbox/CommonCrypto shim |
 | `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
-| **C shim total** | **903** | 8.0% of source lines |
+| **C shim total** | **1,217** | 8.1% of source lines |
 
-The C code contains no orchestration, JSON, protocol, journal, result, or
-terminal state logic. It only exposes system interfaces that GnuCOBOL cannot
-invoke safely: descriptors, `posix_spawn`, `poll`, `waitpid`, `kill`, signal
-handlers/self-pipe, kqueue, file locking/durable append, CommonCrypto digest,
-TCP/SecureTransport, and termios. The orchestration loop, limits, timers,
-state transitions, parsing, validation, cost arithmetic, and result
-construction are COBOL.
+The C code contains no orchestration, JSON, protocol, journal, result,
+sandbox-rule, or terminal state logic. It only exposes system interfaces that
+GnuCOBOL cannot invoke safely: descriptors, `posix_spawn` (including Mach port
+stripping for confined children), `poll`, `waitpid`/`wait4`, `kill`, signal
+handlers/self-pipe, kqueue, file locking/durable append, realpath/directory
+enumeration/tree removal, Mach sandbox process marks, CommonCrypto digest,
+TCP/SecureTransport, and termios. The orchestration loop, sandbox profile and
+rule generation, view validation, limits, timers, state transitions, parsing,
+validation, cost arithmetic, and result construction are COBOL.
 
 For comparison, the Rust files covering the same general areas (`subagents`,
 `journal`, `frame`, `events`, `interrupt`, `wake`, `money`, `durability`,
@@ -132,6 +136,12 @@ Most of the difficulty was inherent to Skein's requirements, not Rust:
 - Provider protocol handling requires strict redirect/proxy refusal, SSE and
   chunked decoding, model/provider identity validation, usage/cost
   classification, and timeouts.
+- Command sandboxing requires fail-closed view validation, canonical path
+  checks, a large Seatbelt profile with ordered deny/allow rules, secret and
+  protected-name patterns, private temporary directories, stripped Mach
+  ports, process-group plus Mach-mark termination, and head/tail output
+  retention. The profile generation and process loop are COBOL; only the
+  Mach/Seatbelt system calls and directory/process enumeration live in C.
 
 Rust reduced the cost of expressing these rules through enums, `Result`,
 iterators, owned strings, and crates (`serde_json`, `ureq`, `sha2`, `libc`),

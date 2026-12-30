@@ -11,6 +11,9 @@ uses fixed working-storage tables with explicit errors:
   ask IDs: 256 bytes each.
 - Provider response: 4 MiB; subagent content/output buffers: 1 MiB per result.
 - Orchestrator jobs: 8 (matching `MAX_SUBAGENTS`), job JSON pool: 4 MiB.
+- Sandbox views: 32 read directories, 32 write directories, 8 Skein-owned
+  paths, 16 credential files; profile 64 KiB; command arguments 128 KiB;
+  command text 1 MiB; output limit 256..=262144 bytes.
 
 Exceeding these limits returns an explicit `resource_limit:` or
 `string_too_long` error rather than truncating silently.
@@ -67,6 +70,25 @@ Exceeding these limits returns an explicit `resource_limit:` or
   chunk terminator, so a keep-alive server that ignores `Connection: close`
   would wait for the timeout.
 
+## Sandbox gaps
+
+- The command sandbox implements view validation, Seatbelt confinement,
+  protected/secret rules, private temporary directories, stripped Mach ports,
+  process-group and Mach-mark termination, timeout/cancellation, output
+  head/tail bounding, protected-file retention, and resource usage.
+- Resource usage is the leader's `wait4` usage. Rust also adds usage from
+  detached processes found through the Mach mark; COBOL reports only the
+  leader and therefore undercounts detached CPU time. Peak RSS is marked
+  unavailable on timeout/cancellation, matching Rust's unavailable figure,
+  but the detached-process accounting path is not ported.
+- Sandbox availability is checked by verifying `/usr/bin/sandbox-exec` exists
+  and by failing closed when it cannot start a command; the startup probe is
+  not cached separately.
+- The full Rust protected-file and secret-name rules are ported for the
+  sandbox profile and protected-file retention scan, including copy-mark and
+  editor-prefix patterns. MCP/custom-tool sandbox profiles and `View::open`
+  `resolved`/`held`/`pages` modes are not ported.
+
 ## Terminal and application gaps
 
 - The terminal is a prototype loop, not the Skein application. It does not
@@ -77,7 +99,6 @@ Exceeding these limits returns an explicit `resource_limit:` or
 
 ## Not ported
 
-Role/route configuration and inheritance, command sandboxing and tool
-execution, MCP, web retrieval, search, thread navigation/CLI commands,
-deletion, fork, undo, and Claude Code transport are not ported. See
-`docs/parity-matrix.md`.
+Role/route configuration and inheritance, MCP/custom tools, web retrieval,
+search, thread navigation/CLI commands, deletion, fork, undo, and Claude Code
+transport are not ported. See `docs/parity-matrix.md`.

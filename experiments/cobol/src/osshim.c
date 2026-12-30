@@ -33,8 +33,17 @@
 #include <time.h>
 #include <unistd.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
+#include <pwd.h>
+#include <libproc.h>
 
 extern char **environ;
+
+/* Apple private spawn and sandbox APIs used to remove Mach ports from confined children. */
+extern int posix_spawnattr_setspecialport_np(posix_spawnattr_t *, uint32_t, int);
+extern int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t *, uint32_t *, uint32_t);
+extern int posix_spawnattr_setexceptionports_np(posix_spawnattr_t *, uint32_t, uint32_t, int, int);
+extern int sandbox_check(pid_t, const char *, int, ...);
 
 /* ---- descriptors and pipes ---- */
 
@@ -189,32 +198,32 @@ int sp_now_ms(long long *out) {
  * an extra NUL; overrides replace inherited entries with the same key.
  * Returns 0 on success (pid in *pid_out), or an errno value.
  */
-int sp_spawn(const char *path, int *path_len,
-             const char *argv_block, int *argv_len,
-             const char *env_block, int *env_len,
-             const char *cwd, int *cwd_len,
-             int *stdin_fd, int *stdout_fd, int *stderr_fd,
-             int *new_pgroup, int *pid_out) {
+static int spawn_impl(const char *path, int *path_len,
+                      const char *argv_block, int *argv_len,
+                      const char *env_block, int *env_len,
+                      const char *cwd, int *cwd_len,
+                      int *stdin_fd, int *stdout_fd, int *stderr_fd,
+                      int *new_pgroup, int *pid_out, int confined) {
     char *pathbuf = malloc((size_t)*path_len + 1);
     char *cwdbuf = malloc((size_t)*cwd_len + 1);
     if (!pathbuf || !cwdbuf) { free(pathbuf); free(cwdbuf); return ENOMEM; }
     memcpy(pathbuf, path, (size_t)*path_len); pathbuf[*path_len] = 0;
     memcpy(cwdbuf, cwd, (size_t)*cwd_len); cwdbuf[*cwd_len] = 0;
 
-    const char *argv[128];
+    const char *argv[512];
     int argc = 0;
     int i = 0;
-    while (i < *argv_len && argc < 127) {
+    while (i < *argv_len && argc < 511) {
         const char *s = argv_block + i;
         argv[argc++] = s;
         i += (int)strlen(s) + 1;
     }
     argv[argc] = NULL;
 
-    const char *over[64];
+    const char *over[256];
     int nover = 0;
     i = 0;
-    while (i < *env_len && nover < 64) {
+    while (i < *env_len && nover < 256) {
         const char *s = env_block + i;
         over[nover++] = s;
         i += (int)strlen(s) + 1;
@@ -265,6 +274,21 @@ int sp_spawn(const char *path, int *path_len,
     rc = posix_spawnattr_setsigdefault(&attr, &sigs);
     if (rc != 0) goto destroy;
 
+    if (confined) {
+        const uint32_t NONE = 0;
+        const int TASK_BOOTSTRAP_PORT = 4;
+        rc = posix_spawnattr_setspecialport_np(&attr, NONE, TASK_BOOTSTRAP_PORT);
+        if (rc != 0) goto destroy;
+        uint32_t none[3] = { NONE, NONE, NONE };
+        rc = posix_spawnattr_set_registered_ports_np(&attr, none, 3);
+        if (rc != 0) goto destroy;
+        const uint32_t ALL_EXCEPTIONS = 0x3ffe;
+        const int EXC_DEFAULT = 1;
+        rc = posix_spawnattr_setexceptionports_np(&attr, ALL_EXCEPTIONS, NONE,
+                                                  EXC_DEFAULT, 0);
+        if (rc != 0) goto destroy;
+    }
+
     short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
     if (*new_pgroup) {
         rc = posix_spawnattr_setpgroup(&attr, 0);
@@ -286,6 +310,28 @@ done:
     free(pathbuf);
     free(cwdbuf);
     return rc;
+}
+
+int sp_spawn(const char *path, int *path_len,
+             const char *argv_block, int *argv_len,
+             const char *env_block, int *env_len,
+             const char *cwd, int *cwd_len,
+             int *stdin_fd, int *stdout_fd, int *stderr_fd,
+             int *new_pgroup, int *pid_out) {
+    return spawn_impl(path, path_len, argv_block, argv_len, env_block, env_len,
+                      cwd, cwd_len, stdin_fd, stdout_fd, stderr_fd, new_pgroup,
+                      pid_out, 0);
+}
+
+int sp_spawn_confined(const char *path, int *path_len,
+                      const char *argv_block, int *argv_len,
+                      const char *env_block, int *env_len,
+                      const char *cwd, int *cwd_len,
+                      int *stdin_fd, int *stdout_fd, int *stderr_fd,
+                      int *new_pgroup, int *pid_out) {
+    return spawn_impl(path, path_len, argv_block, argv_len, env_block, env_len,
+                      cwd, cwd_len, stdin_fd, stdout_fd, stderr_fd, new_pgroup,
+                      pid_out, 1);
 }
 
 /* ---- signals and cancellation ---- */
@@ -578,4 +624,272 @@ int sp_sync_dir(const char *path, int *path_len) {
     int rc = fsync(fd) == 0 ? 0 : errno;
     close(fd);
     return rc;
+}
+
+/* ---- sandbox filesystem and process helpers ---- */
+
+int sp_realpath(const char *path, int *path_len, char *out, int *out_max, int *out_len) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    char *resolved = realpath(p, NULL);
+    free(p);
+    if (!resolved) return errno;
+    int n = (int)strlen(resolved);
+    if (n > *out_max) { free(resolved); return ENAMETOOLONG; }
+    memcpy(out, resolved, (size_t)n);
+    *out_len = n;
+    free(resolved);
+    return 0;
+}
+
+int sp_is_dir(const char *path, int *path_len, int *is_dir) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    struct stat st;
+    *is_dir = (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+    free(p);
+    return 0;
+}
+
+int sp_get_home(char *home, int *home_max, int *home_len,
+                char *user, int *user_max, int *user_len) {
+    long size = sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (size < 1024) size = 16384;
+    char *buf = malloc((size_t)size);
+    if (!buf) return ENOMEM;
+    struct passwd pwd;
+    struct passwd *found = NULL;
+    int rc = getpwuid_r(getuid(), &pwd, buf, (size_t)size, &found);
+    if (rc != 0) { free(buf); return rc; }
+    if (!found || !found->pw_dir || !found->pw_name) { free(buf); return ENOENT; }
+    int hl = (int)strlen(found->pw_dir);
+    int ul = (int)strlen(found->pw_name);
+    if (hl > *home_max || ul > *user_max) { free(buf); return ENAMETOOLONG; }
+    memcpy(home, found->pw_dir, (size_t)hl);
+    memcpy(user, found->pw_name, (size_t)ul);
+    *home_len = hl;
+    *user_len = ul;
+    free(buf);
+    return 0;
+}
+
+int sp_make_temp_dir(const char *base, int *base_len,
+                     char *out, int *out_max, int *out_len) {
+    char *p = malloc((size_t)*base_len + 64);
+    if (!p) return ENOMEM;
+    memcpy(p, base, (size_t)*base_len);
+    p[*base_len] = 0;
+    size_t n = strlen(p);
+    if (n > 0 && p[n - 1] == '/') p[n - 1] = 0;
+    n = strlen(p);
+    const char *hex = "0123456789abcdef";
+    for (int attempt = 0; attempt < 100; attempt++) {
+        unsigned char bytes[16];
+        arc4random_buf(bytes, sizeof bytes);
+        memcpy(p + n, "/skein-", 7);
+        for (int i = 0; i < 16; i++) {
+            p[n + 7 + i * 2] = hex[bytes[i] >> 4];
+            p[n + 7 + i * 2 + 1] = hex[bytes[i] & 15];
+        }
+        p[n + 39] = 0;
+        if (mkdir(p, 0700) == 0) {
+            chmod(p, 0700);
+            int len = (int)strlen(p);
+            if (len > *out_max) { rmdir(p); free(p); return ENAMETOOLONG; }
+            memcpy(out, p, (size_t)len);
+            *out_len = len;
+            free(p);
+            return 0;
+        }
+        if (errno != EEXIST) { int e = errno; free(p); return e; }
+    }
+    free(p);
+    return EEXIST;
+}
+
+static int remove_tree_inner(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno;
+    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0 ? 0 : errno;
+    chmod(path, 0700);
+    DIR *d = opendir(path);
+    if (!d) return errno;
+    int rc = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        size_t len = strlen(path) + 1 + strlen(ent->d_name) + 1;
+        char *child = malloc(len);
+        if (!child) { rc = ENOMEM; break; }
+        snprintf(child, len, "%s/%s", path, ent->d_name);
+        int r = remove_tree_inner(child);
+        free(child);
+        if (r != 0 && rc == 0) rc = r;
+    }
+    closedir(d);
+    if (rc != 0) return rc;
+    return rmdir(path) == 0 ? 0 : errno;
+}
+
+int sp_remove_tree(const char *path, int *path_len) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int rc = remove_tree_inner(p);
+    free(p);
+    return rc;
+}
+
+/* List directory entries as NUL-terminated records: 'D', 'L' or 'F' then name. */
+int sp_list_dir(const char *path, int *path_len, char *buf, int *max,
+                int *len_out, int *count_out) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    DIR *d = opendir(p);
+    if (!d) { int e = errno; free(p); return e; }
+    int used = 0;
+    int count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        size_t nlen = strlen(ent->d_name);
+        if (used + (int)nlen + 2 > *max) { closedir(d); free(p); return ENOSPC; }
+        size_t plen = strlen(p);
+        char *child = malloc(plen + 1 + nlen + 1);
+        if (!child) { closedir(d); free(p); return ENOMEM; }
+        snprintf(child, plen + 1 + nlen + 1, "%s/%s", p, ent->d_name);
+        struct stat st;
+        char type = 'F';
+        if (lstat(child, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) type = 'D';
+            else if (S_ISLNK(st.st_mode)) type = 'L';
+        }
+        free(child);
+        buf[used++] = type;
+        memcpy(buf + used, ent->d_name, nlen);
+        used += (int)nlen;
+        buf[used++] = 0;
+        count++;
+    }
+    closedir(d);
+    free(p);
+    *len_out = used;
+    *count_out = count;
+    return 0;
+}
+
+int sp_wait4_usage(int *pid, int *options, int *status_out,
+                   long long *user_us, long long *system_us,
+                   long long *maxrss, int *have_usage) {
+    int status = 0;
+    struct rusage ru;
+    memset(&ru, 0, sizeof ru);
+    pid_t rc = wait4((pid_t)*pid, &status, *options, &ru);
+    if (rc < 0) return -errno;
+    *status_out = status;
+    if (rc > 0) {
+        *user_us = (long long)ru.ru_utime.tv_sec * 1000000LL + ru.ru_utime.tv_usec;
+        *system_us = (long long)ru.ru_stime.tv_sec * 1000000LL + ru.ru_stime.tv_usec;
+        *maxrss = (long long)ru.ru_maxrss;
+        *have_usage = 1;
+    }
+    return (int)rc;
+}
+
+int sp_mark_new(char *name, char *other) {
+    unsigned char bytes[16];
+    const char *hex = "0123456789abcdef";
+    for (int which = 0; which < 2; which++) {
+        arc4random_buf(bytes, sizeof bytes);
+        char *out = which == 0 ? name : other;
+        memcpy(out, "skein.", 6);
+        for (int i = 0; i < 16; i++) {
+            out[6 + i * 2] = hex[bytes[i] >> 4];
+            out[6 + i * 2 + 1] = hex[bytes[i] & 15];
+        }
+        for (int k = 38; k < 64; k++) out[k] = ' ';
+    }
+    return 0;
+}
+
+static int mark_is_on(pid_t pid, const char *name, const char *other) {
+    const int GLOBAL_NAME = 2;
+    const int SANDBOX_CHECK_NO_REPORT = 0x40000000;
+    int asked_other = sandbox_check(pid, "mach-lookup",
+        GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT, other);
+    if (asked_other != 1) return 0;
+    int asked = sandbox_check(pid, "mach-lookup",
+        GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT, name);
+    return asked == 0;
+}
+
+int sp_mark_is_on(int *pid, char *name, char *other, int *on) {
+    *on = mark_is_on((pid_t)*pid, name, other);
+    return 0;
+}
+
+static int own_processes(pid_t **out, int *count) {
+    int room = proc_listpids(PROC_UID_ONLY, (uint32_t)getuid(), NULL, 0);
+    if (room < 0) return errno;
+    int capacity = room + 256;
+    pid_t *all = calloc((size_t)capacity, sizeof(pid_t));
+    if (!all) return ENOMEM;
+    int bytes = proc_listpids(PROC_UID_ONLY, (uint32_t)getuid(), all,
+                              capacity * (int)sizeof(pid_t));
+    if (bytes < 0) { int e = errno; free(all); return e; }
+    int n = 0;
+    pid_t self = getpid();
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+        if (all[i] > 1 && all[i] != self) all[n++] = all[i];
+    }
+    *out = all;
+    *count = n;
+    return 0;
+}
+
+int sp_mark_end_all(char *name, char *other, char *err, int *err_max) {
+    long long deadline_ms = 0;
+    sp_now_ms(&deadline_ms);
+    int none = 0;
+    while (none < 3) {
+        long long now = 0;
+        sp_now_ms(&now);
+        if (now > deadline_ms + 5000) {
+            const char *msg = "failed to terminate a process started by the command";
+            int n = (int)strlen(msg);
+            if (n > *err_max) n = *err_max;
+            memcpy(err, msg, (size_t)n);
+            return 1;
+        }
+        pid_t *pids = NULL;
+        int count = 0;
+        int rc = own_processes(&pids, &count);
+        if (rc != 0) {
+            const char *msg = "list the processes";
+            int n = (int)strlen(msg);
+            if (n > *err_max) n = *err_max;
+            memcpy(err, msg, (size_t)n);
+            return 1;
+        }
+        int ours = 0;
+        for (int i = 0; i < count; i++) {
+            if (mark_is_on(pids[i], name, other)) {
+                kill(pids[i], SIGKILL);
+                ours++;
+            }
+        }
+        free(pids);
+        if (ours == 0) none++;
+        else { none = 0; usleep(1000); }
+    }
+    return 0;
+}
+
+int sp_cpu_count(int *out) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    *out = n > 0 ? (int)n : 1;
+    return 0;
 }

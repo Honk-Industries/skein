@@ -19,7 +19,7 @@ implemented with named gaps; **not ported** means no COBOL implementation.
 | Streaming provider (chat) | partial | `src/provider.cob`, `src/netshim.c` | `tests/test_provider.py` | HTTP/1.1, SSE, chunked, JSON, usage/cost, tool_calls, redirect/proxy refusal, model/provider checks, timeout, busy. No Responses API/Claude Code, retry loop, streaming tool_calls, credential-file loading; TLS compiles but offline tests do not exercise it. |
 | Terminal interface | partial (prototype) | `src/terminal.cob`, `src/termshim.c` | `tests/test_terminal.py` | Raw mode, alternate screen, editing, sanitized transcript, restoration. No thread list/navigation, consent UI, drafts, paging, attachments, or model interaction. |
 | Provider routing/config | not ported | — | — | Role/route JSON resolution, inheritance, limits, views, route selection, prices not ported. Provider profile input is a direct route object. |
-| Tool execution and sandbox | not ported | — | — | No Seatbelt profile generation, command runner, protected-file rules, resource accounting, or MCP/custom tools. |
+| Tool execution and sandbox | ported (command sandbox) | `src/sandbox.cob`, `src/osshim.c` | `tests/test_sandbox.py` | View validation/canonicalization, exclusion rules, Seatbelt profile with secret/protected rules, private temp dirs, confined spawn, process-group and Mach-mark termination, timeout/cancellation, head/tail output bounding, protected-file retention, leader resource usage. MCP and custom tools are not ported. |
 | Thread persistence/navigation | partial | `src/journal.cob`, `src/journal_write.cob` | journal tests | Read/write records; no thread list/show/fork/delete/undo/search/diff, no anchors, no v1 format. |
 | Web and search | not ported | — | — | Address numbering, retrieval, page storage, copied-text checks, search sharing, citations not ported. |
 | Claude Code transport | not ported | — | — | No MCP bridge or transport process. |
@@ -32,10 +32,10 @@ implemented with named gaps; **not ported** means no COBOL implementation.
 | `REQ-01..10` | partial | One chat request per invocation; no redirects/proxies; provider/model checks; busy reply carries `again_in`; no retry policy, no Responses/Claude Code, no preflight settings validation. |
 | `PERM-01..12` | not ported | Roles, consent, delegation policy, subscription checks not ported. |
 | `COST-01..08` | partial | Cost classification/parsing for provider responses and subagent results; no thresholds, forks, retained records, or reports. |
-| `JRN-01..08` | partial | Framed hash chain, durable append, torn/corrupt handling, writer lock; no schema validation on write, recovery tooling, forks, anchors, diff, or resource accounting. |
+| `JRN-01..08` | partial | Framed hash chain, durable append, torn/corrupt handling, writer lock, and command resource usage capture; no schema validation on write, recovery tooling, forks, anchors, diff, or accounting record pipeline. |
 | `CTX-01..03` | not ported | No context shortening or history rendering. |
 | `DEL-01..04` | not ported | No deletion or retained accounting records. |
-| `CMD-01..11` | partial | Process-group kill/reap and output bounding in orchestration; no command sandbox, views, undo, change recording, serialization locks, or output sanitization pipeline. |
+| `CMD-01..11` | partial | Command view validation, Seatbelt confinement, protected/secret rules, private temp dirs, process-group/Mach-mark termination, output bounding, and protected-file retention are ported and differentially tested (`tests/test_sandbox.py`). No role-level `CMD-01` enforcement, undo/change recording (`CMD-07..09`), or model/user truncation notification pipeline (`CMD-11`). |
 | `TOOL-01..06` | not ported | No MCP or custom tool support. |
 | `SUB-01..09` | partial | Lead orchestration, concurrency, cancellation, role caps, result extraction; no worker engine, lead-death worker termination, delegation policy, or web/search subagent rules. |
 | `WEB-01..09`, `SRCH-01..06` | not ported | — |

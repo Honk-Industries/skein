@@ -1,0 +1,147 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SANDBOX-PROBE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 CFG-FILE PIC X(4096).
+       01 CFG-FILELEN PIC S9(9) COMP-5.
+       01 CRED-FILE PIC X(4096).
+       01 CRED-FILELEN PIC S9(9) COMP-5.
+       01 CMD-FILE PIC X(4096).
+       01 CMD-FILELEN PIC S9(9) COMP-5.
+       01 CFG PIC X(4194304).
+       01 CFGLEN PIC S9(9) COMP-5.
+       01 CRED PIC X(4096).
+       01 CREDLEN PIC S9(9) COMP-5.
+       01 CMD PIC X(1048576).
+       01 CMDLEN PIC S9(9) COMP-5.
+       01 LIMIT-BUF PIC X(64).
+       01 LIMIT-BUFLEN PIC S9(9) COMP-5.
+       01 LIMIT-MS PIC S9(18) COMP-5.
+       01 I PIC S9(9) COMP-5.
+       01 RC PIC S9(9) COMP-5.
+       01 FSIZE PIC S9(18) COMP-5.
+       01 MAXBUF PIC S9(9) COMP-5 VALUE 4194304.
+       01 CMDMAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 ERRBUF PIC X(512).
+       01 ENDKIND PIC S9(4) COMP-5.
+       01 ENDVAL PIC S9(9) COMP-5.
+       01 OUTBUF PIC X(1048576).
+       01 OUTMAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 OUTLEN PIC S9(9) COMP-5.
+       01 OUT-OMITTED PIC S9(18) COMP-5.
+       01 LEFTBUF PIC X(512).
+       01 OUT-KEPT PIC X(4096).
+       01 KEPTLEN PIC S9(9) COMP-5.
+       01 USED-PRESENT PIC S9(4) COMP-5.
+       01 USER-US PIC S9(18) COMP-5.
+       01 SYSTEM-US PIC S9(18) COMP-5.
+       01 PEAK-RSS PIC S9(18) COMP-5.
+       01 RSS-PRESENT PIC S9(4) COMP-5.
+       01 HEXBUF PIC X(2097152).
+       01 HEXMAX PIC S9(9) COMP-5 VALUE 2097152.
+       01 HEXLEN PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT CFG-FILE FROM ENVIRONMENT "SANDBOX_CFG"
+           PERFORM TRIM-CFG
+           ACCEPT CRED-FILE FROM ENVIRONMENT "SANDBOX_CRED"
+           PERFORM TRIM-CRED
+           ACCEPT CMD-FILE FROM ENVIRONMENT "SANDBOX_CMD"
+           PERFORM TRIM-CMD
+           ACCEPT LIMIT-BUF FROM ENVIRONMENT "SANDBOX_LIMIT_MS"
+           PERFORM TRIM-LIMIT
+           MOVE 5000 TO LIMIT-MS
+           IF LIMIT-BUFLEN > 0
+              COMPUTE LIMIT-MS = FUNCTION NUMVAL(LIMIT-BUF)
+           END-IF
+           IF CFG-FILELEN = 0
+              DISPLAY "OPENERR missing SANDBOX_CFG"
+              STOP RUN
+           END-IF
+           CALL "sp_read_file" USING CFG-FILE CFG-FILELEN CFG MAXBUF
+             CFGLEN RETURNING RC
+           IF RC NOT = 0
+              DISPLAY "OPENERR cannot read config"
+              STOP RUN
+           END-IF
+           MOVE 0 TO CREDLEN
+           IF CRED-FILELEN > 0
+              MOVE CRED-FILE(1:CRED-FILELEN)
+                TO CRED(1:CRED-FILELEN)
+              MOVE CRED-FILELEN TO CREDLEN
+           END-IF
+           CALL "SANDBOX-OPEN" USING CFG CFGLEN CRED CREDLEN ERRBUF
+           IF ERRBUF NOT = SPACES
+              DISPLAY "OPENERR " FUNCTION TRIM(ERRBUF)
+              STOP RUN
+           END-IF
+           DISPLAY "OPENOK"
+           IF CMD-FILELEN = 0
+              STOP RUN
+           END-IF
+           CALL "sp_read_file" USING CMD-FILE CMD-FILELEN CMD CMDMAX
+             CMDLEN RETURNING RC
+           IF RC NOT = 0
+              DISPLAY "RUNERR cannot read command"
+              STOP RUN
+           END-IF
+           CALL "SANDBOX-RUN" USING CMD CMDLEN LIMIT-MS
+             ENDKIND ENDVAL OUTBUF OUTMAX OUTLEN OUT-OMITTED
+             ERRBUF LEFTBUF OUT-KEPT KEPTLEN USED-PRESENT
+             USER-US SYSTEM-US PEAK-RSS RSS-PRESENT
+           DISPLAY "END " ENDKIND " " ENDVAL
+           IF OUTLEN > 0
+              MOVE FUNCTION HEX-OF(OUTBUF(1:OUTLEN)) TO HEXBUF
+              COMPUTE HEXLEN = OUTLEN * 2
+              DISPLAY "OUT " HEXBUF(1:HEXLEN)
+           ELSE
+              DISPLAY "OUT"
+           END-IF
+           DISPLAY "OMITTED " OUT-OMITTED
+           IF ERRBUF NOT = SPACES
+              DISPLAY "ERR " FUNCTION TRIM(ERRBUF)
+           END-IF
+           IF LEFTBUF NOT = SPACES
+              DISPLAY "LEFT " FUNCTION TRIM(LEFTBUF)
+           END-IF
+           IF KEPTLEN > 0
+              DISPLAY "KEPT " OUT-KEPT(1:KEPTLEN)
+           END-IF
+           DISPLAY "USED " USED-PRESENT " " USER-US " " SYSTEM-US
+             " " PEAK-RSS " " RSS-PRESENT
+           STOP RUN.
+
+       TRIM-CFG.
+           MOVE 0 TO CFG-FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              CFG-FILE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO CFG-FILELEN
+           EXIT.
+
+       TRIM-CRED.
+           MOVE 0 TO CRED-FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              CRED-FILE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO CRED-FILELEN
+           EXIT.
+
+       TRIM-CMD.
+           MOVE 0 TO CMD-FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              CMD-FILE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO CMD-FILELEN
+           EXIT.
+
+       TRIM-LIMIT.
+           MOVE 0 TO LIMIT-BUFLEN
+           PERFORM VARYING I FROM 64 BY -1 UNTIL I < 1 OR
+              LIMIT-BUF(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO LIMIT-BUFLEN
+           EXIT.

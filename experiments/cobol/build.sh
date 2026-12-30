@@ -23,6 +23,8 @@ cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -o build/provider src/provider.cob src/json.cob src/netshim.c src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/terminal \
   src/terminal.cob src/termshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/sandbox_probe \
+  tests/sandbox_probe.cob src/sandbox.cob src/json.cob src/osshim.c
 
 cargo build --offline --manifest-path diff/Cargo.toml
 cargo build --offline --release --manifest-path diff/Cargo.toml

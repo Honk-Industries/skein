@@ -28,13 +28,18 @@ Implemented and tested:
   construction, plain JSON and SSE streaming, Content-Length and chunked
   decoding, usage/cost extraction, tool calls, redirect/proxy refusal and
   provider/model checks.
+- Command sandbox (`src/sandbox.cob`): macOS Seatbelt profile generation,
+  view validation and canonicalization, secret and protected-name rules,
+  private temporary directories, confined spawn with stripped Mach ports,
+  process-group and Mach-mark termination, timeout/cancellation, head/tail
+  output bounding, and operating-system resource usage reporting.
 - Raw-mode terminal prototype (`src/terminal.cob`): alternate screen, key
   input, input editing, transcript rendering, sanitization and terminal
   restoration.
 
-Partial or not ported: role/route configuration resolution, command sandboxing
-and tool execution, MCP/web/search, full thread navigation/CLI, and the
-worker-side engine. See [docs/parity-matrix.md](docs/parity-matrix.md) and
+Partial or not ported: role/route configuration resolution, MCP/custom tools,
+web/search, full thread navigation/CLI, and the worker-side engine. See
+[docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 
 ## Build
@@ -62,8 +67,9 @@ python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 
 The suite covers the JSON parser, native SHA-256, journal reader/writer,
 ending/result derivation, orchestrator concurrency/cancellation/escalation,
-provider protocol, and terminal PTY behavior. Rust differential tests use
-`diff/`, a small harness linked against the real `skein` crate.
+provider protocol, sandbox confinement/validation/termination, and terminal
+PTY behavior. Rust differential tests use `diff/`, a small harness linked
+against the real `skein` crate.
 
 ## Benchmarks and reports
 
