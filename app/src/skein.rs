@@ -847,8 +847,10 @@ impl Skein {
         Ok(())
     }
 
-    /// Check whether a thread that the user left has ended. Its process reports the state and exits.
-    fn check_left_threads(&mut self) {
+    /// Check whether a thread that the user left has changed state or ended. Its process reports events
+    /// and exits when idle. Returns `true` if any thread's cached state changed.
+    fn check_left_threads(&mut self) -> bool {
+        let mut changed = false;
         let mut still_away = Vec::with_capacity(self.away.len());
         for (follower, mut state) in self.away.drain(..) {
             let mut active = true;
@@ -858,6 +860,15 @@ impl Skein {
                         if value["event"] == "state" {
                             if let Some(state_text) = value["state"].as_str() {
                                 state_text.clone_into(&mut state);
+                            }
+                            if let Ok(mut updated) = assignment(&value) {
+                                if let Some(old) =
+                                    self.all.iter_mut().find(|a| a.name == updated.name)
+                                {
+                                    updated.all = old.all.take();
+                                    *old = updated;
+                                    changed = true;
+                                }
                             }
                         }
                     }
@@ -874,6 +885,7 @@ impl Skein {
                                 state.clone()
                             };
                             self.ended.push((follower.name.clone(), label));
+                            changed = true;
                         }
                         active = false;
                         break;
@@ -885,6 +897,7 @@ impl Skein {
             }
         }
         self.away = still_away;
+        changed
     }
 
     /// The provider and price displayed to the user, which the engine compares with the current ones.

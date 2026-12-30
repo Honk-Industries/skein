@@ -407,8 +407,7 @@ impl World for Skein {
     }
 
     fn wake(&mut self) -> Result<bool, String> {
-        let mut other = false;
-        self.check_left_threads();
+        let mut other = self.check_left_threads();
         while let Some(coming) = &self.loading {
             match coming.try_recv() {
                 // The request was sent earlier, so newer information may be available.

@@ -22,6 +22,8 @@ pub enum MenuKind {
     Help,
     /// The messages before which a copy of this thread can end.
     Fork(String),
+    /// Backgrounded and concurrently active threads (and their active subagents).
+    Background,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

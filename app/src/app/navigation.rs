@@ -991,10 +991,11 @@ impl App {
     }
 
     /// Quick OpenCode-style backgrounding: save the active thread's draft, selection, reading position,
-    /// and sub-page, keep following active work without polling, and return to the start screen.
+    /// and sub-page, keep following active work without polling, and return to the start screen ready
+    /// for a new task.
     pub(super) fn background_current(&mut self) {
         let Some(who) = self.destination().who().map(str::to_string) else {
-            self.restore_background(None);
+            self.restore_or_choose_background();
             return;
         };
         self.remember_current_view();
@@ -1007,8 +1008,66 @@ impl App {
             .map_or(who.clone(), |agent| agent.name.clone());
         self.session_dirty = true;
         self.persist_session();
-        self.go(Destination::Start { resume: true });
-        self.note = Some(format!("Backgrounded {label}. Ctrl-X or /fg restores it."));
+        self.go(Destination::Start { resume: false });
+        let bg_count = self.background_candidates().len();
+        self.note = Some(if bg_count > 1 {
+            format!("Backgrounded {label} ({bg_count} in background). Ctrl-X switches.")
+        } else {
+            format!("Backgrounded {label}. Ctrl-X or /fg restores it.")
+        });
+    }
+
+    /// Restore directly if one backgrounded/active thread exists, or open the switcher menu when two or
+    /// more threads are available to restore.
+    pub(super) fn restore_or_choose_background(&mut self) {
+        self.backgrounded.retain(|name| self.m.get(name).is_some());
+        let candidates = self.background_candidates();
+        if candidates.len() > 1 {
+            self.choose(MenuKind::Background, "");
+            return;
+        }
+        if let Some((who, _)) = candidates.first() {
+            let who = who.clone();
+            self.restore_background(Some(&who));
+        } else {
+            self.restore_background(None);
+        }
+    }
+
+    /// Backgrounded threads (most recent first) followed by other concurrently active threads and active
+    /// subagents of backgrounded threads, excluding the currently open thread.
+    pub(super) fn background_candidates(&self) -> Vec<(String, &'static str)> {
+        let here = self.destination().who();
+        let mut out: Vec<(String, &'static str)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for name in self.backgrounded.iter().rev() {
+            if here == Some(name.as_str()) {
+                continue;
+            }
+            if let Some(agent) = self.m.get(name) {
+                if seen.insert(agent.who.clone()) {
+                    out.push((agent.who.clone(), "Backgrounded"));
+                }
+                for sub in self.m.subagents(&agent.who) {
+                    if here != Some(sub.who.as_str())
+                        && (sub.busy() || sub.ask.is_some() || sub.state == State::Failed)
+                        && seen.insert(sub.who.clone())
+                    {
+                        out.push((sub.who.clone(), "Active subagents"));
+                    }
+                }
+            }
+        }
+        for agent in self.m.assignments() {
+            if here == Some(agent.who.as_str()) {
+                continue;
+            }
+            let active = self.m.is_busy(&agent.who) || !self.m.asks_of(&agent.who).is_empty();
+            if active && seen.insert(agent.who.clone()) {
+                out.push((agent.who.clone(), "Working in background"));
+            }
+        }
+        out
     }
 
     /// Restore the most recently backgrounded thread (or a specifically named one) at its exact saved

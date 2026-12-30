@@ -1672,6 +1672,7 @@ pub(crate) const NOTHING: &str = "Nothing needs your attention.";
 /// `start_problem`: why a new thread can't be started. `role`: the selected role, which is described further
 /// below the input line. `writes`: whether a new thread can change files. `blind`: set if it has no file
 /// access, and whether it can use the web. `resume`: whether to offer the previous thread of this directory.
+#[allow(clippy::too_many_arguments)]
 pub fn start_page(
     model: &Model,
     start_problem: Option<&str>,
@@ -1679,6 +1680,7 @@ pub fn start_page(
     writes: bool,
     blind: Option<bool>,
     resume: bool,
+    backgrounded: &[String],
     width: usize,
 ) -> Vec<Row> {
     let mut all = attention_summary(model);
@@ -1749,6 +1751,42 @@ pub fn start_page(
             S::Dim,
             format!("  {}", cut(&words.unwrap_or_default(), width - 2)),
         )]);
+    } else if !backgrounded.is_empty() && start_problem.is_none() {
+        out.push(Row::new());
+        for who in backgrounded {
+            let Some(a) = model.get(who) else {
+                continue;
+            };
+            let subs = model.subagents(&a.who);
+            let sub_busy = subs.iter().filter(|s| s.busy()).count();
+            let status = if !model.asks_of(&a.who).is_empty() {
+                "needs you".to_string()
+            } else if sub_busy > 0 {
+                format!(
+                    "{} · {} working",
+                    a.state.word(),
+                    plural(sub_busy, "subagent")
+                )
+            } else {
+                a.state.word().to_string()
+            };
+            let status_style = if !model.asks_of(&a.who).is_empty() {
+                S::Need
+            } else {
+                state_style(&a.state)
+            };
+            out.extend(spread(
+                vec![
+                    mark(a),
+                    p(S::Plain, " "),
+                    p(S::Yarn(a.color), a.name.clone()),
+                    p(S::Dim, "  "),
+                    p(status_style, status),
+                ],
+                vec![p(S::Dim, clock(a.last, model.now))],
+                width,
+            ));
+        }
     }
     out
 }

@@ -1114,6 +1114,15 @@ impl App {
         let company = self.update_dogs(goose::COMPANY, yarn);
         let room = room && company.is_none();
         let resume = matches!(self.destination(), Destination::Start { resume: true });
+        let bg_names: Vec<String> = if !resume {
+            self.active_backgrounded()
+                .into_iter()
+                .take(3)
+                .map(|a| a.who.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut live = view::start_page(
             &self.m,
             self.world.start_problem().map(|l| l.why).as_deref(),
@@ -1121,6 +1130,7 @@ impl App {
             self.world.changes(),
             self.world.blind(),
             resume,
+            &bg_names,
             if room { width - goose::WIDE - 3 } else { width },
         );
         if let Some(mut dogs) = company {

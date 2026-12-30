@@ -421,9 +421,13 @@ impl App {
                     .any(|subagent| subagent.busy() || subagent.ask.is_some()) =>
             {
                 toolbar.push((OPEN, "→ subagents".into()));
+                toolbar.push((OPEN, "Ctrl-X background".into()));
                 toolbar.push((MORE, "Ctrl-C stop".into()));
             }
-            Destination::Talk(w) if self.m.is_busy(w) => toolbar.push((OPEN, "Ctrl-C stop".into())),
+            Destination::Talk(w) if self.m.is_busy(w) => {
+                toolbar.push((OPEN, "Ctrl-X background".into()));
+                toolbar.push((OPEN, "Ctrl-C stop".into()));
+            }
             Destination::Talk(w) => {
                 if let Some(agent) = self.m.get(w).filter(|agent| !agent.busy()) {
                     if agent.here && matches!(agent.state, State::Failed | State::Stopped) {
@@ -573,7 +577,15 @@ impl App {
                     .iter()
                     .filter(|agent| !self.m.asks_of(&agent.who).is_empty())
                     .count();
-                let summary = if waiting > 0 {
+                let summary = if bg.len() > 1 {
+                    if waiting > 0 {
+                        format!("Ctrl-X {} backgrounded ({waiting} needs you)", bg.len())
+                    } else if working > 0 {
+                        format!("Ctrl-X {} backgrounded ({working} working)", bg.len())
+                    } else {
+                        format!("Ctrl-X {} backgrounded", bg.len())
+                    }
+                } else if waiting > 0 {
                     format!("Ctrl-X restore {} ({waiting} needs you)", bg[0].name)
                 } else if working > 0 {
                     format!("Ctrl-X restore {} ({working} working)", bg[0].name)
@@ -1302,16 +1314,26 @@ impl App {
             },
             "fg" => {
                 if args.is_empty() {
-                    let next = self
-                        .active_backgrounded()
-                        .first()
-                        .map(|agent| agent.name.clone());
-                    match next {
-                        Some(name) => (
-                            EnterAction::Restore(None),
-                            format!("Enter restores {name} at its saved position"),
+                    let candidates = self.background_candidates();
+                    match candidates.as_slice() {
+                        [only] => {
+                            let name = self
+                                .m
+                                .get(&only.0)
+                                .map_or(only.0.as_str(), |agent| agent.name.as_str());
+                            (
+                                EnterAction::Restore(None),
+                                format!("Enter restores {name} at its saved position"),
+                            )
+                        }
+                        [_, ..] => (
+                            EnterAction::Menu(MenuKind::Background),
+                            format!(
+                                "Enter opens the switcher for {} background/active threads",
+                                candidates.len()
+                            ),
                         ),
-                        None => (
+                        [] => (
                             EnterAction::Restore(None),
                             "Enter restores the last thread".into(),
                         ),

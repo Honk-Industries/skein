@@ -177,7 +177,7 @@ impl App {
                 if self.destination().who().is_some() {
                     self.background_current();
                 } else {
-                    self.restore_background(None);
+                    self.restore_or_choose_background();
                 }
             }
             Key::Ctrl('c') => {
@@ -1049,7 +1049,10 @@ impl App {
             }
             EnterAction::Restore(name) => {
                 done(self);
-                self.restore_background(name.as_deref());
+                match name {
+                    Some(who) => self.restore_background(Some(&who)),
+                    None => self.restore_or_choose_background(),
+                }
             }
         }
         Ok(false)
