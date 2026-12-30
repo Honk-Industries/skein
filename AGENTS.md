@@ -258,11 +258,12 @@ rules.
    and tests installation, upgrade during active work, and removal in isolation
    (`scripts/test_archive.py`). Inspect the formula and record the results.
 3. **Publication requires owner approval.** Verify clean `main` and the same
-   commit immediately before `sh scripts/publish.sh`. The script repeats verification,
-   pushes `main`, tags the commit, publishes the archive, and updates the
-   public tap. If the commit changes, restart verification. Resume interrupted
-   publication only if existing tags point to the same commit and the
-   published assets match the rebuilt archive and its SHA-256 checksum.
+   commit immediately before `sh scripts/publish.sh --notes TEXT`, where `TEXT`
+   is the release notes. The script repeats verification, pushes `main`, tags the
+   commit, publishes the archive, and updates the public tap. If the commit
+   changes, restart verification. Resume interrupted publication only if existing
+   tags point to the same commit and the published assets match the rebuilt
+   archive and its SHA-256 checksum.
 4. Add `--upgrade` only with approval to change the host installation.
    It refreshes only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
