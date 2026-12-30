@@ -96,12 +96,12 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 
 | Change | Checks |
 | --- | --- |
-| `skein.1` | `mandoc -T lint skein.1` and the real-binary suite below |
-| `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
+| `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
+| `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
 | Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
 | `chatgpt-login/` | `python3 -B -m unittest chatgpt-login/test_login.py` for sign-in |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
-| `app/` | Format, lint, run app unit tests, and run the relevant terminal suites |
+| `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
 ### Verification scripts
 
@@ -112,11 +112,13 @@ requirement.
 
 | Script | Responsibility | Exit status |
 | --- | --- | --- |
-| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (forbidding `#[ignore]` tests, requiring five core invariant tests by exact name, and covering `shared/`), Python unit tests (`test_login.py`, `test_deps.py`, `test_release.py`), and both terminal application builds and suites. Requires `mandoc` and `tmux`. | `0` pass, non-zero on first failure |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_login.py`, `test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `mandoc` and `tmux`. | `0` pass, non-zero on first failure |
 | `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
+| `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
+| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. | `0` |
 | `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
-Run from the repository root. Both terminal suites require `tmux`.
+Run from the repository root. Terminal integration tests require `tmux`.
 
 ```sh
 # Run the full mandatory verification suite.
@@ -136,13 +138,9 @@ cargo test --offline --locked --test ask
 # Run workspace Rust unit and integration tests (including app and shared).
 cargo test --offline --locked --workspace --no-fail-fast
 
-# Build the release binaries and test both binaries with a local mock model.
+# Build the release binaries and run real-terminal integration tests.
 cargo build --offline --release --locked
-python3 -B app/tests/real.py
-
-# Build the simulated engine and test terminal interactions against it.
-cargo build --offline --release --locked -p skein-app --features pretend --target-dir target/pretend
-python3 -B app/tests/check.py
+python3 -B -W ignore -m unittest scripts/test_terminal.py
 
 # Inspect wording. Findings are advisory.
 python3 scripts/check_language.py
