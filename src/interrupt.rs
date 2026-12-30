@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// A cancellation signal observed by an event watcher before the signal handler ran.
+static SIGNAL_SEEN: AtomicBool = AtomicBool::new(false);
 /// Both ends of a pipe used to interrupt waiting for a response. The pipe is created once and never
 /// closed, so that a late signal cannot write to a different file.
 static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
@@ -41,6 +43,10 @@ extern "C" fn handle_cancel_signal(sig: libc::c_int) {
     if CANCEL_REQUESTED.swap(true, Ordering::SeqCst) && sig == libc::SIGINT {
         unsafe { libc::_exit(128 + sig) };
     }
+    notify_cancellation();
+}
+
+fn notify_cancellation() {
     #[cfg(target_os = "macos")]
     {
         let fd = CANCEL_PIPE[1].load(Ordering::SeqCst);
@@ -49,6 +55,14 @@ extern "C" fn handle_cancel_signal(sig: libc::c_int) {
         }
     }
     wake();
+}
+
+/// Record a cancellation signal seen by a kqueue event watcher. The kqueue notification is
+/// delivered before the signal handler runs, so the watcher must not rely only on the handler
+/// having set `CANCEL_REQUESTED` yet.
+pub(crate) fn signal_seen() {
+    SIGNAL_SEEN.store(true, Ordering::SeqCst);
+    notify_cancellation();
 }
 
 /// Install handlers for SIGINT and SIGTERM. SA_RESTART allows journal writes in progress to finish.
@@ -65,7 +79,7 @@ pub fn install_signal_handlers() {
 
 /// Whether a signal asked for cancellation.
 pub fn is_cancelled() -> bool {
-    CANCEL_REQUESTED.load(Ordering::SeqCst)
+    CANCEL_REQUESTED.load(Ordering::SeqCst) || SIGNAL_SEEN.load(Ordering::SeqCst)
 }
 
 /// Create a non-blocking `FD_CLOEXEC` self-pipe once if it does not exist yet.
@@ -233,5 +247,17 @@ pub(crate) fn send_cancellable(
             return reply;
         }
         wait(-1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn watched_signal_marks_cancellation_without_handler() {
+        signal_seen();
+        assert!(is_cancelled());
     }
 }

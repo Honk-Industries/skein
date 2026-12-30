@@ -637,7 +637,203 @@ fn watch(
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Err(e) => return Err(format!("read output: {e}")),
             },
+            // kqueue reports the signal before the signal handler runs. Treat the event as
+            // cancellation directly instead of waiting for the handler to set the flag.
+            libc::EVFILT_SIGNAL => {
+                crate::interrupt::signal_seen();
+                return Ok(Some(End::Cancelled));
+            }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    const CHILD: &str = "SKEIN_WATCH_TEST_CHILD";
+
+    fn run_in_child(name: &str) {
+        let exe = std::env::current_exe().expect("current test binary");
+        let out = Command::new(exe)
+            .args([
+                "--exact",
+                &format!("sandbox::spawn::tests::{name}"),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run child test");
+        assert!(
+            out.status.success(),
+            "child {name} failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn spawn_sleep(seconds: &str) -> (Child, File) {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let read = unsafe { File::from_raw_fd(fds[0]) };
+        let write = unsafe { File::from_raw_fd(fds[1]) };
+        let child = Command::new("/bin/sleep")
+            .arg(seconds)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(write))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start sleep");
+        (child, read)
+    }
+
+    fn spawn_ready_stream() -> (Child, File) {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let read = unsafe { File::from_raw_fd(fds[0]) };
+        let write = unsafe { File::from_raw_fd(fds[1]) };
+        let child = Command::new("/usr/bin/yes")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(write))
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start output child");
+        (child, read)
+    }
+
+    fn ignore_sigterm() {
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn signal_while_blocked_in_kevent_cancels_before_handler_runs() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("signal_while_blocked_in_kevent_cancels_before_handler_runs");
+        }
+        ignore_sigterm();
+        let (mut child, mut read) = spawn_sleep("5");
+        let pid = child.id() as libc::pid_t;
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        });
+        let began = Instant::now();
+        let mut output = Output::default();
+        let got = watch(
+            &mut read,
+            pid,
+            Duration::from_secs(5),
+            &mut output,
+            1024,
+            crate::interrupt::is_cancelled,
+        );
+        let elapsed = began.elapsed();
+        sender.join().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(got.unwrap(), Some(End::Cancelled));
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn signal_before_entering_kevent_returns_cancelled_immediately() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("signal_before_entering_kevent_returns_cancelled_immediately");
+        }
+        let (mut child, mut read) = spawn_sleep("5");
+        let pid = child.id() as libc::pid_t;
+        crate::interrupt::signal_seen();
+        let began = Instant::now();
+        let mut output = Output::default();
+        let got = watch(
+            &mut read,
+            pid,
+            Duration::from_secs(5),
+            &mut output,
+            1024,
+            crate::interrupt::is_cancelled,
+        );
+        let elapsed = began.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(got.unwrap(), Some(End::Cancelled));
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn simultaneous_signal_and_readiness_events_cancel_without_hanging() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("simultaneous_signal_and_readiness_events_cancel_without_hanging");
+        }
+        ignore_sigterm();
+        let (mut child, mut read) = spawn_ready_stream();
+        let pid = child.id() as libc::pid_t;
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        });
+        let began = Instant::now();
+        let mut output = Output::default();
+        let got = watch(
+            &mut read,
+            pid,
+            Duration::from_secs(5),
+            &mut output,
+            1024,
+            crate::interrupt::is_cancelled,
+        );
+        let elapsed = began.elapsed();
+        sender.join().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(got.unwrap(), Some(End::Cancelled));
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn repeated_signals_cancel_idempotently() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("repeated_signals_cancel_idempotently");
+        }
+        ignore_sigterm();
+        let (mut child, mut read) = spawn_sleep("5");
+        let pid = child.id() as libc::pid_t;
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..3 {
+                unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+            }
+        });
+        let mut output = Output::default();
+        let first = watch(
+            &mut read,
+            pid,
+            Duration::from_secs(5),
+            &mut output,
+            1024,
+            crate::interrupt::is_cancelled,
+        );
+        sender.join().unwrap();
+        assert_eq!(first.unwrap(), Some(End::Cancelled));
+        let mut second_output = Output::default();
+        let second = watch(
+            &mut read,
+            pid,
+            Duration::from_secs(1),
+            &mut second_output,
+            1024,
+            crate::interrupt::is_cancelled,
+        );
+        assert_eq!(second.unwrap(), Some(End::Cancelled));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
