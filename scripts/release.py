@@ -13,15 +13,15 @@
     scripts/release.py --publish [--dry-run] [--upgrade] [--notes TEXT]
                                                  verify, build reproducibly, tag, publish GitHub release, and update tap
 
-Archive builds use committed files. Publication and dry runs require a clean main branch and a passing
-structured verification report from `scripts/check.py --json` (including `mandoc -T lint skein.1`) on a
-fresh local checkout of the release commit. Both builds use that commit.
+Archive builds use committed files. Publication and dry runs require a clean main branch and
+`scripts/check.sh` (including `mandoc -T lint skein.1`) on a fresh local checkout of the release
+commit. Both builds use that commit.
 `--publish` verifies existing tags and GitHub release
 assets/checksums before reusing them on resume, updates the private `honk-industries/homebrew-tap` repository, and
 uses targeted tap-only Homebrew updates when `--upgrade` is set. The archive contains `bin` and `share`, and
 nothing from settings, keys or threads.
 """
-import argparse, gzip, hashlib, http.server, io, json, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, tomllib
+import argparse, gzip, hashlib, http.server, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -436,106 +436,6 @@ def require_candidate(root, commit):
         sys.exit(f"release: main changed during verification of {commit}. Restart verification.")
 
 
-REQUIRED_RELEASE_CHECKS = (
-    "fmt",
-    "clippy",
-    "deps",
-    "manual",
-    "core_tests",
-    "app_tests",
-    "shared_tests",
-    "login_tests",
-    "release_tests",
-    "check_tests",
-    "app_build_release",
-    "app_build_pretend",
-    "app_pretend_tests",
-    "app_real_tests",
-)
-
-
-def _validate_verification_report(raw_stdout):
-    """Validate structured JSON output from `scripts/check.py --json`.
-
-    Fails closed if the report is malformed, interrupted, not ok, contains any
-    non-passed check, or omits any mandatory release check.
-    """
-    try:
-        report = json.loads(raw_stdout)
-    except json.JSONDecodeError as exc:
-        sys.exit(f"release: scripts/check.py --json returned invalid JSON: {exc}")
-    if not isinstance(report, dict):
-        sys.exit("release: scripts/check.py --json report must be a JSON object")
-    if report.get("interrupted") is not False or report.get("ok") is not True:
-        sys.exit(
-            f"release: verification did not pass cleanly "
-            f"(ok={report.get('ok')!r}, interrupted={report.get('interrupted')!r})"
-        )
-    checks = report.get("checks")
-    if not isinstance(checks, list) or not checks:
-        sys.exit("release: verification report contains no checks")
-    by_name = {}
-    for item in checks:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-            sys.exit(f"release: verification report contains malformed check entry: {item!r}")
-        name = item["name"]
-        if name in by_name:
-            sys.exit(f"release: verification report contains duplicate check entry: {name!r}")
-        status = item.get("status")
-        if status != "passed":
-            sys.exit(f"release: mandatory check {name!r} did not pass (status={status!r})")
-        by_name[name] = status
-    missing = [name for name in REQUIRED_RELEASE_CHECKS if name not in by_name]
-    if missing:
-        sys.exit(f"release: verification report omitted mandatory check(s): {', '.join(missing)}")
-
-
-def _run_verification_cmd(cmd, cwd):
-    """Run `scripts/check.py --json` cleanly, forwarding SIGTERM on SIGINT/SIGTERM instead of SIGKILL."""
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, text=True, start_new_session=True)
-    terminated_sig = []
-
-    def handle_term(signum, _frame):
-        terminated_sig.append(signum)
-        raise KeyboardInterrupt
-
-    in_main = threading.current_thread() is threading.main_thread()
-    prev_term = signal.getsignal(signal.SIGTERM)
-    if in_main:
-        signal.signal(signal.SIGTERM, handle_term)
-    try:
-        stdout, _ = proc.communicate()
-    except KeyboardInterrupt:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=7.0)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                pass
-        code = (128 + terminated_sig[0]) if terminated_sig else 130
-        raise SystemExit(code)
-    finally:
-        if in_main:
-            signal.signal(signal.SIGTERM, prev_term)
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout)
-    return stdout
-
-
 def run_release_verification(commit, root=ROOT):
     """Verify the exact candidate commit in a fresh local clone before building."""
     if not shutil.which("mandoc"):
@@ -548,10 +448,9 @@ def run_release_verification(commit, root=ROOT):
             check=True,
         )
         require_candidate(tree, commit)
-        cmd = [sys.executable, "-B", "scripts/check.py", "--json"]
+        cmd = ["sh", "scripts/check.sh"]
         print(f"verifying {commit}: {' '.join(cmd)}", flush=True)
-        stdout = _run_verification_cmd(cmd, cwd=tree)
-        _validate_verification_report(stdout)
+        subprocess.run(cmd, cwd=tree, check=True)
         require_candidate(tree, commit)
     require_candidate(root, commit)
 

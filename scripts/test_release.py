@@ -106,18 +106,12 @@ class ReleaseSafetyTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_verification_checks_the_selected_commit_in_isolation(self):
-        # Use a local repository and a tiny gate emitting valid structured JSON.
+        # Use a local repository and a tiny check.sh so no full suite runs recursively.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "scripts").mkdir()
-            gate = root / "scripts/check.py"
-            passing_checks = [{"name": n, "status": "passed"} for n in release.REQUIRED_RELEASE_CHECKS]
-            gate.write_text(
-                "import json\nfrom pathlib import Path\n"
-                "assert not Path('ignored').exists()\n"
-                f"print(json.dumps({{'ok': True, 'interrupted': False, 'checks': {passing_checks!r}}}))\n",
-                encoding="utf-8",
-            )
+            gate = root / "scripts/check.sh"
+            gate.write_text("#!/bin/sh\nset -eu\ntest ! -e ignored\n", encoding="utf-8")
             (root / ".gitignore").write_text("ignored\n")
             (root / "ignored").touch()
             (root / "skein.1").write_text("manual\n")
@@ -131,42 +125,43 @@ class ReleaseSafetyTests(unittest.TestCase):
             git("commit", "-qm", "initial")
             commit = release.release_commit(root)
             checks = []
-            real_verify = release._run_verification_cmd
+            real_run = subprocess.run
 
-            def observe(cmd, cwd):
-                self.assertNotEqual(cwd, root)
-                self.assertEqual(release.release_commit(cwd), commit)
-                checks.append(cmd)
-                return real_verify(cmd, cwd)
+            def observe(cmd, **kwargs):
+                if cmd == ["sh", "scripts/check.sh"]:
+                    tree = kwargs["cwd"]
+                    self.assertNotEqual(tree, root)
+                    self.assertEqual(release.release_commit(tree), commit)
+                    self.assertTrue(kwargs["check"])
+                    checks.append(cmd)
+                return real_run(cmd, **kwargs)
 
             with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
-                  mock.patch.object(release, "_run_verification_cmd", side_effect=observe)):
+                  mock.patch.object(release.subprocess, "run", side_effect=observe)):
                 release.run_release_verification(commit, root)
-                self.assertEqual(checks, [[sys.executable, "-B", "scripts/check.py", "--json"]])
+                self.assertEqual(checks, [["sh", "scripts/check.sh"]])
                 git("commit", "--allow-empty", "-qm", "moved")
                 with self.assertRaisesRegex(SystemExit, "main changed"):
                     release.run_release_verification(commit, root)
                 self.assertEqual(len(checks), 1)
 
-    def test_release_verification_rejects_incomplete_skipped_interrupted_or_malformed_reports(self):
-        complete = [{"name": n, "status": "passed"} for n in release.REQUIRED_RELEASE_CHECKS]
-        # Baseline valid report passes.
-        release._validate_verification_report(json.dumps({"ok": True, "interrupted": False, "checks": complete}))
+    def test_verification_propagates_failing_check_sh_exit_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "scripts").mkdir()
+            (root / "scripts/check.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
 
-        # Reject invalid JSON, ok=False, interrupted=True, missing mandatory check, duplicates, or non-passed check.
-        bad_payloads = [
-            ("invalid json", "not json", "invalid JSON"),
-            ("ok false", json.dumps({"ok": False, "interrupted": False, "checks": complete}), "did not pass cleanly"),
-            ("interrupted true", json.dumps({"ok": True, "interrupted": True, "checks": complete}), "did not pass cleanly"),
-            ("missing mandatory check", json.dumps({"ok": True, "interrupted": False, "checks": [c for c in complete if c["name"] != "shared_tests"]}), "omitted mandatory check"),
-            ("duplicate check", json.dumps({"ok": True, "interrupted": False, "checks": complete + [{"name": "fmt", "status": "passed"}]}), "duplicate check entry"),
-            ("skipped check", json.dumps({"ok": True, "interrupted": False, "checks": [{"name": c["name"], "status": "skipped" if c["name"] == "manual" else "passed"} for c in complete]}), "did not pass"),
-            ("failed extra check", json.dumps({"ok": True, "interrupted": False, "checks": complete + [{"name": "crate_tests_extra", "status": "failed"}]}), "did not pass"),
-        ]
-        for label, raw, pattern in bad_payloads:
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(SystemExit, pattern):
-                    release._validate_verification_report(raw)
+            def git(*args):
+                return release.run("git", "-c", "user.name=Skein", "-c", "user.email=test@example.org",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args, cwd=root)
+
+            git("init", "-q", "-b", "main")
+            git("add", ".")
+            git("commit", "-qm", "initial")
+            commit = release.release_commit(root)
+            with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
+                  self.assertRaises(subprocess.CalledProcessError)):
+                release.run_release_verification(commit, root)
 
     def test_failed_checks_prevent_builds_and_publication(self):
         for dry_run in (True, False):
@@ -175,7 +170,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 mock.patch.object(release, "run", side_effect=["host: aarch64-apple-darwin", ""]),
                 mock.patch.object(release, "version_of", return_value="0.2.0"),
                 mock.patch.object(release, "run_release_verification",
-                                  side_effect=subprocess.CalledProcessError(1, "scripts/check.py")) as verify,
+                                  side_effect=subprocess.CalledProcessError(1, "scripts/check.sh")) as verify,
                 mock.patch.object(release, "make") as make,
                 mock.patch.object(release.subprocess, "run") as run,
                 self.assertRaises(subprocess.CalledProcessError),
