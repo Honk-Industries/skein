@@ -74,7 +74,7 @@ def check(archive):
         install()
         brought = sorted(str(p.relative_to(local)) for p in local.rglob("*") if p.is_file())
         ok(
-            "unpacking the archive installs CLI, app, login helper, manual, and completions",
+            "unpacking the archive installs CLI, app, manual, and completions",
             all(req in brought for req in release.REQUIRED_ARCHIVE_FILES),
             brought,
         )
