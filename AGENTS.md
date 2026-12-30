@@ -71,6 +71,16 @@ Prefer existing dependencies, operating system primitives, and simple control
 flow. Keep changes focused. Add abstractions only for demonstrated needs.
 Preserve unrelated work. Let actual use guide further development.
 
+Performance is a first-class engineering requirement. Preserve responsiveness,
+minimize resource consumption, and avoid unnecessary computational complexity.
+
+Measure before optimizing and verify improvements against a baseline. Investigate
+performance regressions as defects. Prefer simple, efficient implementations
+over speculative optimization or unnecessary abstraction.
+
+Performance improvements MUST NOT compromise correctness, security, durability,
+consent, or accounting guarantees.
+
 Review computational complexity across complete execution paths, including
 transitive function calls. Avoid repeated parsing, resolution, verification,
 and traversal of unchanged inputs. Reuse derived state within an explicit
