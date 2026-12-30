@@ -27,6 +27,7 @@ pub fn show(rows: impl IntoIterator<Item = Row>) {
     let mut out = String::new();
     let width = columns();
     for row in rows.into_iter().flat_map(|row| text::within(row, width)) {
+        // Trailing spaces are dropped so that piped output has no invisible padding.
         out += look.paint(&row).trim_end();
         out.push('\n');
     }

@@ -109,7 +109,8 @@ const MINI_SIT: Art = &[".......", "...bbk.", "dbbbs..", "bbbbb.."];
 const MINI_FLAP: Art = &["d..bbk.", "dd..s..", ".dbbb..", "..f.f.."];
 const MINI_HONK: Art = &["...bb.k", "....sk.", "dbbbb..", "..f.f.."];
 
-/// The color for a letter in a drawing. Black isn't used, because the terminal background may be black.
+/// The terminal color for a letter in a drawing. Black is unused because the terminal background
+/// may be black. A letter without an entry returns 0, which the renderer treats as transparent.
 pub fn shade(byte: u8, yarn: u8) -> u8 {
     let (bright, dark) = yarn_pair(yarn);
     match byte {
@@ -144,7 +145,7 @@ pub fn shade(byte: u8, yarn: u8) -> u8 {
     }
 }
 
-/// Convert pixels to half blocks, two per character.
+/// Convert two rows of pixels into half blocks, so that each character cell holds both rows.
 fn draw(art: Art, yarn: u8) -> Vec<Row> {
     let color = |b: u8| shade(b, yarn);
     art.chunks(2)
@@ -165,9 +166,11 @@ fn draw(art: Art, yarn: u8) -> Vec<Row> {
         .collect()
 }
 
+/// The width of a full-size drawing, in columns.
 pub const WIDE: usize = 11;
 
-/// Move a drawing to the right by this number of columns. Anything beyond the left edge is cut off.
+/// Move a drawing by `by` columns. A positive value pads the left edge with blanks, and a negative
+/// value discards the cells that pass beyond it.
 fn shifted(rows: Vec<Row>, by: isize) -> Vec<Row> {
     rows.into_iter()
         .map(|r| {
@@ -180,12 +183,15 @@ fn shifted(rows: Vec<Row>, by: isize) -> Vec<Row> {
         .collect()
 }
 
-/// A drawing, and the time until the next one. `None`: nothing moves until there is an event.
+/// A drawing, and when the next one replaces it. `next` is an absolute time on the same scale as
+/// `now`, except in `crate::dogs::scene`, which reports a delay. `None`: nothing moves until an
+/// event arrives.
 pub struct Look {
     pub rows: Vec<Row>,
     pub next: Option<Ms>,
 }
 
+/// Whether a key was pressed less than `wait` ago.
 pub fn is_awake(now: Ms, key: Ms, wait: Ms) -> bool {
     now.saturating_sub(key) < wait
 }
@@ -196,12 +202,15 @@ fn capped(now: Ms) -> bool {
     (month == 12 && day >= 20) || (month == 1 && day <= 2)
 }
 
+/// How long she stays awake without a key at the door.
 const AWAKE: Ms = 25_000;
 /// After this long without a key at the door, company comes.
 pub const COMPANY: Ms = 70_000;
 const WALK_IN: Ms = 960;
 
-/// At the door, which is the start page. `opened` and `key`: when Skein was opened and when a key was last pressed.
+/// At the door, which is the start page. `opened` and `key` are the times when Skein was opened and
+/// when a key was last pressed. `honk` is the time when the greeting honk ends, and `letter` marks
+/// a thread that is waiting on a question.
 pub fn greeting(now: Ms, opened: Ms, key: Ms, honk: Ms, letter: bool, yarn: u8) -> Look {
     let elapsed = now.saturating_sub(opened);
     if elapsed < WALK_IN {
@@ -280,8 +289,8 @@ pub fn asleep(yarn: u8) -> Vec<Row> {
     draw(SLEEP, yarn)
 }
 
-/// Two rows next to the description of the current activity. `last`: the last event of the thread. `pulse`:
-/// the number of events. `flows`: whether text is being received.
+/// Two rows next to the description of the current activity. `last` is the last event of the
+/// thread, `pulse` counts its events, and `flows` says whether text is being received.
 pub fn at_work(now: Ms, last: Ms, pulse: u32, flows: bool, honk: Ms, yarn: u8) -> Look {
     if now < honk {
         return Look {
@@ -373,17 +382,19 @@ pub fn flock(birds: usize, pulse: u32, yarn: u8, width: usize) -> Vec<Row> {
         .collect()
 }
 
-/// The file that records that she was sent away, in Skein's state directory. It is separate from all other
-/// data.
+/// The file that records that she was sent away, in Skein's state directory. It is separate from
+/// all other data.
 fn mark() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state/skein/goose-away"))
 }
 
-/// If the file can't be read, it may exist, so she stays away.
+/// If the file cannot be read, it may exist, so she stays away.
 pub fn is_away() -> bool {
     mark().is_some_and(|file| file.try_exists().unwrap_or(true))
 }
 
+/// Record whether she stays away. `here` removes the marker file, and otherwise the marker is
+/// created with a private directory.
 pub fn keep(here: bool) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let file = mark().ok_or("HOME is not set")?;

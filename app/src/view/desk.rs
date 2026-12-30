@@ -24,8 +24,8 @@ pub(crate) fn at_most(style: S, text: &str, width: usize, most: usize) -> Vec<Ro
     rows
 }
 
-/// The last answer, or other more relevant information. If there are several rows, an answer keeps its
-/// formatting.
+/// The last answer, or other more relevant information. If there are several rows, an answer keeps
+/// its formatting.
 pub(crate) fn last_answer_rows(
     model: &Model,
     agent: &Agent,
@@ -207,8 +207,8 @@ pub(crate) fn card(
     rows
 }
 
-/// A thread in a single row, with the user's message because it is more informative than the name. If
-/// selected, the answer is included.
+/// A thread in a single row, with the user's message because it is more informative than the name.
+/// If selected, the answer is included.
 pub(crate) fn compact_row(
     model: &Model,
     agent: &Agent,
@@ -242,7 +242,8 @@ pub(crate) fn compact_row(
             format!("{} · ", agent.state.word()),
         ));
     }
-    // In a narrow window, failures take precedence. The symbol already shows that the thread is working.
+    // In a narrow window, failures take precedence. The symbol already shows that the thread
+    // is working.
     if failed > 0 {
         row.push(p(S::Plain, subagents_failed(failed)));
         // Add the message only if a meaningful part of it fits.
@@ -304,9 +305,9 @@ pub struct DeskOptions {
     pub here_only: bool,
 }
 
-/// This groups threads by directory. The current directory is last, closest to the input line. For each
-/// other directory, only the most recent threads and those that are working or need attention are listed,
-/// until the user expands them.
+/// This groups threads by directory. The current directory is last, closest to the input line. For
+/// each other directory, only the most recent threads and those that are working or need attention
+/// are listed, until the user expands them.
 pub(crate) fn folder_groups<'a>(
     model: &'a Model,
     unfolded: &[String],
@@ -348,7 +349,8 @@ pub(crate) fn folder_groups<'a>(
             .filter(|x| !x.here && !unfolded.iter().any(|f| f == x.folder.unwrap_or("")))
         {
             let total = group.shown.len();
-            // If only one thread would be hidden, display it instead of the row that says so.
+            // If collapsing would hide only one thread, keep all of them instead of printing a
+            // count.
             if total == MAX_COLLAPSED + 1 {
                 continue;
             }
@@ -366,8 +368,8 @@ pub(crate) fn folder_groups<'a>(
     out
 }
 
-/// `unfolded`: the directories whose threads are all listed. `sel`: the selected entry. A taller window shows
-/// more of each answer.
+/// `unfolded`: the directories whose threads are all listed. `sel`: the selected entry. A taller
+/// window shows more of each answer.
 pub fn desk(
     model: &Model,
     width: usize,
@@ -437,8 +439,8 @@ pub(crate) fn desk_with(
         .map(|a| display_width(&a.name))
         .max()
         .unwrap_or(0);
-    // Display threads with all information and spacing if they all fit on the screen. Otherwise, use one row
-    // per thread, with details for the selected one.
+    // Display threads with all information and spacing if they all fit on the screen. Otherwise,
+    // use one row per thread, with details for the selected one.
     let tall = if model.looked.is_some() { 4 } else { 3 };
     let has_spacing =
         page.len() + count * tall + if headed { piles.len() * 3 } else { 0 } + 5 <= height;
@@ -661,7 +663,8 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
             );
         }
         let head = [&mark[..], &[name, p(S::Plain, "  "), words]].concat();
-        // If the details don't fit in one row, omit the model, which is displayed on the subagent's own page.
+        // If the details do not fit in one row, omit the model, which is displayed on the
+        // subagent's own page.
         let facts_text = format!("{route_name} · {spent} · {when}");
         let fits = row_width(&head) + display_width(&facts_text) + 2 <= width;
         let facts = if fits && !route_name.is_empty() {
@@ -794,7 +797,8 @@ pub(crate) fn sent_rows(sent: &[Sent], yarn: u8, width: usize) -> Vec<Row> {
     out
 }
 
-/// The subagents that are currently working, one per row, or their number if there isn't enough space.
+/// The subagents that are currently working, one per row, or their number if there is not enough
+/// space.
 pub(crate) fn at_work(model: &Model, agent: &Agent, width: usize, most: usize) -> Vec<Row> {
     let sent = agent.waits_for();
     let all = model.subagents(&agent.who);

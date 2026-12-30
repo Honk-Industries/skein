@@ -1,5 +1,6 @@
-//! Determines whether a source reference still refers to the same text. This is based on the text that the
-//! model received, not on the line number alone. It doesn't verify whether a line supports a claim.
+//! Determines whether a source reference still refers to the same text. This is based on the text
+//! that the model received, not on the line number alone. It does not verify whether a line
+//! supports a claim.
 
 use crate::model::{Entry, Ms};
 use crate::text::clean;
@@ -9,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const CONTEXT_LINES: usize = 2;
 /// Adjacent lines are compared only within this distance.
 pub const REACH: usize = 6;
-/// Larger numbers aren't line numbers, because no file read here has more lines.
+/// Larger numbers are not line numbers, because no file read here has more lines.
 pub const MAX_LINE_NUMBER: usize = 10_000_000;
 
 /// Lines of a file by number, as shown to the model.
@@ -25,9 +26,9 @@ pub enum CitationStatus {
     Unsure,
     /// None of these lines were shown in any output.
     Unseen,
-    /// The file doesn't exist.
+    /// The file does not exist.
     Absent,
-    /// The file may exist, but the application doesn't open it.
+    /// The file may exist, but the application does not open it.
     Closed,
 }
 
@@ -37,7 +38,7 @@ pub struct Evidence {
     lines: HashMap<String, BTreeMap<usize, Vec<(usize, String)>>>,
     /// Lines adjacent to omitted output, which may be incomplete.
     incomplete: HashMap<String, Vec<(usize, usize)>>,
-    /// Entries whose output may contain lines that can't be identified.
+    /// Entries whose output may contain lines that cannot be identified.
     unidentified: Vec<(usize, Unidentified)>,
 }
 
@@ -96,8 +97,8 @@ impl Evidence {
             || self.unidentified.iter().any(|h| h.1.names(path))
     }
 
-    /// Whether lines `a` to `b` were or may have been read between two entries in a way that can't be
-    /// compared.
+    /// Whether lines `a` to `b` were or may have been read between two entries in a way that
+    /// cannot be compared.
     pub fn reread(&self, path: &str, (a, b): (usize, usize), after: usize, by: usize) -> bool {
         let between = |i: &usize| (after + 1..by).contains(i);
         self.unidentified
@@ -111,8 +112,8 @@ impl Evidence {
                 .any(|(i, n)| between(i) && (a..=b).contains(n))
     }
 
-    /// The number of `missing` lines between `a` and `b`, not contained in `seen`, that may nevertheless have
-    /// been shown before entry `by`.
+    /// The number of `missing` lines between `a` and `b`, not contained in `seen`, that may
+    /// nevertheless have been shown before entry `by`.
     pub fn possibly_shown(
         &self,
         path: &str,
@@ -141,8 +142,8 @@ impl Evidence {
             .min(missing)
     }
 
-    /// The content shown for lines `start` to `end` and adjacent ones before entry `by`, and the last entry that
-    /// showed one of these lines.
+    /// The content shown for lines `start` to `end` and adjacent ones before entry `by`, and the
+    /// last entry that showed one of these lines.
     pub fn before(&self, path: &str, start: usize, end: usize, by: usize) -> (Seen, Option<usize>) {
         let (mut seen, mut last) = (Seen::new(), None);
         for (n, v) in self
@@ -244,12 +245,12 @@ enum Piece {
     Other,
 }
 
-/// The files from which an output may have shown lines that can't be identified.
+/// The files from which an output may have shown lines that cannot be identified.
 #[derive(Clone, Debug, PartialEq)]
 enum Unidentified {
     Nothing,
     Files(HashSet<String>),
-    /// Any file. Contains the command, because it may name one.
+    /// Any file. Contains the command, which may name a file.
     Any(String),
 }
 
@@ -263,8 +264,8 @@ impl Unidentified {
     }
 }
 
-/// The lines shown by an output: complete lines whose file and number are certain, as `(file, number, text)`,
-/// lines that may be incomplete, and other possible content.
+/// The lines shown by an output: complete lines whose file and number are certain, as `(file,
+/// number, text)`, lines that may be incomplete, and other possible content.
 #[derive(Debug, PartialEq)]
 struct Shown {
     lines: Vec<(String, usize, String)>,
@@ -285,8 +286,8 @@ pub fn plain(path: &str) -> String {
     )
 }
 
-/// The words of a command, with `;`, `|` and `&` as separate entries. `None` if it contains any other shell
-/// syntax.
+/// The words of a command, with `;`, `|` and `&` as separate entries. `None` if it contains any
+/// other shell syntax.
 fn words(command: &str) -> Option<Vec<String>> {
     let (mut out, mut word, mut chars) = (Vec::new(), None::<String>, command.chars().peekable());
     while let Some(c) = chars.next() {
@@ -325,7 +326,7 @@ fn words(command: &str) -> Option<Vec<String>> {
                 }
             }
             '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
-            // The output of these can't be determined from the command.
+            // The output of these cannot be determined from the command.
             '#' | '<' | '>' | '`' | '(' | ')' => return None,
             c => word.get_or_insert_with(String::new).push(c),
         }
@@ -362,7 +363,8 @@ pub fn lists(command: &str) -> bool {
     pieces(command).iter().all(|p| *p == Piece::Names)
 }
 
-/// `head`, `head -40` or `head -n 40`: complete lines from the beginning. Returns the number, if specified.
+/// `head`, `head -40` or `head -n 40`: complete lines from the beginning. Returns the number,
+/// if specified.
 fn head(stage: &[&str]) -> Option<Option<usize>> {
     match stage {
         ["head"] => Some(Some(10)),
@@ -526,8 +528,8 @@ pub fn is_cut(line: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Lines without numbers, provided that all requested ones are present. If one is missing, the position of
-/// the others is unknown. An error message of `sed` would also count as a line.
+/// Lines without numbers, provided that all requested ones are present. If one is missing, the
+/// position of the others is unknown. An error message of `sed` would also count as a line.
 fn counted(plan: &[Piece], out: &[String]) -> Option<Vec<(String, usize, String)>> {
     let (mut got, mut left) = (Vec::new(), out);
     for piece in plan {
@@ -642,8 +644,8 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             }
         }
     }
-    // A line is assigned to a file only if every possible assignment of the lines to the parts of the
-    // command, in order, results in that file. A part may print nothing or end early.
+    // A line is assigned to a file only if every possible assignment of the lines to the parts of
+    // the command, in order, results in that file. A part may print nothing or end early.
     let begins = |l: usize, p: usize| {
         lines[l].0 <= nl[p].2 && (lines[l].0 == nl[p].1 || (l == behind && lines[l].0 > nl[p].1))
     };
@@ -715,7 +717,7 @@ fn shown(command: &str, out: &[String], cut: bool) -> Shown {
             match hit(line, *search) {
                 Some((path, n, t)) => got.lines.push((path, n, text(t))),
                 None if line.trim().is_empty() || own(line) => {}
-                // The output contains something that can't be interpreted.
+                // The output contains something that cannot be interpreted.
                 None => {
                     return Shown {
                         unidentified_files: Unidentified::Any(command.to_string()),
@@ -948,7 +950,7 @@ mod tests {
             [],
             "output truncated at an unknown position"
         );
-        // They may be complete, so they aren't reported as never shown.
+        // They may be complete, so they are not reported as never shown.
         let beside = "     1\tone\n     2\ttwo\n[9 bytes omitted]\n     7\tseven\n     8\teight";
         assert_eq!(
             shown("nl -ba a.rs", &lines(beside), true).incomplete_lines,

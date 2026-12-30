@@ -1,5 +1,6 @@
-//! Terminal handling: raw mode, which is always restored, keyboard input, the alternate screen, and a small
-//! area below the terminal's scrollback that is updated in place. Uses only libc and no timers.
+//! Terminal handling: raw mode, which is always restored, keyboard input, the alternate screen, and
+//! a small area below the terminal's scrollback that is updated in place. Uses only libc and
+//! no timers.
 
 use crate::text::{fit, row_width, Row, TextStyle};
 use std::collections::VecDeque;
@@ -10,7 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 // Process-wide terminal state: only one `Term` instance exists per process. `SAVED` is written once
 // during `Term::open` before raw mode or panic/signal hooks are installed, and read on shutdown or
-// panic. `on_signal` performs only async-signal-safe atomic stores and a single-byte self-pipe write.
+// panic. `on_signal` performs only async-signal-safe atomic stores and a single-byte
+// self-pipe write.
 static PIPE: AtomicI32 = AtomicI32::new(-1);
 static RESIZED: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
@@ -29,8 +31,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
     unsafe { libc::write(PIPE.load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
 }
 
-/// Called from another thread when there is new data. Repeated calls have no effect until the first has been
-/// processed, because the pipe could otherwise fill up.
+/// Called from another thread when there is new data. Repeated calls have no effect until the first
+/// has been processed, because the pipe could otherwise fill up.
 pub fn request_wake() {
     if !WAKE_PENDING.swap(true, Ordering::SeqCst) {
         unsafe { libc::write(PIPE.load(Ordering::SeqCst), b"!".as_ptr().cast(), 1) };
@@ -86,11 +88,11 @@ pub struct Term {
     live_text: Vec<String>,
     live_at: usize,
     cursor: (usize, usize),
-    /// The number of screen rows above the updated ones, if known. It determines the space needed to keep the
-    /// input line at the bottom.
+    /// The number of screen rows above the updated ones, if known. It determines the space needed
+    /// to keep the input line at the bottom.
     above: Option<usize>,
-    /// Requests for the cursor position that have no reply yet: the row of the cursor within the updated rows,
-    /// or `None` if they have moved since.
+    /// Requests for the cursor position that have no reply yet: the row of the cursor within the
+    /// updated rows, or `None` if they have moved since.
     position_requests: VecDeque<Option<usize>>,
     /// Whether the window was resized since the position was last known.
     was_resized: bool,
@@ -187,8 +189,9 @@ impl Term {
             if keep_screen {
                 write("\x1b[?2004h");
             } else {
-                // Clear the visible viewport (without erasing prior scrollback) and home the cursor so
-                // Skein starts at the top row and fills the screen instead of starting below prior shell output.
+                // Clear the visible viewport (without erasing prior scrollback) and home the cursor
+                // so Skein starts at the top row and fills the screen instead of starting below
+                // prior shell output.
                 write("\x1b[2J\x1b[H\x1b[?2004h");
             }
             Ok(term)
@@ -205,9 +208,10 @@ impl Term {
         }
     }
 
-    /// Restore the terminal cleanly. Ordering matters: leave the alternate screen and erase the live
-    /// area while still in raw mode, flush `UNDO`, and drain pending cursor-position replies (`\x1b[6n]`)
-    /// *before* calling `raw(false)`, otherwise late DSR replies would echo into the user's shell.
+    /// Restore the terminal cleanly. Ordering matters: leave the alternate screen and erase the
+    /// live area while still in raw mode, flush `UNDO`, and drain pending cursor-position replies
+    /// (`\x1b[6n]`) *before* calling `raw(false)`, otherwise late DSR replies would echo into the
+    /// user's shell.
     pub fn close(&mut self) {
         if !std::mem::take(&mut self.open) {
             return;
@@ -243,8 +247,8 @@ impl Term {
         out
     }
 
-    /// Wait briefly for outstanding replies of the terminal, so that they don't appear in the shell. Other
-    /// input is kept for the application.
+    /// Wait briefly for outstanding replies of the terminal, so that they do not appear in the
+    /// shell. Other input is kept for the application.
     fn await_position(&mut self) {
         while !self.position_requests.is_empty() {
             let mut poll = libc::pollfd {
@@ -286,7 +290,8 @@ impl Term {
     }
 
     /// Process input typed before raw mode was enabled. In this input, Enter is a line feed, which
-    /// corresponds to Ctrl-J here. Multiple lines are treated as pasted text and not sent automatically.
+    /// corresponds to Ctrl-J here. Multiple lines are treated as pasted text and not
+    /// sent automatically.
     fn typed_ahead(&mut self) {
         let mut poll = libc::pollfd {
             fd: 0,
@@ -436,7 +441,7 @@ impl Term {
                             count,
                         )
                     }
-                    // The rest of the character hasn't arrived yet.
+                    // The rest of the character has not arrived yet.
                     Err(error) if error.error_len().is_none() && !give_up => return None,
                     Err(_) => (None, 1),
                 }
@@ -500,7 +505,7 @@ impl Term {
             b'e' => Some((Some(Key::Alt('e')), 2)),
             b'r' => Some((Some(Key::Alt('r')), 2)),
             0x7f | 0x08 => Some((Some(Key::CutWordLeft), 2)),
-            // Alt with a different letter isn't used.
+            // Alt with a different letter is not used.
             _ => Some((None, 2)),
         }
     }
@@ -521,8 +526,8 @@ impl Term {
         if self.alt {
             self.out += "\x1b[2J";
         } else if self.w != old && !self.live.is_empty() {
-            // The terminal has already rewrapped the previous rows. Move up by the number of rows they occupy
-            // now.
+            // The terminal has already rewrapped the previous rows. Move up by the number of rows
+            // they occupy now.
             let rows = |n: usize| n.max(1).div_ceil(self.w);
             let above: usize = self.live[..self.cursor.0].iter().map(|&n| rows(n)).sum();
             self.live_at = above + self.cursor.1 / self.w;
@@ -591,8 +596,8 @@ impl Term {
     pub fn erase_live(&mut self) {
         if !self.live.is_empty() {
             self.go_to_live_top();
-            // If the first output is in the top left corner, tmux interprets it as clearing the screen and
-            // saves a copy.
+            // If the first output is in the top left corner, tmux interprets it as clearing the
+            // screen and saves a copy.
             self.out += " \x1b[J\r\x1b[K";
             self.live.clear();
             self.live_text.clear();
@@ -600,9 +605,9 @@ impl Term {
         }
     }
 
-    /// Append completed lines to the scrollback permanently and redraw the updated rows below them. The last
-    /// `bottom` rows are placed at the bottom of the window. The space above them is part of the updated rows,
-    /// so it reaches the scrollback only if the window is made smaller.
+    /// Append completed lines to the scrollback permanently and redraw the updated rows below them.
+    /// The last `bottom` rows are placed at the bottom of the window. The space above them is part
+    /// of the updated rows, so it reaches the scrollback only if the window is made smaller.
     pub fn print(
         &mut self,
         lines: &[Row],
@@ -620,7 +625,7 @@ impl Term {
             if cursor.0 >= at {
                 cursor.0 += space;
             }
-            // If there isn't enough space, the terminal scrolls.
+            // If there is not enough space, the terminal scrolls.
             self.above = Some(self.h.saturating_sub(live.len()).min(above + lines.len()));
         }
         let text: Vec<String> = live.iter().map(|row| self.look.paint(row)).collect();
@@ -628,9 +633,9 @@ impl Term {
             self.flush();
             return;
         }
-        // Wrap redraws in synchronized-update (DEC 2026) with the cursor hidden; if lines are appended
-        // or the live height changed, invalidate any in-flight DSR (`\x1b[6n]`) queries before moving
-        // the cursor so stale replies cannot miscompute `above`.
+        // Wrap redraws in synchronized-update (DEC 2026) with the cursor hidden; if lines are
+        // appended or the live height changed, invalidate any in-flight DSR (`\x1b[6n]`) queries
+        // before moving the cursor so stale replies cannot miscompute `above`.
         self.out += "\x1b[?2026h\x1b[?25l";
         if lines.is_empty() && self.live_text.len() == text.len() {
             // The layout is unchanged, so update only rows that have changed.
@@ -684,7 +689,8 @@ impl Term {
     }
 }
 
-/// Remove replies to cursor position requests from `received_bytes`, keeping all other input unchanged.
+/// Remove replies to cursor position requests from `received_bytes`, keeping all other
+/// input unchanged.
 fn take_position_replies(
     received_bytes: &[u8],
     position_requests: &mut VecDeque<Option<usize>>,

@@ -18,7 +18,8 @@ const KINDS: [&str; 14] = [
 
 struct Folder {
     texts: Vec<(String, Lines)>,
-    /// The number of source files that were skipped because they were too large, too many or unreadable.
+    /// The number of source files that were skipped because they were too large, too many
+    /// or unreadable.
     skipped: usize,
 }
 
@@ -47,7 +48,7 @@ fn folder() -> &'static Folder {
     })
 }
 
-/// The number of files that were searched, and of those that couldn't be.
+/// The number of files that were searched, and of those that could not be.
 pub fn scope() -> (usize, usize) {
     (folder().texts.len(), folder().skipped)
 }
@@ -65,7 +66,8 @@ pub fn words(question: &str) -> Vec<String> {
     out
 }
 
-/// The lines that contain most of the words, prioritizing rare words, with a maximum of two per file.
+/// The lines that contain most of the words, prioritizing rare words, with a maximum of two
+/// per file.
 pub fn search(words: &[String]) -> (Vec<Hit>, usize, usize) {
     let (mut hits, mut seen, mut in_files) = (Vec::<(f64, Hit)>::new(), 0, 0);
     let texts = &folder().texts;

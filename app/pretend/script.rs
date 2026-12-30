@@ -9,8 +9,8 @@ const S: Ms = 1000;
 const M: Ms = 60 * S;
 pub const TIME_BEFORE_START: Ms = 180 * M;
 
-/// The events of one agent, written sequentially. Actions of the user change them only from the time at which
-/// they occur.
+/// The events of one agent, written sequentially. Actions of the user change them only from the
+/// time at which they occur.
 struct AgentScript<'a> {
     w: &'a Pretend,
     who: String,
@@ -29,7 +29,8 @@ struct AgentScript<'a> {
     out: Vec<Event>,
 }
 
-/// Whether an action on agent `target` applies to agent `who`. It also applies to the subagents of `target`.
+/// Whether an action on agent `target` applies to agent `who`. It also applies to the subagents
+/// of `target`.
 fn applies_to(target: &str, who: &str) -> bool {
     who == target || who.strip_prefix(target).is_some_and(|r| r.starts_with('/'))
 }
@@ -340,8 +341,8 @@ impl<'a> AgentScript<'a> {
         });
     }
 
-    /// `None` until the user has decided. Messages are delivered but don't close the question, unless a
-    /// message is sufficient.
+    /// `None` until the user has decided. Messages are delivered but do not close the question,
+    /// unless a message is sufficient.
     fn ask(&mut self, ask: Ask) -> Option<usize> {
         self.put(Ev::Ask(ask.clone()));
         if self.over {
@@ -458,8 +459,9 @@ impl<'a> AgentScript<'a> {
     }
 }
 
-/// The files that the long conversation claims to have read: the repository at the commit when this was
-/// written, which `tests/check.py` extracts from Git. This keeps the references valid when the code changes.
+/// The files that the long conversation claims to have read: the repository at the commit when this
+/// was written, which `tests/check.py` extracts from Git. This keeps the references valid when the
+/// code changes.
 fn as_written(screen: &str) -> String {
     let (path, lines) = screen.split_once(':').unwrap_or((screen, ""));
     let folder = std::env::var_os("SKEIN_PRETEND_FILES")
@@ -544,7 +546,8 @@ const PAID: &str = "deepseek-v4.1-flash, metered";
 /// The routes allowed by a role. No others can be selected.
 pub const ROUTES: [&str; 3] = [PAID, PLAN, "gpt-6.3-astra, your ChatGPT plan"];
 
-/// A three-hour conversation about one defect. `play` shortens the pauses and shows the user typing.
+/// A three-hour conversation about one defect. `play` shortens the pauses and shows the
+/// user typing.
 pub fn exec_limit(w: &Pretend, begin: Ms, play: bool) -> Vec<Event> {
     let mut t = AgentScript::new(w, "exec-limit", begin);
     t.paid = true;
@@ -907,7 +910,7 @@ fn release_notes(w: &Pretend) -> Vec<Event> {
     t.converse()
 }
 
-/// The differences between subagents.
+/// The outcome of a subagent's simulated work.
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
     Fine,
@@ -1105,7 +1108,8 @@ fn subagent(w: &Pretend, lead: &AgentScript, i: usize) -> (Vec<Event>, Sent, Opt
     (t.converse(), sent, end)
 }
 
-/// One call that starts seven subagents, and the summary of their answers. The lead waits for all of them.
+/// One call that starts seven subagents, and the summary of their answers. The lead waits for all
+/// of them.
 fn heat_pumps(w: &Pretend) -> Vec<Event> {
     let mut lead = AgentScript::new(w, "heat-pumps", w.t0 + TIME_BEFORE_START - 4 * M);
     lead.put(open("What would a heat pump really cost us in this house, and would it cope with January? Check the claims against each other.", "research", PAID, "public web pages · your folder ~/house, read only"));

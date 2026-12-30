@@ -39,8 +39,8 @@ impl World for Skein {
                     }
                 }
                 let (along, role) = (attached_images(text), self.role());
-                // Use the message displayed above the input line. `skein ask` might report a different
-                // problem first.
+                // Use the message displayed above the input line. `skein ask` might report a
+                // different problem first.
                 if let Some(lack) = self.start_problem() {
                     return Err(lack.why);
                 }
@@ -119,9 +119,10 @@ impl World for Skein {
             }
             Act::Role { role, persist } => {
                 self.role = (role != self.default_role_name()).then(|| role.clone());
-                // A project role may be different or missing in the directory of the next thread, so it isn't
-                // saved. Session-only cycling (`persist == false`) clears `new.role` on disk so quitting
-                // before starting a thread never carries elevated roles into a fresh launch.
+                // A project role may be different or missing in the directory of the next thread,
+                // so it is not saved. Session-only cycling (`persist == false`) clears `new.role`
+                // on disk, so quitting before starting a thread never carries elevated roles into
+                // a fresh launch.
                 let stays =
                     |r: &&str| *persist && !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
@@ -318,7 +319,8 @@ impl World for Skein {
                     args.push("--choice".into());
                     args.push((choice_index + 1).to_string());
                 }
-                // `--` prevents free-text answers starting with `-` from being parsed as CLI options.
+                // `--` prevents free-text answers starting with `-` from being parsed as
+                // CLI options.
                 args.push("--".into());
                 args.push(target_thread.clone());
                 if !words.is_empty() {
@@ -349,8 +351,8 @@ impl World for Skein {
         let who = who.clone();
         let open = self.follower.as_ref().map(|f| f.name.clone());
         let name = done.map_err(|e| {
-            // The error may be caused by a change that isn't displayed yet. Refresh, so that it can be
-            // explained in terms of the current state.
+            // The error may be caused by a change that is not displayed yet. Refresh, so that it
+            // can be explained in terms of the current state.
             let _ = self.refresh_threads();
             let _ = self.need(&who, true);
             self.resume_following(open.as_deref().filter(|o| *o != who));
@@ -367,10 +369,10 @@ impl World for Skein {
             // A subagent of the open conversation was stopped, while the conversation continues.
             self.process_subagent_events(Duration::from_millis(300));
         } else {
-            // The action has been recorded. If it can't be displayed now, the next refresh reports the
-            // reason.
+            // The action has been recorded. If it cannot be displayed now, the next refresh
+            // reports the reason.
             let _ = self.follow(&name);
-            // If the action doesn't open a different thread, continue to follow the one on screen.
+            // If the action does not open a different thread, continue to follow the one on screen.
             let goes = matches!(
                 act,
                 Act::Start { .. } | Act::Tell { .. } | Act::Again { .. } | Act::Fork { .. }
@@ -379,7 +381,7 @@ impl World for Skein {
         }
         let act = if let Act::Start { text, with, .. } = act {
             // Keep explicit role/model/effort/delegation selections sticky within this interactive
-            // session so starting several threads in a row doesn't repeatedly reset the user's
+            // session so starting several threads in a row does not repeatedly reset the user's
             // workflow, while clearing the pre-start draft files so a fresh launch tomorrow starts
             // cleanly on the safe default role and route.
             let _ = keep(NEW_MODEL, "");
@@ -466,8 +468,8 @@ impl World for Skein {
             }
         }
         self.subagents.clear();
-        // Following is inexpensive, because the process sleeps. If there are more threads than this, the user
-        // has to check them.
+        // Following is inexpensive, because the process sleeps. If there are more threads than
+        // this, the user has to check them.
         if let Some(f) = open.filter(|_| goes_on && self.away.len() < 8) {
             self.away.push((f, String::new()));
         }
@@ -621,8 +623,8 @@ impl World for Skein {
         };
         let default_choice = all.iter().find(|c| c.selected)?;
         let Some(why) = default_choice.trouble.clone() else {
-            // The model is available, but the role can't be used here. Selecting a different role is up to
-            // the user.
+            // The model is available, but the role cannot be used here. Selecting a different role
+            // is up to the user.
             let (_, role) = self.new_role_shown.as_ref()?;
             let why = role
                 .trouble
@@ -881,8 +883,8 @@ impl World for Skein {
         if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
             return first.map(|_| ()).map_err(String::from);
         }
-        // A route for this model already exists with a different provider or tier, so the name of the new one
-        // includes the provider.
+        // A route for this model already exists with a different provider or tier, so the name of
+        // the new one includes the provider.
         let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
         let name = route_name(what, whom, tier);
         self.run_with_input(&[args.as_slice(), &["-n", &name, model]].concat(), "")
@@ -1131,8 +1133,8 @@ impl World for Skein {
             None => return Ok(()),
             Some(id) => id,
         };
-        // A new thread has no anchor. A stored one is deleted together with its anchor, also after its
-        // usage records were deleted.
+        // A new thread has no anchor. A stored one is deleted together with its anchor, also after
+        // its usage records were deleted.
         if !who.is_empty() && !state.join("anchors").join(file).exists() {
             return Ok(());
         }

@@ -34,8 +34,8 @@ impl App {
             || self.at_file_palette().is_some()
     }
 
-    /// Active `@file` completion list shown below the input line, when typing `@` or `@prefix` (or a path
-    /// prefix with `/`).
+    /// Active `@file` completion list shown below the input line, when typing `@` or `@prefix` (or
+    /// a path prefix with `/`).
     pub(super) fn at_file_palette(&self) -> Option<(usize, String, Vec<String>)> {
         let editor = self.drafts.get(&self.draft_key())?;
         let before = &editor.text[..editor.at];
@@ -57,8 +57,9 @@ impl App {
         with_argument(line).map(|(_, part)| self.routes(part))
     }
 
-    /// The index of the selected model: the user's selection, an exact match, or the current model. This
-    /// prevents accidental selection by pressing Enter quickly or by a name that is part of another one.
+    /// The index of the selected model: the user's selection, an exact match, or the current model.
+    /// This prevents accidental selection by pressing Enter quickly or by a name that is part of
+    /// another one.
     pub(super) fn at(&self, part: &str, all: &[Choice]) -> usize {
         let part = part.trim();
         let now = |c: &Choice| part.is_empty() && (c.selected || c.current);
@@ -82,8 +83,8 @@ impl App {
         all
     }
 
-    /// The entry displayed as selected. `paint` selects the first one by default. If the selected entry no
-    /// longer exists, none is selected.
+    /// The entry displayed as selected. `paint` selects the first one by default. If the selected
+    /// entry no longer exists, none is selected.
     pub(super) fn chosen(&self, found: &[(Row, Target)]) -> Option<usize> {
         found
             .iter()
@@ -98,8 +99,8 @@ impl App {
         view::jump(&self.m, self.destination().who(), file, query, self.term.w)
     }
 
-    /// A file name being typed: its start, the text so far and the matching files. It is either an `@name` or
-    /// the beginning of a path. `any`: also accept a name without a slash.
+    /// A file name being typed: its start, the text so far and the matching files. It is either an
+    /// `@name` or the beginning of a path. `any`: also accept a name without a slash.
     pub(super) fn file_start(&self, any: bool) -> Option<(usize, String, Vec<String>)> {
         let editor = self.drafts.get(&self.draft_key())?;
         // The thread may use a different directory.
@@ -670,7 +671,8 @@ impl App {
         self.term.h >= 14 && self.is_conversation()
     }
 
-    /// The separator line, which shows the scroll position of a page or the context usage of a thread.
+    /// The separator line, which shows the scroll position of a page or the context usage of
+    /// a thread.
     pub(super) fn separator(&self) -> Row {
         let agent = self.model_of().filter(|_| self.separator_shows_context());
         view::separator(agent, &self.scroll_status, self.term.w)
@@ -704,7 +706,7 @@ impl App {
         if self.world.routes("").iter().any(|r| r.trouble.is_none()) {
             return "/model selects a different one".into();
         }
-        // `skein config` doesn't change existing files.
+        // `skein config` does not change existing files.
         if remedy == Some(Remedy::EditFile) {
             return "correct that file, then press Enter here".into();
         }
@@ -718,8 +720,8 @@ impl App {
         format!("run skein {command} in the shell, then press Enter here")
     }
 
-    /// The status line: the model and the cost so far or, on the start page, the directory and model of the
-    /// new thread.
+    /// The status line: the model and the cost so far or, on the start page, the directory and
+    /// model of the new thread.
     pub(super) fn status_line(&self) -> Vec<Row> {
         let (w, rows) = (
             self.room(),
@@ -847,8 +849,8 @@ impl App {
         out
     }
 
-    /// Initially select the first entry that needs attention. After that, the selection is controlled by the
-    /// user.
+    /// Initially select the first entry that needs attention. After that, the selection is
+    /// controlled by the user.
     pub(super) fn settle_selection(&mut self) {
         let Some(page) = self.page() else { return };
         let asking = self
@@ -883,12 +885,14 @@ impl App {
                 .find(|l| matches!(frame.destination, Destination::Turns(_)) && l.to.is_some())
         };
         frame.sel = first.or(last).and_then(|l| l.to.clone());
-        // In text, prefer the first cited line, then the first file, then command output and adjacent turns.
+        // In text, prefer the first cited line, then the first file, then command output and
+        // adjacent turns.
         let code = |line: bool| {
             heads.iter().find(move |(_, target)| matches!(target, Target::Link(_, l) if matches!(**l, Target::Code(.., by) if by.is_some() || !line) || matches!(**l, Target::Page(..))))
         };
         let file = code(true).or_else(|| code(false));
-        // Command output and statistics are displayed from the beginning, not from the first reference in them.
+        // Command output and statistics are displayed from the beginning, not from the first
+        // reference in them.
         if matches!(
             frame.destination,
             Destination::Detail(..) | Destination::Stats
@@ -919,7 +923,8 @@ impl App {
     }
 
     pub(super) fn paint(&mut self) {
-        // Pre-draw phase: resolve the active folder, citation movement, selection, and hint before painting.
+        // Pre-draw phase: resolve the active folder, citation movement, selection, and hint
+        // before painting.
         self.use_thread_folder();
         self.follow_moved_citation();
         self.settle_selection();
@@ -966,7 +971,8 @@ impl App {
             _ => self.paint_page(),
         }
         self.scroll_status.clear();
-        // Post-draw phase: record what was actually displayed so Enter can only confirm a visible menu item.
+        // Post-draw phase: record what was actually displayed so Enter can only confirm a visible
+        // menu item.
         let (width, height) = (self.term.w, self.menu_room());
         if let Some(menu) = self.menus.last_mut() {
             menu.confirmation_shown.1 = menu.confirmation_fits(width, height);
@@ -1004,7 +1010,7 @@ impl App {
     pub(super) fn paint_page(&mut self) {
         let Some(page) = self.page() else { return };
         let height = self.body_height();
-        // The fixed rows at the top cover content that is out of sight, but aren't part of it.
+        // The fixed rows at the top cover content that is out of sight, but are not part of it.
         let pin = self.fixed_rows(height).min(page.len());
         let Some(frame) = self.stack.last_mut() else {
             return;
@@ -1095,7 +1101,8 @@ impl App {
         self.term.draw(&rows, at);
     }
 
-    /// Frank and Wayne, if they are present or due to arrive. `wait`: the required time without input.
+    /// Frank and Wayne, if they are present or due to arrive. `wait`: the required time
+    /// without input.
     pub(super) fn update_dogs(&mut self, wait: Ms, yarn: u8) -> Option<Vec<Row>> {
         let (width, height, time) = (self.term.w, self.term.h, now());
         if !self.goose.here || width < dogs::ROOM || height < 20 {
@@ -1249,8 +1256,8 @@ impl App {
             self.streamed = 0;
             self.unfinished.clear();
         }
-        // Warn about outdated references when a conversation is reopened. In a thread without a recorded
-        // directory, they can't be checked.
+        // Warn about outdated references when a conversation is reopened. In a thread without a
+        // recorded directory, they cannot be checked.
         let gone = if opened && agent.folder.is_some() && !agent.busy() {
             view::missing_references(agent, from)
         } else {
@@ -1332,12 +1339,13 @@ impl App {
             let skip = rest.len().saturating_sub(kept_rows);
             live.extend(rest.into_iter().skip(skip));
         }
-        // The state of the thread is displayed next to the input line, and the text next to the previous text.
+        // The state of the thread is displayed next to the input line, and the text next to the
+        // previous text.
         let text = live.len();
         let time = now();
         let look = match agent.state {
             _ if !self.goose.here || width < 40 => None,
-            // If there are no automatic updates, Gossamer doesn't react to anything.
+            // If there are no automatic updates, Gossamer does not react to anything.
             State::Working if agent.looked.is_none() => Some(goose::at_work(
                 time,
                 agent.last,
@@ -1361,8 +1369,8 @@ impl App {
         };
         live.push(Row::new());
         self.goose.next = look.as_ref().and_then(|state| state.next);
-        // The user may be reading, so the dogs wait longer here. They never appear while a thread is working
-        // or has a question.
+        // The user may be reading, so the dogs wait longer here. They never appear while a thread
+        // is working or has a question.
         let (idle, yarn, who) = (
             !agent.busy() && agent.ask.is_none() && look.is_none(),
             agent.color,
@@ -1386,9 +1394,10 @@ impl App {
         if self.separator_shows_context() && (agent.busy() || !agent.pending.is_empty()) {
             live.push(Row::new());
         }
-        // Count the rows as displayed at this width. Question scroll visibility is checked twice: once after
-        // the status area above the input line and again after computing `bottom`, because a tall palette or
-        // status line can push the question off the top of the screen and change the Enter hint.
+        // Count the rows as displayed at this width. Question scroll visibility is checked twice:
+        // once after the status area above the input line and again after computing `bottom`,
+        // because a tall palette or status line can push the question off the top of the screen and
+        // change the Enter hint.
         let after = lines.split_off(asks.as_ref().map_or(0, |ask| ask.1));
         let within = |rows: Vec<Row>| {
             rows.into_iter()

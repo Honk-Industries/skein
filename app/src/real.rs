@@ -1,8 +1,8 @@
-//! Converts the events printed by Skein to the data structures used by the interface. The cost of a response,
-//! lost results and the state of a thread are determined by the engine.
+//! Converts the events printed by Skein to the data structures used by the interface. The cost of a
+//! response, lost results and the state of a thread are determined by the engine.
 //!
-//! Older threads have no times for individual records. The times displayed for them are the sum of the
-//! durations of each step, without any pauses.
+//! Older threads have no times for individual records. The times displayed for them are the sum of
+//! the durations of each step, without any pauses.
 
 use crate::context::Context;
 use crate::event::{now, Ask, Cost, DiffersKind, Ev, Event, How, Kind, Ms, Sent, Used};
@@ -71,7 +71,8 @@ pub struct ThreadHistory {
     /// Whether the timestamp still matches the time the thread was copied.
     copied: bool,
     pub events: Vec<Event>,
-    /// The cost of the part of the original that this copy does not contain, until the first message.
+    /// The cost of the part of the original that this copy does not contain, until the
+    /// first message.
     not_copied: Option<Spend>,
     /// The number of the last record received.
     pub seq: u64,
@@ -232,7 +233,7 @@ fn cost(value: &Value) -> Result<Cost, String> {
 }
 
 impl ThreadHistory {
-    /// `began`: the start time, for threads that don't contain it.
+    /// `began`: the start time, for threads that do not contain a start time.
     pub fn new(name: &str, began: Ms) -> Self {
         Self {
             name: name.into(),
@@ -269,7 +270,7 @@ impl ThreadHistory {
         });
     }
 
-    /// Report the pending failure. Called once it is known that the user didn't stop the work.
+    /// Report the pending failure. Called once it is known that the user did not stop the work.
     pub fn add_pending_failure(&mut self) {
         if let Some(why) = self.failed.take() {
             self.put(Ev::Failed {
@@ -325,7 +326,7 @@ impl ThreadHistory {
                     .as_str()
                     .map_or("no role recorded".into(), |r| format!("role {r}"));
                 self.reach.clone_from(&self.role);
-                // The cost of the part of the original that this thread doesn't contain.
+                // The cost of the part of the original that this thread does not contain.
                 let before = &value["forked_from"]["not_copied"];
                 if before.is_object() {
                     let count = |key: &str| before[key].as_u64().unwrap_or(0);
@@ -351,8 +352,8 @@ impl ThreadHistory {
                 if self.answers.as_ref() != Some(&now) {
                     let words = format!("{} at {}", now.0, now.1);
                     match self.open.filter(|_| self.answers.is_none()) {
-                        // The settings that applied when the first question was asked replace those recorded
-                        // before it.
+                        // The settings that applied when the first question was asked replace those
+                        // recorded before it.
                         Some(i) => {
                             if let Ev::Open { route, .. } = &mut self.events[i].ev {
                                 *route = format!("first question: {words}");
@@ -473,8 +474,8 @@ impl ThreadHistory {
                 }
             }
             "changed" => {
-                // The number of files per command that are shown as separate steps if there are others. A single
-                // additional file is shown as well.
+                // The number of files per command that are shown as separate steps if there are
+                // others. A single additional file is shown as well.
                 const MAX_FILE_STEPS: usize = 8;
                 let at = value["id"].as_str().unwrap_or("").to_string();
                 let files = value["files"]
@@ -665,8 +666,8 @@ impl ThreadHistory {
                         self.put(Ev::NotSent(id.to_string()));
                     }
                 }
-                // The reason is written as part of a sentence for the shell, but displayed separately here.
-                // An address or file name is left unchanged.
+                // The reason is written as part of a sentence for the shell, but displayed
+                // separately here. An address or file name is left unchanged.
                 let why = text(value, "why")?;
                 let first = why
                     .split(' ')
@@ -675,7 +676,8 @@ impl ThreadHistory {
                     .trim_end_matches([',', ':', ';']);
                 let is_word = first.chars().all(|c| c.is_alphabetic() || c == '\'');
                 let length = usize::from(is_word);
-                // An action of the user is not a failure, and is reported only once, by the event that follows.
+                // An action of the user is not a failure, and is reported only once, by the event
+                // that follows.
                 self.stopped = value["stopped"] == true;
                 let mut formatted: String = why
                     .chars()

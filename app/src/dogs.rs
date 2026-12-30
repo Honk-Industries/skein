@@ -10,10 +10,13 @@ use crate::text::{Row, S};
 
 /// How long the scene takes. After it nothing moves, and Skein sleeps as deeply as they do.
 pub const SETTLED: Ms = 19_600;
-/// Columns they need.
+/// The terminal width that the scene needs. A narrower terminal omits the dogs.
 pub const ROOM: usize = 56;
+/// The animation interval of the scene.
 const TICK: Ms = 90;
+/// The column where Wayne stands beside the goose.
 const WAYNES_PLACE: isize = 14;
+/// The column where Frank stands beside the goose.
 const FRANKS_PLACE: isize = 34;
 
 const FRANK_TROT_1: Art = &[
@@ -235,13 +238,17 @@ const TOGETHER: Art = &[
 ];
 
 struct Stage {
+    /// The width in columns.
     w: usize,
+    /// Drawing letters in row-major order, one per pixel. `.` is empty.
     dots: Vec<u8>,
 }
 
 impl Stage {
     const H: usize = 10;
 
+    /// Draw `art` at `left`, mirrored when `turned`. The art is bottom-aligned, so every figure
+    /// stands on the same ground regardless of its height.
     fn put(&mut self, art: Art, left: isize, turned: bool) {
         for (row, line) in art.iter().enumerate() {
             let row_index = Self::H - art.len() + row;
@@ -262,6 +269,8 @@ impl Stage {
         }
     }
 
+    /// Convert the stage to half-block rows, stopping each row after its last drawn cell so that
+    /// the drawing costs no more width than it uses.
     fn rows(&self, yarn: u8) -> Vec<Row> {
         let dot = |x: usize, y: usize| shade(self.dots[y * self.w + x], yarn);
         (0..Self::H / 2)
@@ -278,14 +287,15 @@ impl Stage {
     }
 }
 
-/// From one place to another in a given time.
+/// From one place to another in a given time. The walk stops at `to` once `takes` has passed.
 fn walk(time: Ms, from: isize, to: isize, takes: Ms) -> isize {
     from + (to - from) * time.min(takes) as isize / takes.max(1) as isize
 }
 
 /// `time`: since they came. `awake`: since somebody came back, if somebody did. `day` picks one of
 /// three endings: they curl up together; the same, once Frank has bothered Wayne; or Frank, having
-/// bothered Wayne, sleeps on his back.
+/// bothered Wayne, sleeps on his back. `next` is a delay from `time`, unlike the other drawings,
+/// and `awake` is ignored until the scene has settled.
 pub fn scene(time: Ms, awake: Option<Ms>, width: usize, yarn: u8, day: u64) -> Look {
     let width = width.min(100);
     let mut stage = Stage {

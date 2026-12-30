@@ -1,5 +1,5 @@
-//! Selecting a model, an effort, a role or one of its settings, all with the same menu. Changes are made
-//! through `skein`, so the same names can be used in the shell.
+//! Selecting a model, an effort, a role or one of its settings, all with the same menu. Changes are
+//! made through `skein`, so the same names can be used in the shell.
 
 use super::*;
 use crate::event::{Readiness, RoleFile};
@@ -23,13 +23,13 @@ fn item(name: &str) -> Item {
     }
 }
 
-/// Compare the role a thread would leave (`from`) with the role it would enter (`to`), and describe the
-/// change for the confirmation shown before a fork.
+/// Compare the role a thread would leave (`from`) with the role it would enter (`to`), and describe
+/// the change for the confirmation shown before a fork.
 ///
-/// Returns whether the switch increases permissions, and the text to present. When both role pages are
-/// available, their settings are compared as well, which catches access that the summarized `Choice` does
-/// not show, such as a raised limit or an added MCP server. `folder` names the directory in which file
-/// access is granted.
+/// Returns whether the switch increases permissions, and the text to present. When both role pages
+/// are available, their settings are compared as well, which catches access that the summarized
+/// `Choice` does not show, such as a raised limit or an added MCP server. `folder` names the
+/// directory in which file access is granted.
 fn describe_role_transition(
     from: Option<&Choice>,
     to: &Choice,
@@ -43,8 +43,9 @@ fn describe_role_transition(
     let from_search = from.is_some_and(|r| r.search);
     let where_text = folder.map_or(String::new(), |f| format!(" in {f}"));
     let mut gained = Vec::new();
-    // Both `Change` and `ChangeElsewhere` write files, but only `Change` writes in the current directory.
-    // A role that already writes there gains nothing; every other move to a writing role does.
+    // Both `Change` and `ChangeElsewhere` write files, but only `Change` writes in the current
+    // directory. A role that already writes there gains nothing; every other move to a writing
+    // role does.
     match (from_files, to_files) {
         (Some(Files::Change), Some(Files::Change)) => {}
         (Some(Files::ChangeElsewhere), Some(Files::Change)) => {
@@ -119,9 +120,9 @@ fn format_context_tokens(tokens: u64) -> String {
 }
 
 impl App {
-    /// The user has configured a model, role or effort for the next new thread. On the landing screen,
-    /// starting a new thread is now the explicit intent, so Enter on an empty line must no longer reopen
-    /// the previous thread.
+    /// The user has configured a model, role or effort for the next new thread. On the landing
+    /// screen, starting a new thread is now the explicit intent, so Enter on an empty line must no
+    /// longer reopen the previous thread.
     fn explicit_new_thread(&mut self) {
         for frame in self.stack.iter_mut().rev() {
             if matches!(frame.destination, Destination::Start { resume: true }) {
@@ -478,8 +479,8 @@ impl App {
             .collect()
     }
 
-    /// Why nothing can be selected at the moment, for example because the thread is working. The menu can
-    /// still be viewed.
+    /// Why nothing can be selected at the moment, for example because the thread is working. The
+    /// menu can still be viewed.
     pub(super) fn closed(&self) -> Option<String> {
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         match self.menus.last()?.what {
@@ -506,7 +507,8 @@ impl App {
         self.note = None;
     }
 
-    /// All models: favorites, recently used ones, those allowed by the role, and those it doesn't allow yet.
+    /// All models: favorites, recently used ones, those allowed by the role, and those it does
+    /// not allow yet.
     fn models(&self) -> Vec<Item> {
         let (kept, recent) = (self.world.favorites(), self.world.recent());
         let all: Vec<Choice> = self
@@ -530,7 +532,8 @@ impl App {
         };
         let one = |((group, _), c): ((usize, Option<usize>), Choice)| {
             let mut levels = c.levels;
-            // The pinned effort isn't supported by this model. It can be used without the pin.
+            // The model does not support the pinned effort. The pin is removed so the model can
+            // still be used.
             let lost = c.only_effort;
             levels.retain(|l| !(lost && l.2));
             let level = levels.iter().position(|l| l.2).unwrap_or(0);
@@ -669,7 +672,7 @@ impl App {
     fn refresh_models(&mut self, who: &str) -> Result<(), String> {
         self.show_progress("Requesting the models of your subscriptions…");
         let done = self.world.refresh_models();
-        // If only one of the services failed, the list of the other one is new.
+        // If only one of the two services failed, the list from the service that succeeded is new.
         (self.disallowed_models, self.granting_role) = self.world.load_model_menu(who)?;
         let items = self.models();
         if let Some(m) = self.menus.last_mut() {
@@ -704,7 +707,7 @@ impl App {
                     }
                     _ => String::new(),
                 };
-                // A role that can't be read has no permissions to display.
+                // A role that cannot be read has no permissions to display.
                 let reach = if r.trouble.is_some() && !r.reach.is_empty() { "not usable here" } else { &r.reach };
                 Item {
                     cols: vec![reach.into(), r.purpose.clone()],
@@ -720,8 +723,8 @@ impl App {
             })
             .collect();
         let text = text.trim();
-        // Settings created by older versions don't include a role that can change files, and nothing else
-        // would mention it.
+        // Settings created by older versions do not include a role that can change files, and
+        // nothing else would offer the edit role.
         let lacks = !all.iter().any(|r| r.files.is_some_and(Files::can_change))
             && !all.iter().any(|r| r.name == "edit");
         if lacks {
@@ -879,9 +882,9 @@ impl App {
         Ok(false)
     }
 
-    /// Make an already-allowed route the default lead model of the active role (`Ctrl-S` in `/model`).
-    /// Re-verifies current role routes and runs `preview_role` so stale menus or metered-default
-    /// permission increases never bypass confirmation.
+    /// Make an already-allowed route the default lead model of the active role (`Ctrl-S` in
+    /// `/model`). Re-verifies current role routes and runs `preview_role` so stale menus or
+    /// metered-default permission increases never bypass confirmation.
     fn set_default_model_for_role(&mut self, route: &str, has_trouble: bool) {
         let role = self.granting_role.clone();
         if role.is_empty() {
@@ -924,8 +927,8 @@ impl App {
         }
         let role = self.granting_role.clone();
         let current_default_metered = allowed_routes.first().is_some_and(|c| c.metered);
-        // A metered default would charge every new thread without a per-thread choice, so treat the change
-        // as a permission increase and send the user to `/role` to confirm it.
+        // A metered default would charge every new thread without a per-thread choice, so treat the
+        // change as a permission increase and send the user to `/role` to confirm it.
         if target_route.as_ref().is_some_and(|c| c.metered) && !current_default_metered {
             self.note = Some(format!(
                 "Setting metered route {route} as default adds permissions (new threads spend money by default). Use /role {role} → Lead model to confirm."
@@ -996,8 +999,9 @@ impl App {
         let Some(i) = m.marked().cloned() else {
             return Ok(false);
         };
-        // If letters and Enter arrive together, they were pasted and not deliberately typed. Enter also
-        // doesn't count if the key is still held down or the confirmation isn't completely visible.
+        // If letters and Enter arrive together, they were pasted and not deliberately typed.
+        // Enter also does not count if the key is still held down or the confirmation is not
+        // completely visible.
         if m.confirmation.is_some()
             && (now() - m.confirmation_shown.0 < 500 || !m.confirmation_shown.1)
         {
@@ -1008,8 +1012,8 @@ impl App {
             self.note = Some("Check the selected entry, then press Enter again.".into());
             return Ok(false);
         }
-        // Check before asking for confirmation or adding a route. The thread may have started working since
-        // the menu was opened. The menu displays the reason.
+        // Check before asking for confirmation or adding a route. The thread may have started
+        // working since the menu was opened. The menu displays the reason.
         if closed.is_some() && ![MORE, REFRESH].contains(&i.id.as_str()) {
             m.confirmation = None;
             return Ok(false);
@@ -1024,7 +1028,7 @@ impl App {
             .filter(|_| m.confirmation.is_none() && !i.now)
         {
             m.confirmation = Some(match (&what, i.levels.get(i.level).filter(|_| i.level > 0)) {
-                // The listed price doesn't apply to other tiers.
+                // The listed price does not apply to other tiers.
                 (MenuKind::Providers(_), Some(tier)) => format!(
                     "Role {} may then send what its threads hold to {}, and you pay per request, at the tier {tier}. What \
                      that costs is not listed.",
@@ -1215,8 +1219,8 @@ impl App {
     ) {
         let mut name = route;
         if let Some(add) = add {
-            // Changes made in a different shell aren't detected automatically. Otherwise, the role would
-            // allow the route but the thread couldn't use it.
+            // Changes made in a different shell are not detected automatically. Otherwise, the
+            // role would allow the route but the thread could not use it.
             if !who.is_empty() {
                 self.update_state(Some(&who));
                 if self.closed().is_some() {
@@ -1272,7 +1276,8 @@ impl App {
         let _ = self.world.need_routes(&who);
     }
 
-    /// Use a role for the next new thread, or for a copy of the open one. Returns whether it succeeded.
+    /// Use a role for the next new thread, or for a copy of the open one. Returns whether
+    /// it succeeded.
     pub(super) fn use_role(&mut self, role: &str) -> bool {
         let act = match self.model_of() {
             Some(a) if a.busy() => {
@@ -1305,7 +1310,8 @@ impl App {
         true
     }
 
-    /// Core workflow roles cycled by `Shift-Tab`: research (`look`), editing (`edit`), conversation (`talk`).
+    /// Core workflow roles cycled by `Shift-Tab`: research (`look`), editing (`edit`),
+    /// conversation (`talk`).
     fn core_role_cycle(&mut self) -> Result<Vec<Choice>, String> {
         if self.world.roles().is_empty() {
             self.need_roles()?;
@@ -1324,9 +1330,9 @@ impl App {
         Ok(cycle)
     }
 
-    /// `Shift-Tab`: cycle between `look`, `edit`, and `talk`. On the start screen, updates the role for new
-    /// threads immediately while preserving the draft. Inside an idle conversation, opens an explicit
-    /// fork-confirmation banner showing any permission change before creating a fork.
+    /// `Shift-Tab`: cycle between `look`, `edit`, and `talk`. On the start screen, updates the role
+    /// for new threads immediately while preserving the draft. Inside an idle conversation, opens
+    /// an explicit fork-confirmation banner showing any permission change before creating a fork.
     pub(super) fn cycle_role(&mut self) {
         if !self.world.knows("role") {
             return;
@@ -1410,11 +1416,12 @@ impl App {
 
     /// Prepare the `Shift-Tab` role-switch confirmation for the open thread `who`.
     ///
-    /// `after_role` is the role offered the last time, so a repeated `Shift-Tab` advances past it. The
-    /// confirmation stores a snapshot of the thread (entry count and journal records) and of the target
-    /// role's settings, together with the permission delta from `describe_role_transition` and any route
-    /// change the switch would cause. `role_switch_key` compares both snapshots with the current state
-    /// before forking, so the user consents only to what was displayed.
+    /// `after_role` is the role offered the last time, so a repeated `Shift-Tab` advances past it.
+    /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
+    /// the target role's settings, together with the permission delta from
+    /// `describe_role_transition` and any route change the switch would cause. `role_switch_key`
+    /// compares both snapshots with the current state before forking, so the user consents only to
+    /// what was displayed.
     fn open_role_switch_confirm(&mut self, who: &str, after_role: Option<&str>) {
         let Some(agent) = self.m.get(who).cloned() else {
             return;
@@ -1442,8 +1449,8 @@ impl App {
                 Some("No other core role is usable here. Use /role to see all roles.".into());
             return;
         }
-        // Default progression: from read-only (`look`, `plan`, `review`, etc.) go straight to `edit` first;
-        // from `talk` go to `look`; from `edit` go to `look`.
+        // Default progression: from read-only (`look`, `plan`, `review`, and similar roles) go
+        // straight to `edit` first; from `talk` go to `look`; from `edit` go to `look`.
         if from_role != "talk" && from_role != "edit" {
             if let Some(pos) = candidates.iter().position(|r| r.name == "edit") {
                 let edit = candidates.remove(pos);
@@ -1478,8 +1485,8 @@ impl App {
             to_page.as_ref(),
             display_folder.as_deref(),
         );
-        // Explicitly disclose if the thread's current route is not allowed by the target role so the
-        // user never consents without seeing a route change.
+        // Explicitly disclose if the thread's current route is not allowed by the target role so
+        // the user never consents without seeing a route change.
         let current_route = agent
             .route
             .split([',', '·'])
@@ -1533,10 +1540,10 @@ impl App {
     }
 
     /// Handle a key while the `Shift-Tab` role-switch confirmation is shown. `BackTab` reopens the
-    /// confirmation for the next role, and `Esc` cancels it. `Enter` forks the thread into the new role,
-    /// but first re-reads the thread state and the target role's settings from disk and proceeds only if
-    /// both still match the snapshot taken when the confirmation opened. Any other key leaves the
-    /// confirmation open.
+    /// confirmation for the next role, and `Esc` or `Ctrl-C` cancels it. `Enter` forks the thread
+    /// into the new role, but first re-reads the thread state and the target role's settings from
+    /// disk and proceeds only if both still match the snapshot taken when the confirmation opened.
+    /// Any other key leaves the confirmation open.
     pub(super) fn role_switch_key(&mut self, key: Key) {
         let Some(mut confirm) = self.role_switch_confirm.take() else {
             return;
@@ -1564,8 +1571,8 @@ impl App {
                     self.role_switch_confirm = Some(confirm);
                     return;
                 }
-                // Re-read current thread state and target role settings from disk so consent applies
-                // strictly to the displayed thread state and role settings.
+                // Re-read current thread state and target role settings from disk so consent
+                // applies strictly to the displayed thread state and role settings.
                 if self.world.refreshed_at().is_some() {
                     self.update_state(Some(&confirm.who));
                 }
@@ -1602,7 +1609,8 @@ impl App {
                     ));
                     return;
                 }
-                // Preserve any unsent non-command draft so the user can review and send it in the fork.
+                // Preserve any unsent non-command draft so the user can review and send it in
+                // the fork.
                 let carried_draft = self
                     .drafts
                     .get(&confirm.who)
@@ -1706,8 +1714,8 @@ impl App {
         self.role_editor.discard_warned = false;
     }
 
-    /// Keys while the role page displays a confirmation or inline edit. Returns `None` if the key belongs to
-    /// the ordinary page.
+    /// Keys while the role page displays a confirmation or inline edit. Returns `None` if the key
+    /// belongs to the ordinary page.
     pub(super) fn role_page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
         if self.typing() || !matches!(self.destination(), Destination::Role(..)) {
             return Ok(None);
@@ -2025,7 +2033,8 @@ impl App {
             .collect()
     }
 
-    /// Save all pending changes to the displayed role, asking for confirmation of added permissions first.
+    /// Save all pending changes to the displayed role, asking for confirmation of added
+    /// permissions first.
     pub(super) fn save_role(&mut self) {
         let Some((who, name)) = self.role_destination() else {
             return;

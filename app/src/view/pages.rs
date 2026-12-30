@@ -1,4 +1,5 @@
-//! Detail pages: command output, status bar, context separator, costs, statistics, diff, and role views.
+//! Detail pages: command output, status bar, context separator, costs, statistics, diff, and
+//! role views.
 
 use super::*;
 
@@ -53,8 +54,9 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
             );
             return page;
         }
-        // Open only lines that this command is known to have shown, or files that it listed. Other text that
-        // looks like a reference may be a number, part of a name, or a name in a different directory.
+        // Open only lines that this command is known to have shown, or files that it listed. Other
+        // text that looks like a reference may be a number, part of a name, or a name in a
+        // different directory.
         let lists = verb == "ran" && crate::cited::lists(arg);
         for (n, l) in out.iter().enumerate() {
             let row = vec![p(diff_style(verb, l), crate::text::clean(l))];
@@ -175,8 +177,8 @@ pub(crate) fn code_of(text: &str) -> String {
     out.join("\n")
 }
 
-/// The status rows: the model, the cost of the thread and, if there is no separator line for it, the context
-/// usage. `rows`: the number of available rows.
+/// The status rows: the model, the cost of the thread and, if there is no separator line for it,
+/// the context usage. `rows`: the number of available rows.
 pub fn status_line(
     model: &Model,
     agent: &Agent,
@@ -271,8 +273,8 @@ pub fn status_line(
                 c.brief(limit)
             ),
         };
-        // The warning must not displace the model and cost in a small window, and its suggestion must not be
-        // truncated.
+        // The warning must not displace the model and cost in a small window, and its suggestion
+        // must not be truncated.
         let what = match why == crate::context::OVER {
             _ if rows > 2 || display_width(&what) <= width => what,
             true => "! Context full. Use /omit-output to continue.".into(),
@@ -284,8 +286,8 @@ pub fn status_line(
     out
 }
 
-/// The separator between the conversation and the input line, which shows the context usage as a line in the
-/// color of the thread. Without color, the used part is drawn with a heavier line.
+/// The separator between the conversation and the input line, which shows the context usage as a
+/// line in the color of the thread. Without color, the used part is drawn with a heavier line.
 pub fn separator(agent: Option<&Agent>, left: &str, width: usize) -> Row {
     let (context, yarn) = (agent.and_then(|a| a.context), agent.map_or(0, |a| a.color));
     let mut right = context.map_or(String::new(), |(c, limit)| {
@@ -361,8 +363,8 @@ pub(crate) fn opens_file(
     page.push(row);
 }
 
-/// The current position of a line from a patch, if it is unambiguous: either unchanged or the only identical
-/// line.
+/// The current position of a line from a patch, if it is unambiguous: either unchanged or the only
+/// identical line.
 pub(crate) fn is_at(file: &[String], number: usize, text: &str) -> Option<usize> {
     if file.get(number.checked_sub(1)?).is_some_and(|l| l == text) {
         return Some(number);
@@ -374,9 +376,10 @@ pub(crate) fn is_at(file: &[String], number: usize, text: &str) -> Option<usize>
     }
 }
 
-/// The lines of a patch without its headers, numbered as after the change. In each hunk, the first changed
-/// line number opens the file at the current position of that line. The first position is returned. If the
-/// file name is displayed (`named`), it is linked instead of the first line number.
+/// The lines of a patch without its headers, numbered as after the change. In each hunk, the first
+/// changed line number opens the file at the current position of that line. The first position is
+/// returned. If the file name is displayed (`named`), it is linked instead of the first
+/// line number.
 pub(crate) fn hunks<'a>(
     page: &mut Page,
     agent: &Agent,
@@ -437,8 +440,8 @@ pub fn diff(agent: &Agent, diff: &Diff, undone: bool, width: usize) -> Page {
     /// A file in a patch: its name, the type of change, and its lines.
     type File<'a> = (String, &'static str, Vec<&'a str>);
     let mut files: Vec<File> = Vec::new();
-    // The remaining number of lines of the old and the new file. A new file header can start only after
-    // these.
+    // The remaining number of lines of the old and the new file. A new file header can start only
+    // after these.
     let (mut old, mut new) = (0, 0);
     let mut lines = diff.patch.lines().peekable();
     while let Some(l) = lines.next() {
@@ -644,7 +647,8 @@ pub fn costs(all: &Costs, width: usize) -> Page {
     page
 }
 
-/// The usage of all threads by period and by model. A figure that no provider reported is shown as unavailable.
+/// The usage of all threads by period and by model. A figure that no provider reported is shown
+/// as unavailable.
 pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
     let mut page = Page::new();
     let number = |u: &Usage, n: Option<u64>| match n {
@@ -986,8 +990,8 @@ pub(crate) fn setting_details(
     out
 }
 
-/// The active inline editor of a setting: its choices, descriptions, cascade warnings and optional number
-/// entry. `cursor` marks the highlighted choice, or the reset row after the choices.
+/// The active inline editor of a setting: its choices, descriptions, cascade warnings and optional
+/// number entry. `cursor` marks the highlighted choice, or the reset row after the choices.
 pub(crate) fn setting_edit_details(
     setting: &crate::event::Setting,
     edit: RoleEditing<'_>,
@@ -1097,7 +1101,8 @@ pub(crate) fn setting_edit_details(
     out
 }
 
-/// The header, facts, settings and source files of a role. `highlight` marks a setting that is being edited.
+/// The header, facts, settings and source files of a role. `highlight` marks a setting that is
+/// being edited.
 fn role_body(
     name: &str,
     role: &crate::event::RolePage,
@@ -1223,8 +1228,8 @@ fn role_body(
     (page, right_from)
 }
 
-/// The settings of a role and, for the selected one, its explanation or inline editor. In a narrow window,
-/// editing a setting shows only that setting at full width.
+/// The settings of a role and, for the selected one, its explanation or inline editor. In a narrow
+/// window, editing a setting shows only that setting at full width.
 pub fn role(
     name: &str,
     role: &crate::event::RolePage,
@@ -1235,8 +1240,8 @@ pub fn role(
 ) -> Page {
     let two = width >= ROLE_COLUMNS;
     let whole = width;
-    // Keep enough room for the inline editor of a route and its cascade warning. Wider windows use the
-    // middle, while narrower two-column windows give the right pane the space it needs.
+    // Keep enough room for the inline editor of a route and its cascade warning. Wider windows use
+    // the middle, while narrower two-column windows give the right pane the space it needs.
     let standard_at = whole / 2 + 1;
     let at = if two && editing.is_some() && whole < 118 {
         whole.saturating_sub(58).max(28).min(standard_at)
@@ -1421,7 +1426,7 @@ pub fn cost_page(model: &Model, agent: &Agent, width: usize) -> Page {
             ),
         );
     }
-    // If all costs are settled, an estimate isn't necessary.
+    // If all costs are settled, an estimate is not necessary.
     if spent.unknown + spent.searches > 0 {
         say("Estimate", match spent.estimate() {
             Some(e) => format!("~{}: the settled cost, plus the highest settled cost for each unknown one and the price of searches according to your settings. Skein compares this with the spending threshold. It is not an upper bound", money(e)),
@@ -1496,7 +1501,8 @@ pub fn cost_page(model: &Model, agent: &Agent, width: usize) -> Page {
     page
 }
 
-/// The resource usage of all commands of a thread and its subagents. Rejected commands aren't included.
+/// The resource usage of all commands of a thread and its subagents. Rejected commands are not
+/// included.
 pub(crate) fn commands(model: &Model, agent: &Agent) -> Option<String> {
     let (mut n, mut unknown, mut cpu, mut peak) = (0, 0, 0, None);
     for (_, e) in model
@@ -1669,7 +1675,8 @@ fn mcp_detail_rows(server: &McpServerView, width: usize) -> Vec<Row> {
     out
 }
 
-/// The interactive page of local stdio MCP servers, their approval state, roles and discovered tools.
+/// The interactive page of local stdio MCP servers, their approval state, roles and
+/// discovered tools.
 pub fn mcp_page(data: &McpPage, selected: Option<&Target>, width: usize) -> Page {
     let mut page = Page::new();
     let count = plural(data.servers.len(), "server");
@@ -1760,7 +1767,8 @@ pub fn mcp_page(data: &McpPage, selected: Option<&Target>, width: usize) -> Page
     page
 }
 
-/// Render a plain-text status or tool-inspection page (`/mcp`, `/tools`) cleanly wrapped to `width`.
+/// Render a plain-text status or tool-inspection page (`/mcp`, `/tools`) cleanly wrapped
+/// to `width`.
 pub fn info_page(title: &str, body: &str, width: usize) -> Page {
     let mut page = Page::new();
     put(&mut page, vec![vec![p(S::Bold, clean(title))]]);

@@ -18,8 +18,9 @@ impl World for StaticWorld {
     }
 }
 
-/// `play`: use this start time instead of the recorded one, run faster by this factor, and stream responses
-/// at a speed derived from their length and duration. Also returns errors in the journal, if any.
+/// `play`: use this start time instead of the recorded one, run faster by this factor, and stream
+/// responses at a speed derived from their length and duration. Also returns errors in the journal,
+/// if any.
 pub fn events(
     text: &str,
     name: &str,
@@ -70,7 +71,7 @@ pub fn events(
     Ok((all, damaged))
 }
 
-/// Shortly after the last record, so that nothing is considered inactive.
+/// A model built at the time of the last record, so that nothing is considered inactive.
 fn model(text: &str) -> Result<(Model, Option<String>), String> {
     let (events, damaged) = events(text, "thread", None)?;
     let world = StaticWorld(events);

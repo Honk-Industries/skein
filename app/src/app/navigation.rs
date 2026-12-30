@@ -11,7 +11,7 @@ impl App {
             .map_or(&Destination::Desk, |frame| &frame.destination)
     }
 
-    /// Refresh the state of threads that don't report changes by themselves.
+    /// Refresh the state of threads that do not report changes by themselves.
     pub(super) fn update_state(&mut self, who: Option<&str>) {
         let got = match who {
             Some(who) => self.world.need(who, true),
@@ -44,6 +44,8 @@ impl App {
         self.events = self.world.events();
         self.refresh();
         for (who, old) in before {
+            // Stop counting at the first entry that changed; that entry and every later one are
+            // printed again.
             let same = self.m.get(&who).map_or(0, |agent| {
                 agent
                     .entries
@@ -56,8 +58,8 @@ impl App {
         }
     }
 
-    /// Load the pages cited by the answers of a thread that are not available yet. Pages that can't be loaded
-    /// are ignored.
+    /// Load the pages cited by the answers of a thread that are not available yet. Pages that
+    /// cannot be loaded are ignored.
     pub(super) fn load_cited_pages(&mut self, who: &str) -> Result<(), String> {
         let Some(agent) = self.m.get(who) else {
             return Ok(());
@@ -67,7 +69,7 @@ impl App {
         load_missing_cited_pages(&*self.world, &mut self.source_pages, named)
     }
 
-    /// Load the content of a page. Returns `false` and displays a note if it isn't available.
+    /// Load the content of a page. Returns `false` and displays a note if it is not available.
     pub(super) fn load_page(&mut self, destination: &Destination) -> bool {
         if !matches!(destination, Destination::Mcp(args) if args.is_empty()) {
             self.mcp_confirm = None;
@@ -108,7 +110,7 @@ impl App {
                     return false;
                 }
             },
-            // The content never changes, so an open page doesn't have to be loaded again.
+            // The content never changes, so an open page does not have to be loaded again.
             Destination::Page(..) if self.destination() == destination => {}
             Destination::Page(who, file, line, end) => match self.world.page(who, file) {
                 Ok(None) => {
@@ -195,7 +197,8 @@ impl App {
             | Destination::All(who)
             | Destination::Turns(who)
             | Destination::Cost(who) => self.update_state(Some(who)),
-            // These pages show details of the page from which they were opened, so they use its data.
+            // These pages show details of the page from which they were opened, so they use
+            // its data.
             _ => {
                 if let Some(who) = destination.who() {
                     if let Err(error) = self.world.need(who, false) {
@@ -211,8 +214,8 @@ impl App {
             .is_none_or(|who| self.m.get(who).is_some())
     }
 
-    /// The directory of a thread. `None`: the current one, also for threads without file access, because a
-    /// copy works there.
+    /// The directory of a thread. `None`: the current one, also for threads without file access,
+    /// because a copy works there.
     pub(super) fn folder_of(&self, who: Option<&str>) -> Option<String> {
         self.m
             .get(who?)
@@ -265,8 +268,8 @@ impl App {
             self.saved_drafts.insert(who, (text, false));
         }
         self.forward.clear();
-        // Return to an open conversation or list, and keep its scroll position. Any other page is opened
-        // again, so that "back" retraces every step.
+        // Return to an open conversation or list, and keep its scroll position. Any other page is
+        // opened again, so that "back" retraces every step.
         let returns = matches!(
             destination,
             Destination::Desk | Destination::Start { .. } | Destination::Talk(_)
@@ -332,8 +335,8 @@ impl App {
         }
     }
 
-    /// In the list, select the thread from which the user came, like going up in a file manager. Ctrl-N finds
-    /// threads that need attention.
+    /// In the list, select the thread from which the user came, like going up in a file manager.
+    /// Ctrl-N finds threads that need attention.
     pub(super) fn select_previous_thread(&mut self) {
         let who = self
             .previous_destination
@@ -393,7 +396,8 @@ impl App {
             }
             // The window size may have changed.
             self.show_selected();
-            // A different thread is now the open one, or the page shows data that is stored only once.
+            // A different thread is now the open one, or the page shows data that is stored
+            // only once.
             if here == Destination::Desk
                 || matches!(
                     here,
@@ -492,8 +496,8 @@ impl App {
     pub(super) fn follow(&mut self, target: Target) {
         match target {
             Target::Talk(who) => {
-                // Open the result of a subagent as a page, so that its references can be followed immediately.
-                // The conversation of any other thread is opened to continue it.
+                // Open the result of a subagent as a page, so that its references can be followed
+                // immediately. The conversation of any other thread is opened to continue it.
                 let last_turn = if who.contains('/') {
                     self.load_page(&Destination::Talk(who.clone()));
                     self.m
@@ -531,7 +535,7 @@ impl App {
             }
             Target::Turn(i) => {
                 if let Some(who) = self.destination().who().map(str::to_string) {
-                    // Moving between turns doesn't add to the navigation history.
+                    // Moving between turns does not add to the navigation history.
                     if matches!(self.destination(), Destination::Turn(..)) {
                         self.stack.pop();
                     }
@@ -635,7 +639,8 @@ impl App {
     }
 
     /// Pre-populate a `Frame` with line selection, mark and citation metadata before calling `go`.
-    /// `go` sees the pushed frame at the top of `self.stack` and reuses it after loading and scrolling.
+    /// `go` sees the pushed frame at the top of `self.stack` and reuses it after loading
+    /// and scrolling.
     pub(super) fn open_file(
         &mut self,
         who: String,
@@ -660,8 +665,8 @@ impl App {
         self.go(destination);
     }
 
-    /// The file was modified while it is open. If the user is still at the referenced position, it moves with
-    /// the text. A note above the file reports this.
+    /// The file was modified while it is open. If the user is still at the referenced position, it
+    /// moves with the text. A note above the file reports this.
     pub(super) fn follow_moved_citation(&mut self) {
         let Some((to, end)) = self.cited().and_then(|c| c.now()) else {
             return;
@@ -677,7 +682,7 @@ impl App {
         };
         let new = mark.map(|_| end);
         frame.initial_selection = Some((to, new));
-        // Don't change a range that the user marked.
+        // Do not change a range that the user marked.
         if frame.sel == Some(Target::Line(from)) && frame.mark == mark {
             frame.sel = Some(Target::Line(to));
             frame.mark = new;
@@ -752,7 +757,7 @@ impl App {
                 let agent = lookup_agent(who)?;
                 let turn = view::one_turn(agent, *turn_index, width);
                 match agent.is_subagent() {
-                    // Its permissions and model differ from those of the lead.
+                    // A subagent's permissions and model differ from those of its lead.
                     true => [view::subagent_head(&self.m, agent, width), turn].concat(),
                     false => turn,
                 }
@@ -823,7 +828,8 @@ impl App {
         })
     }
 
-    /// The subagents of the lead of `who`, in the same order as the subagent list, and `who`'s position.
+    /// The subagents of the lead of `who`, in the same order as the subagent list, and
+    /// `who`'s position.
     pub(super) fn sibling_subagents(&self, who: &str) -> Option<(String, Vec<String>, usize)> {
         if !who.contains('/') {
             return None;
@@ -926,7 +932,8 @@ impl App {
 
     // ---- background/restore & persistent session views ----
 
-    /// Persist the current session state (backgrounded stack, unfolded folders, per-view positions).
+    /// Persist the current session state (backgrounded stack, unfolded folders,
+    /// per-view positions).
     pub(super) fn persist_session(&self) {
         if !self.session_dirty && self.backgrounded.is_empty() && self.unfolded.is_empty() {
             return;
@@ -939,8 +946,8 @@ impl App {
         let _ = self.world.save_session(&state);
     }
 
-    /// Record the active frame's reading position, selection, and mark so switching threads or restarting
-    /// restores them accurately.
+    /// Record the active frame's reading position, selection, and mark so switching threads or
+    /// restarting restores them accurately.
     pub(super) fn remember_current_view(&mut self) {
         let Some(frame) = self.stack.last() else {
             return;
@@ -968,8 +975,9 @@ impl App {
         }
     }
 
-    /// Restore saved scroll, selection, and mark for the newly opened top frame, unless an explicit
-    /// initial line/citation selection was already set (for example when opening a cited line).
+    /// Restore saved scroll, selection, and mark for the newly opened top frame. Nothing is
+    /// restored when an explicit initial line or citation selection was set (for example when
+    /// opening a cited line), or when the frame already has a selection or a nonzero scroll.
     pub(super) fn restore_saved_view(&mut self) {
         let Some(frame) = self.stack.last_mut() else {
             return;
@@ -990,8 +998,9 @@ impl App {
         }
     }
 
-    /// Background the active thread: save its draft, selection, reading position, and sub-page, keep
-    /// following its active work without polling, and return to the start screen ready for a new task.
+    /// Background the active thread: save its draft, selection, reading position, and sub-page,
+    /// keep following its active work without polling, and return to the start screen ready for a
+    /// new task.
     pub(super) fn background_current(&mut self) {
         let Some(who) = self.destination().who().map(str::to_string) else {
             self.restore_or_choose_background();
@@ -1016,8 +1025,8 @@ impl App {
         });
     }
 
-    /// Restore directly if a single explicitly backgrounded thread exists, or open the switcher menu when
-    /// two or more backgrounded/active threads are available to restore.
+    /// Restore directly if a single explicitly backgrounded thread exists, or open the switcher
+    /// menu when two or more backgrounded/active threads are available to restore.
     pub(super) fn restore_or_choose_background(&mut self) {
         self.backgrounded.retain(|name| self.m.get(name).is_some());
         let bg = self.active_backgrounded();
@@ -1039,8 +1048,8 @@ impl App {
         }
     }
 
-    /// Backgrounded threads (most recent first) followed by other concurrently active threads and active
-    /// subagents of backgrounded threads, excluding the currently open thread.
+    /// Backgrounded threads (most recent first) followed by other concurrently active threads and
+    /// active subagents of backgrounded threads, excluding the currently open thread.
     pub(super) fn background_candidates(&self) -> Vec<(String, &'static str)> {
         let here = self.destination().who();
         let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -1075,8 +1084,8 @@ impl App {
         out
     }
 
-    /// Restore the most recently backgrounded thread (or a specifically named one) at its exact saved
-    /// sub-page, selection, reading position, and draft.
+    /// Restore the most recently backgrounded thread (or a specifically named one) at its exact
+    /// saved sub-page, selection, reading position, and draft.
     pub(super) fn restore_background(&mut self, requested: Option<&str>) {
         // Prune threads that no longer exist.
         self.backgrounded.retain(|name| self.m.get(name).is_some());
@@ -1135,8 +1144,8 @@ impl App {
     }
 }
 
-/// Fetch all missing cited pages in one batch. If there are more than 60 pages, the rest are reported as not
-/// loaded by the page.
+/// Fetch all missing cited pages in one batch. If there are more than 60 pages, the rest are
+/// reported as not loaded by the page.
 fn load_missing_cited_pages(
     world: &dyn World,
     pages: &mut view::Pages,

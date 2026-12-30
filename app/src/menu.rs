@@ -1,6 +1,7 @@
-//! The menu used for all selections: a list that has focus while it is open. Typing filters it, ↑ and ↓ move
-//! the selection, Enter confirms, Tab marks a favorite and Escape goes back. The complete description of the
-//! selected entry is shown below the list, so that the rows can be short.
+//! The menu used for all selections: a list that has focus while it is open. Typing filters it, ↑
+//! and ↓ move the selection, Enter confirms, Tab marks a favorite and Escape goes back. The
+//! complete description of the selected entry is shown below the list, so that the rows can
+//! be short.
 
 use crate::colors::ModelAccent;
 use crate::text::{clean, cut, display_width, row_width, wrap_row, Row, S};
@@ -29,11 +30,12 @@ pub struct Item {
     /// The value used when it is selected.
     pub id: String,
     pub name: String,
-    /// Additional columns. The last one is truncated if there isn't enough space.
+    /// Additional columns. A column is truncated when there is not enough space, and the columns
+    /// after it are dropped.
     pub cols: Vec<String>,
-    /// The heading of its group, displayed while the list isn't filtered.
+    /// The heading of its group, displayed while the list is not filtered.
     pub group: String,
-    /// Displayed as `★` for a favorite, or `✓` for one of several active values.
+    /// Whether the entry is marked as a favorite. The menu displays its `sign` for a marked entry.
     pub mark: bool,
     /// The current value.
     pub now: bool,
@@ -42,9 +44,10 @@ pub struct Item {
     /// The levels that ← and → select, and the current one.
     pub levels: Vec<String>,
     pub level: usize,
-    /// Why it can't be selected.
+    /// Why it cannot be selected.
     pub trouble: Option<String>,
-    /// The permissions that selecting this entry would grant, if the user has to confirm them first.
+    /// The permissions that selecting this entry would grant, if the user has to confirm
+    /// them first.
     pub needs_consent: Option<String>,
     /// Always displayed regardless of the filter, because it leads to a different menu.
     pub opens_menu: bool,
@@ -68,7 +71,8 @@ pub struct Menu {
     pub can_mark_favorites: bool,
     /// The name of the setting that ← and → change, such as the effort.
     pub level_name: &'static str,
-    /// The entry displayed as selected when the menu was last drawn. Only this one can be confirmed.
+    /// The entry displayed as selected when the menu was last drawn. Only this one can
+    /// be confirmed.
     pub seen: Option<(String, usize)>,
     /// Why nothing can be selected at the moment. The menu can still be viewed.
     pub blocked_reason: Option<String>,
@@ -97,8 +101,8 @@ impl Menu {
         }
     }
 
-    /// The entries that contain all words of the filter. An exact match comes first, followed by those that
-    /// start with it.
+    /// The entries that contain all words of the filter. An exact match comes first, followed by
+    /// those whose names start with the filter.
     pub fn fits(&self) -> Vec<&Item> {
         let text = self.text.trim().to_lowercase();
         if text.is_empty() {
@@ -197,8 +201,8 @@ impl Menu {
         });
         let mut foot = self.foot(width, note);
         if self.confirmation.is_some() {
-            // The confirmation takes precedence over the list. It can't be accepted unless it is completely
-            // visible.
+            // The confirmation takes precedence over the list. It cannot be accepted unless it is
+            // completely visible.
             if foot.len() + 2 > height {
                 foot.remove(0);
             }
@@ -212,8 +216,8 @@ impl Menu {
                 )]];
             }
         }
-        // If there is very little space, the selected entry and the action of Enter take precedence over the
-        // list.
+        // If there is very little space, the selected entry and the action of Enter take precedence
+        // over the list.
         if self.confirmation.is_none() {
             foot.truncate(height.saturating_sub(3).max(1));
         }
@@ -256,7 +260,8 @@ impl Menu {
         if fits.is_empty() {
             return (vec![vec![(S::Dim, "  No matches.".into())]], 0);
         }
-        // The column widths are based on all entries, so that they don't change while the user is typing.
+        // The column widths are based on all entries, so that they do not change while the user
+        // is typing.
         let name = self.name_width(width);
         let columns = self.items.iter().map(|i| i.cols.len()).max().unwrap_or(0);
         let mut wide: Vec<usize> = (0..columns)
@@ -365,12 +370,13 @@ impl Menu {
 
     /// Whether the entire confirmation fits in this space.
     pub fn confirmation_fits(&self, width: usize, height: usize) -> bool {
-        // The filter row and the selected entry are always displayed. The empty row above the confirmation
-        // can be omitted.
+        // The filter row and the selected entry are always displayed. The empty row above the
+        // confirmation can be omitted.
         self.confirmation.is_some() && self.foot(width, None).len() < height
     }
 
-    /// The description of the selected entry, followed by the action of Enter and the other keys.
+    /// The description of the selected entry, followed by the action of Enter and the remaining
+    /// keys.
     fn foot(&self, width: usize, note: Option<&str>) -> Vec<Row> {
         let mut out: Vec<Row> = vec![Row::new()];
         let room = width.saturating_sub(3).max(10);
@@ -379,14 +385,14 @@ impl Menu {
                 out.push([vec![(S::Plain, "  ".into())], row].concat());
             }
         };
-        // Display only the confirmation, so that it isn't overlooked.
+        // Display only the confirmation, so that it is not overlooked.
         if let Some(sure) = &self.confirmation {
             say(S::Need, sure);
             say(S::Bold, "Enter confirms · Esc goes back");
             return out;
         }
         if let Some(i) = self.marked() {
-            // Don't repeat information that is completely visible in the row.
+            // Do not repeat information that is completely visible in the row.
             let beside = |t: &str| {
                 matches!(&i.cols[..], [only] if only == t)
                     && display_width(t) + self.name_width(width) + 14 <= width

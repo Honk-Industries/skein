@@ -2,11 +2,12 @@
 
 use super::*;
 
-/// The first paragraph, verbatim. Skein never writes its own summaries.
+/// The first paragraph that reads as prose, with code fences and emphasis markers removed. Skein
+/// never writes its own summaries.
 pub(crate) fn first_words(text: &str) -> String {
     let mut parts = text.split("\n\n").map(str::trim);
     let first = parts.clone().next().unwrap_or("");
-    // A heading, table or code block isn't meaningful as a single line.
+    // A heading, table or code block is not meaningful as a single line.
     let paragraph = parts
         .find(|part| !part.starts_with(['|', '`', '#']))
         .unwrap_or(first)
@@ -70,7 +71,7 @@ pub fn ask_rows(ask: &Ask, width: usize) -> Vec<Row> {
     out.into_iter().enumerate().map(bar).collect()
 }
 
-/// `labelled` reserves two columns for a symbol, which aren't needed next to a vertical line.
+/// `labelled` reserves two columns for a symbol, which are not needed next to a vertical line.
 pub(crate) fn outdent(mut row: Row) -> Row {
     if let Some(first) = row.first_mut() {
         first.1 = first.1.strip_prefix("  ").unwrap_or(&first.1).to_string();
@@ -92,7 +93,7 @@ pub(crate) fn tool_rows(
     if let Some((e, how)) = end {
         let output = one_line(e);
         if display_width(&output) > 30 {
-            // A sentence is placed on its own row, so that the command isn't truncated.
+            // A sentence is placed on its own row, so that the command is not truncated.
             long = Some(output);
         } else {
             let style = if how.is_ok() || how == How::Stopped {
@@ -215,8 +216,8 @@ pub(crate) fn bytes(number: u64) -> String {
 
 /// The number with which the output of a command can be opened.
 pub fn detail_no(agent: &Agent, idx: usize) -> Option<usize> {
-    // Commands that are too long to be displayed completely can also be opened. Files that were read are
-    // opened through their names.
+    // Commands that are too long to be displayed completely can also be opened. Files that were
+    // read are opened through their names.
     let has = |e: &Entry| matches!(e, Entry::Tool { out, arg, .. } if !quiet(e) && (!out.is_empty() || display_width(arg) > 50));
     has(&agent.entries[idx].1).then(|| agent.entries[..=idx].iter().filter(|(_, e)| has(e)).count())
 }
@@ -225,8 +226,8 @@ pub fn detail(agent: &Agent, no: usize) -> Option<usize> {
     (0..agent.entries.len()).find(|&i| detail_no(agent, i) == Some(no))
 }
 
-/// `lead`: the message was written by the model of the lead, so it doesn't have the symbol for messages from
-/// the user.
+/// `lead`: the message was written by the model of the lead, so it does not have the symbol for
+/// messages from the user.
 pub(crate) fn you_rows(text: &str, lead: bool, yarn: u8, width: usize) -> Vec<Row> {
     let mut out = Vec::new();
     for (i, r) in prose(text, S::Bold, 2, width).into_iter().enumerate() {
@@ -281,7 +282,8 @@ pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
     match entry {
         Entry::You { text, steer, lead } => {
             let mut rows = you_rows(text, *lead, agent.color, width);
-            // The time next to the user's messages, for orientation. Older threads don't contain it.
+            // The time next to the user's messages, for orientation. Older threads do not
+            // contain it.
             if agent.timed && !steer {
                 let time = p(S::Dim, clock(agent.entries[idx].0, agent.entries[idx].0));
                 let first = rows.remove(0);
@@ -474,7 +476,7 @@ pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
             out.extend(continuation_rows(agent, idx, width));
         }
         Entry::End { ms, waited, spend } => {
-            // The time spent waiting for the user isn't included.
+            // The time spent waiting for the user is not included.
             let seen = changed(agent, idx).map_or(String::new(), |c| c + " · ");
             let mut summary_text =
                 seen + &format!("{} · {}", dur(ms.saturating_sub(*waited)), brief(spend));
@@ -530,9 +532,9 @@ pub(crate) fn cut_line(line: &str, width: usize) -> String {
     cut(&crate::text::clean(line).replace('\n', " "), width)
 }
 
-/// The lines of a small change. They are never truncated, because changes that differ only near the end would
-/// look the same. For a larger change, only the size is displayed, and its number opens the complete change
-/// with context.
+/// The lines of a small change. They are never truncated, because changes that differ only near the
+/// end would look the same. For a larger change, only the size is displayed, and its number opens
+/// the complete change with context.
 pub(crate) fn small_change(patch: &[String], width: usize) -> Vec<Row> {
     let lines: Vec<_> = patch
         .iter()
@@ -542,7 +544,7 @@ pub(crate) fn small_change(patch: &[String], width: usize) -> Vec<Row> {
     if lines.len() > 10 {
         return Vec::new();
     }
-    // If there isn't enough space, remove the common indentation first.
+    // If there is not enough space, remove the common indentation first.
     let indent = |l: &String| l[1..].len() - l[1..].trim_start_matches(' ').len();
     let full = lines.iter().filter(|l| !l[1..].trim().is_empty());
     let shared = if lines.iter().any(|l| display_width(l) > width) {
@@ -613,9 +615,9 @@ pub fn counts(added: u64, removed: u64) -> String {
         .join(" ")
 }
 
-/// What Skein observed during the turn that ends here: the number of changed files, and whether no other
-/// command ran after the last change. In that case, only the command that made the change could have tested
-/// it, whatever the answer claims.
+/// What Skein observed during the turn that ends here: the number of changed files, and whether no
+/// other command ran after the last change. In that case, only the command that made the change
+/// could have tested that change, whatever the answer claims.
 pub(crate) fn changed(agent: &Agent, end: usize) -> Option<String> {
     let (mut files, mut ran) = (std::collections::HashSet::new(), false);
     for (_, e) in agent.entries[..end].iter().rev() {
@@ -722,7 +724,8 @@ pub(crate) fn spindle(agent: &Agent) -> (S, String) {
     )
 }
 
-/// The current activity, displayed above the input line. `most`: the maximum number of rows for subagents.
+/// The current activity, displayed above the input line. `most`: the maximum number of rows
+/// for subagents.
 pub fn now_rows(
     model: &Model,
     agent: &Agent,
@@ -738,15 +741,15 @@ pub fn now_rows(
     }
     match &agent.state {
         State::Working => {
-            // Without automatic updates, the display shows the state at the time of the last refresh and says
-            // so.
+            // Without automatic updates, the display shows the state at the time of the last
+            // refresh and says so.
             let then = agent.looked.unwrap_or(model.now);
             let since = match agent.looked {
                 Some(at) => format!("last checked {} · Ctrl-L refreshes", clock(at, model.now)),
                 None => format!("since {}", clock(agent.turn, model.now)),
             };
-            // After some time without activity, report what is known instead of implying that the model is
-            // thinking.
+            // After some time without activity, report what is known instead of implying that the
+            // model is thinking.
             let quiet = then.saturating_sub(agent.last) >= crate::goose::SIT_AFTER
                 && agent.doing().is_none()
                 && (agent.spend.open > 0 || agent.partial.is_some());
@@ -803,7 +806,8 @@ pub fn now_rows(
         }
         _ => out.extend(goose.unwrap_or_default()),
     }
-    // Unread messages, formatted as they will appear later, with a note about when they will be read.
+    // Unread messages, formatted as they will appear later, with a note about when they will
+    // be read.
     if !agent.pending.is_empty() && row_width(out.last().unwrap_or(&Row::new())) > 0 {
         out.push(Row::new());
     }
@@ -957,7 +961,8 @@ pub(crate) fn attention_summary_after(model: &Model, hello: &str) -> Vec<Row> {
             n => format!("{n} working."),
         },
     ));
-    // The thread itself hasn't failed and may not need these subagents. This is reported once and not in red.
+    // The thread itself has not failed and may not need these subagents. This is reported once and
+    // not in red.
     let short: Vec<(&Agent, usize)> = model
         .assignments()
         .map(|a| (a, model.failed_subagents(a)))
@@ -974,7 +979,7 @@ pub(crate) fn attention_summary_after(model: &Model, hello: &str) -> Vec<Row> {
             ),
         ));
     }
-    // The work continues in a different process, and this page isn't updated automatically.
+    // The work continues in a different process, and this page is not updated automatically.
     if let (Some(at), true) = (model.looked, busy > 0) {
         row.push(p(
             S::Dim,
@@ -1061,8 +1066,8 @@ pub(crate) fn summary(model: &Model, agent: &Agent) -> (S, String) {
     }
 }
 
-/// The summary above the list. In a small window, only the numbers are displayed, because the list contains
-/// the names.
+/// The summary above the list. In a small window, only the numbers are displayed, because the list
+/// contains the names.
 pub(crate) fn list_summary(model: &Model, height: usize) -> Vec<Row> {
     let all: Vec<&Agent> = model
         .assignments()

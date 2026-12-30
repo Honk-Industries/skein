@@ -1,5 +1,5 @@
-//! The interface: input focus, navigation, and what Enter will do. It contains no logic about the work
-//! itself.
+//! The interface: input focus, navigation, and what Enter will do. It contains no logic about the
+//! work itself.
 
 use crate::cited::CitationStatus;
 use crate::code;
@@ -33,8 +33,8 @@ const IMAGES_SEPARATOR: &str = " · with ";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Destination {
     Desk,
-    /// The start page, with a greeting and an empty input line. `resume` is true when Enter on an empty
-    /// line continues the previous thread of this directory instead of starting a new one.
+    /// The start page, with a greeting and an empty input line. `resume` is true when Enter on an
+    /// empty line continues the previous thread of this directory instead of starting a new one.
     Start {
         resume: bool,
     },
@@ -130,11 +130,12 @@ struct Frame {
     destination: Destination,
     sel: Option<Target>,
     scroll: usize,
-    /// The other end of the marked range in a file.
+    /// The opposite end of the marked range in a file.
     mark: Option<usize>,
     /// The reference that opened this file: its lines, and the entry that contains it.
     cited: Option<(usize, usize, usize)>,
-    /// The line selected when the file was opened from a reference, and the other end of the marked range.
+    /// The line selected when the file was opened from a reference, and the opposite end of the
+    /// marked range.
     initial_selection: Option<(usize, Option<usize>)>,
     /// The text searched for on this page, in lowercase.
     search_text: Option<String>,
@@ -191,8 +192,8 @@ impl Editor {
         self.at = from;
     }
 
-    /// The start of the word before the cursor, and the end of the word after it. A path consists of several
-    /// words.
+    /// The start of the word before the cursor, and the end of the word after it. A path consists
+    /// of several words.
     fn word_left(&self) -> usize {
         let trimmed =
             self.text[..self.at].trim_end_matches(|character: char| !character.is_alphanumeric());
@@ -213,8 +214,8 @@ impl Editor {
         })
     }
 
-    /// The rows of the input line and the cursor position. If the text is too long, the part around the
-    /// cursor is shown.
+    /// The rows of the input line and the cursor position. If the text is too long, the part around
+    /// the cursor is shown.
     fn rows(
         &self,
         width: usize,
@@ -337,12 +338,12 @@ pub(super) struct RoleSaveConfirm {
     pub project: bool,
 }
 
-/// The action of Enter. The hint below the input line is derived from the same value, so that they always
-/// agree.
+/// The action of Enter. The hint below the input line is derived from the same value, so that they
+/// always agree.
 #[derive(Clone, Debug, PartialEq)]
 enum EnterAction {
     Nothing,
-    /// The named thread isn't in the list.
+    /// The named thread is not in the list.
     NoThread,
     Act(Act),
     Navigate(Target),
@@ -404,10 +405,12 @@ pub struct App {
     desk_here_only: bool,
     /// Threads sent to the background via Ctrl-X or `/bg` (most recent last).
     backgrounded: Vec<String>,
-    /// Saved reading position, selection, and sub-page per destination across switches and restarts.
+    /// Saved reading position, selection, and sub-page per destination across switches
+    /// and restarts.
     saved_views: HashMap<String, SavedView>,
-    /// True once the user has explicitly modified session state (backgrounding, restoring, or unfolding).
-    /// Read-only viewing never writes `session.json` so viewing remains side-effect free.
+    /// True once the user has explicitly modified session state (backgrounding, restoring, or
+    /// unfolding). Read-only viewing never writes `session.json` so viewing remains
+    /// side-effect free.
     session_dirty: bool,
     drafts: HashMap<String, Editor>,
     /// The saved draft of each thread, and whether it is currently covered by a command.
@@ -432,7 +435,7 @@ pub struct App {
     menus: Vec<Menu>,
     /// The messages listed in the open fork menu.
     fork_points: Vec<ForkPoint>,
-    /// Models that the role doesn't allow yet, and the role that has to allow them.
+    /// Models that the role does not allow yet, and the role that has to allow them.
     disallowed_models: Vec<Choice>,
     granting_role: String,
     /// The OpenRouter model list, once it has been requested.
@@ -451,7 +454,8 @@ pub struct App {
     /// The thread for which they were loaded, and its number of entries at the time.
     source_pages_for: (String, usize),
     history: Vec<String>,
-    /// The last text that was cut, and the state of the line afterwards. Consecutive cuts are combined.
+    /// The last text that was cut, and the state of the line afterwards. Consecutive cuts
+    /// are combined.
     cut: (String, Editor),
     /// The number of entries of each conversation already printed to scrollback.
     printed: HashMap<String, usize>,
@@ -460,18 +464,18 @@ pub struct App {
     unfinished: Vec<Row>,
     last_thread: Option<String>,
     asks: HashSet<String>,
-    /// How much of each question has been displayed, by its full text. A question must have been displayed
-    /// completely before it can be answered.
+    /// How much of each question has been displayed, by its full text. A question must have been
+    /// displayed completely before it can be answered.
     question_rows_shown: HashMap<String, usize>,
     note: Option<String>,
     inserted_by_ctrl_c: bool,
-    /// The entry that the user selected in the list below the input line. Until then, `at` determines the
-    /// selection.
+    /// The entry that the user selected in the list below the input line. Until then, `at`
+    /// determines the selection.
     selected_index: Option<usize>,
     /// The selected search result, regardless of its current position in the list.
     selected_result: Option<Target>,
-    /// The question that is completely visible on the screen, and the number of rows printed since its first
-    /// one. `None` once any of its rows has scrolled off the screen.
+    /// The question that is completely visible on the screen, and the number of rows printed since
+    /// its first one. `None` once any of its rows has scrolled off the screen.
     visible_question: Option<(String, usize)>,
     hint: String,
     hint_moved: Ms,
@@ -483,7 +487,7 @@ pub struct App {
     goose: Goose,
 }
 
-/// The state of Gossamer. She doesn't cause unnecessary redraws: `next` is her only timer.
+/// The state of Gossamer. She does not cause unnecessary redraws: `next` is her only timer.
 struct Goose {
     here: bool,
     opened: Ms,
@@ -600,8 +604,8 @@ impl App {
                 .flatten()
                 .filter(|&time| time < Ms::MAX / 4)
                 .min();
-            // Combine updates that occur in quick succession. A conversation is updated more often than an
-            // overview.
+            // Combine updates that occur in quick succession. A conversation is updated more often
+            // than an overview.
             let gap = if matches!(self.destination(), Destination::Talk(_)) {
                 50
             } else {
@@ -671,7 +675,7 @@ impl App {
                 Wake::End => break,
             }
             if next.is_some_and(|next| next <= now()) {
-                // A change caused by a key press isn't an external one.
+                // A change caused by a key press is not an external change.
                 if self.by_key {
                     self.settle_hint();
                 }
@@ -770,8 +774,8 @@ impl App {
         }
     }
 
-    /// Perform an action. Returns `None` and displays a note if it failed. In that case, the typed text must
-    /// be preserved.
+    /// Perform an action. Returns `None` and displays a note if it failed. In that case, the typed
+    /// text must be preserved.
     fn act(&mut self, act: Act) -> Option<Act> {
         self.goose.dogs = None;
         let done = match self.world.refuses(&act) {
@@ -833,7 +837,8 @@ impl App {
                 frame.sel = Some(Target::Talk(new.to_string()));
             }
         }
-        // The data of its subagents is stored under their own names and is loaded again when one is opened.
+        // The data of its subagents is stored under their own names and is loaded again when one
+        // is opened.
         let theirs = format!("{old}/");
         self.drafts.retain(|who, _| !who.starts_with(&theirs));
         self.saved_drafts.retain(|who, _| !who.starts_with(&theirs));
@@ -888,12 +893,13 @@ impl App {
         self.persist_session();
     }
 
-    /// Save drafts after every key press, so that nothing is lost however the program ends. A command isn't a
-    /// draft. The text it covers is restored afterwards.
+    /// Save drafts after every key press, so that nothing is lost however the program ends. A
+    /// command is not a draft. The text that a command covers is restored afterwards.
     fn keep_drafts(&mut self) {
         for (who, editor) in &mut self.drafts {
             let (kept, covered) = self.saved_drafts.entry(who.clone()).or_default();
-            // While the user navigates the input history, the draft is the text they had started before.
+            // While the user navigates the input history, the draft is the text they had
+            // started before.
             if editor.history_index > 0 && !editor.saved_text.is_empty() {
                 if editor.saved_text != *kept {
                     match self.world.keep_draft(who, &editor.saved_text) {

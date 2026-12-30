@@ -68,7 +68,7 @@ fn failed_subagent_is_shown_at_every_width() {
     }
 }
 
-/// A thread with `kernel`, a subagent that read a page.
+/// The model of a thread named `t`, with a subagent called `kernel` that read a page.
 fn swarm(answer: &str) -> Model {
     let url = "https://docs.example/landlock.html";
     let open = |title: &str, lead| Ev::Open {
@@ -155,7 +155,7 @@ fn page_names_in_an_answer_link_to_that_page() {
         "Yes: \"a child inherits  them\" (https://docs.example/landlock.html). See https://other.example/x too.",
     );
     let (lead, kernel) = (m.get("t").unwrap(), m.get("t/kernel").unwrap());
-    // Linked by address if a subagent read it. An address that was never read isn't linked.
+    // Linked by address if a subagent read it. An address that was never read is not linked.
     let page = one_turn(lead, lead.turns()[0], 100);
     let to = Target::Page("t/kernel".into(), "1.txt".into(), 0, 0);
     assert_eq!(
@@ -166,7 +166,7 @@ fn page_names_in_an_answer_link_to_that_page() {
     let page = one_turn(kernel, kernel.turns()[0], 100);
     let to = Target::Page("t/kernel".into(), "1.txt".into(), 5, 5);
     assert_eq!(pages(&page), [("1.txt:5".to_string(), &to)]);
-    // This is a web page, so it isn't compared with a local file.
+    // This is a web page, so it is not compared with a local file.
     assert_eq!(missing_references(kernel, 0), Vec::<String>::new());
     assert!(has_openable_references(lead));
 }
@@ -260,7 +260,7 @@ fn quotation_is_searched_on_the_page_cited_next_to_it() {
         all_of(&refs_in_app(m.get("t").unwrap(), 1000, 100, Some(&pages)))
     };
     let url = "https://docs.example/landlock.html";
-    // Regardless of formatting and line breaks, and with omissions.
+    // These matches hold regardless of formatting, line breaks and omissions.
     for q in [
         "a child inherits all of these rules, and cannot undo them",
         "A child inherits all of … rules, and cannot undo them.",
@@ -271,7 +271,7 @@ fn quotation_is_searched_on_the_page_cited_next_to_it() {
             "{rows}"
         );
     }
-    // Text that isn't on the page is not reported. All parts of a quotation have to match.
+    // Text that is not on the page is not reported. All parts of a quotation have to match.
     for q in [
         "a child can undo all of these rules",
         "a child inherits all of these rules … unless it is root",
@@ -281,7 +281,7 @@ fn quotation_is_searched_on_the_page_cited_next_to_it() {
             "{q}"
         );
     }
-    // Compare complete words: parts of words, different numbers and different symbols don't match.
+    // Compare complete words: parts of words, different numbers and different symbols do not match.
     let page = "A child is unable to write to files in this folder.\nThe limit is 15 GB for each process.\nSet the value to 20 before you start it.\nEvery rule of its parent⟦3⟧ holds for a child too.\nThe cafe\u{301} is open for every child on that day.\nIt was –20 °C on that day in the north.\nThey had a net income of -$5.2 million.\nThe price rose by .5 percent in a year.\nThe tool was written in C# for that day.\n";
     let says = |answer: &str| {
         let m = swarm(answer);
@@ -370,8 +370,8 @@ fn partial_address_is_not_linked() {
             }
         }
     }
-    // Closing punctuation isn't part of the address, and a link with identical text and address counts
-    // once.
+    // Closing punctuation is not part of the address, and a link with identical text and address
+    // counts once.
     for text in [
         "({U}).",
         "**{U}**",
@@ -414,16 +414,16 @@ fn page_opens_at_the_quoted_text() {
     let (page, at) = read_page(&Read::of("https://a.example/", text, (3, 3), near()), 80);
     assert!(all_of(&page[at..].to_vec()).starts_with(" │ 3  A short line."));
     assert!(!all_of(&page).contains("quotes"));
-    // A line that doesn't exist is reported.
+    // A line that does not exist is reported.
     let page = read_page(&Read::of("https://a.example/", text, (99, 99), near()), 80).0;
     assert!(
         all_of(&page).contains("There is no line 99. The last line is 4."),
         "{}",
         all_of(&page)
     );
-    // An answer that doesn't cite this page has quotations from elsewhere.
+    // An answer that does not cite this page has quotations from elsewhere.
     assert_eq!(answer_citing_page(a, None, "t/kernel", "2.txt"), None);
-    // An inch mark isn't an opening quotation mark.
+    // An inch mark is not an opening quotation mark.
     assert!(quotes(
         "Screens of 14\" are common. It said \"no\" and a child inherits these rights always, \"yes\"."
     )

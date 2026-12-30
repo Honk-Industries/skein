@@ -1,5 +1,6 @@
-//! The layout of all pages and conversations. Pure functions that convert the model to rows, used by the
-//! interface and by shell commands. The first column is reserved for Skein. All other text is indented.
+//! The layout of all pages and conversations. Pure functions that convert the model to rows, used
+//! by the interface and by shell commands. The first column is reserved for Skein. All other text
+//! is indented.
 
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
@@ -14,8 +15,8 @@ use crate::text::{
 
 // Text uses the full width of the window. The layout of a page can depend on the width.
 
-/// From this width on, additional information is displayed: rows of a list show text in the middle and
-/// details on the right, and source files show who referred to a line.
+/// From this width on, additional information is displayed: rows of a list show text in the middle
+/// and details on the right, and source files show who referred to a line.
 pub const WIDE: usize = 140;
 
 /// What a row refers to.
@@ -29,7 +30,8 @@ pub enum Target {
     Detail(usize),
     /// A file, the relevant lines, and the entry that refers to them, if any.
     Code(String, usize, usize, Option<usize>),
-    /// A web page as read by a subagent: subagent, file name and lines. 0 means that no line was specified.
+    /// A web page as read by a subagent: subagent, file name and lines. 0 means that no line
+    /// was specified.
     Page(String, String, usize, usize),
     /// A line of the displayed file.
     Line(usize),
@@ -37,8 +39,8 @@ pub enum Target {
     Turn(usize),
     /// A turn of a specific conversation, and the search text that it contains.
     At(String, usize, String),
-    /// The n-th reference on the page, so that two references to the same file remain distinct. In files and
-    /// command output, n is the line that contains the reference.
+    /// The n-th reference on the page, so that two references to the same file remain distinct. In
+    /// files and command output, n is the line that contains the reference.
     Link(usize, Box<Target>),
     /// For a role: one of its settings, and one of its files.
     Set(String),
@@ -65,8 +67,8 @@ fn p(style: S, text: impl Into<String>) -> (S, String) {
     (style, text.into())
 }
 
-/// Split a route summary such as `deepseek-v4.1-flash, metered · effort high` into a model-accented
-/// leading name and a dimmed remainder. Unknown models fall back to `fallback`.
+/// Split a route summary such as `deepseek-v4.1-flash, metered · effort high` into a
+/// model-accented leading name and a dimmed remainder. Unknown models fall back to `fallback`.
 pub(crate) fn styled_route(route: &str, fallback: S) -> Row {
     let cleaned = one_line(route);
     let split_at = cleaned
@@ -130,7 +132,7 @@ pub fn state_style(state: &State) -> S {
     match state {
         State::NeedsYou => S::Need,
         State::Failed | State::Damaged | State::Unknown => S::Bad,
-        // A silent thread may still be working, so it isn't shown as an error.
+        // A silent thread may still be working, so it is not shown as an error.
         State::Silent | State::Finished => S::Plain,
         State::Stopped => S::Dim,
         State::Working => S::Plain,
@@ -139,8 +141,8 @@ pub fn state_style(state: &State) -> S {
 
 // ---- numbers ----
 
-/// Format an amount in dollars with at least two significant digits. A nonzero amount is never displayed as
-/// `$0.00`.
+/// Format an amount in dollars with at least two significant digits. A nonzero amount is never
+/// displayed as `$0.00`.
 pub fn money(pico: u64) -> String {
     let dollars = pico as f64 / 1e12;
     if pico == 0 {

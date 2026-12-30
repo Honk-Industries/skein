@@ -43,7 +43,8 @@ impl App {
         }
     }
 
-    /// A dim hint when the active role allows web pages without search, and the message contains no URL.
+    /// A dim hint when the active role allows web pages without search, and the message contains
+    /// no URL.
     pub(super) fn web_without_search_hint(&self) -> Option<String> {
         let line = self.line();
         if line.trim().is_empty() || line.trim_start().starts_with('/') {
@@ -64,8 +65,8 @@ impl App {
         })
     }
 
-    /// What the user has to be informed about before an action: a provider that receives the thread for the
-    /// first time, or a changed price.
+    /// What the user has to be informed about before an action: a provider that receives the thread
+    /// for the first time, or a changed price.
     pub(super) fn required_notice(&self, act: &Act) -> Option<String> {
         let (Act::Tell { who, .. } | Act::Again { who }) = act else {
             return None;
@@ -94,8 +95,8 @@ impl App {
             return self.command(rest, agent);
         }
         if line.is_empty() {
-            // The message has not been read yet. Pressing Enter again stops the current step instead of
-            // waiting for it.
+            // The message has not been read yet. Pressing Enter again stops the current step
+            // instead of waiting for it.
             if let (Some(agent), Destination::Talk(_)) = (agent, self.destination()) {
                 if agent.busy() && agent.pending.iter().any(|p| !p.2) && self.world.knows("hurry") {
                     return (
@@ -175,9 +176,9 @@ impl App {
                 "Enter shows the keys and commands".into(),
             );
         }
-        // Input intended for a shell or a pager must not be sent to a model, because that would cost money.
-        // Skip the leading-dash heuristic when answering an open question so free-text answers like `-1`
-        // or `--flag` are accepted cleanly.
+        // Input intended for a shell or a pager must not be sent to a model, because that would
+        // cost money. Skip the leading-dash heuristic when answering an open question so free-text
+        // answers like `-1` or `--flag` are accepted cleanly.
         let answering = agent.is_some_and(|a| a.ask.is_some());
         match line {
             "help" if !answering => {
@@ -206,8 +207,8 @@ impl App {
         }
         let agent = match (agent, who) {
             (Some(agent), _) => agent,
-            // A message intended for a deleted thread must not start a new one, because that would cost
-            // money.
+            // A message intended for a deleted thread must not start a new one, because that would
+            // cost money.
             (None, Some(gone)) => {
                 return (
                     EnterAction::Nothing,
@@ -278,7 +279,7 @@ impl App {
             };
             return (EnterAction::Act(act), hint);
         }
-        // If a source line is displayed, the message refers to it.
+        // If a source line is displayed, the message refers to that line.
         let about = self.about();
         let said = about
             .as_ref()
@@ -348,8 +349,8 @@ impl App {
         )
     }
 
-    /// The hint line: the action of Enter, threads that need attention, and relevant keys. If there isn't
-    /// enough space, the least important keys are omitted first.
+    /// The hint line: the action of Enter, threads that need attention, and relevant keys. If
+    /// there is not enough space, the least important keys are omitted first.
     pub(super) fn hint_line(&self, first: &str) -> String {
         if let Some(edit) = &self.role_editor.editing {
             let numeric = view::role_numeric_setting(&edit.key);
@@ -439,7 +440,8 @@ impl App {
                         };
                         toolbar.insert(0, (ALWAYS, way.into()));
                     }
-                    // Printed output isn't interactive. This explains how to open its references.
+                    // Printed output is not interactive. The hint explains how to open its
+                    // references.
                     if view::has_openable_references(agent) {
                         toolbar.push((OPEN, "→ choose what to open".into()));
                     }
@@ -479,8 +481,8 @@ impl App {
             }
             _ => {}
         }
-        // The available keys differ between pages and conversations, and it isn't obvious where typed text
-        // goes.
+        // The available keys differ between pages and conversations, and where typed text goes
+        // is not obvious.
         match self.destination() {
             Destination::Desk => {
                 toolbar.extend([
@@ -619,7 +621,7 @@ impl App {
         }
     }
 
-    /// The age of the displayed data, if it isn't updated automatically.
+    /// The age of the displayed data, if it is not updated automatically.
     pub(super) fn as_of(&self) -> Option<String> {
         let no_time = matches!(
             self.destination(),
@@ -653,7 +655,8 @@ impl App {
         }
     }
 
-    /// Open questions other than the current one, starting with this thread and continuing in list order.
+    /// Open questions other than the current one, starting with this thread and continuing in
+    /// list order.
     pub(super) fn asks_from_here(&self) -> Vec<String> {
         let here = self.destination().who().unwrap_or("");
         let top = here.split('/').next().unwrap_or("");
@@ -713,9 +716,9 @@ impl App {
                 .is_some_and(|s| Some(&s.0) == full_question(agent).as_ref())
     }
 
-    /// Track the position of the question as the screen scrolls: `lines` were printed, and `live` rows are
-    /// displayed below. Rows that scrolled off the screen don't return when the number of rows below
-    /// decreases.
+    /// Track the position of the question as the screen scrolls: `lines` were printed, and `live`
+    /// rows are displayed below. Rows that scrolled off the screen do not return when the number of
+    /// rows below decreases.
     pub(super) fn track_question_scroll(&mut self, lines: usize, live: usize) {
         let height = self.term.h;
         self.visible_question = self
@@ -739,9 +742,10 @@ impl App {
             .is_none_or(|&seen| seen < end)
     }
 
-    /// The command most similar to a mistyped one, with at most three differences.
+    /// The command most similar to a mistyped one, when the difference is at most a third of the
+    /// length of what was typed.
     pub(super) fn similar_command(&self, word: &str) -> Option<&'static str> {
-        // This is pasted text and not a command.
+        // Pasted text is longer than any command name.
         if word.len() > 20 {
             return None;
         }
@@ -812,6 +816,7 @@ impl App {
             .into_iter()
             .filter(|v| v.name.starts_with(word))
             .collect();
+        // The name is a verb, but this world does not support it.
         if fits.is_empty() && VERBS.iter().any(|v| v.name.starts_with(word)) {
             return no("That word comes later.");
         }
@@ -821,11 +826,11 @@ impl App {
             }
             (Some(v), _) => v.name,
             (None, [one]) => one.name,
-            // The selected entry, as in every menu.
+            // Use the entry selected in the list, as in every menu.
             (None, [_, ..]) if args.is_empty() => {
                 fits[self.selected_command(word, &fits).min(fits.len() - 1)].name
             }
-            // Only suggest the command. It has to be typed or completed before it runs.
+            // Only suggest the command. The user must type or complete it before it runs.
             (None, []) => {
                 return no(&match self.similar_command(word) {
                     Some(v) => format!("Unknown command. Did you mean /{v}? Tab completes it."),
@@ -1374,7 +1379,8 @@ impl App {
         }
     }
 
-    /// The name is taken from the user's message. Generating a title would require an additional request.
+    /// The name is taken from the user's message. Generating a title would require an
+    /// additional request.
     pub(super) fn new_name(&self, text: &str) -> String {
         let words = picture::without(text);
         let base = slug(
@@ -1401,8 +1407,8 @@ impl App {
     }
 }
 
-/// A unique route matching a typed shorthand, ignoring case, by prefix or by a token separated by `-`, `/`
-/// or `_`.
+/// A unique route matching a typed shorthand, ignoring case, by prefix or by a token separated by
+/// `-`, `/` or `_`.
 fn suggest_route(all: &[Choice], name: &str) -> Option<String> {
     let query = name.to_lowercase();
     if query.is_empty() {

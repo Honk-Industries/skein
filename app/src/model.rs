@@ -1,5 +1,5 @@
-//! The state of all threads, derived from their events. Every state is based on an event, and nothing is
-//! estimated.
+//! The state of all threads, derived from their events. Every state is based on an event, and
+//! nothing is estimated.
 
 use crate::cited::Evidence;
 use crate::context::Context;
@@ -9,7 +9,7 @@ use crate::event::{
 };
 use std::collections::HashMap;
 
-/// Why a thread wasn't found.
+/// Why a thread was not found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotFound {
     /// No thread matches. It may have been created since the list was read.
@@ -28,8 +28,8 @@ impl From<NotFound> for String {
 
 /// A page request or model request without any activity for this long is reported as silent.
 pub const SILENT_AFTER: Ms = 5 * 60 * 1000;
-/// Finished threads that the user has viewed are removed from the list after this time. Threads with
-/// unresolved problems are never removed.
+/// Finished threads that the user has viewed are removed from the list after this time. Threads
+/// with unresolved problems are never removed.
 const FOLD_AFTER: Ms = 24 * 3600 * 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,9 +39,9 @@ pub enum State {
     NeedsYou,
     Stopped,
     Failed,
-    /// The journal is damaged and can't be read completely.
+    /// The journal is damaged and cannot be read completely.
     Damaged,
-    /// It can't be determined whether the thread is working.
+    /// It cannot be determined whether the thread is working.
     Unknown,
     Finished,
 }
@@ -113,14 +113,14 @@ impl Count {
 pub struct Spend {
     pub settled: u64,
     pub settled_n: u64,
-    /// The part of `settled` that was spent in the original of a copy, for requests that the copy doesn't
-    /// contain.
+    /// The part of `settled` that was spent in the original of a copy, for requests that the
+    /// copy does not contain.
     pub in_original: u64,
     pub largest: u64,
     pub unknown: u64,
     pub plan: u64,
-    /// The number of searches and their price according to the settings. Only the number is displayed,
-    /// because the service doesn't report a price.
+    /// The number of searches and their price according to the settings. Only the number is
+    /// displayed, because the service does not report a price.
     pub searches: u64,
     pub searched: u64,
     /// The number of requests in progress.
@@ -152,8 +152,8 @@ impl Spend {
         self.tout.join(other.tout);
     }
 
-    /// The settled cost, plus the highest settled cost for each unknown one. This estimate is not an upper
-    /// bound. `None` if there is no settled cost.
+    /// The settled cost, plus the highest settled cost for each unknown one. This estimate is not
+    /// an upper bound. `None` if there is no settled cost.
     pub fn estimate(&self) -> Option<u64> {
         (self.unknown == 0 || self.settled_n > 0 || self.in_original > 0).then(|| {
             self.settled
@@ -166,7 +166,8 @@ impl Spend {
 /// An entry of a conversation, which occupies one or more rows.
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// `steer`: sent while the thread was working. `lead`: written by the model that started this subagent.
+    /// `steer`: sent while the thread was working. `lead`: written by the model that started
+    /// this subagent.
     You {
         text: String,
         steer: bool,
@@ -235,7 +236,8 @@ pub struct Agent {
     /// The initial route.
     pub first_route: String,
     pub reach: String,
-    /// Why commands have no local file access although the role names a view, such as an excluded directory.
+    /// Why commands have no local file access although the role names a view, such as an
+    /// excluded directory.
     pub view_notice: Option<String>,
     blind: bool,
     pub state: State,
@@ -259,15 +261,16 @@ pub struct Agent {
     pub seen: Ms,
     pub away: bool,
     pub color: u8,
-    /// Whether the times of its entries are the actual ones.
+    /// Whether the times of its entries are actual times.
     pub timed: bool,
-    /// The time of the last refresh, if updates aren't automatic.
+    /// The time of the last refresh, if updates are not automatic.
     pub looked: Option<Ms>,
     /// Details from Skein in addition to the state, and the commands to continue the thread.
     pub detail: String,
     pub resume_command: Option<String>,
     pub too_long: bool,
-    /// Incremented with every event of the thread. The activity indicator changes only when this does.
+    /// Incremented with every event of the thread. The activity indicator changes only when
+    /// this does.
     pub pulse: u32,
     /// The directory of the thread, if recorded.
     pub folder: Option<String>,
@@ -391,7 +394,7 @@ pub struct Model {
     index: HashMap<String, usize>,
     /// The next time at which the display changes without a new event.
     pub silent_at: Option<Ms>,
-    /// The time of the last refresh, if updates aren't automatic.
+    /// The time of the last refresh, if updates are not automatic.
     pub looked: Option<Ms>,
 }
 
@@ -404,7 +407,8 @@ impl Model {
             silent_at: None,
             looked: world.refreshed_at(),
         };
-        // Recorded events are in the past, even if their time is in the future because the clock was changed.
+        // Recorded events are in the past, even if their time is in the future because the clock
+        // was changed.
         for event in events
             .iter()
             .take_while(|event| event.at <= now || world.refreshed_at().is_some())
@@ -414,7 +418,7 @@ impl Model {
         for action in world.actions().iter().filter(|action| action.at <= now) {
             model.apply_act(action);
         }
-        // A lead that is waiting for active subagents isn't silent.
+        // A lead that is waiting for active subagents is not silent.
         let waits: std::collections::HashSet<String> = model
             .agents
             .iter()
@@ -780,7 +784,8 @@ impl Model {
                 put(agent, Entry::Withdrawn(why.clone()));
             }
             Ev::NotSent(id) => {
-                // Nothing was sent, so close the pending request without counting it as billed, unknown, or plan usage.
+                // Nothing was sent, so close the pending request without counting it as billed,
+                // unknown, or plan usage.
                 for spend in [&mut agent.spend, &mut agent.turn_spend] {
                     if let Some(pos) = spend.asked.iter().position(|(k, _)| k == id) {
                         let (_, owed) = spend.asked.remove(pos);
@@ -886,8 +891,8 @@ impl Model {
             .collect()
     }
 
-    /// The number of failed subagents whose results the lead has not processed yet. Once the lead continues, it
-    /// has been informed and its answer takes this into account.
+    /// The number of failed subagents whose results the lead has not processed yet. Once the lead
+    /// continues, it has been informed and its answer takes this into account.
     pub fn failed_subagents(&self, agent: &Agent) -> usize {
         let failed =
             |candidate: &&&Agent| candidate.state == State::Failed && candidate.last >= agent.last;
@@ -982,8 +987,8 @@ impl Model {
     }
 }
 
-/// Whether a message is sufficient to answer the question. Additional permissions and unknown results require
-/// a numbered choice.
+/// Whether a message is sufficient to answer the question. Additional permissions and unknown
+/// results require a numbered choice.
 pub fn accepts_text_answer(ask: &Ask) -> bool {
     ask.kind == Kind::Choice
 }

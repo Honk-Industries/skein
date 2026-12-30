@@ -1,9 +1,10 @@
-//! Opens a file at a line, a diff, or the text being written in the user's editor (`$VISUAL`, `$EDITOR`,
-//! `bbedit`, `bbdiff`).
+//! Opens a file at a line, a diff, or the text being written in the user's editor (`$VISUAL`,
+//! `$EDITOR`, `bbedit`, `bbdiff`).
 //!
-//! Callers must invoke these functions inside `Term::suspend_for` so raw mode is disabled while the editor
-//! owns the terminal. `SIGINT` and `SIGQUIT` are ignored while waiting for the child editor process and
-//! restored immediately afterwards. On editor failure, draft edits are preserved rather than silently deleted.
+//! Callers must invoke these functions inside `Term::suspend_for` so raw mode is disabled while the
+//! editor owns the terminal. `SIGINT` and `SIGQUIT` are ignored while waiting for the child editor
+//! process and restored immediately afterwards. On editor failure, draft edits are preserved rather
+//! than silently deleted.
 
 use skein_shared::editor::{
     bbdiff_args, blocking_edit_args, configured_editor, find_trusted_binary, is_bbedit,
@@ -18,6 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static DRAFT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Run the editor through `/bin/sh`, so that a configured command such as `code --wait` works. The
+/// paths are passed as positional parameters and not interpolated into the command, so a file name
+/// cannot change which command runs.
 fn run_shell_editor(editor: &str, args: &[String]) -> Result<(), String> {
     let mut child = Command::new("/bin/sh")
         .args(["-c", &format!("{editor} \"$@\""), "sh"])
@@ -54,9 +58,13 @@ pub fn open(file: &Path, line: usize) -> Result<(), String> {
     run_shell_editor(&editor, &source_line_args(&editor, file, line))
 }
 
+/// Create a temporary file that only the user can read. The name contains the process ID and a
+/// counter, so concurrent drafts cannot overwrite each other.
 fn create_private_temp(prefix: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
     let seq = DRAFT_SEQ.fetch_add(1, Ordering::Relaxed);
     let file = std::env::temp_dir().join(format!("{prefix}-{}-{seq}.{ext}", std::process::id()));
+    // Remove a file left behind by an interrupted run with the same process ID, because
+    // `create_new` fails if the name exists.
     let _ = fs::remove_file(&file);
     let failed = |e: std::io::Error| format!("{}: {e}", file.display());
     OpenOptions::new()
@@ -71,10 +79,10 @@ fn create_private_temp(prefix: &str, ext: &str, content: &str) -> Result<PathBuf
 
 /// Edit a draft in the user's editor and return the updated text.
 ///
-/// The temporary file is created with mode `0o600`. If the editor exits with an error after the user
-/// modified the temporary file, the recovery file is preserved on disk and its path is reported in the
-/// error message so no edits are lost; otherwise the temporary file is removed and the caller keeps the
-/// original draft intact.
+/// The temporary file is created with mode `0o600`. If the editor exits with an error after the
+/// user modified the temporary file, the recovery file is preserved on disk and its path is
+/// reported in the error message so that no edits are lost. Otherwise the temporary file is removed
+/// and the caller keeps the original draft intact.
 pub fn write(text: &str) -> Result<String, String> {
     write_with_editor(&configured_editor(), text)
 }
@@ -119,7 +127,8 @@ fn write_with_editor(editor: &str, text: &str) -> Result<String, String> {
     }
 }
 
-/// Open a unified diff patch in `bbedit` / `$VISUAL` / `$EDITOR` (or `bbdiff` for two-file comparisons).
+/// Open a unified diff patch in `bbedit` / `$VISUAL` / `$EDITOR`. The temporary file is removed
+/// before this returns, so the editor cannot keep using it.
 pub fn open_diff_patch(patch: &str) -> Result<(), String> {
     let editor = configured_editor();
     let file = create_private_temp("skein-diff", "diff", patch)?;
@@ -130,8 +139,8 @@ pub fn open_diff_patch(patch: &str) -> Result<(), String> {
     result
 }
 
-/// Compare two files using `bbdiff` when BBEdit is configured and `bbdiff` is installed, falling back
-/// to opening the second file in the configured editor.
+/// Compare two files using `bbdiff` when BBEdit is configured and `bbdiff` is installed, falling
+/// back to opening the second file in the configured editor.
 pub fn open_two_file_diff(left: &Path, right: &Path) -> Result<(), String> {
     let editor = configured_editor();
     let left_s = left.to_str().ok_or("Left file path is not valid UTF-8.")?;
@@ -166,12 +175,14 @@ mod tests {
 
     #[test]
     fn failed_editor_preserves_modified_draft_and_cleans_unmodified_temp() {
-        // Editor exits non-zero without changing file: temp file is cleaned, error returned.
+        // The editor exits non-zero without changing the file: the temporary file is removed and an
+        // error is returned.
         let unchanged = write_with_editor("false", "original draft");
         assert!(unchanged.is_err());
         assert!(!unchanged.unwrap_err().contains("preserved at"));
 
-        // Editor modifies file and then exits non-zero: modified draft is preserved on disk.
+        // The editor modifies the file and then exits non-zero: the modified draft is preserved on
+        // disk.
         let modified = write_with_editor(
             "sh -c 'printf \"edited draft\" > \"$1\"; exit 1' _",
             "original draft",

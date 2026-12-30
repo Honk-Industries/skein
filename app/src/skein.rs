@@ -1,9 +1,9 @@
-//! The real implementation of `World`, which runs `skein` and reads its output. It never accesses the files
-//! of a thread directly.
+//! The real implementation of `World`, which runs `skein` and reads its output. It never accesses
+//! the files of a thread directly.
 //!
-//! The thread list reflects its state when it was last read. Only the open conversation and its working
-//! subagents are followed, each by a separate `skein show -fj` process. The process ends with the work, or when
-//! the conversation or this program is closed.
+//! The thread list reflects its state when it was last read. Only the open conversation and its
+//! working subagents are followed, each by a separate `skein show -fj` process. The process ends
+//! with the work, or when the conversation or this program is closed.
 
 use crate::event::ForkPoint;
 use crate::event::{
@@ -64,7 +64,7 @@ pub const OTHER_VERSION: &str =
                              again. If that doesn't help, install both programs again.";
 
 struct Assignment {
-    /// Unaffected by renaming. Empty if the journal can't be read.
+    /// Unaffected by renaming. Empty if the journal cannot be read.
     id: String,
     name: String,
     role: String,
@@ -91,8 +91,8 @@ struct Follower {
 }
 
 impl Drop for Follower {
-    /// Stop following the thread without disturbing its engine. Killing and reaping `child` closes its
-    /// stdout pipe, which causes the detached reader thread to observe EOF and exit cleanly.
+    /// Stop following the thread without disturbing its engine. Killing and reaping `child` closes
+    /// its stdout pipe, which causes the detached reader thread to observe EOF and exit cleanly.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -133,7 +133,8 @@ pub struct Skein {
 /// The value that clears a pinned effort, as in the engine.
 pub const UNPINNED: &str = "default";
 
-/// The directory for unsent drafts, one file per thread, and for the settings chosen for new threads.
+/// The directory for unsent drafts, one file per thread, and for the settings chosen for
+/// new threads.
 const DRAFTS: &str = ".local/state/skein/drafts";
 const NEW: &str = "new";
 const NEW_MODEL: &str = "new.model";
@@ -155,6 +156,9 @@ fn read_session_file() -> String {
         .unwrap_or_default()
 }
 
+/// Write `text` to `to` as a private file. A temporary file in the same directory replaces `to`
+/// atomically, so a reader never observes a partial write. The directory is created with mode 0700;
+/// the file gets mode 0600. An empty `text` removes `to` instead, tolerating a missing file.
 fn write_private_file(to: &Path, text: &str, what: &str) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let done = if text.is_empty() {
@@ -221,7 +225,8 @@ fn choices(
     models(program, "-j", who, role, pinned).map(|all| all.0)
 }
 
-/// With `-aj`, also includes routes that the role doesn't allow yet, and the role that has to allow them.
+/// With `-aj`, also includes routes that the role does not allow yet, and the role that has to
+/// allow them.
 fn models(
     program: &Path,
     how: &str,
@@ -369,7 +374,7 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
         .ok_or(OTHER_VERSION)?;
     let some = |value: &Value| value.as_str().map(str::to_string);
     let one = |role: &Value| {
-        // A role that is valid but can't be used in this directory.
+        // A role that is valid but cannot be used in this directory.
         let blocked = some(&role["blocked_reason"]);
         let remedy = blocked.as_ref().map(|_| Remedy::OtherRole);
         let blocked = blocked.map(|why| format!("Not here: {why}."));
@@ -403,11 +408,12 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
 }
 
 impl Skein {
-    /// Use the `skein` next to this program, because one found through PATH could have a different version.
+    /// Use the `skein` next to this program, because one found through PATH could have a
+    /// different version.
     pub fn open() -> Result<Self, String> {
         let mut skein = Self::empty()?;
-        // Load roles once on startup so we both clear shadowed project roles and cache capabilities
-        // without spawning `skein role -j` multiple times.
+        // Load roles once on startup to clear shadowed project roles and cache capabilities,
+        // without spawning `skein role -j` more than once.
         let initial_roles = match roles(&skein.program, None) {
             Ok(all) => {
                 if all
@@ -460,7 +466,8 @@ impl Skein {
         )
     }
 
-    /// Select the default role and effective role for a new thread from an already-loaded role list.
+    /// Select the default role and effective role for a new thread from an already-loaded
+    /// role list.
     fn select_new_thread_role(&self, all: &[Choice]) -> Option<(String, Choice)> {
         let default_choice = all
             .iter()
@@ -502,7 +509,7 @@ impl Skein {
         let mut all = list.iter().map(assignment).collect::<Result<Vec<_>, _>>()?;
         self.leave();
         for assignment in &mut all {
-            // Keep the conversation if the thread hasn't changed.
+            // Keep the conversation if the thread has not changed.
             if let Some(old) = self
                 .all
                 .iter_mut()
@@ -651,8 +658,8 @@ impl Skein {
         Ok(())
     }
 
-    /// Resume following the thread on screen after an action on a different one. A renamed thread is already
-    /// being followed.
+    /// Resume following the thread on screen after an action on a different one. A renamed thread
+    /// is already being followed.
     fn resume_following(&mut self, open: Option<&str>) {
         if let Some(open) = open.filter(|o| self.get(o).is_some()) {
             let _ = self.follow(open);
@@ -664,8 +671,9 @@ impl Skein {
     /// were created while the lead ran in the background (so they are not yet in `self.all`).
     fn read_subagents(&mut self, who: &str) -> Result<(), String> {
         let mut names: Vec<String> = Vec::new();
-        // Names found in the thread list must exist on disk, so a failure to read one is reported below;
-        // names seen only in the lead's events may have been rejected before creating a journal.
+        // Names found in the thread list must exist on disk, so a failure to read one is reported
+        // below; names seen only in the lead's events may have been rejected before creating
+        // a journal.
         let mut known_in_list: std::collections::HashSet<String> = std::collections::HashSet::new();
         for assignment in &self.all {
             let stale = assignment.all.is_none()
@@ -728,9 +736,10 @@ impl Skein {
         Ok(())
     }
 
-    /// Load the subagents of a single thread, for printing it in the shell. Returns whether it has any.
+    /// Load the subagents of a single thread, for printing it in the shell. Returns whether it
+    /// has any.
     pub fn with_subagents(&mut self, who: &str) -> Result<bool, String> {
-        // A subagent has no subagents, and a thread given by its path isn't in the list.
+        // A subagent has no subagents, and a thread given by its path is not in the list.
         if who.contains('/') {
             return Ok(false);
         }
@@ -754,8 +763,8 @@ impl Skein {
         self.read_subagents(who).map(|()| any)
     }
 
-    /// Follow the subagents that the open conversation has just started. If a subagent produces no output, its
-    /// failure is reported in the result for its lead.
+    /// Follow the subagents that the open conversation has just started. If a subagent produces no
+    /// output, its failure is reported in the result for its lead.
     fn follow_subagents(&mut self) {
         let Some(lead) = self.follower.as_ref().map(|follower| follower.name.clone()) else {
             return;
@@ -778,7 +787,8 @@ impl Skein {
         }
     }
 
-    /// Process the events received from subagents. `timeout`: the maximum time to wait for further ones.
+    /// Process the events received from subagents. `timeout`: the maximum time to wait for
+    /// further ones.
     fn process_subagent_events(&mut self, timeout: Duration) {
         let until = std::time::Instant::now() + timeout;
         for mut follower in std::mem::take(&mut self.subagents) {
@@ -846,7 +856,8 @@ impl Skein {
         Ok(())
     }
 
-    /// `line_timeout`: how long to wait for each line. `None`: process only lines that are already available.
+    /// `line_timeout`: how long to wait for each line. `None`: process only lines that are
+    /// already available.
     fn listen(&mut self, line_timeout: Option<Duration>) -> Result<(), String> {
         self.process_subagent_events(Duration::ZERO);
         while let Some(f) = &self.follower {
@@ -875,8 +886,8 @@ impl Skein {
         Ok(())
     }
 
-    /// Check whether a thread that the user left has changed state or ended. Its process reports events
-    /// and exits when idle. Returns `true` if any thread's cached state changed.
+    /// Check whether a thread that the user left has changed state or ended. Its process reports
+    /// events and exits when idle. Returns `true` if any thread's cached state changed.
     fn check_left_threads(&mut self) -> bool {
         let mut changed = false;
         let mut still_away = Vec::with_capacity(self.away.len());
@@ -893,8 +904,8 @@ impl Skein {
                                 if let Some(old) =
                                     self.all.iter_mut().find(|a| a.name == updated.name)
                                 {
-                                    // Drop cached history when the journal advanced so `known()` reflects
-                                    // the live `Fact` until the user reopens the thread.
+                                    // Drop cached history when the journal advanced so `known()`
+                                    // reflects the live `Fact` until the user reopens the thread.
                                     if old.fact.records == updated.fact.records {
                                         updated.all = old.all.take();
                                     }
@@ -932,7 +943,8 @@ impl Skein {
         changed
     }
 
-    /// The provider and price displayed to the user, which the engine compares with the current ones.
+    /// The provider and price displayed to the user, which the engine compares with the
+    /// current ones.
     fn notice_arguments<'a>(&'a self, who: &str) -> impl Iterator<Item = &'a str> {
         let shown = self
             .fact(who)
@@ -951,8 +963,8 @@ impl Skein {
         }
     }
 
-    /// Run a command with text and return the current name of the thread. The text is sent through a pipe, so
-    /// that it doesn't appear in the process list.
+    /// Run a command with text and return the current name of the thread. The text is sent through
+    /// a pipe, so that it does not appear in the process list.
     fn run_with_input(&self, args: &[&str], words: &str) -> Result<String, Failure> {
         let mut child = command(&self.program)
             .args(args)
@@ -966,7 +978,7 @@ impl Skein {
             .spawn()
             .map_err(|error| not_started(&self.program, &error))?;
         if let Some(mut to) = child.stdin.take() {
-            // If the command didn't read its input, it reports the reason.
+            // If the command did not read its input, it reports the reason.
             let _ = to.write_all(words.as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -1002,8 +1014,8 @@ struct Failure {
 }
 
 impl Failure {
-    /// Parse what a failed command wrote to standard error. Its last line is the error as JSON (`command`). The
-    /// suggested command is not used, because it applies to the shell.
+    /// Parse what a failed command wrote to standard error. Its last line is the error as JSON
+    /// (`command`). The suggested command is not used, because it applies to the shell.
     fn of(said: &[u8]) -> Self {
         let said = String::from_utf8_lossy(said);
         let last = said
@@ -1052,8 +1064,8 @@ fn remedy(kind: Option<&str>) -> Option<Remedy> {
     }
 }
 
-/// Why `skein` could not be started. A package manager removes the old version during an upgrade, while windows
-/// of that version can still be open.
+/// Why `skein` could not be started. A package manager removes the old version during an upgrade,
+/// while windows of that version can still be open.
 fn not_started(program: &Path, error: &std::io::Error) -> Failure {
     if program.exists() {
         return format!("{}: {error}", program.display()).into();
@@ -1224,7 +1236,7 @@ fn conversation(mut told: Vec<Value>) -> Result<Assignment, String> {
     Ok(assignment)
 }
 
-/// Add information from the state that isn't part of any event.
+/// Add information from the state that is not part of any event.
 fn add_state_notice(story: &mut ThreadHistory, fact: &Fact) {
     story.add_pending_failure();
     story.seq = fact.records;
@@ -1233,7 +1245,7 @@ fn add_state_notice(story: &mut ThreadHistory, fact: &Fact) {
             format!("The thread is damaged: {}", fact.detail),
             "The part shown above is still readable.",
         ),
-        // The thread may still be working, so don't report that it ended.
+        // The thread may still be working, so do not report that it ended.
         "unknown" => (
             format!("Unknown: {}", fact.detail),
             "The conversation above is complete so far. The thread may still be working.",
@@ -1406,8 +1418,9 @@ impl Assignment {
     }
 }
 
-/// The name for an additional route to the same model, consisting of the model, the provider and any
-/// non-default tier. Only lowercase letters, digits and hyphens are allowed, with a maximum length of 40.
+/// The name for an additional route to the same model, consisting of the model, the provider and
+/// any non-default tier. Only lowercase letters, digits and hyphens are allowed, with a maximum
+/// length of 40.
 fn route_name(model: &str, whom: &str, tier: Option<&str>) -> String {
     let plain = |c: char| {
         if c.is_ascii_alphanumeric() {

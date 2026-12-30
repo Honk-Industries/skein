@@ -1,4 +1,5 @@
-//! The long conversation, and a simulated model that searches the real source code but can't reason.
+//! The long conversation, and a simulated model that searches the real source code but cannot
+//! reason.
 
 use crate::search::{self, Hit};
 use skein_app::{cited, code, view};

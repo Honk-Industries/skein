@@ -1,7 +1,6 @@
-//! A simulated engine without a model, commands or network access.
-//! Its events are a pure function of the start time and the user's actions since then. Every process that
-//! asks gets the same events, so work continues while no interface is open, and no background process is
-//! needed.
+//! A simulated engine without a model, commands or network access. Its events are a pure function
+//! of the start time and the user's actions since then. Every process that asks gets the same
+//! events, so work continues while no interface is open, and no background process is needed.
 
 use crate::script;
 use serde_json::{json, Value};
@@ -123,7 +122,8 @@ pub fn exact(mut all: Vec<Event>) -> Vec<Event> {
 }
 
 impl World for Pretend {
-    /// Return the recorded events and the remaining simulated events, assuming no further user input.
+    /// Return the recorded events and the remaining simulated events, assuming no further
+    /// user input.
     fn events(&self) -> Vec<Event> {
         let mut all = self
             .recorded
@@ -158,7 +158,7 @@ impl World for Pretend {
             .then(|| "This is a recording of a real thread. Nothing can be sent to it.".into())
     }
 
-    /// The script depends on this thread and doesn't change files.
+    /// The script depends on this thread and does not change files.
     fn knows(&self, verb: &str) -> bool {
         !matches!(verb, "rm" | "undo" | "diff")
     }

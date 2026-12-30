@@ -1,5 +1,5 @@
-//! `skein-app`: the application opened by `skein` without arguments, which also formats threads for `skein
-//! show`.
+//! `skein-app`: the application opened by `skein` without arguments, which also formats threads for
+//! `skein show` and `skein follow`.
 
 use skein_app::app::App;
 use skein_app::event::now;
@@ -10,7 +10,7 @@ use skein_app::text::{settled, S};
 use skein_app::{code, text, view};
 
 fn main() {
-    // A closed pipe, as with `head`, isn't an error.
+    // A closed pipe, as with `head`, is not an error.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -28,14 +28,15 @@ fn main() {
     }));
 }
 
-/// Print a complete thread, its cost, and any cited lines that no longer exist. With `on`, continue printing
-/// until the work ends.
+/// Print a complete thread, its cost, and any cited lines that no longer exist. With `on`, continue
+/// printing until the work ends.
 fn thread(name: &str, on: bool) -> Result<i32, String> {
     use skein_app::event::World;
     let (mut world, name) = Skein::one(name, on)?;
     code::set_base_folder(world.fact(&name).and_then(|fact| fact.folder.as_deref()));
     let width = columns();
-    // The number of entries printed, and of rows of the response being received.
+    // `told` counts printed entries and `written` counts rows of the response being received.
+    // `first` prints the header once, and `end` is set once the work has finished.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
     loop {
         let sent = end.is_some() && world.with_subagents(&name)?;

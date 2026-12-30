@@ -1,9 +1,10 @@
-//! Keyboard input on pages. As in a pager, a page has focus and letter keys navigate, so nothing typed there
-//! is sent to a model. `i` moves focus to the input line, `:` starts a command and `/` searches.
+//! Keyboard input on pages. As in a pager, a page has focus and letter keys navigate, so nothing
+//! typed there is sent to a model. `i` moves focus to the input line, `:` starts a command and
+//! `/` searches.
 
 use super::*;
 
-/// A search on the page: the search text and the position before it.
+/// A search on the page: the search text and the position before the search began.
 pub(super) struct PageSearch {
     pub text: String,
     before: (usize, Option<Target>, Option<String>),
@@ -52,9 +53,9 @@ impl App {
                     if self.letter(grapheme)? {
                         return Ok(Some(true));
                     }
-                    // Text that arrives together with a key that moves focus to the input line is inserted
-                    // there. After any other key that leaves the page, it is ignored, because its purpose is
-                    // unclear.
+                    // Text that arrives together with a key that moves focus to the input line is
+                    // inserted there. After any other key that leaves the page, it is ignored,
+                    // because its purpose is unclear.
                     let to_line = matches!(grapheme, "i" | "n" | ":" | "/")
                         && (self.typing() || self.page_search.is_some());
                     if !rest.is_empty() && to_line {
@@ -84,7 +85,7 @@ impl App {
                 self.go(to.unwrap_or(Destination::Start { resume: true }));
             }
             Key::Esc => self.back(),
-            // These keys apply to the input line, which a page doesn't have.
+            // These keys apply to the input line, which a page does not have.
             Key::Tab if matches!(self.destination(), Destination::Code(..)) => self.tab()?,
             Key::Tab | Key::Backspace | Key::Delete | Key::NewLine | Key::Ctrl('a' | 'k' | 'w') => {
             }
@@ -266,7 +267,8 @@ impl App {
 
     // ---- local stdio MCP management ----
 
-    /// Keys while the MCP confirmation banner is open. Returns `None` if the key belongs to the page.
+    /// Keys while the MCP confirmation banner is open. Returns `None` if the key belongs to
+    /// the page.
     pub(super) fn mcp_page_key(&mut self, key: &Key) -> Result<Option<bool>, String> {
         if self.typing() || !matches!(self.destination(), Destination::Mcp(args) if args.is_empty())
         {
@@ -518,7 +520,7 @@ impl App {
             return;
         };
         let at = frame.current_match_row.unwrap_or(frame.scroll);
-        // Continue at the other end.
+        // Wrap around to the other end of the page.
         frame.current_match_row = match by {
             1 => hits.iter().find(|r| **r > at).or(hits.first()).copied(),
             _ => hits
@@ -603,7 +605,8 @@ impl App {
 
     // ---- input history ----
 
-    /// Add the text that was replaced by navigating the input history to that history, so that it isn't lost.
+    /// Add the text that was replaced by navigating the input history to that history, so that it
+    /// is not lost.
     pub(super) fn save_replaced_text(&mut self) {
         let editor = self.editor();
         editor.history_index = 0;
@@ -613,8 +616,8 @@ impl App {
         }
     }
 
-    /// The input history, oldest first: of this thread or, on the start page, the first messages of all
-    /// threads.
+    /// The input history, oldest first: of this thread or, on the start page, the first messages of
+    /// all threads.
     pub(super) fn input_history(&self) -> Vec<String> {
         let mut out: Vec<String> = match self.destination().who().and_then(|w| self.m.get(w)) {
             Some(a) => a

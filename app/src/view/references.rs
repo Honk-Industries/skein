@@ -10,11 +10,11 @@ pub struct Cite {
     pub line: usize,
     pub end: usize,
     pub status: CitationStatus,
-    /// The lines that had been shown to the model when the reference was written, by their numbers at that
-    /// time. `status` applies only to these.
+    /// The lines that had been shown to the model when the reference was written, by their numbers
+    /// at that time. `status` applies only to these.
     pub seen: Vec<usize>,
-    /// The number of lines that had not been shown, and of those for which this can't be determined. Applies
-    /// only to references written by a model.
+    /// The number of lines that had not been shown, and of those for which this cannot be
+    /// determined. Applies only to references written by a model.
     pub unseen: usize,
     pub maybe_shown: usize,
     /// When the lines were last shown.
@@ -96,8 +96,8 @@ impl Cite {
         self.seen.len() == (self.end + 1).saturating_sub(self.line)
     }
 
-    /// `None` if the reference doesn't include the current line `no`. Otherwise, whether that line was shown
-    /// to the model and is unchanged.
+    /// `None` if the reference does not include the current line `no`. Otherwise, whether that
+    /// line was shown to the model and is unchanged.
     fn refers_to_line(&self, no: usize) -> Option<bool> {
         let then = match self.status {
             CitationStatus::Here(by) => no.checked_add_signed(-by)?,
@@ -229,13 +229,13 @@ pub(crate) fn named(agent: &Agent, path: &str) -> Vec<(usize, Ref, Cite)> {
     out
 }
 
-/// The references of a conversation, either all or only those that are outdated. Also returns whether all
-/// were found.
+/// The references of a conversation, either all or only those that are outdated. The result also
+/// reports whether all were found.
 pub fn refs_page(agent: &Agent, now: Ms, width: usize, all: bool) -> (Page, bool) {
     refs_with(agent, now, width, all, None)
 }
 
-/// The pages cited by answers, as they were read. `None`: the page doesn't exist.
+/// The pages cited by answers, as they were read. `None`: the page does not exist.
 pub type Pages = std::collections::HashMap<(String, String), Option<SearchableText>>;
 
 pub(crate) fn refs_with(
@@ -327,7 +327,8 @@ pub fn refs_in_app(agent: &Agent, now: Ms, width: usize, pages: Option<&Pages>) 
     page
 }
 
-/// The web pages related to a conversation: those cited in its answers, and those on which its subagents rely.
+/// The web pages related to a conversation: those cited in its answers, and those on which its
+/// subagents rely.
 pub(crate) fn pages_read(
     page: &mut Page,
     agent: &Agent,
@@ -451,9 +452,9 @@ pub(crate) fn pages_read(
     total
 }
 
-/// For quotations in an answer, find similar text on a page cited in the same paragraph. Whether the wording
-/// is identical is left to the reader, for example `C` and `C++` or `[T]he` and `the`. A missing match isn't
-/// reported.
+/// For quotations in an answer, find similar text on a page cited in the same paragraph. Whether
+/// the wording is identical is left to the reader, for example `C` and `C++` or `[T]he` and `the`.
+/// A missing match is not reported.
 pub(crate) fn check_quotes(
     text: &str,
     agent: &Agent,
@@ -491,8 +492,8 @@ pub(crate) fn check_quotes(
     }
 }
 
-/// The references from entry `from` on whose text no longer exists in the file. Lines that only moved are
-/// found automatically, and lines that were never shown are not evidence.
+/// The references from entry `from` on whose text no longer exists in the file. Lines that only
+/// moved are found automatically, and lines that were never shown are not evidence.
 pub fn missing_references(agent: &Agent, from: usize) -> Vec<String> {
     let mut named = Vec::new();
     for (i, (_, e)) in agent.entries.iter().enumerate().skip(from) {
@@ -638,8 +639,8 @@ pub struct Read {
 }
 
 impl Read {
-    /// `near`: the thread and the answer that cited this page. If no line is specified, its quotations
-    /// determine the position.
+    /// `near`: the thread and the answer that cited this page. If no line is specified, its
+    /// quotations determine the position.
     pub fn of(what: &str, text: &str, at: (usize, usize), near: Option<(&Agent, String)>) -> Self {
         let lines: Vec<String> = text.lines().map(crate::text::clean).collect();
         let what = what
@@ -683,8 +684,8 @@ pub(crate) fn even(text: &str) -> String {
     normalized.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The quotations in a text that are long enough to be found. An opening quotation mark precedes a word and a
-/// closing one follows it, so the inch mark in `14" wide` is neither.
+/// The quotations in a text that are long enough to be found. An opening quotation mark precedes a
+/// word and a closing one follows it, so the inch mark in `14" wide` is neither.
 pub(crate) fn quotes(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for paragraph in text.split("\n\n").map(even) {
@@ -713,7 +714,8 @@ pub(crate) fn quotes(text: &str) -> Vec<String> {
     out
 }
 
-/// The answer that cites a page: in the turn that begins at `turn` or, if there is none, the last one.
+/// The answer that cites a page: in the turn that begins at `turn` or, if there is none, the
+/// last one.
 pub fn answer_citing_page(
     agent: &Agent,
     turn: Option<usize>,
@@ -766,8 +768,8 @@ pub fn cited_pages(agent: &Agent) -> Vec<(String, String)> {
     out
 }
 
-/// Normalize a text for comparison: lowercase, single spaces, without link targets and formatting. All other
-/// characters are kept, because they can change the meaning of a word or number.
+/// Normalize a text for comparison: lowercase, single spaces, without link targets and formatting.
+/// All other characters are kept, because they can change the meaning of a word or number.
 pub(crate) fn bare(text: &str) -> String {
     let lowercase = text.to_lowercase();
     let mut plain = String::new();
@@ -941,8 +943,8 @@ pub(crate) fn is_page(file: &str) -> bool {
     stem.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The addresses in a text, with any closing punctuation. An address within another one, as in a web archive,
-/// isn't returned separately.
+/// The addresses in a text, with any closing punctuation. An address within another one, as in a
+/// web archive, is not returned separately.
 pub(crate) fn addresses(text: &str) -> Vec<Option<&str>> {
     let mut out: Vec<Option<&str>> = Vec::new();
     for (at, _) in text.match_indices("https://") {
@@ -966,8 +968,8 @@ pub(crate) fn addresses(text: &str) -> Vec<Option<&str>> {
     out
 }
 
-/// The page for an address, if a subagent of this thread read exactly this address, and the address without
-/// closing punctuation.
+/// The page for an address, if a subagent of this thread read exactly this address, and the address
+/// without closing punctuation.
 pub(crate) fn read_there<'t>(agent: &Agent, mut said: &'t str) -> Option<(Target, &'t str)> {
     let read: Vec<_> = steps_of(agent)
         .flat_map(|s| s.sources.iter().map(move |(f, url)| (&s.name, f, url)))
@@ -1017,8 +1019,8 @@ pub(crate) fn own_pages(text: &str, own: Option<&str>) -> Vec<(Target, std::ops:
         .collect()
 }
 
-/// The addresses in an entry, matched to its rows. A row may contain only part of an address, which would be
-/// a different one, so addresses are taken from the original text.
+/// The addresses in an entry, matched to its rows. A row may contain only part of an address, which
+/// would be a different one, so addresses are taken from the original text.
 #[derive(Default)]
 pub(crate) struct Named {
     all: Vec<(String, Option<Target>)>,
@@ -1028,7 +1030,8 @@ pub(crate) struct Named {
 }
 
 impl Named {
-    /// `shown`: the number of addresses that start in its rows. If it differs, no addresses are linked.
+    /// `shown`: the number of addresses that start in its rows. If it differs, no addresses
+    /// are linked.
     fn of(agent: &Agent, entry: &Entry, shown: usize) -> Self {
         let (Entry::Prose(t) | Entry::You { text: t, .. }) = entry else {
             return Self::default();
@@ -1087,8 +1090,9 @@ impl Named {
     }
 }
 
-/// Add links to references and numbered output in the rows of a page. A link can only display something, so
-/// text written by a model can never trigger an action. `from`: the entry to which each row belongs.
+/// Add links to references and numbered output in the rows of a page. A link can only display
+/// something, so text written by a model can never trigger an action. `from`: the entry to which
+/// each row belongs.
 pub(crate) fn link_references(page: &mut Page, agent: &Agent, from: &[usize]) {
     let mut named: Vec<Target> = Vec::new();
     let mut link = |t: Target| {
@@ -1227,8 +1231,9 @@ pub(crate) fn link_references(page: &mut Page, agent: &Agent, from: &[usize]) {
     }
 }
 
-/// A row that isn't part of an answer, wrapped, with links to its references. They are determined before
-/// wrapping, because a truncated name could refer to something else. `target_for`: resolves each reference.
+/// A row that is not part of an answer, wrapped, with links to its references. They are
+/// determined before wrapping, because a truncated name could refer to something else.
+/// `target_for`: resolves each reference.
 pub(crate) fn linked_rows(
     row: Row,
     agent: &Agent,
@@ -1282,8 +1287,8 @@ pub(crate) fn linked_rows(
     lines
 }
 
-/// A source file. A vertical line marks the lines to which this conversation refers, at their current
-/// position. It is dashed if only the line number matches.
+/// A source file. A vertical line marks the lines to which this conversation refers, at their
+/// current position. It is dashed if only the line number matches.
 pub fn source(
     agent: &Agent,
     path: &str,
@@ -1309,7 +1314,8 @@ pub fn source(
         } else {
             0
         };
-        // Next to the first line of a reference, display the user's question from that turn. → opens it.
+        // Next to the first line of a reference, display the user's question from that turn. →
+        // opens it.
         let first = r
             .line
             .checked_add_signed(by)
@@ -1370,8 +1376,8 @@ pub fn source(
         let indent = (l.len() - trimmed.len()).min(24) + 2;
         let room = width.saturating_sub(digits + 4);
         let mut first = true;
-        // The path is relative to the thread's directory. If a parent directory contains a file with the same
-        // relative path, the reference is ambiguous.
+        // The path is relative to the thread's directory. If a parent directory contains a file
+        // with the same relative path, the reference is ambiguous.
         let target_for = |reference: &Ref| {
             let mut nearer = path
                 .match_indices('/')
@@ -1576,7 +1582,7 @@ pub fn one_turn(agent: &Agent, from: usize, width: usize) -> Page {
             let to = Target::Talk(format!("{}/{}", agent.who, line.row[at].1.trim()));
             line.links = vec![(at, Target::Link(i, Box::new(to)))];
             line.row[at].0 = S::Link(agent.color);
-            // Padding isn't part of the name.
+            // Padding is not part of the name.
             let name = line.row[at].1.trim_end().len();
             let fill = line.row[at].1.split_off(name);
             line.row.insert(at + 1, p(S::Plain, fill));
@@ -1669,9 +1675,10 @@ pub fn last_conversation_of(model: &Model, fits: impl Fn(&Agent) -> bool) -> Opt
 
 pub(crate) const NOTHING: &str = "Nothing needs your attention.";
 
-/// `start_problem`: why a new thread can't be started. `role`: the selected role, which is described further
-/// below the input line. `writes`: whether a new thread can change files. `blind`: set if it has no file
-/// access, and whether it can use the web. `resume`: whether to offer the previous thread of this directory.
+/// `start_problem`: why a new thread cannot be started. `role`: the selected role, which is
+/// described further below the input line. `writes`: whether a new thread can change files.
+/// `blind`: set if it has no file access, and whether it can use the web. `resume`: whether to
+/// offer the previous thread of this directory.
 #[allow(clippy::too_many_arguments)]
 pub fn start_page(
     model: &Model,
@@ -1791,8 +1798,8 @@ pub fn start_page(
     out
 }
 
-/// All matches for a search, closest first: this file, this conversation, names, other conversations, and
-/// file names. Results are updated while the user is typing.
+/// All matches for a search, closest first: this file, this conversation, names, other
+/// conversations, and file names. Results are updated while the user is typing.
 pub fn jump(
     model: &Model,
     here: Option<&str>,
@@ -1800,8 +1807,8 @@ pub fn jump(
     query: &str,
     width: usize,
 ) -> Vec<(Row, Target)> {
-    // Must match the comparison used by `skein search`. Multi-word queries also match thread names and
-    // titles when every word appears in any order.
+    // Must match the comparison used by `skein search`. Multi-word queries also match thread names
+    // and titles when every word appears in any order.
     let wanted = query.trim().to_lowercase();
     if wanted.is_empty() {
         return Vec::new();

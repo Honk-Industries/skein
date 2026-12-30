@@ -3,7 +3,8 @@
 use super::*;
 use crate::menu::Item;
 
-/// The description of a key, and the alternative if messages can't be sent while a thread is working.
+/// The description of a key, and the alternative if messages cannot be sent while a thread is
+/// working.
 type Keys = &'static [(&'static str, &'static str, &'static str)];
 
 impl App {
@@ -171,7 +172,8 @@ impl App {
         near
     }
 
-    /// The keys and commands relevant to the page from which help was opened, as named in the help text.
+    /// The keys and commands relevant to the page from which help was opened, as named in the
+    /// help text.
     fn useful(&self) -> Vec<&'static str> {
         let mut useful = match self.destination() {
             Destination::Start { resume } => {

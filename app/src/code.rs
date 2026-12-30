@@ -15,13 +15,14 @@ pub struct Ref {
     pub file: bool,
 }
 
-/// A directory relative to which paths are resolved. There are few of them, so their file names are cached.
+/// A directory relative to which paths are resolved. There are few of them, so their file names
+/// are cached.
 struct Root {
     /// The directory of the thread. `None`: the one in which the application was started.
     of: Option<String>,
     path: PathBuf,
-    /// Whether it is inside a repository. Files in other directories can be opened by name but aren't listed,
-    /// because it could be an entire home directory.
+    /// Whether it is inside a repository. Files in other directories can be opened by name but are
+    /// not listed, because the directory could be an entire home directory.
     listed: bool,
     files: OnceLock<Folder>,
 }
@@ -31,8 +32,9 @@ struct Root {
 // recover their inner state because these caches hold read-only snapshots of local paths.
 static ROOTS: Mutex<Vec<Arc<Root>>> = Mutex::new(Vec::new());
 
-/// Resolve paths relative to this directory from now on, which is that of the open conversation. If it isn't
-/// known, use the repository in which the application was started, or that directory itself.
+/// Resolve paths relative to this directory from now on, which is that of the open conversation. If
+/// the directory is not known, use the repository in which the application was started, or that
+/// directory itself.
 pub fn set_base_folder(folder: Option<&str>) {
     let mut roots = ROOTS.lock().unwrap_or_else(|error| error.into_inner());
     // The last entry is the current one.
@@ -41,7 +43,8 @@ pub fn set_base_folder(folder: Option<&str>) {
         roots.push(current_root);
         return;
     }
-    // The recorded directory is already canonical. If the path now leads elsewhere, no files are found.
+    // The recorded directory is already canonical. If the path now leads elsewhere, no files
+    // are found.
     let here = folder.map_or_else(
         || {
             std::env::current_dir()
@@ -97,8 +100,8 @@ pub fn resolve(path: &str) -> Option<PathBuf> {
     (full.starts_with(&root.path) && full.is_file()).then_some(full)
 }
 
-/// Whether a file with this name can be opened. Long files refer to the same few names thousands of times, so
-/// the result is cached for a second.
+/// Whether a file with this name can be opened. Long files refer to the same few names thousands of
+/// times, so the result is cached for a second.
 pub fn is_here(path: &str) -> bool {
     type Known = (std::time::Instant, PathBuf, HashMap<String, bool>);
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
@@ -116,7 +119,7 @@ pub fn is_here(path: &str) -> bool {
     is
 }
 
-/// Whether a file that could be opened doesn't exist. For other files, this can't be determined.
+/// Whether a file that could be opened does not exist. For other files this cannot be determined.
 pub fn missing(path: &str) -> bool {
     let plain = path
         .split('/')
@@ -164,7 +167,8 @@ pub fn refs(text: &str) -> Vec<Ref> {
     refs_in(text, |_| false)
 }
 
-/// Find file references in `text`, including paths that do not exist locally when `known` accepts them.
+/// Find file references in `text`, including paths that do not exist locally when `known`
+/// accepts them.
 pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
     let mut out: Vec<Ref> = Vec::new();
     for (reference, _) in refs_at(text, known) {
@@ -178,7 +182,7 @@ pub fn refs_in(text: &str, known: impl Fn(&str) -> bool) -> Vec<Ref> {
 /// The references in a text with their positions. `a.rs:3-5, 9-12` contains two.
 pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::Range<usize>)> {
     let part = |character: char| character.is_ascii_alphanumeric() || "_./:-–,".contains(character);
-    // `3` or `3-5`. Anything else isn't a line number.
+    // `3` or `3-5`. Anything else is not a line number.
     let lines = |text: &str| {
         let (start, end) = text.split_once(['-', '–']).unwrap_or((text, text));
         let (line, end) = (crate::cited::number(start)?, crate::cited::number(end)?);
@@ -202,7 +206,8 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
                 .is_some_and(|text| !text.is_empty() && text.chars().all(char::is_whitespace))
         };
         if let Some((path, _)) = open.take().filter(|candidate| goes_on(candidate.1)) {
-            // `, 3 of them` isn't a line number. A range is, and so is a number at the end of the list.
+            // `, 3 of them` is not a line number. A range is, and so is a number at the end of the
+            // list.
             let rest = &text[at + word.len()..];
             let closed = !rest.starts_with(char::is_whitespace)
                 || !rest.trim_start().starts_with(char::is_alphanumeric);
@@ -274,6 +279,8 @@ pub fn refs_at(text: &str, known: impl Fn(&str) -> bool) -> Vec<(Ref, std::ops::
     out
 }
 
+/// The most file names kept for completion. A larger directory is only partly listed, which
+/// `named` reports.
 const MAX_FILES: usize = 4_000;
 
 struct Folder {
@@ -282,7 +289,7 @@ struct Folder {
     named: bool,
 }
 
-/// Read the file names in the background, so that the interface doesn't wait for them.
+/// Read the file names in the background, so that the interface does not wait for them.
 pub fn begin() {
     let root = root();
     if root.files.get().is_none() {
@@ -299,15 +306,18 @@ pub fn wait() {
     root.files.get_or_init(|| load(&root));
 }
 
+/// Whether the file names have been read at least once.
 pub fn ready() -> bool {
     root().files.get().is_some()
 }
 
-/// Whether all file names are known.
+/// Whether the listing is complete. It is incomplete after `MAX_FILES` names, or when a directory
+/// could not be read.
 pub fn named() -> bool {
     root().files.get().is_some_and(|folder| folder.named)
 }
 
+/// Walk the directory tree for file names, skipping hidden entries and build directories.
 fn load(root: &Root) -> Folder {
     let (mut names, mut named) = (Vec::new(), true);
     let mut todo = if root.listed {
@@ -351,6 +361,7 @@ fn load(root: &Root) -> Folder {
     }
 }
 
+/// The file names read so far. The list is empty until the background read has finished.
 pub fn all() -> Arc<Vec<String>> {
     root()
         .files
@@ -367,7 +378,7 @@ pub fn begin_with(start: &str) -> Vec<String> {
         .collect()
 }
 
-/// Completion for `@src/ex`.
+/// Completion for `@src/ex`, which also matches a file whose name begins with the text.
 pub fn complete(start: &str) -> Vec<String> {
     all()
         .iter()

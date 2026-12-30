@@ -1,5 +1,5 @@
-//! Demo data for testing the application. It has no model, runs no commands and doesn't access the network,
-//! but displays everything with the code of the application.
+//! Demo data for testing the application. It has no model, runs no commands and does not access
+//! the network, but displays everything with the code of the application.
 
 mod engine;
 mod file;
@@ -120,7 +120,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                         .0,
                 );
             }
-            // Separate data, so that the main demo data isn't changed.
+            // A separate world, so that the main demo data is not changed.
             let mut world = Pretend::open(Pretend::default_dir().join("real"))?;
             world.recorded = Some(all);
             let one = files.len() == 1;
@@ -140,7 +140,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 return Err("reset takes nothing".into());
             }
             let dir = Pretend::default_dir();
-            // Only the two files created by this program.
+            // Only the two files created by this program are removed.
             for f in ["world.json", "did.jsonl"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
@@ -277,8 +277,9 @@ fn run(args: &[String]) -> Result<i32, String> {
                     )
                 }
             })?;
-            // A decision contains a code for the displayed text, so that a decision can't be made without having
-            // seen it, or after it has changed. The code is short, so the complete text is compared as well.
+            // A decision contains a code for the displayed text, so that a decision cannot be made
+            // without having seen the text, or after the text has changed. The code is short, so
+            // the complete text is compared as well.
             let (seal, all) = (seal(q), format!("{q:?}"));
             let shown = world.dir.join(format!("shown-{:016x}", fnv(&q.id)));
             if rest.len() < 2 {

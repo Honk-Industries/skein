@@ -1,5 +1,5 @@
-//! Dragging an image into a terminal inserts its path. If a message contains the absolute path of an image,
-//! the image is attached. The interface announces this before the message is sent.
+//! Dragging an image into a terminal inserts its path. If a message contains the absolute path of
+//! an image, the image is attached. The interface announces this before the message is sent.
 
 use serde_json::Value;
 use std::fs::File;
@@ -12,8 +12,8 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < text.len() {
-        // Split only at these characters, because macOS uses a narrow no-break space in the names of
-        // screenshots.
+        // Split only at these characters, because macOS uses a narrow no-break space in the names
+        // of screenshots.
         let Some(start) = text[at..]
             .find(|c| !matches!(c, ' ' | '\n' | '\t'))
             .map(|i| at + i)
@@ -39,7 +39,7 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
         }
         at = end.max(start + 1);
         if quote.is_none() {
-            // Punctuation at the end of a sentence isn't part of the name.
+            // Punctuation at the end of a sentence is not part of the name.
             let kept = path
                 .trim_end_matches([',', '.', ';', ':', '!', '?', ')'])
                 .len();
@@ -62,8 +62,8 @@ fn paths(text: &str) -> Vec<(Range<usize>, PathBuf)> {
     out
 }
 
-/// Determined by the first bytes, as in `skein`. A file that only has the extension of an image is treated as
-/// text.
+/// Determined by the first bytes, as in `skein`. A file that only has the extension of an image is
+/// treated as text.
 fn is_picture(path: &Path) -> bool {
     let mut raw = Vec::new();
     // Opening a named pipe would block until another process writes to it.
@@ -85,8 +85,8 @@ pub fn named(text: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a line is a command and not a message that begins with the path of an image. This doesn't depend
-/// on whether the image exists, because it may be deleted while the user is typing.
+/// Whether a line is a command and not a message that begins with the path of an image. This does
+/// not depend on whether the image exists, because it may be deleted while the user is typing.
 pub fn is_command(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with('/') && paths(line).first().is_none_or(|(at, _)| at.start > 0)
@@ -97,7 +97,9 @@ pub fn name(path: &Path) -> String {
         .map_or(String::new(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Replace each path that refers to one of these images.
+/// Replace each recognized image path with the text that `put` returns, when `sent` accepts its
+/// file name. The paths are replaced from the end of the text so that the ranges of earlier paths
+/// stay valid.
 fn each(text: &str, sent: impl Fn(&str) -> bool, put: impl Fn(&str) -> String) -> String {
     let mut out = text.to_string();
     for (at, path) in paths(text).into_iter().rev() {
@@ -115,8 +117,8 @@ pub fn brief(text: &str, sent: &[&str]) -> String {
     aside(&out, sent, "\n\n")
 }
 
-/// Like `brief`, followed by the names of images that the text doesn't mention. In the shell, they are
-/// specified as options.
+/// Like `brief`, followed by the names of images that the text does not mention. In the shell, they
+/// are specified as options.
 pub fn aside(text: &str, sent: &[&str], gap: &str) -> String {
     let named: Vec<String> = paths(text).iter().map(|(_, p)| name(p)).collect();
     let is_there = |n: &str| named.iter().any(|m| m == n) || text.contains(&format!("[{n}]"));

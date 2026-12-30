@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// The number of characters, which doesn't depend on wrapping.
+/// The number of characters in a line, which does not depend on wrapping.
 pub(super) fn count_characters(line: &view::Line) -> usize {
     line.row
         .iter()
@@ -48,11 +48,13 @@ pub(super) fn next_to_goose(mut goose: Vec<Row>, words: Vec<Row>) -> Vec<Row> {
     view::columns(goose, words, goose::WIDE + 3)
 }
 
-/// The ranges in each row that match the search text, including matches that continue in the next row.
+/// The ranges in each row that match the search text, including matches that continue in the
+/// next row.
 pub(super) fn find_matches(rows: &[&view::Line], words: &str) -> Vec<Vec<std::ops::Range<usize>>> {
     let small = |line: &&view::Line| {
         let text: String = line.row.iter().map(|span| span.1.as_str()).collect();
-        // The length of some letters changes with their case, and the positions would then be wrong.
+        // Lowercasing changes the byte length of a few letters, which would shift every match
+        // position, so such a row is not searched.
         let lowered = text.to_lowercase();
         if lowered.len() == text.len() {
             lowered
@@ -107,8 +109,8 @@ pub(super) fn highlight_matches(row: Row, hits: &[std::ops::Range<usize>]) -> Ro
     out
 }
 
-/// Highlight the selected row with a pointer in the first column and by reversing its name. Using both means
-/// that it is recognizable without color or attributes.
+/// Highlight the selected row with a pointer in the first column and by reversing its name. Both
+/// marks make the selection recognizable without color or attributes.
 pub(super) fn selected(mut row: Row, source: bool) -> Row {
     if source {
         // In source code, only the line number is reversed, to keep the text readable.
@@ -144,6 +146,9 @@ pub(super) fn selected(mut row: Row, source: bool) -> Row {
     out
 }
 
+/// Copy `text` to the clipboard, preferring a local clipboard program and otherwise asking the
+/// terminal. A remote session skips the local programs, because they would copy on the remote host
+/// rather than on the user's machine.
 pub(super) fn copy(text: &str) -> String {
     use std::io::Write;
     let far = std::env::var_os("SSH_CONNECTION").is_some();

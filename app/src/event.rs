@@ -1,5 +1,5 @@
-//! The events of a thread and the actions of the user, as used by the interface. Skein doesn't send all of
-//! these events yet, but the simulated `World` used by the tests does.
+//! The events of a thread and the actions of the user, as used by the interface. Skein does not
+//! send all of these events yet, but the simulated `World` used by the tests does.
 
 use crate::context::Context;
 use crate::model::Spend;
@@ -16,7 +16,8 @@ pub fn now() -> Ms {
 /// How a step ended. The text that describes the end is only displayed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
-    /// A command exited with status 0. The size of its output is more informative than its description.
+    /// A command exited with status 0. The size of its output is more informative than
+    /// its description.
     Success,
     Done,
     Failed,
@@ -59,16 +60,17 @@ pub struct Ask {
     pub facts: Vec<(String, String)>,
     /// The name of each choice and its effect.
     pub choices: Vec<(String, String)>,
-    /// A description of the work that is blocked until this question is answered, and of the work that
-    /// continues.
+    /// A description of the work that is blocked until this question is answered, and of the work
+    /// that continues.
     pub waits: String,
 }
 
-/// A subagent, as described by the events of its lead. While it is working, only its name, its task and
-/// possibly the requested model are known.
+/// A subagent, as described by the events of its lead. While it is working, only its name, its task
+/// and possibly the requested model are known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sent {
-    /// The pages cited in its answer: the name used and the address, which is empty for a search result.
+    /// The pages cited in its answer: the name used and the address, which is empty for a
+    /// search result.
     pub sources: Vec<(String, String)>,
     /// Cited pages that the subagent never read.
     pub wrong: Vec<String>,
@@ -84,7 +86,8 @@ pub struct Sent {
     pub duration_ms: Option<u64>,
 }
 
-/// The resource usage of a command, if recorded: CPU time and the peak memory usage of a single process.
+/// The resource usage of a command, if recorded: CPU time and the peak memory usage of a
+/// single process.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Used {
     pub cpu: Ms,
@@ -102,8 +105,8 @@ pub enum DiffersKind {
 
 #[derive(Clone, Debug)]
 pub enum Ev {
-    /// `lead`: the message was written by the model of the lead, not by the user. `timed`: whether the times
-    /// of the following events are the actual ones.
+    /// `lead`: the message was written by the model of the lead, not by the user. `timed`: whether
+    /// the times of the following events are actual times.
     Open {
         title: String,
         role: String,
@@ -144,8 +147,8 @@ pub enum Ev {
     },
     /// A different model is used from this point on.
     Route(String),
-    /// From this point on, the thread has a different directory, different permissions, or sends less.
-    /// `what`: the setting that changed. `now`: its new value.
+    /// From this point on, the thread has a different directory, different permissions, or sends
+    /// less. `what`: the setting that changed. `now`: its new value.
     Moved {
         what: &'static str,
         now: String,
@@ -192,12 +195,13 @@ pub enum Ev {
         written: Option<u64>,
         tout: Option<u64>,
     },
-    /// A query was sent to a search service, which doesn't report a price. Contains the price according to
-    /// the settings.
+    /// A query was sent to a search service, which does not report a price. Contains the price
+    /// according to the settings.
     Searched(u64),
-    /// The cost of the part of the original that this copy doesn't contain. It counts towards the threshold.
+    /// The cost of the part of the original that this copy does not contain. It counts towards
+    /// the threshold.
     NotCopied(Spend),
-    /// A step was interrupted before its result was recorded. Skein doesn't repeat it.
+    /// A step was interrupted before its result was recorded. Skein does not repeat it.
     Lost(String),
     Refused {
         what: String,
@@ -213,7 +217,8 @@ pub enum Ev {
         id: String,
         why: String,
     },
-    /// A model request failed local preflight before anything was sent; closes the pending request without billing.
+    /// A model request failed local preflight before anything was sent; closes the pending request
+    /// without billing.
     NotSent(String),
     Failed {
         why: String,
@@ -263,7 +268,7 @@ pub enum Act {
         effort: Option<String>,
     },
     /// Set the role of the next new thread. `persist`: store in `new.role` across restarts before
-    /// the thread starts (`false` keeps quick Shift-Tab cycling strictly session-scoped).
+    /// the thread starts (`false` keeps quick Shift-Tab cycling within this run of Skein).
     Role {
         role: String,
         persist: bool,
@@ -299,7 +304,7 @@ pub enum Act {
         pick: Option<usize>,
         words: String,
     },
-    /// Mark as seen. This removes the highlight but doesn't resolve anything.
+    /// Mark as seen. This removes the highlight but does not resolve anything.
     Seen {
         who: String,
     },
@@ -307,8 +312,8 @@ pub enum Act {
         who: String,
         name: String,
     },
-    /// Continue in a copy, optionally with a different role or only with what precedes one of the messages.
-    /// The name of the copy is known once it has been created.
+    /// Continue in a copy, optionally with a different role or only with what precedes one of the
+    /// messages. The name of the copy is known once it has been created.
     Fork {
         who: String,
         name: String,
@@ -334,7 +339,8 @@ pub struct PerformedAct {
     pub act: Act,
 }
 
-/// The state of a thread as reported by Skein. If there is none, the state is derived from the events.
+/// The state of a thread as reported by Skein. If there is none, the state is derived from
+/// the events.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fact {
     pub state: String,
@@ -343,8 +349,8 @@ pub struct Fact {
     pub resume_command: Option<String>,
     /// Whether that command frees up context, because retrying would exceed it again.
     pub too_long: bool,
-    /// A decision required from the user before the thread can continue, such as a directory or accepting an
-    /// unknown cost.
+    /// A decision required from the user before the thread can continue, such as a directory or
+    /// accepting an unknown cost.
     pub needs: Option<String>,
     pub changed: Ms,
     /// When the thread began.
@@ -365,7 +371,8 @@ pub struct Fact {
     pub beats: u32,
     /// Whether the thread was removed from the list.
     pub away: bool,
-    /// The provider that will receive the next message, if it hasn't received this thread before.
+    /// The provider that will receive the next message, if it has not received this thread
+    /// before.
     pub new_provider: Option<String>,
     /// The notice to display if the price differs from that of the previous requests.
     pub new_price: Option<String>,
@@ -373,15 +380,16 @@ pub struct Fact {
     pub new_route: Option<(String, String)>,
     /// The effort reported by the provider if none was requested.
     pub effort_used: Option<String>,
-    /// The user's unread messages: ID, text, and whether they are to be read only after the work is done.
+    /// The user's unread messages: ID, text, and whether they are to be read only after the work
+    /// is done.
     pub waiting: Vec<(String, String, bool)>,
     pub context: Context,
     /// The context size of the model, if set in the route.
     pub limit: Option<u64>,
 }
 
-/// Whether a route or search service can be used according to the checks that can run without a network
-/// request.
+/// Whether a route or search service can be used according to the checks that can run without a
+/// network request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Readiness {
     #[default]
@@ -424,7 +432,8 @@ pub fn has_url(text: &str) -> bool {
     lowercase.contains("https://") || lowercase.contains("http://") || lowercase.contains("www.")
 }
 
-/// A model that can be selected, with all information relevant to the decision, as reported by Skein.
+/// A model that can be selected, with all information relevant to the decision, as reported
+/// by Skein.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub name: String,
@@ -441,7 +450,7 @@ pub struct Choice {
     pub new_provider: Option<String>,
     /// How the settings of the route have changed since the thread last used it.
     pub changed: Option<String>,
-    /// Why it can't be used.
+    /// Why it cannot be used.
     pub trouble: Option<String>,
     /// How the user can solve that problem, if known.
     pub remedy: Option<Remedy>,
@@ -454,7 +463,7 @@ pub struct Choice {
     pub metered: bool,
     /// Context window size in tokens, if configured in the route.
     pub context_tokens: Option<u64>,
-    /// The name with which it can be added, if the role doesn't allow it yet.
+    /// The name with which it can be added, if the role does not allow it yet.
     pub add: Option<String>,
     /// Whether it can be used after removing the pinned effort.
     pub only_effort: bool,
@@ -469,7 +478,7 @@ pub struct Choice {
     pub web: bool,
     /// Whether the role has a search service configured.
     pub search: bool,
-    /// Whether a route can be used, and why not or what can't be checked offline.
+    /// Whether a route can be used, and why not or what cannot be checked offline.
     pub readiness: Readiness,
     pub readiness_note: Option<String>,
 }
@@ -503,13 +512,13 @@ pub enum Remedy {
     Run(&'static str),
     /// Correct a settings file, which is named in the error.
     EditFile,
-    /// The role can't be used in this directory.
+    /// The role cannot be used in this directory.
     OtherRole,
     /// The programs of this version were removed, for example by an upgrade.
     Restart,
 }
 
-/// Why a new thread can't be started.
+/// Why a new thread cannot be started.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartProblem {
     pub why: String,
@@ -535,7 +544,7 @@ pub struct ForkPoint {
 pub struct Diff {
     /// The beginning of the message that started the turn.
     pub asked: Option<String>,
-    /// Whether the changes are still in place, and what undo doesn't restore.
+    /// Whether the changes are still in place, and what undo does not restore.
     pub about: Vec<String>,
     pub patch: String,
     /// The ID of the change, if it can be undone.
@@ -629,7 +638,7 @@ pub struct SettingReset {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingChoice {
     pub value: String,
-    /// The value of the whole setting after this choice. `None` if a role can't be without it.
+    /// The value of the whole setting after this choice. `None` if a role cannot be without it.
     pub sets: Option<String>,
     pub description: String,
     pub on: bool,
@@ -637,7 +646,8 @@ pub struct SettingChoice {
     pub extends: Option<String>,
     /// Settings that also change when this choice is removed, for example `Worker models`.
     pub removes_from: Vec<String>,
-    /// For a route or search service: whether it can be used, and why not or what can't be checked offline.
+    /// For a route or search service: whether it can be used, and why not or what cannot be
+    /// checked offline.
     pub readiness: Readiness,
     pub readiness_note: Option<String>,
 }
@@ -650,8 +660,8 @@ pub struct RolePage {
     pub settings: Vec<Setting>,
     /// The roles that inherit from it and change with it.
     pub followers: Vec<String>,
-    /// Whether it is defined in one of the user's own files. Otherwise, changing it creates such a file,
-    /// except for project roles, which can't be changed.
+    /// Whether it is defined in one of the user's own files. Otherwise, changing it creates such a
+    /// file, except for project roles, which cannot be changed.
     pub is_user_role: bool,
     pub project: bool,
     /// The role whose settings this role inherits, if any.
@@ -717,17 +727,20 @@ pub struct McpPage {
     pub ignored_project_configs: Vec<String>,
 }
 
-/// Saved reading position and selection for one destination, persisted across thread switches and restarts.
+/// Saved reading position and selection for one destination, persisted across thread switches
+/// and restarts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedView {
     pub scroll: usize,
     pub selection: Option<String>,
     pub mark: Option<usize>,
-    /// Optional sub-page destination within a thread (such as `all` or `turn:3`), restored by `/fg` or `Ctrl-X`.
+    /// Optional sub-page destination within a thread (such as `all` or `turn:3`), restored by `/fg`
+    /// or `Ctrl-X`.
     pub page: Option<String>,
 }
 
-/// Persistent UI session state (stored separately from thread journals in `~/.local/state/skein/drafts/`).
+/// Persistent UI session state, stored separately from thread journals in
+/// `~/.local/state/skein/session.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionState {
     pub backgrounded: Vec<String>,
@@ -751,12 +764,12 @@ pub trait World {
     fn log(&self) -> Option<PathBuf> {
         None
     }
-    /// The file has grown, or requested data has arrived. Returns `true` if previous events may have been
-    /// replaced.
+    /// The file has grown, or requested data has arrived. Returns `true` if previous events may
+    /// have been replaced.
     fn wake(&mut self) -> Result<bool, String> {
         Ok(false)
     }
-    /// Refresh the state of all threads, if they aren't updated automatically.
+    /// Refresh the state of all threads, if they are not updated automatically.
     fn refresh_threads(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -779,7 +792,7 @@ pub trait World {
     fn is_reading(&self) -> bool {
         false
     }
-    /// The number of conversations that can't be searched.
+    /// The number of conversations that cannot be searched.
     fn unread(&self) -> usize {
         0
     }
@@ -795,8 +808,8 @@ pub trait World {
     fn page(&self, _who: &str, _file: &str) -> Result<Option<(String, String)>, String> {
         Err("Pages are not available here.".into())
     }
-    /// Fetch several pages. The default reads them one after another; implementations may read them in
-    /// parallel. The result has the same order as `requests`.
+    /// Fetch several pages. The default reads them one after another; implementations may read them
+    /// in parallel. The result has the same order as `requests`.
     fn pages(
         &self,
         requests: &[(String, String)],
@@ -811,7 +824,7 @@ pub trait World {
     fn diff(&self, _who: &str) -> Result<Diff, String> {
         Err("Changes are not available here.".into())
     }
-    /// Why an action isn't possible here, and what to do instead.
+    /// Why an action is not possible here, and what to do instead.
     fn refuses(&self, _act: &Act) -> Option<String> {
         None
     }
@@ -835,12 +848,12 @@ pub trait World {
     fn role_of(&self, _who: &str) -> Option<String> {
         None
     }
-    /// The role selected for the next thread, if it isn't the default one.
+    /// The role selected for the next thread, if it is not the default role.
     fn role(&self) -> Option<String> {
         None
     }
-    /// Load the roles before they are displayed. `folder`: the directory of the thread, if it isn't the
-    /// current one.
+    /// Load the roles before they are displayed. `folder`: the directory of the thread, if it is
+    /// not the current directory.
     fn need_roles(&mut self, _folder: Option<&str>) -> Result<(), String> {
         Ok(())
     }
@@ -881,8 +894,8 @@ pub trait World {
     ) -> Result<(), String> {
         Err("This is not supported here.".into())
     }
-    /// Change settings of a role in one atomic operation, optionally pruning removed routes from dependent
-    /// settings.
+    /// Change settings of a role in one atomic operation, optionally pruning removed routes from
+    /// dependent settings.
     fn set_role_pruned(
         &mut self,
         name: &str,
@@ -893,13 +906,14 @@ pub trait World {
     ) -> Result<(), String> {
         self.set_role(name, folder, like, changes)
     }
-    /// Load both allowed and disallowed routes for the `/model` menu in one step, returning disallowed
-    /// routes and the role that can grant them.
+    /// Load both allowed and disallowed routes for the `/model` menu in one step, returning
+    /// disallowed routes and the role that can grant them.
     fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
         self.need_routes(who)?;
         Ok(Default::default())
     }
-    /// Allow a role to use a model, specified as a route name or `model@provider`, with an optional tier.
+    /// Allow a role to use a model, specified as a route name or `model@provider`, with an
+    /// optional tier.
     fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {
         Err("This is not supported here.".into())
     }
@@ -930,8 +944,8 @@ pub trait World {
     fn recent(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Open a file of a role in the user's editor. If it isn't one of the user's own roles, a copy is created
-    /// first.
+    /// Open a file of a role in the user's editor. If it is not one of the user's own roles, a copy
+    /// is created first.
     fn write_role(
         &self,
         _name: &str,

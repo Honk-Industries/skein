@@ -1,5 +1,6 @@
-//! Skein's application: the thread list, conversations and their sources. It obtains all data through the
-//! `World` trait. `skein.rs` contains the real implementation, and the tests provide a simulated one.
+//! Skein's application: the thread list, conversations and their sources. It obtains all data
+//! through the `World` trait. `skein.rs` contains the real implementation, and the tests provide a
+//! simulated one.
 
 pub mod app;
 pub mod cited;
@@ -19,8 +20,8 @@ pub mod term;
 pub mod text;
 pub mod view;
 
-/// The slash commands. Those that also exist as `skein` subcommands have the same meaning, but some have
-/// different names there.
+/// The slash commands. Those that also exist as `skein` subcommands have the same meaning, but some
+/// have different names there.
 pub struct Verb {
     pub group: &'static str,
     pub name: &'static str,

@@ -19,7 +19,8 @@ impl App {
             self.role_switch_key(key);
             return Ok(false);
         }
-        // On pages, letter keys navigate. Only keys with the same meaning everywhere are handled below.
+        // On pages, letter keys navigate. Only keys with the same meaning everywhere are
+        // handled below.
         if !self.typing() {
             if let Some(leaves) = self.page_key(&key)? {
                 return Ok(leaves);
@@ -50,8 +51,8 @@ impl App {
     }
 
     pub(super) fn any_key(&mut self, key: Key, had_note: bool) -> Result<bool, String> {
-        // If there is a list below the input line, these keys move its selection. Otherwise, they navigate
-        // the input history, as in a shell.
+        // If there is a list below the input line, these keys move its selection. Otherwise, they
+        // navigate the input history, as in a shell.
         let lists = self.has_command_list();
         let key = match key {
             Key::Ctrl('p') => Key::Up,
@@ -239,9 +240,9 @@ impl App {
             Key::Esc => self.back(),
             Key::Up => self.move_vertically(-1),
             Key::Down => self.move_vertically(1),
-            // Earlier output is in the terminal's scrollback, and the complete conversation is available as a
-            // page.
-            // Many laptops have no Page Up key. On pages, Ctrl-B scrolls up too.
+            // Earlier output is in the terminal's scrollback, and the complete conversation is
+            // available as a page. Many laptops have no Page Up key. On pages, Ctrl-B scrolls
+            // up too.
             Key::PageUp | Key::Ctrl('b')
                 if matches!(self.destination(), Destination::Talk(_))
                     && (empty || key == Key::PageUp) =>
@@ -571,8 +572,8 @@ impl App {
         }
     }
 
-    /// The selected entry or, if it isn't visible, the scroll offset. Also returns its position on the
-    /// screen.
+    /// The selected entry or, if it is not visible, the scroll offset. Also returns its position
+    /// on the screen.
     pub(super) fn scroll_anchor(&self) -> Option<(Result<Target, usize>, usize)> {
         let (page, frame) = (self.page()?, self.stack.last()?);
         let height = self.body_height();
@@ -703,7 +704,8 @@ impl App {
         self.note = done.and(looked).err().or(self.note.take());
     }
 
-    /// Run the guided Parallel search setup in the terminal, reload roles, and open Web search for selection.
+    /// Run the guided Parallel search setup in the terminal, reload roles, and open Web search
+    /// for selection.
     pub(super) fn run_search_setup(&mut self) {
         let role_destination = match self.destination() {
             Destination::Role(who, name) => Some((who.clone(), name.clone())),
@@ -770,7 +772,7 @@ impl App {
     }
 
     pub(super) fn show_role(&mut self, who: Option<String>, name: String) {
-        // The selection in the list doesn't apply to the page.
+        // The selection in the list does not apply to the page.
         self.selected_index = None;
         let destination = Destination::Role(who, name);
         if *self.destination() == destination {
@@ -791,8 +793,8 @@ impl App {
             }
             return Ok(());
         }
-        // While the thread is working, Tab also sends a message to be read after the work, so complete only
-        // paths in that case.
+        // While the thread is working, Tab also sends a message to be read after the work, so
+        // complete only paths in that case.
         let waits = matches!(
             self.available_action(true).0,
             EnterAction::Act(Act::Tell { after: true, .. })
@@ -813,7 +815,7 @@ impl App {
                 };
                 if let Some((replacement, whole)) = pick {
                     let editor = self.editor();
-                    // Don't add a space if there already is one.
+                    // Do not add a space if one is already present.
                     let space = whole && !editor.text[editor.at..].starts_with(char::is_whitespace);
                     let text = format!("{replacement}{}", if space { " " } else { "" });
                     let to = editor.at;
@@ -841,7 +843,7 @@ impl App {
                 return Ok(());
             }
         }
-        // The selected entry, as in every menu.
+        // Use the entry selected in the list, as in every menu.
         if let Some(word) = self.bare_command().map(str::to_string) {
             let fits = self.matching_commands(&word);
             if let Some(v) = fits.get(self.selected_command(&word, &fits)) {
@@ -908,7 +910,8 @@ impl App {
         }
         let discloses =
             matches!(&what, EnterAction::Act(act) if self.required_notice(act).is_some());
-        // If a digit and Enter arrive together, they were pasted and not deliberately typed.
+        // A digit and Enter that arrive together were pasted rather than typed, and a hint that
+        // has just appeared or moved has not been read. Neither confirms the choice.
         if (what.requires_visible_hint() || discloses)
             && (self.term.burst
                 || hint != self.hint
@@ -930,7 +933,7 @@ impl App {
         let line = self.line().trim().to_string();
         let done = |app: &mut Self| {
             if !line.is_empty() {
-                // Navigation commands aren't added to the input history.
+                // Navigation commands are not added to the input history.
                 app.save_replaced_text();
                 if !picture::is_command(&line)
                     || ["/with ", "/queue ", "/new "]
@@ -1062,7 +1065,7 @@ impl App {
             EnterAction::Goose => {
                 done(self);
                 self.goose.here = !self.goose.here;
-                // If the setting can't be saved, the hint would be incorrect.
+                // If the setting cannot be saved, the hint would be incorrect.
                 if let Err(error) = goose::keep(self.goose.here) {
                     let so = if self.goose.here { "back" } else { "away" };
                     self.note = Some(format!(
@@ -1085,8 +1088,8 @@ impl App {
         Ok(false)
     }
 
-    /// Whether the cursor sits at the end of a draft immediately after a single trailing backslash (`\`),
-    /// which turns Enter into a newline fallback for terminals without Shift-Enter.
+    /// Whether the cursor sits at the end of a draft immediately after a single trailing backslash
+    /// (`\`), which turns Enter into a newline fallback for terminals without Shift-Enter.
     fn trailing_backslash(&self) -> bool {
         let Some(editor) = self.drafts.get(&self.draft_key()) else {
             return false;
