@@ -50,6 +50,13 @@ Prefer existing dependencies, operating system primitives, and simple control
 flow. Keep changes focused. Add abstractions only for demonstrated needs.
 Preserve unrelated work. Let actual use guide further development.
 
+Review computational complexity across complete execution paths, including
+transitive function calls. Avoid repeated parsing, resolution, verification,
+and traversal of unchanged inputs. Reuse derived state within an explicit
+validity scope. Prefer linear algorithms where practical. Eliminate redundant
+work before introducing parallelism. Preserve integrity, freshness, and
+concurrency guarantees.
+
 Report consequential assumptions, results, and open issues. Stop when
 progress requires an owner decision or practical feedback.
 
@@ -77,6 +84,10 @@ Use mocks. Run simulated web and search tests only in debug builds. Release
 builds can send real requests. Add regression tests for fixes. Preserve tests
 of guarantees. Cite the relevant IDs above each test, for example
 `// DESIGN.md WEB-04`. Use `#` for Python tests.
+
+Test scaling when work depends on input size or collection cardinality.
+Prefer deterministic operation counts over wall-clock assertions. Measure
+performance changes against a representative baseline.
 
 Before a push or milestone, run the checks for each affected area.
 For ordinary pushes, choose equivalent checks if needed and reuse results
