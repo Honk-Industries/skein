@@ -116,14 +116,14 @@ pub(crate) const LIVE_SUBAGENT_WRAPPER: SubagentWrapper = SubagentWrapper {
 /// Select the wrapper for rendering user-requested subagent results.
 ///
 /// Only historical `PromptVersion::V1` reconstruction may emit legacy `"helper"` wording.
-/// Live `PromptVersion::V2` requests always use `LIVE_SUBAGENT_WRAPPER`.
+/// V2 and V3 requests always use `LIVE_SUBAGENT_WRAPPER`.
 pub(crate) fn wrapper_for_request(
     arguments: &str,
     version: PromptVersion,
 ) -> &'static SubagentWrapper {
     match version {
         PromptVersion::V1 => historical::subagent_wrapper(arguments),
-        PromptVersion::V2 => &LIVE_SUBAGENT_WRAPPER,
+        PromptVersion::V2 | PromptVersion::V3 => &LIVE_SUBAGENT_WRAPPER,
     }
 }
 
@@ -131,7 +131,7 @@ pub(crate) fn wrapper_for_request(
 pub(crate) fn tag_escape_prefixes(tag: &str, version: PromptVersion) -> &'static [&'static str] {
     match version {
         PromptVersion::V1 => historical::tag_escape_prefixes(tag),
-        PromptVersion::V2 => &["</", "<user", "<stdin", "<subagent", "<helper"],
+        PromptVersion::V2 | PromptVersion::V3 => &["</", "<user", "<stdin", "<subagent", "<helper"],
     }
 }
 

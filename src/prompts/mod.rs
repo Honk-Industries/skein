@@ -5,7 +5,7 @@
 //!
 //! Historical request reconstruction (`PromptVersion::V1`) is isolated in `historical` so that
 //! previously recorded `ModelRequest.request_sha256` digests remain verifiable while live
-//! requests always render with `PromptVersion::CURRENT` (`V2`).
+//! requests always render with `PromptVersion::CURRENT` (`V3`).
 
 pub(crate) mod errors;
 pub(crate) mod historical;
@@ -29,13 +29,20 @@ pub enum PromptVersion {
     /// Frozen pre-versioning historical templates used to verify requests recorded before
     /// `prompt_version` existed. Never used as the default live rendering path.
     V1 = 1,
-    /// Current live rendering templates in conventional technical English.
+    /// First version with conventional technical English.
     V2 = 2,
+    /// Omit unfinished subagent text from both forms of delegation.
+    V3 = 3,
 }
 
 impl PromptVersion {
     /// The version stamped onto all newly constructed live model requests.
-    pub const CURRENT: Self = Self::V2;
+    pub const CURRENT: Self = Self::V3;
+
+    /// Only historical requests included partial subagent responses.
+    pub(crate) fn includes_drafts(self) -> bool {
+        matches!(self, Self::V1 | Self::V2)
+    }
 
     pub const fn as_u64(self) -> u64 {
         self as u64
@@ -60,6 +67,7 @@ impl PromptVersion {
         match raw.as_u64() {
             Some(1) => Ok(Self::V1),
             Some(2) => Ok(Self::V2),
+            Some(3) => Ok(Self::V3),
             _ => Err(format!("unsupported prompt_version: {raw}")),
         }
     }
@@ -73,10 +81,10 @@ mod tests {
     fn live_version_is_stamped_explicitly_and_is_not_v1() {
         let mut params = json!({"model": "test"});
         PromptVersion::stamp_live(&mut params);
-        assert_eq!(params[PROMPT_VERSION_PARAM], json!(2));
+        assert_eq!(params[PROMPT_VERSION_PARAM], json!(3));
         assert_eq!(
             PromptVersion::from_recorded_params(&params),
-            Ok(PromptVersion::V2)
+            Ok(PromptVersion::V3)
         );
         assert_ne!(PromptVersion::CURRENT, PromptVersion::V1);
     }
@@ -101,7 +109,7 @@ mod tests {
         );
         for invalid in [
             json!(0),
-            json!(3),
+            json!(4),
             json!(99),
             json!(-1),
             json!("2"),

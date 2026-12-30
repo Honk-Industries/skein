@@ -1324,7 +1324,9 @@ pub(crate) fn turns_for(
                     let is_out = at.is_some_and(|at| i + 1 + at < short);
                     Turn::Answer(
                         c,
-                        if is_out {
+                        if c.function.name == crate::subagents::NAME {
+                            crate::subagents::for_model(whole, version)
+                        } else if is_out {
                             shortened_for(&whole, by_user, version).unwrap_or(whole)
                         } else {
                             whole

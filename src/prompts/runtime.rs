@@ -2,7 +2,7 @@
 //!
 //! Each versioned helper dispatches explicitly on `PromptVersion`:
 //! - `PromptVersion::V1` delegates to `super::historical` for frozen historical replay.
-//! - `PromptVersion::V2` renders the current live wording.
+//! - V2 and V3 share the same notices.
 
 use super::{historical, PromptVersion};
 
@@ -31,7 +31,7 @@ pub(crate) fn shortened_output(
 ) -> String {
     match version {
         PromptVersion::V1 => historical::shortened_output(lines, bytes, omitted_bytes, by_user),
-        PromptVersion::V2 => {
+        PromptVersion::V2 | PromptVersion::V3 => {
             let more = omitted_bytes.map_or(String::new(), |n| {
                 format!(", plus {n} previously truncated bytes")
             });
@@ -47,7 +47,7 @@ pub(crate) fn shortened_output(
 pub(crate) fn omitted_images(names: &[&str], by_user: bool, version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::omitted_images(names, by_user),
-        PromptVersion::V2 => {
+        PromptVersion::V2 | PromptVersion::V3 => {
             let actor = if by_user { "the user" } else { "Skein" };
             format!(
                 "\n\n[from Skein: {actor} omitted the attached images to free context: {}]",
@@ -61,7 +61,7 @@ pub(crate) fn omitted_images(names: &[&str], by_user: bool, version: PromptVersi
 pub(crate) fn undone_changes(asked: &str, files: &[String], version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::undone_changes(asked, files),
-        PromptVersion::V2 => format!(
+        PromptVersion::V2 | PromptVersion::V3 => format!(
             "[from Skein, not from the user: the file changes from {asked:?} were undone. The following files \
              were restored to their previous state: {}]",
             files.join(", ")
@@ -73,7 +73,9 @@ pub(crate) fn undone_changes(asked: &str, files: &[String], version: PromptVersi
 pub(crate) fn user_urls_prefix(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::USER_URLS_PREFIX,
-        PromptVersion::V2 => "[from Skein: URLs provided by the user that you can open by number]",
+        PromptVersion::V2 | PromptVersion::V3 => {
+            "[from Skein: URLs provided by the user that you can open by number]"
+        }
     }
 }
 
@@ -81,7 +83,7 @@ pub(crate) fn user_urls_prefix(version: PromptVersion) -> &'static str {
 pub(crate) fn claude_code_intro(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTRO,
-        PromptVersion::V2 => {
+        PromptVersion::V2 | PromptVersion::V3 => {
             "Conversation history follows. <user> contains messages from the user. <assistant> contains \
              previous assistant responses, tool calls, and tool results. Respond to the final <user> \
              message without emitting these XML tags."
@@ -93,6 +95,8 @@ pub(crate) fn claude_code_intro(version: PromptVersion) -> &'static str {
 pub(crate) fn claude_code_interrupted(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTERRUPTED,
-        PromptVersion::V2 => "The previous turn was interrupted here. Continue from this point.",
+        PromptVersion::V2 | PromptVersion::V3 => {
+            "The previous turn was interrupted here. Continue from this point."
+        }
     }
 }

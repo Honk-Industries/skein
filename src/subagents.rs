@@ -384,6 +384,10 @@ pub(crate) fn results_with_question(
         });
         let said = match (&result.answer, &result.unfinished) {
             (Some(answer), _) => answer.clone(),
+            (None, _) if !version.includes_drafts() => {
+                let why = result.why.as_deref().unwrap_or(wrapper.no_answer);
+                format!("{}: {why}", result.state)
+            }
             (None, unfinished) => {
                 let why = result.why.as_deref().unwrap_or(wrapper.no_answer);
                 format!(
@@ -407,6 +411,30 @@ pub(crate) fn results_with_question(
         );
     }
     out
+}
+
+/// Render a delegate receipt for the model. Keep the original journal bytes for the UI and
+/// historical request hashes. Receipts can contain both successful and interrupted workers.
+pub(crate) fn for_model(content: String, version: crate::prompts::PromptVersion) -> String {
+    if version.includes_drafts() {
+        return content;
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&content) else {
+        return json!({"error": "invalid delegate result"}).to_string();
+    };
+    let mut changed = false;
+    for key in ["subagents", "helpers"] {
+        if let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                changed |= item.remove("unfinished").is_some();
+            }
+        }
+    }
+    if changed {
+        value.to_string()
+    } else {
+        content
+    }
 }
 
 /// The results in the recorded output of a call.
@@ -1657,6 +1685,23 @@ mod tests {
         for key in ["helpers", "subagents"] {
             let value = serde_json::from_str(&output(key)).unwrap();
             assert_eq!(results_of(&value).len(), 2, "{key}");
+        }
+    }
+
+    // DESIGN.md SUB-05
+    #[test]
+    fn failed_drafts_are_only_rendered_for_replay() {
+        use crate::prompts::PromptVersion;
+        let sent = call(json!({"subagents": [{"name":"a","task":"Check"}]}));
+        for key in ["helpers", "subagents"] {
+            let back = json!({key:[{"name":"a","state":"failed","why":"timed out","unfinished":"PRIVATE_DRAFT"}]}).to_string();
+            let render = |v| results_with_question(&sent, &back, "What happened?", v);
+            for v in [PromptVersion::V1, PromptVersion::V2] {
+                assert!(render(v).contains("failed: timed out\nPRIVATE_DRAFT"));
+            }
+            let live = render(PromptVersion::CURRENT);
+            assert!(live.contains("failed: timed out"));
+            assert!(!live.contains("PRIVATE_DRAFT"), "{live}");
         }
     }
 }

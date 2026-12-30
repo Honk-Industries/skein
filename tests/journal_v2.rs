@@ -559,10 +559,10 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// Historical V1 requests (recorded without `prompt_version`) must keep their exact rendered
-/// hashes across all three transports, while newly stamped V2 requests render with clean live
+/// hashes across all three transports, while recorded V2 requests render with clean live
 /// templates and never emit legacy `"helper"` wording.
 #[test]
-fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
+fn historical_v1_and_v2_rendering_stay_separated() {
     use skein::journal::{ModelRequest, Speaker, ToolResult};
     use skein::money::{BillingOutcome, PicoUsd};
     use skein::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
@@ -690,10 +690,9 @@ fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
             })),
         });
 
-        // Live V2 intent on the exact same historical records: never emits legacy helper wording,
+        // Recorded V2 intent on the exact same historical records: never emits legacy helper wording,
         // strips `prompt_version` from wire JSON, and omits Claude's V1 bound reasoning.
-        let mut v2_params = json!({"model": "claude-sonnet-5-6"});
-        skein::prompts::PromptVersion::stamp_live(&mut v2_params);
+        let v2_params = json!({"model": "claude-sonnet-5-6", "prompt_version":2});
         let v2_body = journal::request(api, url, Some("sys"), &v2_params, &records).unwrap();
         let v2_json: Value = serde_json::from_slice(&v2_body).unwrap();
         assert!(
@@ -731,5 +730,56 @@ fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
 
         // Remove the records added for this transport before the next transport check.
         records.truncate(v1_index);
+    }
+}
+
+// DESIGN.md SUB-05
+#[test]
+fn model_delegation_keeps_drafts_in_historical_requests_only() {
+    use skein::journal::ToolResult;
+    use skein::money::BillingOutcome;
+    use skein::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
+    let call = ToolCall {
+        id: "job".into(),
+        kind: "function".into(),
+        function: ToolCallFunction {
+            name: "delegate".into(),
+            arguments: "{}".into(),
+        },
+    };
+    let mut model = ModelReply::without_reply(
+        ReplyStatus::Completed,
+        BillingOutcome::NotMetered,
+        String::new(),
+    );
+    model.error = None;
+    model.tool_calls.push(call.clone());
+    let records = [
+        Record::Receipt { id:"model".into(), duration_ms:1, outcome:Outcome::Model(Box::new(model)) },
+        Record::Intent { id:"tool".into(), effect:Effect::Tool(call) },
+        Record::Receipt { id:"tool".into(), duration_ms:1, outcome:Outcome::Tool(ToolResult {
+            ran:true, error:None, used:None,
+            content:json!({"subagents":[{"name":"a","state":"stopped","unfinished":"DRAFT_317"},{"name":"b","state":"finished","answer":"FINAL_491"}]}).to_string(),
+        })},
+    ];
+    for api in [Api::Chat, Api::Responses, Api::ClaudeCode] {
+        let render = |params: &Value| {
+            String::from_utf8(
+                journal::request(api, "https://example.com", None, params, &records).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut params = json!({"model":"mock"});
+        for version in [1, 2] {
+            params["prompt_version"] = json!(version);
+            assert!(render(&params).contains("DRAFT_317"), "{api:?} V{version}");
+        }
+        skein::prompts::PromptVersion::stamp_live(&mut params);
+        let live = render(&params);
+        assert!(
+            live.contains("FINAL_491") && live.contains("stopped"),
+            "{live}"
+        );
+        assert!(!live.contains("DRAFT_317"), "{live}");
     }
 }
