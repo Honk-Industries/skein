@@ -11,6 +11,13 @@
                                                  print a Homebrew formula for macOS on Apple silicon
     scripts/release.py --write-tap DIR ARCHIVE [--url URL | --github] [--tag TAG]
                                                  write Formula/skein.rb into a Homebrew tap checkout
+    scripts/release.py --archive-name VERSION TARGET
+                                                 print the release archive name
+    scripts/release.py --sha256 FILE              print a file's SHA-256 digest
+    scripts/release.py --verify-sums SUMS ARCHIVE DIGEST [--label LABEL]
+                                                 verify SHA256SUMS against an archive digest
+    scripts/release.py --verify-release FILE TAG ARCHIVE
+                                                 verify GitHub release metadata for a tag and archive
 
 Archive builds use committed files from `git archive`. The archive contains `bin` and `share`,
 with no directory entries (preserving symlinks like `~/.local/bin`) and nothing from settings,
@@ -111,6 +118,15 @@ def require_clean_tree(root=ROOT):
         sys.exit(f"release: working tree is not clean; commit or stash changes first:\n{status}")
 
 
+class SumsError(Exception):
+    """A malformed or conflicting SHA256SUMS entry."""
+
+    def __init__(self, kind, detail):
+        super().__init__(detail)
+        self.kind = kind
+        self.detail = detail
+
+
 def _parse_sha256sums(text, source_label):
     """Parse SHA256SUMS into `{filename: digest}`, rejecting malformed or conflicting lines."""
     entries = {}
@@ -119,12 +135,75 @@ def _parse_sha256sums(text, source_label):
             continue
         match = re.fullmatch(r"([0-9a-f]{64})  (\S+)", raw)
         if not match:
-            sys.exit(f"release: {source_label} line {lineno} is not a valid SHA-256 entry: {raw!r}")
+            raise SumsError(
+                "malformed",
+                f"{source_label} line {lineno} is not a valid SHA-256 entry: {raw!r}",
+            )
         digest, name = match.groups()
         if name in entries and entries[name] != digest:
-            sys.exit(f"release: {source_label} contains conflicting digests for {name}")
+            raise SumsError(
+                "conflict",
+                f"{source_label} contains conflicting digests for {name}",
+            )
         entries[name] = digest
     return entries
+
+
+def sha256_file(path):
+    """Return the lowercase SHA-256 digest of a file."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def archive_name(version, target):
+    """Return the archive name for a workspace version and Rust target triple."""
+    validate_version(version)
+    arch, system = target.split("-", 1)
+    return (
+        f"skein-{version}-{NAMES.get(system, system)}-"
+        f"{'arm64' if arch == 'aarch64' else arch}.tar.gz"
+    )
+
+
+def verify_sha256sums(sums_path, archive_name, expected_digest, label=None):
+    """Require a checksum file to contain exactly the expected archive digest."""
+    label = label or str(sums_path)
+    try:
+        text = Path(sums_path).read_text(encoding="utf-8")
+    except OSError as exc:
+        sys.exit(f"release: could not read {label}: {exc}")
+    try:
+        entries = _parse_sha256sums(text, label)
+    except SumsError as exc:
+        if exc.kind == "malformed":
+            sys.exit(f"release: {label} contains a malformed SHA-256 entry")
+        sys.exit(f"release: {label} contains conflicting digests")
+    if entries.get(archive_name) != expected_digest:
+        sys.exit(f"release: {label} does not match rebuilt archive ({expected_digest})")
+
+
+def verify_release_metadata(metadata_path, tag, archive_name):
+    """Require an existing GitHub release to be published and contain its required assets."""
+    try:
+        metadata = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.exit(f"release: could not read GitHub release metadata for {tag}: {exc}")
+    if not isinstance(metadata, dict):
+        sys.exit(f"release: GitHub release metadata for {tag} is not an object")
+    if metadata.get("isDraft"):
+        sys.exit(
+            f"release: existing GitHub release {tag} is still a draft; "
+            "delete or finish it before publishing"
+        )
+    assets = metadata.get("assets", [])
+    if not isinstance(assets, list):
+        sys.exit(f"release: GitHub release metadata for {tag} has invalid assets")
+    names = {asset.get("name") for asset in assets if isinstance(asset, dict)}
+    missing = sorted({archive_name, "SHA256SUMS"} - names)
+    if missing:
+        sys.exit(
+            f"release: existing GitHub release {tag} is missing required asset(s): "
+            + ", ".join(missing)
+        )
 
 
 def bump(new_version, root=ROOT):
@@ -226,24 +305,26 @@ def make(out, target, twice, revision="HEAD", root=ROOT):
         if differ := [f for f in files if files[f] != other[f]]:
             sys.exit(f"release: these files differ between two builds: {', '.join(differ)}")
         print("built twice: identical")
-    arch, system = target.split("-", 1)
-    top = f"skein-{version}-{NAMES.get(system, system)}-{'arm64' if arch == 'aarch64' else arch}"
+    top = archive_name(version, target).removesuffix(".tar.gz")
     data = pack(files, top, when)
     out.mkdir(parents=True, exist_ok=True)
     archive = out / f"{top}.tar.gz"
     archive.write_bytes(data)
     # In the format of shasum -c and sha256sum -c, for all archives in the directory.
-    sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(out.glob("skein-*.tar.gz")))
+    sums = "".join(f"{sha256_file(f)}  {f.name}\n" for f in sorted(out.glob("skein-*.tar.gz")))
     (out / "SHA256SUMS").write_text(sums)
-    print(f"{archive}: {len(data):,} bytes\n{hashlib.sha256(data).hexdigest()}")
+    print(f"{archive}: {len(data):,} bytes\n{sha256_file(archive)}")
     return archive
 
 
 def archive_sha256(archive):
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    digest = sha256_file(archive)
     sums = archive.parent / "SHA256SUMS"
     if sums.exists():
-        entries = _parse_sha256sums(sums.read_text(encoding="utf-8"), str(sums))
+        try:
+            entries = _parse_sha256sums(sums.read_text(encoding="utf-8"), str(sums))
+        except SumsError as exc:
+            sys.exit(f"release: {exc.detail}")
         if entries.get(archive.name) != digest:
             sys.exit(f"release: SHA256SUMS does not match {archive.name} ({digest})")
     return digest
@@ -327,6 +408,11 @@ if __name__ == "__main__":
     ap.add_argument("--formula", action="store_true")
     ap.add_argument("--write-tap", type=Path, default=None, metavar="DIR", help="write Formula/skein.rb into a tap checkout")
     ap.add_argument("--bump", default=None, metavar="X.Y.Z", help="bump [workspace.package] version in Cargo.toml and Cargo.lock")
+    ap.add_argument("--archive-name", nargs=2, metavar=("VERSION", "TARGET"), help="print the release archive name")
+    ap.add_argument("--sha256", type=Path, metavar="FILE", help="print a file's SHA-256 digest")
+    ap.add_argument("--verify-sums", nargs=3, metavar=("SUMS", "ARCHIVE", "DIGEST"), help="verify SHA256SUMS against an archive digest")
+    ap.add_argument("--label", default=None, help="label for --verify-sums diagnostics")
+    ap.add_argument("--verify-release", nargs=3, metavar=("FILE", "TAG", "ARCHIVE"), help="verify GitHub release metadata")
     ap.add_argument("--github", action="store_true", help="use the tagged GitHub release URL in the formula")
     ap.add_argument("--tag", default=None, help="expected release tag (e.g. v0.2.0)")
     ap.add_argument("--url", help="the address of the archive, if not the local file")
@@ -337,6 +423,18 @@ if __name__ == "__main__":
         sys.exit()
     if a.bump is not None:
         bump(a.bump)
+        sys.exit()
+    if a.archive_name is not None:
+        print(archive_name(*a.archive_name))
+        sys.exit()
+    if a.sha256 is not None:
+        print(sha256_file(a.sha256))
+        sys.exit()
+    if a.verify_sums is not None:
+        verify_sha256sums(*a.verify_sums, label=a.label)
+        sys.exit()
+    if a.verify_release is not None:
+        verify_release_metadata(*a.verify_release)
         sys.exit()
     if a.place is None:
         ap.error("place is required unless --bump or --version is specified")

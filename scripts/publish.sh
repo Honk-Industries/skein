@@ -97,36 +97,6 @@ require_candidate() {
 	fi
 }
 
-verify_sha256sums_file() {
-	sums_file="$1"
-	target_name="$2"
-	expected_digest="$3"
-	label="$4"
-	rc=0
-	awk -v target="$target_name" -v expected="$expected_digest" '
-		NF == 0 { next }
-		{
-			if (length($0) < 67 || substr($0, 65, 2) != "  ") { err = 10; exit 10 }
-			digest = substr($0, 1, 64)
-			name = substr($0, 67)
-			if (digest !~ /^[0-9a-f]+$/ || name == "" || name ~ /[[:space:]]/) { err = 10; exit 10 }
-			if ((name in seen) && seen[name] != digest) { err = 11; exit 11 }
-			seen[name] = digest
-		}
-		END {
-			if (err) { exit err }
-			if (!(target in seen) || seen[target] != expected) { exit 12 }
-		}
-	' "$sums_file" || rc=$?
-	case "$rc" in
-		0) return 0 ;;
-		10) die "$label contains a malformed SHA-256 entry" ;;
-		11) die "$label contains conflicting digests" ;;
-		12) die "$label does not match rebuilt archive ($expected_digest)" ;;
-		*) die "could not verify $label" ;;
-	esac
-}
-
 ensure_tag() {
 	tag_name="$1"
 	target_commit="$2"
@@ -172,8 +142,8 @@ ensure_release() {
 	rel_notes="$6"
 	work_room="$7"
 
-	expected_sha=$(shasum -a 256 "$arch_path" | awk '{print $1}')
-	verify_sha256sums_file "$sums_path" "$arch_name" "$expected_sha" "$sums_path"
+	expected_sha=$(python3 -B "$root/scripts/release.py" --sha256 "$arch_path")
+	python3 -B "$root/scripts/release.py" --verify-sums "$sums_path" "$arch_name" "$expected_sha" --label "$sums_path"
 
 	probe_out="$work_room/gh-view.out"
 	probe_err="$work_room/gh-view.err"
@@ -181,23 +151,13 @@ ensure_release() {
 	gh release view "$tag_name" --json isDraft,assets >"$probe_out" 2>"$probe_err" || probe_rc=$?
 	if [ "$probe_rc" -eq 0 ]; then
 		# Existing release: verify it is published (not draft), complete, and byte-identical.
-		python3 -B -c '
-import json, sys
-meta = json.load(open(sys.argv[1], encoding="utf-8"))
-tag, arch = sys.argv[2], sys.argv[3]
-if meta.get("isDraft"):
-    sys.exit(f"publish: existing GitHub release {tag} is still a draft; delete or finish it before publishing")
-names = {a.get("name") for a in meta.get("assets", []) if isinstance(a, dict)}
-missing = sorted({arch, "SHA256SUMS"} - names)
-if missing:
-    sys.exit(f"publish: existing GitHub release {tag} is missing required asset(s): " + ", ".join(missing))
-' "$probe_out" "$tag_name" "$arch_name"
+		python3 -B "$root/scripts/release.py" --verify-release "$probe_out" "$tag_name" "$arch_name"
 
 		verify_dir="$work_room/verify-release"
 		mkdir -p "$verify_dir"
 		gh release download "$tag_name" --pattern "$arch_name" --pattern SHA256SUMS --dir "$verify_dir"
-		verify_sha256sums_file "$verify_dir/SHA256SUMS" "$arch_name" "$expected_sha" "GitHub release $tag_name SHA256SUMS"
-		downloaded_sha=$(shasum -a 256 "$verify_dir/$arch_name" | awk '{print $1}')
+		python3 -B "$root/scripts/release.py" --verify-sums "$verify_dir/SHA256SUMS" "$arch_name" "$expected_sha" --label "GitHub release $tag_name SHA256SUMS"
+		downloaded_sha=$(python3 -B "$root/scripts/release.py" --sha256 "$verify_dir/$arch_name")
 		if [ "$downloaded_sha" != "$expected_sha" ]; then
 			die "existing GitHub release $tag_name archive SHA-256 ($downloaded_sha) does not match rebuilt archive ($expected_sha)"
 		fi
@@ -251,6 +211,7 @@ command -v mandoc >/dev/null 2>&1 || die "mandoc is required to lint skein.1"
 
 version=$(python3 -B "$root/scripts/release.py" --version "$commit")
 tag="v$version"
+archive_name=$(python3 -B "$root/scripts/release.py" --archive-name "$version" "$host")
 
 verify_room=""
 pub_room=""
@@ -284,7 +245,6 @@ require_candidate "$root" "$commit"
 pub_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-publish-XXXXXX")" && pwd -P)
 out_dir="$pub_room/out"
 python3 -B "$root/scripts/release.py" --twice --target "$host" --revision "$commit" "$out_dir"
-archive_name="skein-${version}-macos-arm64.tar.gz"
 archive="$out_dir/$archive_name"
 python3 -B "$root/scripts/test_archive.py" "$archive"
 rb=$(python3 -B "$root/scripts/release.py" --formula --github --tag "$tag" "$archive")

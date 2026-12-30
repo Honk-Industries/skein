@@ -98,6 +98,8 @@ def _make_publish_repo(
         f"#!{sys.executable}\n"
         "import hashlib, json, subprocess, sys\n"
         "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+        "import release as real_release\n"
         f"open({str(build_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "args = sys.argv[1:]\n"
         f"ver = {version!r}\n"
@@ -106,6 +108,23 @@ def _make_publish_repo(
         f"repo_dir = Path({str(repo)!r})\n"
         "if '--version' in args:\n"
         "    print(ver)\n"
+        "    sys.exit(0)\n"
+        "if '--archive-name' in args:\n"
+        "    i = args.index('--archive-name')\n"
+        "    print(real_release.archive_name(args[i + 1], args[i + 2]))\n"
+        "    sys.exit(0)\n"
+        "if '--sha256' in args:\n"
+        "    i = args.index('--sha256')\n"
+        "    print(real_release.sha256_file(Path(args[i + 1])))\n"
+        "    sys.exit(0)\n"
+        "if '--verify-sums' in args:\n"
+        "    i = args.index('--verify-sums')\n"
+        "    label = args[args.index('--label') + 1] if '--label' in args else None\n"
+        "    real_release.verify_sha256sums(args[i + 1], args[i + 2], args[i + 3], label=label)\n"
+        "    sys.exit(0)\n"
+        "if '--verify-release' in args:\n"
+        "    i = args.index('--verify-release')\n"
+        "    real_release.verify_release_metadata(args[i + 1], args[i + 2], args[i + 3])\n"
         "    sys.exit(0)\n"
         "if '--formula' in args:\n"
         "    print(f'class Skein < Formula\\n  version \"{ver}\"\\nend')\n"
@@ -200,6 +219,47 @@ class ReleaseArtifactTests(unittest.TestCase):
                             release.bump(bad, root=root)
                 mock_sub.assert_not_called()
 
+    def test_archive_name_and_checksum_verification_are_authoritative(self):
+        self.assertEqual(
+            release.archive_name("0.5.0", "aarch64-apple-darwin"),
+            "skein-0.5.0-macos-arm64.tar.gz",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "skein-0.5.0-macos-arm64.tar.gz"
+            archive.write_bytes(b"archive")
+            digest = release.sha256_file(archive)
+            sums = root / "SHA256SUMS"
+            sums.write_text(f"{digest}  {archive.name}\n")
+            release.verify_sha256sums(sums, archive.name, digest)
+            release.verify_sha256sums(sums, archive.name, digest, label="GitHub release v0.5.0 SHA256SUMS")
+
+            sums.write_text("not-a-line\n")
+            with self.assertRaisesRegex(SystemExit, "malformed SHA-256 entry"):
+                release.verify_sha256sums(sums, archive.name, digest)
+            sums.write_text(f"{'0' * 64}  {archive.name}\n{digest}  {archive.name}\n")
+            with self.assertRaisesRegex(SystemExit, "conflicting digests"):
+                release.verify_sha256sums(sums, archive.name, digest)
+            sums.write_text(f"{digest}  {archive.name}\n")
+            with self.assertRaisesRegex(SystemExit, "does not match rebuilt archive"):
+                release.verify_sha256sums(sums, archive.name, "0" * 64)
+
+    def test_release_metadata_rejects_draft_missing_assets_and_invalid_json(self):
+        archive = "skein-0.5.0-macos-arm64.tar.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "release.json"
+            path.write_text(json.dumps({"isDraft": True, "assets": []}))
+            with self.assertRaisesRegex(SystemExit, "still a draft"):
+                release.verify_release_metadata(path, "v0.5.0", archive)
+            path.write_text(json.dumps({"isDraft": False, "assets": [{"name": archive}]}))
+            with self.assertRaisesRegex(SystemExit, "missing required asset"):
+                release.verify_release_metadata(path, "v0.5.0", archive)
+            path.write_text(json.dumps({"isDraft": False, "assets": [{"name": archive}, {"name": "SHA256SUMS"}]}))
+            release.verify_release_metadata(path, "v0.5.0", archive)
+            path.write_text("{not json")
+            with self.assertRaisesRegex(SystemExit, "could not read GitHub release metadata"):
+                release.verify_release_metadata(path, "v0.5.0", archive)
+
 
 class PublishShellTests(unittest.TestCase):
     def test_publish_sh_rejects_verification_overrides(self):
@@ -222,7 +282,7 @@ class PublishShellTests(unittest.TestCase):
             # Build a minimal PATH with symlinks to needed tools except mandoc.
             clean_bin = root / "clean-bin"
             clean_bin.mkdir()
-            for tool in ("sh", "dirname", "git", "python3", "sed", "awk", "mktemp", "rm", "mkdir", "shasum", "grep", "cat"):
+            for tool in ("sh", "dirname", "git", "python3", "sed", "awk", "mktemp", "rm", "mkdir", "grep", "cat"):
                 found = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
                 if found:
                     (clean_bin / tool).symlink_to(found)
