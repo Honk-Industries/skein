@@ -73,6 +73,16 @@ Apply these principles without claiming formal compliance.
 - ASD-STE100, Issue 9. Prefer short sentences, active voice, explicit subjects and focused paragraphs. Controlled vocabulary and fixed word counts do not apply.
 - IETF BCP 14 (RFC 2119 and RFC 8174). Use MUST, MUST NOT and MAY for normative guarantees in DESIGN.md. Use ordinary English elsewhere.
 
+### FreeBSD-inspired standards
+
+Adapt [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE), the [FreeBSD Developers' Handbook Policies](https://docs.freebsd.org/en/books/developers-handbook/policies/), and the [FreeBSD Documentation Project Primer — Writing Style](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) to idiomatic Rust rather than C-specific layout; keep `rustfmt` and Clippy authoritative.
+
+- Prefer short, clear lines, conventional names, explicit technical nouns, simple control flow, standard-library facilities, and precise diagnostics.
+- Comments explain non-obvious rationale, invariants, ownership, failure modes, safety, and tradeoffs; do not restate obvious code.
+- Write complete, grammatical technical sentences and wrap readable paragraphs. Avoid personification and ambiguous referents except in the established voices of Gossamer, Frank and Wayne.
+- Follow [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5) conventions in `skein.1`.
+- Follow the [FreeBSD Committer's Guide — Commit Log Messages](https://docs.freebsd.org/en/articles/committers-guide/): use informative component-prefixed imperative commit subjects and bodies explaining motivation, tradeoffs, limitations, and measured results. Keep style-only changes separate from behavioral changes.
+
 ## Commands
 
     cargo build --release --locked

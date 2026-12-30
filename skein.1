@@ -1,4 +1,4 @@
-.Dd December 28, 2026
+.Dd December 29, 2026
 .Dt SKEIN 1
 .Os
 .Sh NAME
@@ -85,6 +85,7 @@
 .Ar thread name
 .Nm
 .Cm put-away
+.Op Fl u
 .Ar thread
 .Nm
 .Cm role
@@ -472,6 +473,9 @@ routes that the role does not allow yet are also listed, marked with a
 Rename a thread.
 .It Cm put-away
 Hide a thread from the list until the next message is sent in it.
+With
+.Fl u ,
+restore an archived thread to the list without sending a request.
 .It Cm refresh
 Update the price and context size of the model of an OpenRouter
 .Ar route ,
@@ -887,6 +891,10 @@ Request the OpenRouter service tier
 .Li flex ,
 which is slower and cheaper, or
 .Li priority .
+.It Fl u
+With
+.Cm put-away ,
+restore an archived thread to the list without sending a request.
 .It Fl V
 Print the version.
 .It Fl w Ar subagent
@@ -922,9 +930,9 @@ An argument that begins with a dash is treated as an option unless it follows
 Unknown options are rejected and nothing is sent.
 .Ss The application
 The application has two kinds of pages.
-In a conversation, typing writes a message and
+In a conversation, typing writes a message.
 .Aq Enter
-sends it.
+sends it unless a line-break key is used.
 All other pages use the keys of a pager, so nothing typed there is sent to a
 model.
 The bottom row shows what
@@ -956,12 +964,52 @@ move to the next and previous match.
 starts a command, and
 .Ql i
 moves to the input line to write about the selected item.
-In the thread list,
+In the thread list
+.Pq Desk ,
 .Ql n
 starts a thread and
 .Ql q
 quits the application.
+.Ql a
+archives the selected thread or restores it if it is archived.
+.Ql A ,
+or
+.Aq Enter
+on the archived count,
+toggles whether archived threads are shown.
+.Ql r
+opens
+.Ic /rename
+for the selected thread;
+.Ic /rename
+also works directly from the thread list.
+.Ql w
+toggles between the current directory and all directories.
+Archiving is reversible:
+.Ic /archive
+restores an already-archived thread to the list.
 Threads that are working continue.
+.Pp
+.Ic Shift-Tab
+on the start screen cycles the core workflow roles
+.Cm look ,
+.Cm edit
+and
+.Cm talk
+while preserving the draft.
+Inside an idle conversation, it opens a confirmation banner showing any
+permission change before forking into another role.
+Confirming carries any unsent draft into the fork without sending it.
+.Ic Alt-M ,
+.Ic Alt-E
+and
+.Ic Alt-R
+open
+.Ic /model ,
+.Ic /effort
+or
+.Ic /role
+without clearing the current draft.
 .Pp
 In a conversation,
 .Aq Up
@@ -980,16 +1028,40 @@ opens a list of all keys and commands that can be searched by typing.
 On a page,
 .Ic Alt-Right
 goes forward again.
+.Ic Shift-Enter ,
+.Ic Alt-Enter
+and
+.Ic Ctrl-J
+insert a line break in the input.
+A trailing
+.Ql \e
+before
+.Aq Enter
+does the same instead of sending the message.
+Typing
+.Ql @
+lists matching workspace files.
+.Aq Up
+and
+.Aq Down
+navigate the list, and
+.Aq Tab
+completes the selected file.
 .Ic Ctrl-C
 offers to stop the work or, if the thread is idle, quits when pressed twice.
 .Ic Ctrl-X
-(or
+or
 .Ic /bg
-and
-.Ic /fg )
-sends the current thread to the background while preserving its draft,
-selection, and reading position, or restores the most recently backgrounded
-thread.
+in a thread leaves active work running, preserves the thread's draft,
+selection, and reading position, and opens a clean new-thread composer.
+Background thread states update live without polling.
+Restoring with
+.Ic Ctrl-X
+or
+.Ic /fg
+opens the only backgrounded thread directly.
+If multiple backgrounded or active threads and their active subagents are
+available, it opens a switcher instead.
 .Ic /mcp
 opens the interactive management page for external local stdio MCP servers.
 It lists each server's approval state, attached roles, configuration, and
@@ -1039,15 +1111,24 @@ and marks the current style for the open thread or the next new thread.
 Selecting a style pins it to an existing thread;
 .Cm default
 removes the pin.
-On the start page, the choice applies to the next new thread only.
+On the start page, the choice applies to new threads.
+.Pp
+Explicit role, model, effort and delegation selections for new threads remain
+active for subsequent new threads within the same interactive session.
+A fresh launch resets them to the safe defaults.
 .Pp
 .Ic /model
 lists favorite models, recently used models, the routes of the role, and routes
 that the role does not allow yet.
+Every route entry displays the model, context size, readiness, and pricing or
+billing information, including for routes that are not ready or not yet allowed.
 .Aq Tab
 adds a model to the favorites or removes it.
 The list can be viewed while the thread is working, but the model can be changed
 only when it is done.
+.Ic Ctrl-S
+sets the selected route as the default lead model for the active role.
+The route must already be allowed and usable.
 .Ic /role
 lists the roles.
 .Aq Right

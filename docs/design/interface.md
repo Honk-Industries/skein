@@ -29,6 +29,14 @@ All selections use the same menu: models, efforts, roles, role settings, provide
 
 The input line and the status are at the bottom of the window, also after a short conversation. An earlier version placed them below the last printed line, so they moved with every message. The application asks the terminal for the cursor position to find out how many rows are empty. These rows are redrawn together with the input line and don't become part of the scrollback, unless the window is made smaller. If a terminal doesn't answer, the input line follows the text.
 
+## Daily workflow
+
+- `Shift-Tab` cycles `look`, `edit`, and `talk` on the start screen without clearing the draft. In an idle conversation, it opens a fork confirmation that displays any permission change. Confirming carries the unsent draft into the fork without sending it.
+- `Alt-M`, `Alt-E`, and `Alt-R` open `/model`, `/effort`, and `/role` without clearing the draft. New-thread role, model, effort, and delegation selections remain active for subsequent threads in the same interactive session; a fresh launch uses safe defaults.
+- On `Desk`, `a` archives or restores the selected thread, `A` or Enter on the archived-count row toggles archived threads, `r` renames the selection, and `w` switches between the current directory and all directories. `/rename` works on the list, and `/archive` restores an archived thread.
+- `Ctrl-X` or `/bg` leaves active work running, preserves the thread's draft and view, and opens a clean new-thread composer. Restoring with `Ctrl-X` or `/fg` opens one backgrounded thread directly or a switcher when multiple backgrounded or active threads and their active subagents are available. Event streams update background states without polling.
+- Input lines accept multiline text: `Shift-Enter`, `Alt-Enter`, `Ctrl-J`, and a trailing `\` before `Enter` insert a line break. Typing `@` lists matching workspace files; `↑`/`↓` select and `Tab` completes.
+
 ## Links
 
 A name is a link only if its target is certain. The first implementation made every file name in command output a link, except after commands known to change the directory. A review found counterexamples such as `grep -c`, `make -C sub` and `git grep` on an older revision. A list of exceptions can't be complete. A name in command output is now a link only if the command is known to have displayed that line or listed that file.
@@ -62,7 +70,7 @@ Consent applies to what was displayed. Several defects had this cause: input typ
 
 When work in another thread of the window finishes, the application shows this once, at the edge of the screen and in the terminal title. There is no sound. The end of a subagent is shown only in the thread that started it. If a subagent failed, the start screen and the list also say so until its lead continues. After a failure, Skein names a command that continues from that point.
 
-The start screen and the list are snapshots. They show the time at which they were created. This is the cost of an idle screen that uses no processor time.
+Event streams update backgrounded thread states without polling. Other start-screen and list contents are snapshots. An entirely idle application uses no processor time.
 
 ## Window sizes
 
