@@ -135,9 +135,7 @@ impl App {
             Key::Ctrl('o') => {
                 let who = self.destination().who().map(str::to_string);
                 let last = who.and_then(|who| self.m.get(&who)).and_then(|agent| {
-                    (0..agent.entries.len())
-                        .rev()
-                        .find(|&index| view::detail_no(agent, index).is_some())
+                    view::last_detail(agent)
                         .map(|index| Destination::Detail(agent.who.clone(), index))
                 });
                 match last {

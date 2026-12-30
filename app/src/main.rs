@@ -42,6 +42,7 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
         let sent = end.is_some() && world.with_subagents(&name)?;
         let model = Model::build(&world, &world.events(), now());
         let agent = model.get(&name).ok_or("the thread no longer exists")?;
+        let details = view::DetailIndex::of(agent);
         if std::mem::take(&mut first) {
             show(view::head(&model, agent, &agent.first_route, width));
         }
@@ -50,7 +51,7 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
             if end.is_none() && matches!(entry, Entry::Tool { end: None, .. }) {
                 break;
             }
-            let rows = view::entry_rows(agent, told, width);
+            let rows = view::entry_rows_with(agent, told, width, &details);
             let skip = if matches!(entry, Entry::Prose(_)) {
                 std::mem::take(&mut written).min(rows.len())
             } else {

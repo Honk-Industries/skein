@@ -88,7 +88,7 @@ impl State {
 }
 
 /// A sum of values that may be missing from some responses.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Count {
     pub sum: u64,
     pub reported: u64,
@@ -109,7 +109,7 @@ impl Count {
     }
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Spend {
     pub settled: u64,
     pub settled_n: u64,
@@ -164,7 +164,7 @@ impl Spend {
 }
 
 /// An entry of a conversation, which occupies one or more rows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     /// `steer`: sent while the thread was working. `lead`: written by the model that started
     /// this subagent.

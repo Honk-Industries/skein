@@ -51,7 +51,7 @@ pub enum Kind {
     Choice,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub id: String,
     pub kind: Kind,
