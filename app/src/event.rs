@@ -447,6 +447,8 @@ pub struct Choice {
     pub payer: String,
     /// Whether requests are paid for individually.
     pub metered: bool,
+    /// Context window size in tokens, if configured in the route.
+    pub context_tokens: Option<u64>,
     /// The name with which it can be added, if the role doesn't allow it yet.
     pub add: Option<String>,
     /// Whether it can be used after removing the pinned effort.
@@ -889,6 +891,11 @@ pub trait World {
     /// Models that the role of a thread doesn't allow yet, and the role that has to allow them.
     fn others(&self, _who: &str) -> Result<(Vec<Choice>, String), String> {
         Ok(Default::default())
+    }
+    /// Load both allowed and disallowed routes for the `/model` menu in one step when possible.
+    fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
+        self.need_routes(who)?;
+        self.others(who)
     }
     /// Allow a role to use a model, specified as a route name or `model@provider`, with an optional tier.
     fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {

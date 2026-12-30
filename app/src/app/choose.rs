@@ -23,6 +23,18 @@ fn item(name: &str) -> Item {
     }
 }
 
+fn format_context_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
 impl App {
     /// The user has configured a model, role or effort for the next new thread. On the landing screen,
     /// starting a new thread is now the explicit intent, so Enter on an empty line must no longer reopen
@@ -56,14 +68,13 @@ impl App {
             .map_or("the next new thread".to_string(), |a| a.name.clone());
         match what {
             MenuKind::Model => {
-                self.world.need_routes(&who)?;
+                (self.disallowed_models, self.granting_role) = self.world.load_model_menu(&who)?;
                 if self.world.routes(&who).is_empty() {
                     return Err(format!(
                         "No model is available: {}",
                         self.describe_remedy(None)
                     ));
                 }
-                (self.disallowed_models, self.granting_role) = self.world.others(&who)?;
                 let mut menu =
                     Menu::new(MenuKind::Model, format!("Model for {whose}"), self.models());
                 menu.keys = vec![
@@ -71,6 +82,7 @@ impl App {
                     "Esc closes",
                     "←→ effort",
                     "Tab favorite",
+                    "Ctrl-S default",
                     "Ctrl-O other providers",
                 ];
                 menu.level_name = "effort";
@@ -432,13 +444,20 @@ impl App {
                 Readiness::NotReady => Some("not ready"),
                 Readiness::Unknown => None,
             };
-            let mut model = c.model;
+            let mut model_parts: Vec<String> = Vec::new();
+            if !c.model.is_empty() {
+                model_parts.push(c.model);
+            }
+            if let Some(tokens) = c.context_tokens {
+                model_parts.push(format_context_tokens(tokens));
+            }
             if let Some(badge) = row_badge {
-                if !model.is_empty() {
-                    model = format!("{model} · {badge}");
+                if !model_parts.is_empty() {
+                    model_parts.push(badge.to_string());
                 }
             }
-            let payer = if c.add.is_some() && group < 3 {
+            let model = model_parts.join(" · ");
+            let payer = if c.add.is_some() && group < 3 && !c.payer.is_empty() {
                 format!("{} · not allowed by {role}", c.payer)
             } else {
                 c.payer
@@ -497,7 +516,7 @@ impl App {
         self.show_progress("Requesting the models of your subscriptions…");
         let done = self.world.refresh_models();
         // If only one of the services failed, the list of the other one is new.
-        (self.disallowed_models, self.granting_role) = self.world.others(who)?;
+        (self.disallowed_models, self.granting_role) = self.world.load_model_menu(who)?;
         let items = self.models();
         if let Some(m) = self.menus.last_mut() {
             m.items = items;
@@ -691,10 +710,59 @@ impl App {
                     self.write_role(name, RoleFile::Prompt);
                 }
             }
+            Key::Ctrl('s') if what == MenuKind::Model => {
+                let marked = menu
+                    .marked()
+                    .filter(|entry| !entry.opens_menu)
+                    .map(|entry| (entry.id.clone(), entry.trouble.is_some()));
+                if let Some((route_name, has_trouble)) = marked {
+                    self.set_default_model_for_role(&route_name, has_trouble);
+                }
+            }
             Key::Ctrl('l') => self.term.resized(),
             _ => {}
         }
         Ok(false)
+    }
+
+    /// Make an already-allowed route the default lead model of the active role (`Ctrl-S` in `/model`).
+    /// Never bypasses permission confirmation for routes the role does not allow yet.
+    fn set_default_model_for_role(&mut self, route: &str, has_trouble: bool) {
+        let role = self.granting_role.clone();
+        if role.is_empty() {
+            self.note = Some("Default model cannot be changed here.".into());
+            return;
+        }
+        if self.disallowed_models.iter().any(|c| c.name == route) {
+            self.note = Some(format!(
+                "Allow {route} for role {role} with Enter first, then Ctrl-S to set it as default."
+            ));
+            return;
+        }
+        if has_trouble {
+            self.note = Some(format!("{route} is not usable yet."));
+            return;
+        }
+        let who = self.model_of().map_or(String::new(), |a| a.who.clone());
+        let folder = self.folder_of(self.destination().who());
+        let change = format!("default={route}");
+        if let Err(error) = self
+            .world
+            .set_role(&role, folder.as_deref(), None, &[change])
+        {
+            self.note = Some(error);
+            return;
+        }
+        if let Ok((disallowed, granting)) = self.world.load_model_menu(&who) {
+            self.disallowed_models = disallowed;
+            self.granting_role = granting;
+            let items = self.models();
+            if let Some(menu) = self.menus.last_mut() {
+                menu.items = items;
+                menu.go_to(route);
+            }
+        }
+        self.note = Some(format!("Set {route} as the default model for role {role}."));
     }
 
     fn show_selected_role(&mut self) {

@@ -61,6 +61,7 @@ pub enum Key {
     CutWordLeft,
     CutWordRight,
     Ctrl(char),
+    Alt(char),
 }
 
 pub enum Wake {
@@ -490,6 +491,9 @@ impl Term {
             b'b' => Some((Some(Key::WordLeft), 2)),
             b'f' => Some((Some(Key::WordRight), 2)),
             b'd' => Some((Some(Key::CutWordRight), 2)),
+            b'm' => Some((Some(Key::Alt('m')), 2)),
+            b'e' => Some((Some(Key::Alt('e')), 2)),
+            b'r' => Some((Some(Key::Alt('r')), 2)),
             0x7f | 0x08 => Some((Some(Key::CutWordLeft), 2)),
             // Alt with a different letter isn't used.
             _ => Some((None, 2)),

@@ -62,6 +62,11 @@ impl App {
                 "=",
             ),
             (
+                "Alt-M / E / R",
+                "open the model, effort, or role menu without clearing your draft",
+                "=",
+            ),
+            (
                 "Ctrl-G",
                 "open your editor, also for the message you are writing",
                 "=",
@@ -79,6 +84,11 @@ impl App {
                 "=",
             ),
             ("Tab", "in /model: keeps a favorite", "="),
+            (
+                "Ctrl-S",
+                "in /model: sets the selected allowed route as the default for this role",
+                "=",
+            ),
         ];
 
         let (mut near, mut rest) = (Vec::new(), Vec::new());

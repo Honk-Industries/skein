@@ -2497,6 +2497,37 @@ fn effort_choices(
     out
 }
 
+/// Extract display metadata (`model`, `payer`, `metered`, `context_tokens`) from raw route JSON
+/// even when full validation or credential checks fail, so `/model` can still show pricing and billing.
+fn fill_route_metadata(out: &mut Value, raw: &Value) {
+    if let Some(model) = raw["model"].as_str().filter(|m| !m.trim().is_empty()) {
+        out["model"] = json!(single_line(model));
+    }
+    if let Some(tokens) = raw["context_tokens"].as_u64().filter(|&t| t > 0) {
+        out["context_tokens"] = json!(tokens);
+    }
+    let billing = raw["billing"].as_str();
+    let metered = billing == Some("metered");
+    out["metered"] = json!(metered);
+    let payer = match billing {
+        Some("subscription") if raw["claude_code"].is_string() => Some("Claude plan".to_string()),
+        Some("subscription") => Some("ChatGPT plan".to_string()),
+        Some("local") => Some("this computer".to_string()),
+        Some("metered") => {
+            let input = raw["price"]["input_usd"].as_f64();
+            let output = raw["price"]["output_usd"].as_f64();
+            match (input, output) {
+                (Some(i), Some(o)) => Some(format!("${i} in, ${o} out")),
+                _ => Some("metered, price unknown".to_string()),
+            }
+        }
+        _ => None,
+    };
+    if let Some(payer) = payer {
+        out["payer"] = json!(payer);
+    }
+}
+
 /// The routes a thread can use, with their effective efforts, or those for a new thread in the given role.
 /// `effort` applies as if the user had pinned it. `others` adds routes the role doesn't allow yet, with the
 /// arguments needed for `skein add -r`.
@@ -2533,14 +2564,17 @@ fn choices(
         .and_then(|role| role.default_route().map(str::to_string));
     let saved = super::add::saved_lists();
     let one = |(_index, name): (usize, String)| {
-        let read = role::settings(&config, role, Some(&name), &here)
-            .and_then(|s| routes::find_files(&s.0.route).map(|()| s))
+        let parsed = role::settings(&config, role, Some(&name), &here);
+        let read = parsed
+            .as_ref()
+            .map_err(|e| e.clone())
+            .and_then(|s| routes::find_files(&s.0.route).map(|()| s.clone()))
             .map_err(|e| routes::route_problem(&config.join("routes"), &name, e));
-        let own = read
+        let own = parsed
             .as_ref()
             .ok()
             .and_then(|(c, _)| c.route.reasoning_effort.clone());
-        let takes = read
+        let takes = parsed
             .as_ref()
             .map(|(c, _)| c.route.levels())
             .unwrap_or_default();
@@ -2553,20 +2587,24 @@ fn choices(
         let readiness = routes::route_readiness(&config, &name);
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "selected": selected,
             "levels": effort_choices(takes, own, effort, recorded), "new_provider": null, "changed": null, "trouble": null,
-            "trouble_kind": null, "model": null, "payer": null, "metered": false, "add": null,
+            "trouble_kind": null, "model": null, "payer": null, "metered": false, "context_tokens": null, "add": null,
             "only_effort": false, "source": "added by you", "description": null,
             "readiness": readiness.as_str(), "readiness_note": readiness.note()});
-        if let Ok((cfg, _)) = &read {
+        if let Ok((cfg, _)) = &parsed {
             if let Some(source) = missing_from_account(&cfg.route, &saved) {
                 out["source"] = json!(source);
             }
             out["model"] = json!(single_line(&cfg.route.model));
             out["payer"] = json!(billing_summary(&cfg.route));
             out["metered"] = json!(cfg.route.billing == Billing::Metered);
+            out["context_tokens"] = json!(cfg.route.context_tokens);
             // In this case, choosing another effort is sufficient. No sign-in or configuration change is
             // needed.
             out["only_effort"] =
                 json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
+        } else {
+            let raw = routes::read_route(&config.join("routes"), &name);
+            fill_route_metadata(&mut out, &raw);
         }
         match read.and_then(|(mut cfg, _)| pin(&mut cfg, &name, effort).map(|()| cfg)) {
             Ok(cfg) => {
@@ -2647,14 +2685,14 @@ fn missing_from_account(r: &RouteConfig, saved: &SavedModels) -> Option<String> 
 /// doesn't allow their use.
 fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
     let (folder, saved) = (config.join("routes"), super::add::saved_lists());
-    let row = |name: &str, add: &str, r: Result<RouteConfig, String>| {
+    let row = |name: &str, add: &str, raw: Option<&Value>, r: Result<RouteConfig, String>| {
         let readiness = match &r {
             Ok(route) => role::check_route_readiness(config, route),
             Err(e) => role::RouteReadiness::NotReady(single_line(plain(e))),
         };
         let mut out = json!({"name": name, "about": null, "brief": null, "current": false, "selected": false,
             "levels": [], "new_provider": null, "changed": null, "trouble": null, "trouble_kind": null,
-            "model": null, "payer": null, "metered": false, "add": add, "only_effort": false,
+            "model": null, "payer": null, "metered": false, "context_tokens": null, "add": add, "only_effort": false,
             "source": "added by you", "description": null,
             "readiness": readiness.as_str(), "readiness_note": readiness.note()});
         match r {
@@ -2678,6 +2716,7 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
                 out["model"] = json!(single_line(&r.model));
                 out["payer"] = json!(billing_summary(&r));
                 out["metered"] = json!(r.billing == Billing::Metered);
+                out["context_tokens"] = json!(r.context_tokens);
                 out["levels"] = json!(effort_choices(
                     r.levels(),
                     r.reasoning_effort.clone(),
@@ -2686,7 +2725,12 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
                 ));
                 out["new_provider"] = json!(t.and_then(|t| new_provider(t, &route)));
             }
-            Err(e) => cannot_be_used(&mut out, &e),
+            Err(e) => {
+                if let Some(raw) = raw {
+                    fill_route_metadata(&mut out, raw);
+                }
+                cannot_be_used(&mut out, &e);
+            }
         }
         out
     };
@@ -2699,8 +2743,14 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
         .iter()
         .filter(|n| !names.contains(n))
         .map(|n| {
-            let read = usable(&routes::read_route(&folder, n));
-            row(n, n, read.map_err(|e| routes::route_problem(&folder, n, e)))
+            let raw = routes::read_route(&folder, n);
+            let read = usable(&raw);
+            row(
+                n,
+                n,
+                Some(&raw),
+                read.map_err(|e| routes::route_problem(&folder, n, e)),
+            )
         })
         .collect();
     let on_plans: Vec<Value> = existing
@@ -2723,10 +2773,11 @@ fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Valu
         {
             let (context, efforts) = (model.context_tokens, model.efforts.as_deref());
             let made = routes::plan_route(config, &model.model, context, efforts, true);
+            let raw = made.as_ref().ok().cloned();
             let made = made
                 .map_err(|error| error.error)
                 .and_then(|route| usable(&route));
-            let mut row = row(&model.name, &model.name, made);
+            let mut row = row(&model.name, &model.name, raw.as_ref(), made);
             row["source"] = json!(model.source.describe());
             row["description"] = json!(single_line(&model.about));
             all.push(row);
@@ -3018,4 +3069,40 @@ pub fn name(g: &Arguments) -> Result<i32, Fail> {
             .map_err(Fail::failed)?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_route_metadata_extracts_model_billing_and_context_from_unready_routes() {
+        let mut out =
+            json!({"model": null, "payer": null, "metered": false, "context_tokens": null});
+        let raw = json!({
+            "model": "anthropic/claude-sonnet",
+            "billing": "metered",
+            "context_tokens": 200_000,
+            "price": {"input_usd": 3.0, "output_usd": 15.0}
+        });
+        fill_route_metadata(&mut out, &raw);
+        assert_eq!(out["model"], "anthropic/claude-sonnet");
+        assert_eq!(out["payer"], "$3 in, $15 out");
+        assert_eq!(out["metered"], true);
+        assert_eq!(out["context_tokens"], 200_000);
+
+        let mut sub_out =
+            json!({"model": null, "payer": null, "metered": false, "context_tokens": null});
+        let sub_raw = json!({
+            "model": "claude-opus-4-6",
+            "billing": "subscription",
+            "claude_code": "/usr/local/bin/claude",
+            "context_tokens": 1_000_000
+        });
+        fill_route_metadata(&mut sub_out, &sub_raw);
+        assert_eq!(sub_out["model"], "claude-opus-4-6");
+        assert_eq!(sub_out["payer"], "Claude plan");
+        assert_eq!(sub_out["metered"], false);
+        assert_eq!(sub_out["context_tokens"], 1_000_000);
+    }
 }

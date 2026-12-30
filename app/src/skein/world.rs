@@ -858,6 +858,20 @@ impl World for Skein {
         Ok((all, role))
     }
 
+    fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
+        let role = self.role.as_deref().filter(|_| who.is_empty());
+        let pinned = self.pinned.as_deref().filter(|_| who.is_empty());
+        let (all, granting_role) = models(&self.program, "-aj", who, role, pinned)?;
+        let (allowed, disallowed): (Vec<Choice>, Vec<Choice>) =
+            all.into_iter().partition(|c| c.add.is_none());
+        if who.is_empty() {
+            self.new_thread_models = Ok(allowed);
+        } else {
+            self.routes = (who.to_string(), allowed);
+        }
+        Ok((disallowed, granting_role))
+    }
+
     fn allow(&mut self, role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
         let tier_arguments = tier.iter().flat_map(|t| ["-t", t]);
         let args: Vec<&str> = ["add", "-r", role]

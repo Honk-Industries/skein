@@ -253,7 +253,10 @@ impl App {
             Key::PageDown => self.scroll(self.term.h as isize * 2 / 3),
             Key::Tab => self.tab()?,
             Key::Enter => return self.enter(false),
-            Key::Ctrl(_) => {}
+            Key::Alt('m') => self.choose(MenuKind::Model, ""),
+            Key::Alt('e') => self.choose(MenuKind::Effort, ""),
+            Key::Alt('r') => self.choose(MenuKind::Role, ""),
+            Key::Ctrl(_) | Key::Alt(_) => {}
         }
         Ok(false)
     }

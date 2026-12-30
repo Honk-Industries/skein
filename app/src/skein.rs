@@ -269,6 +269,7 @@ fn models(
             model: some(&route["model"]).unwrap_or_default(),
             payer: some(&route["payer"]).unwrap_or_default(),
             metered: route["metered"].as_bool()?,
+            context_tokens: route["context_tokens"].as_u64().filter(|&n| n > 0),
             add: some(&route["add"]),
             only_effort: route["only_effort"] == true,
             source: some(&route["source"]).unwrap_or_default(),
