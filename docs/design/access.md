@@ -164,6 +164,36 @@ Each stage passes `scripts/check.sh`, updates the manual and `json.md` for what 
 
 The release notes will say that v0.5.0 refuses threads changed by 0.6.0. Removing custom executable tools stays a separate change afterwards.
 
+## Notes for implementation
+
+These notes were added after the approval. They clarify the design and do not change the approved guarantee text.
+
+### Before starting
+
+- The approval covers the design, not the start of the work. The owner starts it explicitly.
+- Commits `5ba4a09` and `774924a` address the two defects that stage 1 names. Stage 1 verifies them and builds on them. The `Access` type and the single comparison remain to be done.
+- Live model requests, including a review by a model, require the owner's approval.
+
+### Details to settle
+
+- **Directory:** `Access` does not list the thread's directory. The directory can stay in `Terms`, but consent and the check of pending commands must compare it, as the current check does.
+- **Increases:** stage 1 defines for each field what counts as an increase. Paths are compared by containment, not as text. A missing limit or spending threshold never counts as lower than a recorded one.
+- **Time limits:** roles store seconds, and the example uses minutes. Some values cannot be converted exactly. Keeping seconds avoids this.
+- **Stages 2 and 3:** roles keep their authority until stage 4. From stage 2, the recorded access already takes precedence over a later edit of the role.
+- **"This turn" in stage 6:** a message queued during a turn joins that turn. The permission therefore ends with the turn, not with the next message.
+- **Missing text:** the new wording of SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 is not written. The owner reviews it before stage 3.
+
+### Unverified assumptions
+
+- The benefit for the prompt cache is inferred from the measurement in DeepSeek Harness and from Skein's code. It has not been measured in Skein.
+- The original findings come from reading code. No Skein tests were run for them.
+
+### Compatibility risks
+
+- Published prompt versions are frozen, because they verify the hashes of recorded requests. The history note needs a new version.
+- `Terms.web` identifies an online subagent without access to the user's files. Using it for a lead's permission would violate WEB-02.
+- The user's role files are never converted without confirmation.
+
 ## Alternatives considered
 
 - **Threads own access (chosen):** one record and one comparison, without a live link to settings. The cost is that a role can no longer exclude a provider permanently. Confirming each new provider replaces that protection.
