@@ -20,7 +20,7 @@ Ask the owner before you do any of the following.
   within the requested change.
 - Run `git reset`, force-push, amend a published commit, or publish another
   session's work.
-- Create a release tag, publish a GitHub release, update the private Homebrew
+- Create a release tag, publish a GitHub release, update the public Homebrew
   tap, or change a host Homebrew installation.
 - Modify another computer or change system settings.
 
@@ -260,12 +260,13 @@ rules.
 3. **Publication requires owner approval.** Verify clean `main` and the same
    commit immediately before `sh scripts/publish.sh`. The script repeats verification,
    pushes `main`, tags the commit, publishes the archive, and updates the
-   private tap. If the commit changes, restart verification. Resume interrupted
+   public tap. If the commit changes, restart verification. Resume interrupted
    publication only if existing tags point to the same commit and the
    published assets match the rebuilt archive and its SHA-256 checksum.
 4. Add `--upgrade` only with approval to change the host installation.
    It refreshes only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
 
-Keep `honk-industries/homebrew-tap` private. Retain standalone archives.
-Preserve repository visibility, `~/.config/skein`, and `~/.local/state/skein`.
+Keep `honk-industries/homebrew-tap` public and retain exclusive owner write
+access. Retain standalone archives. Preserve repository visibility,
+`~/.config/skein`, and `~/.local/state/skein`.
