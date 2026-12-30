@@ -1,6 +1,6 @@
 //! Cancellation by signals, and requests that can be abandoned when they are canceled.
 
-use crate::credential::begun;
+use crate::credential::safe_length;
 use crate::events::plain;
 use crate::follow::Live;
 use crate::money::PicoUsd;
@@ -235,14 +235,13 @@ pub(crate) fn send_cancellable(
             );
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
             // The response may have been interrupted in the middle of the key.
-            let safe_length = |text: &str| match api_key.filter(|k| !k.is_empty()) {
-                Some(key) if text.contains(key) => 0,
-                Some(key) => text.len() - begun(text, key),
+            let storable = |text: &str| match api_key.filter(|k| !k.is_empty()) {
+                Some(key) => safe_length(text, key),
                 None => text.len(),
             };
-            reply.text.truncate(safe_length(&reply.text));
+            reply.text.truncate(storable(&reply.text));
             if let Ok(reasoning) = reasoning.lock() {
-                let length = safe_length(&reasoning.text);
+                let length = storable(&reasoning.text);
                 reply.items.extend(reasoning.interrupted(length));
             }
             return reply;

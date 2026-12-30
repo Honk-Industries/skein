@@ -67,6 +67,21 @@ pub(crate) fn begun(text: &str, key: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The length of the part of an interrupted text that can be stored: nothing if it contains the key,
+/// and otherwise everything before a possible beginning of the key. White space is ignored, because
+/// a key can be divided between two parts of a response.
+pub(crate) fn safe_length(text: &str, key: &str) -> usize {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains(key) {
+        return 0;
+    }
+    let Some(last) = begun(&compact, key).checked_sub(1) else {
+        return text.len();
+    };
+    let mut from_end = text.char_indices().rev().filter(|c| !c.1.is_whitespace());
+    from_end.nth(last).map_or(0, |(start, _)| start)
+}
+
 /// Save a key in the file to which a route refers, replacing an existing one. The key is durable on
 /// disk when this returns.
 pub fn save_key(path: &str, key: &str) -> Result<(), String> {
@@ -104,4 +119,24 @@ pub fn read_key(path: &str) -> Result<String, String> {
         ));
     }
     Ok(key.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_text_is_stored_without_any_part_of_the_key() {
+        let key = "sk-planted-key-0123456789";
+        for (text, stored) in [
+            ("Nothing here.\n", "Nothing here.\n"),
+            ("It is sk-planted-k", "It is "),
+            ("It is sk-planted-k\n", "It is "),
+            ("It is sk-planted-\n\nkey-01", "It is "),
+            ("It is sk-planted-\n\nkey-0123456789, ok", ""),
+            ("ä sk-planted-kn", "ä sk-planted-kn"),
+        ] {
+            assert_eq!(&text[..safe_length(text, key)], stored, "{text:?}");
+        }
+    }
 }
