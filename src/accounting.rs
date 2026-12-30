@@ -387,51 +387,145 @@ fn deleted(all: &mut Calls) -> Vec<String> {
         Err(e) => return vec![e],
     };
     let mut missing = Vec::new();
-    for file in files {
-        match read_spent(&file) {
+    in_order(
+        &files,
+        |file| read_spent(file),
+        |_, result| match result {
             Ok(some) => {
                 for (id, call) in some {
                     count(all, id, call);
                 }
             }
             Err(e) => missing.push(e),
-        }
-    }
+        },
+    );
     missing
 }
 
+/// The result of reading and accounting one stored thread, before it is merged in site order.
+enum SiteRead {
+    Read {
+        thread: Box<Thread>,
+        calls: Calls,
+        trouble: Option<String>,
+    },
+    /// The thread was deleted in the meantime, and is counted with the retained records.
+    Gone,
+    Failed(String),
+}
+
+fn read_site(site: &ThreadSite) -> SiteRead {
+    match journal::read(&site.dir) {
+        Ok((thread, tail)) => {
+            let mut site_calls = Calls::new();
+            calls(&thread, site.subagent, &mut site_calls);
+            // A thread that is being written may end with a record that is not complete yet.
+            let trouble = if journal::in_use(&site.dir) == Ok(true) {
+                None
+            } else {
+                crate::frame::tail_problem(&tail)
+            };
+            SiteRead::Read {
+                thread: Box::new(thread),
+                calls: site_calls,
+                trouble,
+            }
+        }
+        Err(_) if !site.dir.exists() => SiteRead::Gone,
+        Err(e) => SiteRead::Failed(e),
+    }
+}
+
+/// Apply `work` to `items` in parallel, and pass the results to `handle` on the calling thread in
+/// the original order. Each worker holds at most two results, so memory stays bounded while
+/// results wait for an earlier item.
+fn in_order<T, R>(items: &[T], work: impl Fn(&T) -> R + Sync, mut handle: impl FnMut(&T, R))
+where
+    T: Sync,
+    R: Send,
+{
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(items.len());
+    if workers == 0 {
+        return;
+    }
+    if workers == 1 {
+        for item in items {
+            handle(item, work(item));
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        let mut receivers = Vec::with_capacity(workers);
+        let mut threads = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            receivers.push(receiver);
+            let work = &work;
+            threads.push(scope.spawn(move || {
+                for index in (worker..items.len()).step_by(workers) {
+                    if sender.send(work(&items[index])).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        for (index, item) in items.iter().enumerate() {
+            match receivers[index % workers].recv() {
+                Ok(result) => handle(item, result),
+                // A worker panicked; joining below resumes its panic.
+                Err(_) => break,
+            }
+        }
+        drop(receivers);
+        let mut panic = None;
+        for thread in threads {
+            if let Err(payload) = thread.join() {
+                if panic.is_none() {
+                    panic = Some(payload);
+                }
+            }
+        }
+        if let Some(payload) = panic {
+            std::panic::resume_unwind(payload);
+        }
+    });
+}
+
 /// The requests of all stored and deleted threads, and a description of what could not be included.
-/// `visit` is called for each stored thread.
+/// `visit` is called for each stored thread on the calling thread, in the order of `sites`.
 pub fn all_calls(
     sites: &[ThreadSite],
     mut visit: impl FnMut(&ThreadSite, &Thread),
 ) -> Result<(Calls, Vec<String>), String> {
     let mut all = Calls::new();
     let mut missing = Vec::new();
-    for site in sites {
-        let trouble = match journal::read(&site.dir) {
-            Ok((thread, tail)) => {
-                calls(&thread, site.subagent, &mut all);
-                visit(site, &thread);
-                // A thread that is being written may end with a record that is not complete yet.
-                if journal::in_use(&site.dir) == Ok(true) {
-                    None
-                } else {
-                    crate::frame::tail_problem(&tail)
-                }
+    in_order(sites, read_site, |site, read| match read {
+        SiteRead::Read {
+            thread,
+            calls: site_calls,
+            trouble,
+        } => {
+            for (id, call) in site_calls {
+                count(&mut all, id, call);
             }
-            // The thread was deleted in the meantime, and is counted below.
-            Err(_) if !site.dir.exists() => None,
-            Err(e) => Some(e),
-        };
-        if let Some(why) = trouble {
-            missing.push(format!(
-                "{} is not completely included: {}",
-                site.command_name,
-                plain(&why)
-            ));
+            visit(site, &thread);
+            if let Some(why) = trouble {
+                missing.push(format!(
+                    "{} is not completely included: {}",
+                    site.command_name,
+                    plain(&why)
+                ));
+            }
         }
-    }
+        SiteRead::Gone => {}
+        SiteRead::Failed(why) => missing.push(format!(
+            "{} is not completely included: {}",
+            site.command_name,
+            plain(&why)
+        )),
+    });
     for why in deleted(&mut all) {
         missing.push(format!(
             "deleted threads are not completely included: {}",
@@ -439,4 +533,92 @@ pub fn all_calls(
         ));
     }
     Ok((all, missing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn call(model: &str, billing: Option<BillingOutcome>, usage: Option<Usage>) -> Call {
+        Call {
+            day: "2026-12-30".to_string(),
+            model: model.to_string(),
+            through: "test".to_string(),
+            billing,
+            on_a_plan: false,
+            usage,
+            by_subagent: None,
+            search: false,
+        }
+    }
+
+    fn usage() -> Usage {
+        Usage {
+            tokens_in: Some(10),
+            tokens_cached: None,
+            tokens_out: Some(5),
+            ms: 1,
+        }
+    }
+
+    // DESIGN.md COST-06
+    #[test]
+    fn count_prefers_the_most_complete_copy_and_keeps_an_equal_one() {
+        let unknown = Some(BillingOutcome::Unknown {
+            reason: "test".to_string(),
+            reported_cost_picos: None,
+        });
+        let settled = Some(BillingOutcome::Settled {
+            cost_picos: PicoUsd::from_picos(1).unwrap(),
+        });
+        let mut all = Calls::new();
+        // A copy without a result is less complete than one with a result and usage.
+        count(
+            &mut all,
+            "x".to_string(),
+            Some(call("incomplete", None, None)),
+        );
+        count(
+            &mut all,
+            "x".to_string(),
+            Some(call("complete", unknown.clone(), Some(usage()))),
+        );
+        assert_eq!(all["x"].as_ref().unwrap().model, "complete");
+        // An equally complete copy does not replace the earlier one.
+        count(
+            &mut all,
+            "x".to_string(),
+            Some(call("tie", settled.clone(), Some(usage()))),
+        );
+        assert_eq!(all["x"].as_ref().unwrap().model, "complete");
+        // A later copy that is more complete replaces an earlier one.
+        count(&mut all, "y".to_string(), Some(call("old", unknown, None)));
+        count(
+            &mut all,
+            "y".to_string(),
+            Some(call("new", settled, Some(usage()))),
+        );
+        assert_eq!(all["y"].as_ref().unwrap().model, "new");
+    }
+
+    #[test]
+    fn in_order_processes_each_item_once_in_the_original_order() {
+        let items: Vec<usize> = (0..1000).collect();
+        let work_calls = AtomicUsize::new(0);
+        let mut seen = Vec::new();
+        in_order(
+            &items,
+            |item| {
+                work_calls.fetch_add(1, Ordering::SeqCst);
+                item * 2
+            },
+            |item, result| {
+                assert_eq!(result, item * 2);
+                seen.push(*item);
+            },
+        );
+        assert_eq!(work_calls.load(Ordering::SeqCst), items.len());
+        assert_eq!(seen, items);
+    }
 }
