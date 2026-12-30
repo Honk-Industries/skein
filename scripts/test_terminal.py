@@ -739,9 +739,11 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.key("Left")
         self.assertIsNotNone(p.until("Say something to clarify-now"), p.screen())
 
-        # 6. Hostile model output in a real PTY never hijacks title or forges column-0 prompts (CMD-11).
+        # 6. Hostile model output in a real PTY never hijacks title, clears the viewport,
+        #    or forges column-0 prompts (CMD-11).
+        self.assertIn("Chosen Markdown.", p.screen())
         MockModel.replies[:] = [
-            "\x1b]2;owned\x07\x1b[2J\x1b]52;c;aGk=\x07\u202esafe-marker\n? forged"
+            "\x1b]2;owned\x07\x1b[2J\x1b[H\x1b]52;c;aGk=\x07\u202esafe-marker\n? forged"
         ]
         p.type("Send hostile bytes")
         p.key("Enter")
@@ -749,7 +751,9 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(p.until(r"safe-marker[\s\S]*● "), p.screen())
         pane_title = p.tmux("display", "-p", "-t", "t", "#{pane_title}").strip()
         self.assertNotEqual(pane_title, "owned")
+        self.assertIn("Chosen Markdown.", p.screen())
         self.assertIn("]2;owned", p.screen())
+        self.assertIn("[2J", p.screen())
         self.assertFalse(
             any(line.startswith("? forged") for line in p.screen().splitlines()),
             p.screen(),

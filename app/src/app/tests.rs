@@ -1358,7 +1358,10 @@ fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts
     use crate::colors::{Background, ColorMode};
     use crate::text::TextStyle;
 
-    let evil = "\x1b]2;owned\x07\x1b[2J\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
+    // Includes OSC title hijack, OSC 52 clipboard, CSI clear screen / clear scrollback /
+    // cursor jump / out-of-bounds cursor right / DSR query / blink SGR, bidi overrides,
+    // and a forged `? ` prompt line.
+    let evil = "\x1b]2;owned\x07\x1b[2J\x1b[3J\x1b[99;1H\x1b[199C\x1b[6n\x1b[5m\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
     let events = vec![
         ev(10, "evil", open_ev(evil, "look", "mock")),
         ev(20, "evil", Ev::Turn),
@@ -1442,40 +1445,30 @@ fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts
                 24,
             );
             app.term.look = style;
-            app.term.captured.clear();
             app.term.set_size(w, 24);
+            app.term.captured.clear();
             app.paint();
+            // 1. Main-screen paint: must NEVER emit `\x1b[2J` or any hostile CSI/OSC/C0/bidi.
+            let main_emitted = std::mem::take(&mut app.term.captured);
+            verify_emitted_stream(mode_name, w, &main_emitted, false, 24);
+
+            // 2. Alternate-screen full page: only Skein's own allowlisted CSI sequences may appear.
             app.go(Destination::All("evil".into()));
             app.paint();
-
-            // Inspect the actual emitted terminal byte stream from Term::draw/Term::print.
-            let emitted = &app.term.captured;
-            assert!(
-                !emitted.is_empty(),
-                "{mode_name} w={w}: expected terminal output"
-            );
-            assert!(
-                !emitted.contains("\x1b]2;owned")
-                    && !emitted.contains("\x1b]52;")
-                    && !emitted.contains('\x07')
-                    && !emitted.contains('\u{202e}')
-                    && !emitted.contains('\u{061c}'),
-                "{mode_name} w={w}: raw OSC/BEL/bidi leaked into terminal output: {emitted:?}"
-            );
-            // Strip only Skein's own CSI sequences from the emitted stream and check no raw ESC/C0 remains.
-            let stripped = strip_csi_from_stream(emitted);
-            assert!(
-                !stripped.contains('\x1b')
-                    && !stripped.chars().any(|c| {
-                        ('\x00'..='\x08').contains(&c)
-                            || ('\x0b'..='\x0c').contains(&c)
-                            || ('\x0e'..='\x1f').contains(&c)
-                            || c == '\x7f'
-                    }),
-                "{mode_name} w={w}: raw control byte leaked into terminal stream: {stripped:?}"
-            );
+            let alt_emitted = std::mem::take(&mut app.term.captured);
+            verify_emitted_stream(mode_name, w, &alt_emitted, true, 24);
 
             let screen = app.term.screen_text();
+            let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                compact.contains("]2;owned")
+                    && compact.contains("[2J")
+                    && compact.contains("[3J")
+                    && compact.contains("[99;1H")
+                    && compact.contains("[199C")
+                    && compact.contains("[6n"),
+                "{mode_name} w={w}: expected neutralized hostile payloads as literal text: {screen}"
+            );
             assert!(
                 !screen.lines().any(|l| l.starts_with("? forged")),
                 "{mode_name} w={w}: forged prompt line on screen: {screen}"
@@ -1484,26 +1477,93 @@ fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts
     }
 }
 
-fn strip_csi_from_stream(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let b = s.as_bytes();
+/// Inspect every escape sequence and control character emitted by `Term::draw`/`Term::print`.
+/// Rejects any raw OSC, BEL, bidi, C0, or CSI sequence outside Skein's own allowlist.
+fn verify_emitted_stream(
+    mode_name: &str,
+    w: usize,
+    emitted: &str,
+    allow_alt_screen: bool,
+    height: usize,
+) {
+    assert!(
+        !emitted.is_empty(),
+        "{mode_name} w={w}: expected terminal output"
+    );
+    assert!(
+        !emitted.contains("\x1b]2;owned")
+            && !emitted.contains("\x1b]52;")
+            && !emitted.contains('\x07')
+            && !emitted.contains('\u{202e}')
+            && !emitted.contains('\u{061c}'),
+        "{mode_name} w={w}: raw OSC/BEL/bidi leaked into terminal output: {emitted:?}"
+    );
+    let b = emitted.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == 0x1b && b.get(i + 1) == Some(&b'[') {
+        if b[i] == 0x1b {
+            assert_eq!(
+                b.get(i + 1),
+                Some(&b'['),
+                "{mode_name} w={w}: unexpected non-CSI escape sequence at byte {i}: {:?}",
+                &emitted[i..emitted.len().min(i + 24)]
+            );
+            let start = i;
             i += 2;
             while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
                 i += 1;
             }
-            if i < b.len() {
-                i += 1;
-            }
+            assert!(i < b.len(), "{mode_name} w={w}: unterminated CSI sequence");
+            let final_byte = b[i];
+            let params = &emitted[start + 2..i];
+            i += 1;
+            let allowed = match final_byte {
+                // SGR styling: reject hostile blink (`5`) unless it is the 256-color introducer
+                // immediately following `38` or `48`.
+                b'm' => {
+                    let parts: Vec<&str> = params.split(';').collect();
+                    parts.iter().enumerate().all(|(idx, p)| {
+                        p.bytes().all(|c| c.is_ascii_digit())
+                            && (*p != "5" || idx > 0 && matches!(parts[idx - 1], "38" | "48"))
+                    })
+                }
+                // Erase line (`K` / `2K`) and erase below (`J` / `0J`), plus `2J` only on alt-screen.
+                b'K' => matches!(params, "" | "0" | "2"),
+                b'J' => matches!(params, "" | "0") || (allow_alt_screen && params == "2"),
+                // Cursor movement within the viewport dimensions.
+                b'A' => params.parse::<usize>().is_ok_and(|n| n >= 1 && n <= height),
+                b'C' => params.parse::<usize>().is_ok_and(|n| n >= 1 && n <= w),
+                b'H' => {
+                    params.is_empty()
+                        || params.split_once(';').is_some_and(|(r, c)| {
+                            r.parse::<usize>()
+                                .is_ok_and(|row| row >= 1 && row <= height)
+                                && c.parse::<usize>().is_ok_and(|col| col >= 1 && col <= w + 1)
+                        })
+                }
+                // Private modes emitted by Term (cursor hide/show, sync update, alt screen).
+                b'h' | b'l' => {
+                    matches!(params, "?25" | "?2026") || (allow_alt_screen && params == "?1049")
+                }
+                _ => false,
+            };
+            assert!(
+                allowed,
+                "{mode_name} w={w}: disallowed CSI sequence emitted: {:?}",
+                &emitted[start..i]
+            );
             continue;
         }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
+        let ch = emitted[i..].chars().next().unwrap();
+        assert!(
+            !(('\x00'..='\x08').contains(&ch)
+                || ('\x0b'..='\x0c').contains(&ch)
+                || ('\x0e'..='\x1f').contains(&ch)
+                || ch == '\x7f'),
+            "{mode_name} w={w}: raw control byte {ch:?} leaked at byte {i}"
+        );
         i += ch.len_utf8();
     }
-    out
 }
 
 // ---- 9. /model menu consent (Ctrl-S, disallowed route, readiness badges, web-without-search hint) ----
