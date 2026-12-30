@@ -661,6 +661,7 @@ fn claude_code_route_rejects_unsupported_settings() {
 
 /// The process accepts only tool results, so with a new message it has to be restarted with the
 /// whole conversation.
+// DESIGN.md WORK-04
 #[test]
 fn queued_messages_reach_claude_code() {
     let home = Home::new(

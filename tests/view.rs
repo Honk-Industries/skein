@@ -635,6 +635,33 @@ fn running(marker: &str) -> bool {
 // DESIGN.md CMD-10
 #[test]
 fn child_processes_end_with_the_command() {
+    const CHILD: &str = "SKEIN_VIEW_SIGTERM_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = Dir::new();
+        let view = dir.view(4096);
+        static STOP: AtomicUsize = AtomicUsize::new(0);
+        fn stop() -> bool {
+            STOP.load(Ordering::SeqCst) > 0
+        }
+        // Skein's own handler sets the flag. This test uses an empty handler instead.
+        extern "C" fn nothing(_: libc::c_int) {}
+        unsafe { libc::signal(libc::SIGTERM, nothing as *const () as libc::sighandler_t) };
+        let waker = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(150));
+            STOP.store(1, Ordering::SeqCst);
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        });
+        let began = Instant::now();
+        let done = view.run("echo before; sleep 7654323", LIMIT, stop).unwrap();
+        waker.join().unwrap();
+        assert_eq!(
+            (done.end, done.output.text().trim()),
+            (End::Cancelled, "before")
+        );
+        assert!(began.elapsed() < Duration::from_secs(3) && !running("sleep 7654323"));
+        return;
+    }
+
     let dir = Dir::new();
     let view = dir.view(4096);
     // A background process keeps the output open. The command still ends immediately.
@@ -660,26 +687,24 @@ fn child_processes_end_with_the_command() {
         assert!(!running("sleep 7654322"), "{command}");
     }
 
-    static STOP: AtomicUsize = AtomicUsize::new(0);
-    fn stop() -> bool {
-        STOP.load(Ordering::SeqCst) > 0
-    }
-    // Skein's own handler sets the flag. This test uses an empty handler instead.
-    extern "C" fn nothing(_: libc::c_int) {}
-    unsafe { libc::signal(libc::SIGTERM, nothing as *const () as libc::sighandler_t) };
-    let waker = thread::spawn(|| {
-        thread::sleep(Duration::from_millis(400));
-        STOP.store(1, Ordering::SeqCst);
-        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
-    });
-    let began = Instant::now();
-    let done = view.run("echo before; sleep 7654323", LIMIT, stop).unwrap();
-    waker.join().unwrap();
-    assert_eq!(
-        (done.end, done.output.text().trim()),
-        (End::Cancelled, "before")
+    // Isolate the self-SIGTERM check in a child process so SIGTERM does not mutate
+    // process-global cancellation state for sibling tests running in parallel.
+    let exe = std::env::current_exe().expect("current test binary");
+    let out = Command::new(exe)
+        .args([
+            "--exact",
+            "child_processes_end_with_the_command",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .expect("run isolated SIGTERM test");
+    assert!(
+        out.status.success(),
+        "isolated SIGTERM child failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(began.elapsed() < Duration::from_secs(3) && !running("sleep 7654323"));
 }
 
 /// Start a long command with the real program, stop it with `signal`, and return its thread.

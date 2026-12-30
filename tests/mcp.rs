@@ -915,3 +915,160 @@ rl.on("line", (line) => {
     assert!(!res.is_error);
     assert_eq!(res.output, "42");
 }
+
+// DESIGN.md TOOL-05 TOOL-06 JRN-02
+#[cfg(target_os = "macos")]
+#[test]
+fn mcp_cancellation_reaps_server_and_sigkill_leaves_unknown_tool_intent() {
+    use skein::journal::{Effect, Outcome, Record};
+    use std::time::Instant;
+
+    let (url, seen) = serve(vec![
+        tool_call("mcp__slow__hang", json!({})),
+        tool_call("mcp__slow__hang", json!({})),
+        says("continued without repeating"),
+    ]);
+    let home = Home::new(&url);
+    let script = write_mock_mcp_script(&home.work);
+    // Use a generous server timeout so cancellation and SIGKILL, not timeout, end the call.
+    assert!(home
+        .run(&[
+            "mcp",
+            "add",
+            "--approve",
+            "--timeout",
+            "30",
+            "slow",
+            "--",
+            "python3",
+            script.to_str().unwrap(),
+        ])
+        .status
+        .success());
+    assert!(home.run(&["mcp", "discover", "slow"]).status.success());
+    assert!(home
+        .run(&["role", "-s", "mcp=slow", "look"])
+        .status
+        .success());
+
+    // 1. Owner cancellation (`skein stop`) promptly stops an in-flight hanging MCP server.
+    assert!(home
+        .run(&["ask", "-d", "-n", "cancel-mcp", "hang now"])
+        .status
+        .success());
+    let cancel_dir = home
+        .dir
+        .0
+        .join(".local/state/skein/threads/look/cancel-mcp");
+    let began = Instant::now();
+    while !journal::read(&cancel_dir).ok().is_some_and(|(t, _)| {
+        t.records.iter().any(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Tool(c),
+                    ..
+                } if c.function.name == "mcp__slow__hang"
+            )
+        })
+    }) {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let stop_began = Instant::now();
+    let stopped = home.run(&["stop", "cancel-mcp"]);
+    assert!(
+        stopped.status.success(),
+        "stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert!(
+        stop_began.elapsed() < Duration::from_secs(5),
+        "stopping in-flight MCP tool took {:?}",
+        stop_began.elapsed()
+    );
+    let (cancel_thread, _) = journal::read(&cancel_dir).unwrap();
+    assert!(
+        cancel_thread.records.iter().any(|r| matches!(
+            r,
+            Record::Receipt {
+                outcome: Outcome::Tool(res),
+                ..
+            } if res.error.is_some()
+        )),
+        "cancelled MCP call must record a tool error receipt"
+    );
+
+    // 2. SIGKILL during an in-flight MCP tool call leaves an open tool intent (JRN-02)
+    //    and `skein retry` must not automatically repeat the call.
+    assert!(home
+        .run(&["ask", "-d", "-n", "kill-mcp", "hang again"])
+        .status
+        .success());
+    let kill_dir = home.dir.0.join(".local/state/skein/threads/look/kill-mcp");
+    let began = Instant::now();
+    while !journal::read(&kill_dir).ok().is_some_and(|(t, _)| {
+        t.records.iter().any(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Tool(c),
+                    ..
+                } if c.function.name == "mcp__slow__hang"
+            )
+        })
+    }) {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let worker_pid = skein::follow::worker(&kill_dir)
+        .unwrap()
+        .expect("worker must be running");
+    assert_eq!(unsafe { libc::kill(worker_pid, libc::SIGKILL) }, 0);
+    let began = Instant::now();
+    while skein::follow::worker(&kill_dir).unwrap().is_some() {
+        assert!(began.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (killed_thread, _) = journal::read(&kill_dir).unwrap();
+    let mcp_intent_id = killed_thread
+        .records
+        .iter()
+        .find_map(|r| match r {
+            Record::Intent {
+                id,
+                effect: Effect::Tool(c),
+            } if c.function.name == "mcp__slow__hang" => Some(id.as_str()),
+            _ => None,
+        })
+        .expect("SIGKILL during MCP call must leave a tool intent");
+    assert!(
+        killed_thread.open_effects().contains(&mcp_intent_id),
+        "SIGKILL during MCP call must leave an open tool intent"
+    );
+    let retried = home.run(&["retry", "kill-mcp"]);
+    assert!(
+        retried.status.success(),
+        "retry after SIGKILL failed: {}",
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    let (after_retry, _) = journal::read(&kill_dir).unwrap();
+    let mcp_intents = after_retry
+        .records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::Intent {
+                    effect: Effect::Tool(c),
+                    ..
+                } if c.function.name == "mcp__slow__hang"
+            )
+        })
+        .count();
+    assert_eq!(
+        mcp_intents, 1,
+        "interrupted MCP tool call must not be auto-repeated"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}

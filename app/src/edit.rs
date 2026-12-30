@@ -173,6 +173,7 @@ mod tests {
         }
     }
 
+    // DESIGN.md WORK-03
     #[test]
     fn failed_editor_preserves_modified_draft_and_cleans_unmodified_temp() {
         // The editor exits non-zero without changing the file: the temporary file is removed and an

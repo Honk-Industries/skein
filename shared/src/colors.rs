@@ -1021,7 +1021,6 @@ mod tests {
 
     #[test]
     fn cached_sgr_matches_direct_computation_for_every_parameter_combination() {
-        // DESIGN.md CMD-11
         for spec in MODEL_COLORS {
             for mode in [ColorMode::None, ColorMode::Ansi256, ColorMode::TrueColor] {
                 for background in [Background::Dark, Background::Light, Background::Unknown] {

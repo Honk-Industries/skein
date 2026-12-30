@@ -905,7 +905,6 @@ mod tests {
         None
     }
 
-    // DESIGN.md CMD-11
     #[test]
     fn bracketed_paste_matches_full_rescan_for_split_terminators_and_invalid_utf8() {
         let contents: &[&[u8]] = &[
@@ -944,7 +943,6 @@ mod tests {
         }
     }
 
-    // DESIGN.md WORK-05
     #[test]
     fn bracketed_paste_leaves_trailing_keys_and_parses_them_after_paste() {
         let mut term = test_term(b"\x1b[200~hi\x1b[201~\x1b[Aabc".to_vec());

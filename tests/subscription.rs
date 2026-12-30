@@ -1253,3 +1253,38 @@ fn stored_sign_in_and_route_readiness_are_checked_locally() {
         skein::role::RouteReadiness::NotReady(note) if note.contains("previous renewal was not completed")
     ));
 }
+
+// DESIGN.md COST-04
+#[test]
+fn subscription_turn_is_bounded_by_request_limit() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = Dir::new();
+    let asks = |id: &str| {
+        let call = json!({
+            "type": "function_call",
+            "id": format!("fc_{id}"),
+            "call_id": id,
+            "namespace": "skein",
+            "name": "exec",
+            "arguments": json!({"command": "true"}).to_string()
+        });
+        sse(&[
+            created("luna"),
+            json!({"type": "response.output_item.done", "item": call}),
+            completed(json!([])),
+        ])
+    };
+    let (url, seen) = serve(vec![asks("1"), asks("2"), asks("3")]);
+    let mut cfg = config(&url, &dir.sign_in());
+    cfg["view"] = json!({"read": [dir.0]});
+    cfg["limits"] = json!({"max_requests": 2, "max_wall_seconds": 30});
+    let thread = dir.0.join("thread");
+    let err = ask(&cfg, "keep running", &thread).unwrap_err();
+    assert!(
+        err.contains("max_requests") || err.contains("request limit"),
+        "expected subscription turn to stop at request limit, got: {err}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}

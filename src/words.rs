@@ -337,6 +337,7 @@ mod tests {
     }
 
     /// Threads recorded before 2026-12-28 use the key "helpers".
+    // DESIGN.md WEB-06
     #[test]
     fn answer_from_files_is_private_with_either_key() {
         for key in ["helpers", "subagents"] {

@@ -1050,7 +1050,6 @@ mod tests {
 
     #[test]
     fn painted_model_spans_match_cached_sgr_for_every_parameter_combination() {
-        // DESIGN.md CMD-11
         use crate::colors::{sgr_foreground, MODEL_COLORS};
         for spec in MODEL_COLORS {
             for color_mode in [ColorMode::None, ColorMode::Ansi256, ColorMode::TrueColor] {
@@ -1090,7 +1089,6 @@ mod tests {
         format!("…{rest}")
     }
 
-    // DESIGN.md CMD-11
     #[test]
     fn cut_front_matches_suffix_scan_for_ascii_unicode_and_boundaries() {
         let wide = "日".repeat(40);
@@ -1151,7 +1149,6 @@ mod tests {
         wide
     }
 
-    // DESIGN.md CMD-11
     #[test]
     fn fit_columns_matches_one_cell_at_a_time_for_ties_minimums_and_narrow_rooms() {
         fn walk(wide: &mut [usize], least: &mut [usize], at: usize) {

@@ -934,12 +934,49 @@ fn deleting_a_thread_keeps_only_its_usage() {
         assert_eq!((h.list().len(), cost()), (left, before.clone()), "{name}");
         assert_eq!(stats(), used, "{name}");
     }
+    let mut retained_calls = 0usize;
     for (path, _) in h.everything().iter().filter(|(p, _)| p.is_file()) {
-        assert!(
-            !String::from_utf8_lossy(&fs::read(path).unwrap()).contains("needle"),
-            "{path:?}"
-        );
+        let raw = fs::read(path).unwrap();
+        let body = String::from_utf8_lossy(&raw);
+        assert!(!body.contains("needle"), "{path:?}");
+        // DESIGN.md DEL-03: retained accounting records may contain only allowed fields.
+        if path.parent() == Some(state.join("spent").as_path())
+            && path.extension().and_then(|e| e.to_str()) == Some("json")
+        {
+            let doc: Value = serde_json::from_slice(&raw).unwrap();
+            let obj = doc.as_object().unwrap();
+            let allowed_call = [
+                "day",
+                "model",
+                "through",
+                "billing",
+                "on_a_plan",
+                "usage",
+                "by_subagent",
+                "search",
+            ];
+            let allowed_usage = ["tokens_in", "tokens_cached", "tokens_out", "ms"];
+            for (_id, entry) in obj {
+                retained_calls += 1;
+                let call = entry.as_object().unwrap();
+                for key in call.keys() {
+                    assert!(
+                        allowed_call.contains(&key.as_str()),
+                        "unexpected retained call key {key:?} in {path:?}"
+                    );
+                }
+                if let Some(usage) = call.get("usage").and_then(Value::as_object) {
+                    for key in usage.keys() {
+                        assert!(
+                            allowed_usage.contains(&key.as_str()),
+                            "unexpected retained usage key {key:?} in {path:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
+    assert!(retained_calls >= 2, "expected retained accounting calls");
     assert_eq!(h.skein(&["rm", "first"]).status.code(), Some(2));
 }
 

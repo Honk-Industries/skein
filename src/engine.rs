@@ -1552,4 +1552,75 @@ fn only_verified_free_attempts_can_retry_within_the_turn_budget() {
     ] {
         assert_eq!(pause(&bill, Some(0), 1, 100), None);
     }
+
+    // OpenRouter 503 is verified zero and can retry up to the retry limit; 429/408/500 and
+    // non-OpenRouter 503 stay unknown and never retry.
+    let or_route: crate::config::RouteConfig = serde_json::from_value(json!({
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "acme/swift",
+        "billing": "metered"
+    }))
+    .unwrap();
+    let local_route: crate::config::RouteConfig = serde_json::from_value(json!({
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "local",
+        "billing": "local"
+    }))
+    .unwrap();
+    let or_503 = crate::provider::refused_cost(&or_route, 503);
+    assert!(matches!(or_503, BillingOutcome::VerifiedZero { .. }));
+    assert_eq!(pause(&or_503, Some(0), 0, 100), Some(2));
+    assert_eq!(pause(&or_503, Some(1), 4, 100), Some(4));
+    assert_eq!(pause(&or_503, Some(2), 0, 100), Some(15));
+    assert_eq!(pause(&or_503, Some(3), 0, 100), None);
+    for (route, status) in [
+        (&or_route, 429),
+        (&or_route, 408),
+        (&or_route, 500),
+        (&local_route, 503),
+        (&local_route, 429),
+    ] {
+        let bill = crate::provider::refused_cost(route, status);
+        assert!(matches!(bill, BillingOutcome::Unknown { .. }), "{status}");
+        assert_eq!(pause(&bill, Some(0), 1, 100), None, "{status}");
+    }
+}
+
+// DESIGN.md REQ-08
+#[test]
+fn wait_before_retry_stops_promptly_when_cancelled() {
+    const CHILD: &str = "SKEIN_RETRY_WAIT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let exe = std::env::current_exe().expect("current test binary");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "engine::wait_before_retry_stops_promptly_when_cancelled",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run child test");
+        assert!(
+            out.status.success(),
+            "child failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let canceler = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(50));
+        crate::interrupt::request_cancellation();
+    });
+    let began = Instant::now();
+    let err = wait_before_retry(60).unwrap_err();
+    canceler.join().unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(err.why, Why::Stopped);
+    assert!(err.error.contains("stopped_by_owner"), "{}", err.error);
 }

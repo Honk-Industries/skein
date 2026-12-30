@@ -2295,7 +2295,7 @@ fn parts(said: &Value) -> (Vec<&str>, Vec<&str>) {
     )
 }
 
-// DESIGN.md JRN-08
+// DESIGN.md JRN-08 REQ-06
 #[test]
 fn image_is_sent_and_stored_with_the_thread() {
     let m = Model::new(1, Duration::ZERO);
@@ -2398,6 +2398,7 @@ fn queued_image_is_read_before_the_next_step() {
     );
 }
 
+// DESIGN.md CTX-02
 #[test]
 fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
     let m = Model::new(1, Duration::ZERO);

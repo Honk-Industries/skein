@@ -733,7 +733,7 @@ fn subagent_ends_when_its_lead_is_killed() {
 
 /// To avoid waiting for hours, the test changes the journal of the lead so that it started two
 /// hours ago.
-// DESIGN.md SUB-09 CMD-07
+// DESIGN.md SUB-09 CMD-07 JRN-06
 #[test]
 fn late_subagent_changes_are_recorded_after_a_kill() {
     let (url, _) = serve();

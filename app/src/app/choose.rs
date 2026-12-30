@@ -2199,6 +2199,7 @@ fn role_split_many(key: &str, value: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    // DESIGN.md PERM-09
     #[test]
     fn role_transition_detects_permission_escalation_and_narrowing() {
         let look = Choice {

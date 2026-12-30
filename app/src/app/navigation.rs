@@ -1466,7 +1466,6 @@ mod tests {
         events
     }
 
-    // DESIGN.md WORK-02
     #[test]
     fn unchanged_compares_printed_entries_structurally() {
         let old = model(history("one", "two", "done"), Vec::new());

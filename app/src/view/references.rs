@@ -2537,7 +2537,6 @@ mod tests {
         }
     }
 
-    // DESIGN.md WORK-05
     #[test]
     fn search_ranks_results_and_keeps_navigation_targets_stable() {
         let model = search_model();

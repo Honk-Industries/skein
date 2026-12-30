@@ -1767,7 +1767,6 @@ fn tool(verb: &str, arg: &str, out: &[&str], cut: u64, how: How) -> Vec<Ev> {
     ]
 }
 
-// DESIGN.md CMD-11 WORK-05
 #[test]
 fn detail_numbers_skip_quiet_and_short_tools_and_link_to_entry_indices() {
     let long = format!("echo {}", "x".repeat(60));
