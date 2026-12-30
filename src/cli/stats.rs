@@ -11,6 +11,7 @@ use skein::accounting::{self, Call, Sum, UNDATED};
 use skein::journal::{Outcome, Record, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
 use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
+use skein_shared::date::show_day;
 use skein_shared::text::{display_width, pad_left, pad_right};
 use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
@@ -353,7 +354,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
     if let Some((day, n)) = busiest {
         facts.push([
             "busiest day".into(),
-            format!("{day}, {} requests", grouped(*n)),
+            format!("{}, {} requests", show_day(day), grouped(*n)),
         ]);
     }
     if let Some((n, c)) = longest {

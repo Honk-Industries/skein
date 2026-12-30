@@ -36,6 +36,12 @@ pub fn format_time(unix_ms: u64) -> String {
     )
 }
 
+/// A time for people, in the format of the system settings where it is available.
+pub fn show_time(unix_ms: u64) -> String {
+    skein_shared::date::local(unix_ms, skein_shared::date::Part::DateAndTime)
+        .unwrap_or_else(|| format_time(unix_ms))
+}
+
 /// The date of today in the local time zone.
 pub fn today_date() -> String {
     let now = std::time::UNIX_EPOCH

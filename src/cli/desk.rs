@@ -12,7 +12,7 @@ use super::error::Fail;
 use super::output::{below, sanitize_text, single_line, write_stderr, write_stdout, CommandEnding};
 use super::paths::{home, state_folder};
 use super::threads::{
-    find_thread, find_thread_in, format_time, quote_argument, tail_problem, thread_locations,
+    find_thread, find_thread_in, quote_argument, show_time, tail_problem, thread_locations,
     ThreadLocation,
 };
 use serde_json::{json, Value};
@@ -597,7 +597,12 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
         .map(|r| display_width(&text(r, "name")))
         .max()
         .unwrap_or(0);
-    let lines = rows.iter().map(|r| {
+    let times: Vec<String> = rows
+        .iter()
+        .map(|r| show_time(r["changed_unix_ms"].as_u64().unwrap_or(0)))
+        .collect();
+    let times_wide = times.iter().map(|t| display_width(t)).max().unwrap_or(0);
+    let lines = rows.iter().zip(&times).map(|(r, time)| {
         let name = text(r, "name");
         let state = text(r, "state");
         let asked = text(r, "asked");
@@ -617,7 +622,7 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
             "{}  {:8}  {}  {}",
             pad_right(&name, wide),
             state,
-            format_time(r["changed_unix_ms"].as_u64().unwrap_or(0)),
+            pad_right(time, times_wide),
             asked_column
         );
         line.trim_end().to_string() + "\n"

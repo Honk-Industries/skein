@@ -8,6 +8,7 @@ pub use crate::price::PriceConfig;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+pub use skein_shared::date::day;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
@@ -321,36 +322,6 @@ pub struct RouteConfig {
     /// cost.
     #[serde(default)]
     pub price: Option<PriceConfig>,
-}
-
-/// The number of days since 1970-01-01. `None` if the text is not a valid date.
-pub fn day(date: &str) -> Option<i64> {
-    let shape = date.len() == 10
-        && date
-            .bytes()
-            .enumerate()
-            .all(|(i, b)| (b == b'-') == (i == 4 || i == 7));
-    let mut parts = date.split('-').map(|p| {
-        p.bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| p.parse::<i64>().ok())?
-    });
-    let (Some(Some(y)), Some(Some(m)), Some(Some(d))) = (parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let days = match m {
-        2 => 28 + i64::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if !shape || !(1..=12).contains(&m) || !(1..=days).contains(&d) {
-        return None;
-    }
-    // Count years from March, so that a leap day is the last day of the year.
-    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
-    Some(y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d - 1 - 719_468)
 }
 
 /// The host part of a URL.

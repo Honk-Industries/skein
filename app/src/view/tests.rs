@@ -211,19 +211,31 @@ fn cost_table_fits_a_narrow_window() {
         },
         missing: Vec::new(),
     };
+    // On a terminal, the days are shown in the format of the system settings.
+    let in_system_format = |text: &str| {
+        ["2026-12-25", "2026-12-26"]
+            .iter()
+            .fold(text.to_string(), |text, day| {
+                let shown = date::show_day(day);
+                text.replace(&format!("{day}  "), &format!("{}  ", pad(&shown, 10)))
+                    .replace(day, &shown)
+            })
+    };
     let table = "DAY         MODEL       THROUGH                     SETTLED  UNKNOWN   PLAN\n\
                  2026-12-25  luna        openrouter.ai                 $0.12        2      -\n\
                  2026-12-26  luna        openrouter.ai                 $0.01        -      -\n\
                  2026-12-26  web search  parallel at eu.parallel.ai        -        5      -\n\
                  total                                                 $0.13        7      -\n";
+    let table = &in_system_format(table);
     assert!(
-        all_of(&costs(&all, 100)).starts_with(table),
+        all_of(&costs(&all, 100)).starts_with(table.as_str()),
         "{}",
         all_of(&costs(&all, 100))
     );
     let rows = all_of(&costs(&all, 44));
     let head = "2026-12-25\n  luna                                 $0.12\n    openrouter.ai · 2 unknown\n2026-12-26\n  luna                                 $0.01\n    openrouter.ai\n  web search\n    parallel at eu.parallel.ai · 5 unknown\n";
-    assert!(rows.starts_with(head), "{rows}");
+    let head = &in_system_format(head);
+    assert!(rows.starts_with(head.as_str()), "{rows}");
     assert!(
         rows.contains("total                                  $0.13\n    7 unknown\n"),
         "{rows}"

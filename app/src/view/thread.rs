@@ -847,7 +847,10 @@ pub fn now_rows(
             let what = |used: usize| {
                 p(
                     S::Plain,
-                    cut(&text, width.saturating_sub(since.len() + used + 2)),
+                    cut(
+                        &text,
+                        width.saturating_sub(display_width(&since) + used + 2),
+                    ),
                 )
             };
             match goose.as_deref() {
@@ -939,10 +942,6 @@ pub(crate) fn state_counts(agents: &[&Agent]) -> Row {
 }
 
 // ---- thread list ----
-
-pub(crate) fn hour(now: Ms) -> i32 {
-    clock(now, now)[..2].parse().unwrap_or(12)
-}
 
 pub(crate) fn names(agents: &[&Agent]) -> String {
     let mut names_list: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();

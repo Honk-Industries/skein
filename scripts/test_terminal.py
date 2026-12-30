@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -875,6 +876,28 @@ class TerminalIntegrationTests(unittest.TestCase):
         code, _, stderr = self.home.run("--pets", "list")
         self.assertEqual(code, 2)
         self.assertIn("--pets can't be combined with a command", stderr)
+
+    def test_dates_follow_the_system_on_a_terminal_and_are_fixed_in_a_pipe(self) -> None:
+        """`list` and `cost` use the system format only on a terminal. JSON never uses it."""
+        MockModel.replies[:] = ["Done."]
+        self.assertEqual(self.home.run("ask", "-n", "dated", "Anything")[0], 0)
+        iso = r"\d{4}-\d\d-\d\d"
+        _, listed, _ = self.home.run("list")
+        self.assertRegex(listed, rf"dated .* {iso} \d\d:\d\d ")
+        self.assertRegex(self.home.run("cost")[1], rf"(?m)^{iso}  ")
+        self.assertRegex(self.home.run("cost", "-j")[1], rf'"day":"{iso}"')
+
+        # The locale of the C library does not matter, only the system settings.
+        if sys.platform != "darwin":
+            return
+        wanted = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e",
+             "ObjC.import('Foundation'); $.NSDateFormatter.localizedStringFromDateDateStyleTimeStyle($.NSDate.date, 1, 0).js"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        p = self.open_pane(w=110, h=30, args="cost")
+        self.assertIsNotNone(p.until("EXIT 0"), p.screen())
+        self.assertIn(wanted, p.screen())
 
     # DESIGN.md WORK-01
     def test_detached_work_survives_quit_window_close_sigkill_and_binary_upgrade(self) -> None:

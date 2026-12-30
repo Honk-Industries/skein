@@ -524,7 +524,7 @@ pub fn diff(agent: &Agent, diff: &Diff, undone: bool, width: usize) -> Page {
 /// The usage of all threads, by day, model and provider.
 pub fn costs(all: &Costs, width: usize) -> Page {
     let mut page = Page::new();
-    let day = |r: &CostRow| r.day.clone().unwrap_or("undated".into());
+    let day = |r: &CostRow| r.day.as_deref().map_or("undated".into(), date::show_day);
     let some = |n: u64| {
         if n == 0 {
             "-".to_string()
@@ -557,7 +557,7 @@ pub fn costs(all: &Costs, width: usize) -> Page {
             .max()
             .unwrap_or(0)
     };
-    let columns = [10, wide(1), wide(2), wide(3), 7, 5];
+    let columns = [wide(0).max(10), wide(1), wide(2), wide(3), 7, 5];
     let narrow = columns.iter().sum::<usize>() + 2 * (columns.len() - 1) > width;
     if narrow {
         // Each row is split into two.
@@ -753,7 +753,11 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
     let mut facts: Vec<(&str, String, Option<&str>)> = Vec::new();
     if let Some((day, n)) = &all.busiest_day {
         let count_text = plural(*n as usize, "request");
-        facts.push(("busiest day", format!("{day}, {count_text}"), None));
+        facts.push((
+            "busiest day",
+            format!("{}, {count_text}", date::show_day(day)),
+            None,
+        ));
     }
     if let Some((n, model)) = &all.longest_response {
         let what = format!("{} tokens, {model}", count(*n));

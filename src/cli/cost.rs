@@ -8,6 +8,8 @@ use super::threads::thread_sites;
 use serde_json::{json, Value};
 use skein::accounting::{self, Sum, UNDATED};
 use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
+use skein_shared::date::show_day;
+use skein_shared::text::{display_width, pad_right};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 
@@ -49,16 +51,17 @@ pub fn cost(g: &Arguments) -> Result<i32, Fail> {
             plan,
         ]
     };
-    table.extend(rows.map(|((day, model, through), sum)| line(day, model, through, sum)));
+    table
+        .extend(rows.map(|((day, model, through), sum)| line(&show_day(day), model, through, sum)));
     table.push(line("total", "", "", &total));
     let wide = |i: usize| {
         table
             .iter()
-            .map(|r| r[i].chars().count())
+            .map(|r| display_width(&r[i]))
             .max()
             .unwrap_or(0)
     };
-    let (m, t, s) = (wide(1), wide(2), wide(3));
+    let (d, m, t, s) = (wide(0).max(10), wide(1), wide(2), wide(3));
     let color_mode = ColorMode::detect(std::io::stdout().is_terminal());
     let background = Background::detect();
     let mut text = String::new();
@@ -76,7 +79,8 @@ pub fn cost(g: &Arguments) -> Result<i32, Fail> {
             )
         };
         text.push_str(&format!(
-            "{day:10}  {rendered_model}  {through:t$}  {settled:>s$}  {unknown:>7}  {plan:>5}\n"
+            "{}  {rendered_model}  {through:t$}  {settled:>s$}  {unknown:>7}  {plan:>5}\n",
+            pad_right(day, d)
         ));
     }
     write_stdout(&text)?;

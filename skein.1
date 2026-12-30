@@ -1403,6 +1403,13 @@ When a thread stops working for any reason, its subagents stop too.
 A subagent ends after answering the thread that started it.
 A message sent to a subagent during its last request is not read until
 .Cm retry .
+.Ss Dates and times
+On a terminal, dates and times follow the system settings on macOS, including
+the 12-hour or 24-hour clock.
+If standard output is not a terminal, and on other systems, they have a fixed
+format such as
+.Ql 2026-12-30 16:00 .
+JSON output, journals and settings never use the system format.
 .Sh ENVIRONMENT
 .Bl -tag -width "EDITOR, VISUAL" -compact
 .It Ev EDITOR , VISUAL
