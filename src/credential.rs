@@ -4,6 +4,7 @@
 //! are easily disclosed by accident.
 
 use crate::durability::{durable_sync_dir, durable_sync_file};
+use crate::page::plain;
 use skein_shared::text::char_display_width;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -122,7 +123,7 @@ impl KeyFilter {
             }
             if c.is_ascii_graphic() {
                 self.compare(c as u8, self.read + at);
-            } else if !c.is_whitespace() && char_display_width(c) > 0 {
+            } else if !c.is_whitespace() && plain(c).is_some() && char_display_width(c) > 0 {
                 self.matched.clear();
             }
         }
@@ -219,6 +220,10 @@ mod tests {
             ("a sk-planted-key-0123456789", None),
             ("a sk-sk-planted-key-0123456789, ok", None),
             ("a s\tk-planted-\r\n\n key-\u{200b}0123456789, ok", None),
+            (
+                "a sk-planted\u{ad}-key\u{2060}-01234\u{2066}5678\u{e0001}9",
+                None,
+            ),
             ("s k - p l a n t e d - k e y - 0 1 2 3 4 5 6 7 8 9", None),
         ] {
             assert_eq!(

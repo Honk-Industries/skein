@@ -668,7 +668,10 @@ fn streamed_keys_are_never_written_even_if_the_worker_is_killed() {
     h.key_route();
     let holds = |all: &str| {
         let compact: String = all.split_whitespace().collect();
-        compact.replace("\\n", "").contains(&KEY[..4])
+        compact
+            .replace("\\n", "")
+            .replace(['\u{ad}', '\u{2060}'], "")
+            .contains(&KEY[..4])
     };
     // The question itself contains the pieces and is recorded, so they are removed first.
     let stored = |name: &str, asked: &str| -> String {
@@ -687,6 +690,7 @@ fn streamed_keys_are_never_written_even_if_the_worker_is_killed() {
             "Start. |sk-planted-|NLNL|key, ok",
             "Start. |sk-planted-k|NL",
             "Start. |sk-|sk-pl|NL|anted|-key",
+            "Start. |s\u{2060}k-|\u{ad}pl|anted\u{ad}|-key, ok",
         ] {
             for signal in [libc::SIGKILL, libc::SIGTERM] {
                 let (h, stored) = (&h, &stored);
