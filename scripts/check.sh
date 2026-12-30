@@ -11,7 +11,7 @@ if [ "$#" -ne 0 ]; then
 	exit 2
 fi
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 
 # Always build into this working tree, whatever CARGO_TARGET_DIR the environment names.

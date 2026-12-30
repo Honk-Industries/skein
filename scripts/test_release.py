@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -154,15 +153,6 @@ def _make_fake_bin(
     if brew_script is not None:
         _write_exec(fake_bin / "brew", brew_script)
     return fake_bin
-
-
-def _path_without(tool: str) -> str:
-    """Return a PATH containing standard tools except `tool`."""
-    keep = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and not (Path(entry) / tool).exists():
-            keep.append(entry)
-    return os.pathsep.join(keep)
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -363,7 +353,8 @@ class PublishShellTests(unittest.TestCase):
             ("draft release", "draft", "still a draft"),
             ("missing SHA256SUMS", "missing_sums", "missing required asset"),
             ("tampered archive", "tampered", "does not match rebuilt archive"),
-            ("conflicting SHA256SUMS", "conflicting_sums", "conflicting digests"),
+            ("conflicting SHA256SUMS (mismatch first)", "conflicting_sums", "conflicting digests"),
+            ("malformed SHA256SUMS", "malformed_sums", "malformed SHA-256 entry"),
             ("unexpected gh 401", "http_401", "could not inspect GitHub release"),
         ]
         for label, mode, expected_err in cases:
@@ -397,7 +388,10 @@ class PublishShellTests(unittest.TestCase):
                         "        (dest / 'SHA256SUMS').write_text(f'{sha}  skein-0.2.0-macos-arm64.tar.gz\\n')\n"
                         "    elif mode == 'conflicting_sums':\n"
                         "        (dest / 'skein-0.2.0-macos-arm64.tar.gz').write_bytes(b'identical-archive-bytes')\n"
-                        "        (dest / 'SHA256SUMS').write_text(f'{sha}  skein-0.2.0-macos-arm64.tar.gz\\n' + ('0' * 64) + '  skein-0.2.0-macos-arm64.tar.gz\\n')\n"
+                        "        (dest / 'SHA256SUMS').write_text(('0' * 64) + '  skein-0.2.0-macos-arm64.tar.gz\\n' + f'{sha}  skein-0.2.0-macos-arm64.tar.gz\\n')\n"
+                        "    elif mode == 'malformed_sums':\n"
+                        "        (dest / 'skein-0.2.0-macos-arm64.tar.gz').write_bytes(b'identical-archive-bytes')\n"
+                        "        (dest / 'SHA256SUMS').write_text('not-a-valid-line\\n')\n"
                         "    sys.exit(0)\n"
                         "sys.exit(f'unexpected gh: {args}')\n"
                     )

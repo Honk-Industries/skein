@@ -71,7 +71,7 @@ case "$tap_repo" in
 		;;
 esac
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 
 release_commit() {
@@ -106,22 +106,23 @@ verify_sha256sums_file() {
 	awk -v target="$target_name" -v expected="$expected_digest" '
 		NF == 0 { next }
 		{
-			if (length($0) < 67 || substr($0, 65, 2) != "  ") { exit 2 }
+			if (length($0) < 67 || substr($0, 65, 2) != "  ") { err = 10; exit 10 }
 			digest = substr($0, 1, 64)
 			name = substr($0, 67)
-			if (digest !~ /^[0-9a-f]+$/ || name == "" || name ~ /[[:space:]]/) { exit 2 }
-			if ((name in seen) && seen[name] != digest) { exit 3 }
+			if (digest !~ /^[0-9a-f]+$/ || name == "" || name ~ /[[:space:]]/) { err = 10; exit 10 }
+			if ((name in seen) && seen[name] != digest) { err = 11; exit 11 }
 			seen[name] = digest
 		}
 		END {
-			if (!(target in seen) || seen[target] != expected) { exit 4 }
+			if (err) { exit err }
+			if (!(target in seen) || seen[target] != expected) { exit 12 }
 		}
 	' "$sums_file" || rc=$?
 	case "$rc" in
 		0) return 0 ;;
-		2) die "$label contains a malformed SHA-256 entry" ;;
-		3) die "$label contains conflicting digests" ;;
-		4) die "$label does not match rebuilt archive ($expected_digest)" ;;
+		10) die "$label contains a malformed SHA-256 entry" ;;
+		11) die "$label contains conflicting digests" ;;
+		12) die "$label does not match rebuilt archive ($expected_digest)" ;;
 		*) die "could not verify $label" ;;
 	esac
 }
@@ -254,15 +255,22 @@ tag="v$version"
 verify_room=""
 pub_room=""
 cleanup() {
-	[ -n "$verify_room" ] && rm -rf "$verify_room"
-	[ -n "$pub_room" ] && rm -rf "$pub_room"
+	if [ -n "$verify_room" ]; then
+		rm -rf "$verify_room"
+		verify_room=""
+	fi
+	if [ -n "$pub_room" ]; then
+		rm -rf "$pub_room"
+		pub_room=""
+	fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 # 1. Verify the exact candidate commit in an isolated local clone.
-verify_room=$(mktemp -d "${TMPDIR:-/tmp}/skein-verify-XXXXXX")
+# Resolve physical path (pwd -P) so macOS Seatbelt sees /private/var instead of /var.
+verify_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-verify-XXXXXX")" && pwd -P)
 git clone --quiet --local --single-branch --branch main "$root" "$verify_room/skein"
 require_candidate "$verify_room/skein" "$commit"
 printf 'verifying %s: sh scripts/check.sh\n' "$commit"
@@ -273,7 +281,7 @@ verify_room=""
 require_candidate "$root" "$commit"
 
 # 2. Build reproducibly twice from the exact commit and test the archive in isolation.
-pub_room=$(mktemp -d "${TMPDIR:-/tmp}/skein-publish-XXXXXX")
+pub_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-publish-XXXXXX")" && pwd -P)
 out_dir="$pub_room/out"
 python3 -B "$root/scripts/release.py" --twice --target "$host" --revision "$commit" "$out_dir"
 archive_name="skein-${version}-macos-arm64.tar.gz"
