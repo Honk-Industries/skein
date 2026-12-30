@@ -69,7 +69,9 @@ Preserve security, accounting accuracy, and stored data compatibility. Treat
 the filesystem as a supported interface. Plan for interruption and recovery.
 Prefer existing dependencies, operating system primitives, and simple control
 flow. Keep changes focused. Add abstractions only for demonstrated needs.
-Preserve unrelated work. Let actual use guide further development.
+Preserve unrelated work. Let actual use guide further development. Use one
+git worktree per independent task: Git coordinates commits, and separate
+worktrees keep concurrent sessions from editing the same uncommitted files.
 
 Performance is a first-class engineering requirement. Preserve responsiveness,
 minimize resource consumption, and avoid unnecessary computational complexity.
