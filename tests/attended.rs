@@ -19,7 +19,7 @@ const PIECE: &str = "piece ";
 
 /// Answers every request with `pieces` pieces of text at intervals of `gap`. The first words of a
 /// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`,
-/// `THINK`.
+/// `PIECES a|b`, `THINK`.
 struct Model {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
@@ -81,6 +81,17 @@ impl Model {
                         let _ = send(
                             json!({"model": "mock", "choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
                         );
+                    } else if let Some(pieces) = text.strip_prefix("PIECES ") {
+                        // Pieces of the answer and of the reasoning, and then nothing more.
+                        for piece in pieces.split('|') {
+                            let piece = piece.replace("NL", "\n");
+                            let _ = send(
+                                json!({"model": "mock", "choices": [{"delta": {"content": piece, "reasoning_content": piece}}]}),
+                            );
+                            thread::sleep(gap);
+                        }
+                        thread::sleep(Duration::from_secs(60));
+                        return;
                     } else if text.starts_with("KEY") {
                         for piece in ["your key is ", "sk-pl", "anted-k"] {
                             let _ = send(
@@ -646,6 +657,71 @@ fn reasoning_is_followed_live_and_recorded() {
     assert!(h.skein("one", &["show", "-fj", &name]).status.success());
     let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
     assert!(!shown.contains("\"reasoning\""), "{shown}");
+}
+
+/// A key in a streamed response never reaches a file, so that nothing has to be corrected after a
+/// stop, and nothing remains if the worker is killed before it can clean up.
+#[test]
+fn streamed_keys_are_never_written_even_if_the_worker_is_killed() {
+    let m = Model::new(1, Duration::from_millis(40));
+    let h = Home::new(&m);
+    h.key_route();
+    let holds = |all: &str| {
+        let compact: String = all.split_whitespace().collect();
+        compact.replace("\\n", "").contains(&KEY[..4])
+    };
+    // The question itself contains the pieces and is recorded, so they are removed first.
+    let stored = |name: &str, asked: &str| -> String {
+        let asked = serde_json::to_string(asked).unwrap();
+        let files = fs::read_dir(h.thread(name)).unwrap().flatten();
+        files
+            .filter(|f| f.path().is_file())
+            .map(|f| String::from_utf8_lossy(&fs::read(f.path()).unwrap()).replace(&asked, ""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    thread::scope(|all| {
+        for pieces in [
+            "Start. |s|k|-|p|l|a|n|t|e|d|-|k|e|y|, ok",
+            "Start. |sk-pl|anted-k",
+            "Start. |sk-planted-|NLNL|key, ok",
+            "Start. |sk-planted-k|NL",
+            "Start. |sk-|sk-pl|NL|anted|-key",
+        ] {
+            for signal in [libc::SIGKILL, libc::SIGTERM] {
+                let (h, stored) = (&h, &stored);
+                all.spawn(move || {
+                    let asked = format!("PIECES {pieces}");
+                    let name = h.leave(&[&asked]);
+                    let follower = h.command("one", &["show", "-fj", &name]).spawn().unwrap();
+                    // Read the files continuously, as another process could.
+                    let (began, mut seen) = (Instant::now(), String::new());
+                    let total = Duration::from_millis(40 * pieces.split('|').count() as u64 + 400);
+                    while began.elapsed() < total || !seen.contains("Start. ") {
+                        for file in ["live", "reasoning"] {
+                            let now = fs::read(h.thread(&name).join(file)).unwrap_or_default();
+                            let now = String::from_utf8_lossy(&now);
+                            assert!(!holds(&now), "{pieces}: {now:?}");
+                            seen += &now;
+                        }
+                        assert!(began.elapsed() < Duration::from_secs(20), "{pieces}");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert_eq!(unsafe { libc::kill(h.worker(&name), signal) }, 0);
+                    waits_for(|| !skein::follow::at_work(&h.thread(&name)).unwrap());
+                    let left = stored(&name, &asked);
+                    assert!(!holds(&left), "{pieces}: {left}");
+                    if signal == libc::SIGKILL {
+                        // Nothing cleaned up, so this checks what the worker had written.
+                        assert!(left.contains("Start. "), "{left}");
+                    }
+                    let followed = follower.wait_with_output().unwrap();
+                    let followed = text(&followed.stdout).replace(&json!(asked).to_string(), "");
+                    assert!(!holds(&followed), "{pieces}: {followed}");
+                });
+            }
+        }
+    });
 }
 
 /// A key received in pieces, with the response ending in the middle of it.

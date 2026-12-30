@@ -1,6 +1,6 @@
 //! Cancellation by signals, and requests that can be abandoned when they are canceled.
 
-use crate::credential::safe_length;
+use crate::credential::KeyFilter;
 use crate::events::plain;
 use crate::follow::Live;
 use crate::money::PicoUsd;
@@ -236,7 +236,7 @@ pub(crate) fn send_cancellable(
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
             // The response may have been interrupted in the middle of the key.
             let storable = |text: &str| match api_key.filter(|k| !k.is_empty()) {
-                Some(key) => safe_length(text, key),
+                Some(key) => KeyFilter::new(key).check(text).unwrap_or(0),
                 None => text.len(),
             };
             reply.text.truncate(storable(&reply.text));
