@@ -218,14 +218,14 @@ pub fn status_line(
     }
     if rows >= 2 && !agent.role.is_empty() {
         let writes = agent.reach.contains("can change");
+        let cleaned = one_line(&agent.role);
+        let role_name = cleaned.strip_prefix("role ").unwrap_or(&cleaned);
         let role_label = if writes {
-            format!(" · role {} (write)", one_line(&agent.role))
+            format!(" · role {role_name} (write)")
         } else {
-            format!(" · role {}", one_line(&agent.role))
+            format!(" · role {role_name}")
         };
-        if row_width(&who_row) + display_width(&role_label) + display_width(&cost) + 3 <= width {
-            who_row.push(p(if writes { S::Need } else { S::Dim }, role_label));
-        }
+        who_row.push(p(if writes { S::Need } else { S::Dim }, role_label));
     }
     let notice = agent
         .view_notice
@@ -244,8 +244,9 @@ pub fn status_line(
     let mut out = if row_width(&who_row) + display_width(&cost) + 3 <= width {
         spread(who_row, vec![p(S::Dim, cost)], width)
     } else {
-        who_row.push(p(S::Dim, format!(" · {cost}")));
-        wrap_row(&who_row, width)
+        let mut wrapped = wrap_row(&who_row, width);
+        wrapped.extend(wrap_row(&vec![p(S::Dim, cost)], width));
+        wrapped
     };
     if inline_notice.is_none() && !notice_rows.is_empty() {
         let mut all = notice_rows;

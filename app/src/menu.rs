@@ -11,8 +11,6 @@ pub enum MenuKind {
     Effort,
     Delegate,
     Role,
-    /// A setting of the displayed role.
-    Setting(String),
     /// Any model at OpenRouter, followed by its providers.
     Catalogue,
     Providers(String),

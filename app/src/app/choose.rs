@@ -223,7 +223,6 @@ impl App {
                 ];
                 Ok(menu)
             }
-            MenuKind::Setting(_) => Err("Settings are edited on the role page.".into()),
             MenuKind::Catalogue => {
                 if self.catalogue.is_empty() {
                     self.show_progress(
@@ -1077,7 +1076,6 @@ impl App {
                     }
                 }
             }
-            MenuKind::Setting(_) => {}
             MenuKind::Help => {
                 self.menus.clear();
                 if i.id.starts_with('/') {

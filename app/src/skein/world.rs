@@ -855,13 +855,6 @@ impl World for Skein {
         }
     }
 
-    fn others(&self, who: &str) -> Result<(Vec<Choice>, String), String> {
-        let role = self.role.as_deref().filter(|_| who.is_empty());
-        let (mut all, role) = models(&self.program, "-aj", who, role, None)?;
-        all.retain(|c| c.add.is_some());
-        Ok((all, role))
-    }
-
     fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
         let role = self.role.as_deref().filter(|_| who.is_empty());
         let pinned = self.pinned.as_deref().filter(|_| who.is_empty());

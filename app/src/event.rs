@@ -891,14 +891,11 @@ pub trait World {
     ) -> Result<(), String> {
         self.set_role(name, folder, like, changes)
     }
-    /// Models that the role of a thread doesn't allow yet, and the role that has to allow them.
-    fn others(&self, _who: &str) -> Result<(Vec<Choice>, String), String> {
-        Ok(Default::default())
-    }
-    /// Load both allowed and disallowed routes for the `/model` menu in one step when possible.
+    /// Load both allowed and disallowed routes for the `/model` menu in one step, returning disallowed
+    /// routes and the role that can grant them.
     fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
         self.need_routes(who)?;
-        self.others(who)
+        Ok(Default::default())
     }
     /// Allow a role to use a model, specified as a route name or `model@provider`, with an optional tier.
     fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {

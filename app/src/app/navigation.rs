@@ -1017,10 +1017,16 @@ impl App {
         });
     }
 
-    /// Restore directly if one backgrounded/active thread exists, or open the switcher menu when two or
-    /// more threads are available to restore.
+    /// Restore directly if a single explicitly backgrounded thread exists, or open the switcher menu when
+    /// two or more backgrounded/active threads are available to restore.
     pub(super) fn restore_or_choose_background(&mut self) {
         self.backgrounded.retain(|name| self.m.get(name).is_some());
+        let bg = self.active_backgrounded();
+        if bg.len() == 1 {
+            let who = bg[0].who.clone();
+            self.restore_background(Some(&who));
+            return;
+        }
         let candidates = self.background_candidates();
         if candidates.len() > 1 {
             self.choose(MenuKind::Background, "");
