@@ -69,37 +69,102 @@ class ReleaseSafetyTests(unittest.TestCase):
                     release.bump("0.2.1", root=root)
                 self.assertIn("already 0.2.1", str(ctx.exception))
 
-    def test_release_verification_supports_custom_command_reused_evidence_and_rejects_blank(self):
+    def test_dry_run_rejects_verification_overrides(self):
+        # Use a private copy so a regression cannot start a real release.
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            # Passing both --verify-cmd and --verified is rejected.
-            with self.assertRaises(SystemExit) as ctx:
-                release.run_release_verification("true", "evidence", root=root)
-            self.assertIn("at most one", str(ctx.exception))
+            script = Path(tmp) / "release.py"
+            script.write_bytes(Path(release.__file__).read_bytes())
+            for option in ["--verified", "--verify-cmd"]:
+                cmd = [sys.executable, str(script), "--publish", "--dry-run", option, "true"]
+                result = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn("unrecognized arguments", result.stderr)
+                self.assertIn(option, result.stderr)
 
-            # Empty --verify-cmd or --verified is rejected.
-            with self.assertRaises(SystemExit) as ctx:
-                release.run_release_verification("   ", None, root=root)
-            self.assertIn("--verify-cmd must not be empty", str(ctx.exception))
+    def test_verification_requires_mandoc(self):
+        with (
+            mock.patch.object(release.shutil, "which", return_value=None),
+            mock.patch.object(release.subprocess, "run") as run,
+            self.assertRaisesRegex(SystemExit, "mandoc is required"),
+        ):
+            release.run_release_verification("a" * 40)
+        run.assert_not_called()
 
-            with self.assertRaises(SystemExit) as ctx:
-                release.run_release_verification(None, "   ", root=root)
-            self.assertIn("--verified must describe", str(ctx.exception))
+    def test_verification_checks_the_selected_commit_in_isolation(self):
+        # Use a local repository and a tiny gate. No application tests run recursively.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "scripts").mkdir()
+            gate = root / "scripts/check.py"
+            gate.write_text("from pathlib import Path\nassert not Path('ignored').exists()\n")
+            (root / ".gitignore").write_text("ignored\n")
+            (root / "ignored").touch()
+            (root / "skein.1").write_text("manual\n")
 
-            # Custom verification command runs instead of scripts/check.py.
-            with mock.patch.object(release.subprocess, "run") as mock_sub:
-                release.run_release_verification("python3 scripts/test_release.py", None, root=root)
-                mock_sub.assert_called_once_with(["/bin/sh", "-c", "python3 scripts/test_release.py"], cwd=root, check=True)
+            def git(*args):
+                return release.run("git", "-c", "user.name=Skein", "-c", "user.email=test@example.org",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args, cwd=root)
 
-            # Reused verification evidence succeeds without requiring scripts/check.py to exist.
-            with mock.patch.object(release.subprocess, "run") as mock_sub:
-                release.run_release_verification(None, "targeted Rust + release tests passed on HEAD", root=root)
-                mock_sub.assert_not_called()
+            git("init", "-q", "-b", "main")
+            git("add", ".")
+            git("commit", "-qm", "initial")
+            commit = release.release_commit(root)
+            checks = []
+            real_run = subprocess.run
 
-            # The default fails clearly when scripts/check.py is absent, rather than skipping it.
-            with self.assertRaises(SystemExit) as ctx:
-                release.run_release_verification(None, None, root=root)
-            self.assertIn("scripts/check.py not found", str(ctx.exception))
+            def observe(cmd, **kwargs):
+                if cmd[0] in ("mandoc", sys.executable):
+                    tree = kwargs["cwd"]
+                    self.assertNotEqual(tree, root)
+                    self.assertEqual(release.release_commit(tree), commit)
+                    self.assertTrue(kwargs["check"])
+                    checks.append(cmd)
+                    if cmd[0] == "mandoc":
+                        return subprocess.CompletedProcess(cmd, 0)
+                return real_run(cmd, **kwargs)
+
+            with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
+                  mock.patch.object(release.subprocess, "run", side_effect=observe)):
+                release.run_release_verification(commit, root)
+                self.assertEqual(checks, [["mandoc", "-T", "lint", "skein.1"], [sys.executable, "scripts/check.py"]])
+                git("commit", "--allow-empty", "-qm", "moved")
+                with self.assertRaisesRegex(SystemExit, "main changed"):
+                    release.run_release_verification(commit, root)
+                self.assertEqual(len(checks), 2)
+
+    def test_failed_checks_prevent_builds_and_publication(self):
+        for dry_run in (True, False):
+            with (
+                mock.patch.object(release, "release_commit", return_value="a" * 40),
+                mock.patch.object(release, "run", side_effect=["host: aarch64-apple-darwin", ""]),
+                mock.patch.object(release, "version_of", return_value="0.2.0"),
+                mock.patch.object(release, "run_release_verification",
+                                  side_effect=subprocess.CalledProcessError(1, "scripts/check.py")) as verify,
+                mock.patch.object(release, "make") as make,
+                mock.patch.object(release.subprocess, "run") as run,
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                release.publish(dry_run, False, release.DEFAULT_TAP_REPO, None)
+            verify.assert_called_once_with("a" * 40, root=release.ROOT)
+            make.assert_not_called()
+            run.assert_not_called()
+
+    def test_publication_stops_if_main_moves_after_building(self):
+        commit = "a" * 40
+        with (
+            mock.patch.object(release, "release_commit", side_effect=[commit, "b" * 40]),
+            mock.patch.object(release, "run", side_effect=["host: aarch64-apple-darwin", ""]),
+            mock.patch.object(release, "version_of", return_value="0.2.0"),
+            mock.patch.object(release, "run_release_verification"),
+            mock.patch.object(release, "make") as make,
+            mock.patch.object(release, "check", return_value=False),
+            mock.patch.object(release, "formula"),
+            mock.patch.object(release.subprocess, "run") as run,
+            self.assertRaisesRegex(SystemExit, "main changed"),
+        ):
+            release.publish(False, False, release.DEFAULT_TAP_REPO, None)
+        self.assertEqual(make.call_args.kwargs, {"twice": True, "revision": commit})
+        run.assert_not_called()
 
     def test_ensure_tag_verifies_existing_local_and_remote_tags(self):
         head = "a" * 40
@@ -257,13 +322,14 @@ class ReleaseSafetyTests(unittest.TestCase):
             with (
                 mock.patch.object(release, "require_clean_tree"),
                 mock.patch.object(release, "run", side_effect=fake_run),
+                mock.patch.object(release, "run_release_verification"),
                 mock.patch.object(release, "make", return_value=archive),
                 mock.patch.object(release, "check", return_value=False),
                 mock.patch.object(release, "formula", return_value="class Skein < Formula\nend\n"),
                 mock.patch.object(release.subprocess, "run", side_effect=fake_sub),
             ):
                 with self.assertRaises(SystemExit) as ctx:
-                    release.publish(False, None, "verified in test", False, release.DEFAULT_TAP_REPO, None, root=root)
+                    release.publish(False, False, release.DEFAULT_TAP_REPO, None, root=root)
                 self.assertIn("refusing to update non-private tap", str(ctx.exception))
                 self.assertEqual(mutating_calls, [])
 

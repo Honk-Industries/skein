@@ -24,7 +24,14 @@ Private Apple Silicon distribution uses the `honk-industries/homebrew-tap` repos
 brew install honk-industries/tap/skein
 ```
 
-`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. After committing the version bump, `scripts/release.py --publish` requires release verification without mandating `scripts/check.py`. Pass `--verify-cmd CMD` to run a chosen verification command or `--verified EVIDENCE` to reuse valid verification evidence or an alternative release procedure. If both options are omitted, the script runs `mandoc -T lint skein.1` and `scripts/check.py` by default.
+`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together.
+
+Both `--publish --dry-run` and `--publish` require a clean `main` branch.
+The script records its commit, clones the branch locally, and runs
+`mandoc -T lint skein.1` and `python3 scripts/check.py` in that checkout.
+Both checks must pass. The script stops if the branch changes during
+verification. Both archive builds, the push, and the release tag use the
+recorded commit. After a change to `main`, repeat verification.
 
 With `--dry-run`, `--publish` verifies the release, builds it reproducibly with `--twice`, runs the isolated `--check` suite, and prints the generated formula without modifying GitHub. Without `--dry-run`, `--publish [--upgrade]` also verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
 

@@ -10,13 +10,12 @@
     scripts/release.py --write-tap DIR ARCHIVE [--url URL | --github] [--tag TAG]
                                                  write Formula/skein.rb into a Homebrew tap checkout
     scripts/release.py --bump X.Y.Z              update [workspace.package] version in Cargo.toml and Cargo.lock
-    scripts/release.py --publish [--dry-run] [--verify-cmd CMD | --verified EVIDENCE] [--upgrade] [--notes TEXT]
+    scripts/release.py --publish [--dry-run] [--upgrade] [--notes TEXT]
                                                  verify, build reproducibly, tag, publish GitHub release, and update tap
 
-Archive builds use only committed files in a temporary directory. `--publish` requires verification before
-publishing, without mandating `scripts/check.py`: pass `--verify-cmd CMD` to run a chosen verification command,
-`--verified EVIDENCE` to reuse valid verification evidence or an alternative procedure, or omit both to run
-`mandoc -T lint skein.1` and `scripts/check.py` by default. `--publish` verifies existing tags and GitHub release
+Archive builds use committed files. Publication and dry runs require a clean main branch, mandoc lint,
+and scripts/check.py on a fresh local checkout of the release commit. Both builds use that commit.
+`--publish` verifies existing tags and GitHub release
 assets/checksums before reusing them on resume, updates the private `honk-industries/homebrew-tap` repository, and
 uses targeted tap-only Homebrew updates when `--upgrade` is set. The archive contains `bin` and `share`, and
 nothing from settings, keys or threads.
@@ -92,7 +91,7 @@ def version_of(tree, tags):
 
 
 def require_clean_tree(root=ROOT):
-    """Refuse to bump or publish if tracked files have uncommitted edits."""
+    """Refuse to bump or publish with pending changes or untracked files."""
     status = run("git", "status", "--porcelain", cwd=root).strip()
     if status:
         sys.exit(f"release: working tree is not clean; commit or stash changes first:\n{status}")
@@ -154,9 +153,9 @@ def bump(new_version, root=ROOT):
     print("then: python3 scripts/release.py --publish [--dry-run] [--upgrade]")
 
 
-def build(target):
+def build(target, revision):
     """The files of the archive, by their path in it, and the version."""
-    commit, when = run("git", "log", "-1", "--format=%H %ct").split()
+    commit, when = run("git", "log", "-1", "--format=%H %ct", revision).split()
     with tempfile.TemporaryDirectory(prefix="skein-release-") as room:
         room = Path(room).resolve()
         tree = room / "skein"
@@ -218,10 +217,10 @@ def pack(files, top, when):
     return out.getvalue()
 
 
-def make(out, target, twice):
-    files, version, when = build(target)
+def make(out, target, twice, revision="HEAD"):
+    files, version, when = build(target, revision)
     if twice:
-        other = build(target)[0]
+        other = build(target, revision)[0]
         if differ := [f for f in files if files[f] != other[f]]:
             sys.exit(f"release: these files differ between two builds: {', '.join(differ)}")
         print("built twice: identical")
@@ -347,7 +346,7 @@ def ensure_tag(tag, commit, version, root=ROOT):
             # Reuse the exact remote tag object on resume instead of minting a new annotated tag.
             subprocess.run(["git", "fetch", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], cwd=root, check=True)
         else:
-            subprocess.run(["git", "tag", "-a", tag, "-m", f"Skein {version}"], cwd=root, check=True)
+            subprocess.run(["git", "tag", "-a", tag, "-m", f"Skein {version}", commit], cwd=root, check=True)
     if remote_commit is None:
         subprocess.run(["git", "push", "origin", f"refs/tags/{tag}"], cwd=root, check=True)
 
@@ -419,55 +418,61 @@ def upgrade_homebrew(version, tap_name=DEFAULT_TAP_NAME, formula_ref=DEFAULT_FOR
     subprocess.run(["brew", "test", formula_ref], env=brew_env, check=True)
 
 
-def run_release_verification(verify_cmd, verified, root=ROOT):
-    """Run or record the release verification without requiring `scripts/check.py`."""
-    if verify_cmd is not None and verified is not None:
-        sys.exit("release: pass at most one of --verify-cmd or --verified")
-    if verify_cmd is not None:
-        cmd = verify_cmd.strip()
-        if not cmd:
-            sys.exit("release: --verify-cmd must not be empty")
-        subprocess.run(["/bin/sh", "-c", cmd], cwd=root, check=True)
-        return
-    if verified is not None:
-        evidence = verified.strip()
-        if not evidence:
-            sys.exit("release: --verified must describe the verification evidence or procedure")
-        print(f"using verified release evidence: {evidence}")
-        return
-    check_script = root / "scripts/check.py"
-    if not check_script.is_file():
-        sys.exit("release: scripts/check.py not found; pass --verify-cmd CMD or --verified EVIDENCE")
-    if shutil.which("mandoc"):
-        subprocess.run(["mandoc", "-T", "lint", "skein.1"], cwd=root, check=True)
-    subprocess.run([sys.executable, str(check_script)], cwd=root, check=True)
-
-
-def publish(dry_run, verify_cmd, verified, upgrade, tap_repo, notes, root=ROOT):
-    """Verify, build a reproducible arm64 archive, tag, publish, and update the private tap."""
-    tap_name, formula_ref = _tap_ref_from_repo(tap_repo)
+def release_commit(root):
+    """Return the commit on a clean main branch."""
     require_clean_tree(root=root)
     branch = run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=root).strip()
     if branch != "main":
         sys.exit(f"release: --publish must run from branch 'main', not {branch!r}")
+    return run("git", "rev-parse", "HEAD", cwd=root).strip()
+
+
+def require_candidate(root, commit):
+    if release_commit(root) != commit:
+        sys.exit(f"release: main changed during verification of {commit}. Restart verification.")
+
+
+def run_release_verification(commit, root=ROOT):
+    """Keep edits and ignored build products in the source checkout out of the checks."""
+    if not shutil.which("mandoc"):
+        sys.exit("release: mandoc is required to lint skein.1")
+    with tempfile.TemporaryDirectory(prefix="skein-verify-") as room:
+        # The terminal tests read earlier commits. A source archive lacks this history.
+        tree = Path(room).resolve() / "skein"
+        subprocess.run(
+            ["git", "clone", "--quiet", "--local", "--single-branch", "--branch", "main", str(root), str(tree)],
+            check=True,
+        )
+        require_candidate(tree, commit)
+        for cmd in (["mandoc", "-T", "lint", "skein.1"], [sys.executable, "scripts/check.py"]):
+            print(f"verifying {commit}: {' '.join(cmd)}", flush=True)
+            subprocess.run(cmd, cwd=tree, check=True)
+            require_candidate(tree, commit)
+    require_candidate(root, commit)
+
+
+def publish(dry_run, upgrade, tap_repo, notes, root=ROOT):
+    """Verify, build a reproducible arm64 archive, tag, publish, and update the private tap."""
+    tap_name, formula_ref = _tap_ref_from_repo(tap_repo)
+    commit = release_commit(root)
     host = re.search(r"(?m)^host: (.*)$", run("rustc", "-vV", cwd=root))[1]
     if host != "aarch64-apple-darwin":
         sys.exit(f"release: Homebrew publication requires Apple silicon macOS, not {host}")
 
-    commit = run("git", "rev-parse", "HEAD", cwd=root).strip()
     existing_tags = re.findall(r"(?m)^v\d\S*$", run("git", "tag", "--points-at", commit, cwd=root))
     version = version_of(root, existing_tags)
     tag = f"v{version}"
 
-    run_release_verification(verify_cmd, verified, root=root)
+    run_release_verification(commit, root=root)
 
     with tempfile.TemporaryDirectory(prefix="skein-publish-") as room:
         room = Path(room).resolve()
         out_dir = room / "out"
-        archive = make(out_dir, host, twice=True)
+        archive = make(out_dir, host, twice=True, revision=commit)
         if check(archive):
             sys.exit("release: isolated archive check failed; nothing was published")
         rb = formula(archive, github=True, tag=tag)
+        require_candidate(root, commit)
         if dry_run:
             print(f"\n--- dry-run: would tag {tag}, publish release, and update {tap_repo} ---\n")
             print(rb, end="")
@@ -478,7 +483,8 @@ def publish(dry_run, verify_cmd, verified, upgrade, tap_repo, notes, root=ROOT):
         if not tap_meta.get("isPrivate"):
             sys.exit(f"release: refusing to update non-private tap repository {tap_repo}")
 
-        subprocess.run(["git", "push", "origin", "main"], cwd=root, check=True)
+        require_candidate(root, commit)
+        subprocess.run(["git", "push", "origin", f"{commit}:refs/heads/main"], cwd=root, check=True)
         ensure_tag(tag, commit, version, root=root)
         ensure_release(tag, version, archive, out_dir, notes, room, root=root)
 
@@ -661,8 +667,6 @@ if __name__ == "__main__":
     ap.add_argument("--bump", default=None, metavar="X.Y.Z", help="bump [workspace.package] version in Cargo.toml and Cargo.lock")
     ap.add_argument("--publish", action="store_true", help="verify, build reproducibly, tag, publish GitHub release, and update Homebrew tap")
     ap.add_argument("--dry-run", action="store_true", help="with --publish: run verification, build, and archive checks without tagging or pushing")
-    ap.add_argument("--verify-cmd", default=None, metavar="CMD", help="with --publish: shell command to run for release verification instead of scripts/check.py")
-    ap.add_argument("--verified", default=None, metavar="EVIDENCE", help="with --publish: record valid reused verification evidence or an alternative release procedure")
     ap.add_argument("--upgrade", action="store_true", help="with --publish: run targeted tap refresh, brew upgrade, and brew test locally")
     ap.add_argument("--tap-repo", default=DEFAULT_TAP_REPO, help=f"Homebrew tap repository (default: {DEFAULT_TAP_REPO})")
     ap.add_argument("--notes", default=None, help="GitHub release notes for --publish")
@@ -675,7 +679,7 @@ if __name__ == "__main__":
         bump(a.bump)
         sys.exit()
     if a.publish:
-        publish(a.dry_run, a.verify_cmd, a.verified, a.upgrade, a.tap_repo, a.notes)
+        publish(a.dry_run, a.upgrade, a.tap_repo, a.notes)
         sys.exit()
     if a.place is None:
         ap.error("place is required unless --bump or --publish is specified")
