@@ -43,6 +43,15 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 
 // ---- the response being received ----
 
+/// Empty the file `reasoning`, if there is one.
+fn clear_reasoning(lock: &PosixLock) {
+    if let Some(path) = lock.sibling(REASONING) {
+        if let Ok(file) = own_file(&path, OpenOptions::new().write(true)) {
+            let _ = file.set_len(0);
+        }
+    }
+}
+
 /// Acquire the lock that identifies the worker. It is acquired before the journal is opened for
 /// writing and released afterwards, so that a writer that can be stopped can always be identified.
 /// Closing *any* descriptor of this file in the process releases the lock, so the file is opened
@@ -59,6 +68,8 @@ fn attend_mode(dir: &Path, briefly: bool) -> Result<Arc<PosixLock>, String> {
             briefly,
         )?;
         lock.set_len(0)?;
+        // A worker that was killed may have left its reasoning.
+        clear_reasoning(&lock);
         if briefly {
             (&*lock).write_all(BRIEFLY)?;
         }
@@ -175,7 +186,7 @@ pub struct Live {
     written: usize,
     api: Api,
     effect: String,
-    reasoning: Stream,
+    reasoning: Arc<Mutex<Stream>>,
     reasoning_file: Option<File>,
     reasoning_written: usize,
 }
@@ -219,7 +230,7 @@ impl Live {
             written: 0,
             api,
             effect: effect.to_string(),
-            reasoning: Stream::default(),
+            reasoning: Arc::default(),
             reasoning_file,
             reasoning_written: 0,
         }
@@ -228,6 +239,11 @@ impl Live {
     /// The text received so far, for the caller to read.
     pub fn text(&self) -> Arc<Mutex<String>> {
         Arc::clone(&self.text)
+    }
+
+    /// The reasoning received so far, for the caller to read.
+    pub fn reasoning(&self) -> Arc<Mutex<Stream>> {
+        Arc::clone(&self.reasoning)
     }
 
     /// Add the text of one streamed line.
@@ -254,8 +270,7 @@ impl Live {
             return;
         };
         if has_reasoning {
-            self.reasoning.read(self.api, &v);
-            self.write_reasoning();
+            self.read_reasoning(&v);
         }
         let mut text = self.text.lock().unwrap_or_else(|e| e.into_inner());
         match self.api {
@@ -301,12 +316,14 @@ impl Live {
         }
     }
 
-    /// Write new reasoning to its file, under the same conditions as the text.
-    fn write_reasoning(&mut self) {
-        let (Some(file), Some(kind)) = (&mut self.reasoning_file, self.reasoning.kind) else {
+    /// Read reasoning and write it to its file, under the same conditions as the text.
+    fn read_reasoning(&mut self, event: &Value) {
+        let mut reasoning = self.reasoning.lock().unwrap_or_else(|e| e.into_inner());
+        reasoning.read(self.api, event);
+        let (Some(file), Some(kind)) = (&mut self.reasoning_file, reasoning.kind) else {
             return;
         };
-        let (text, from) = (&self.reasoning.text, self.reasoning_written);
+        let (text, from) = (&reasoning.text, self.reasoning_written);
         let Some(end) = writable(text, from, self.key.as_deref()) else {
             self.reasoning_file = None;
             return;
@@ -329,11 +346,7 @@ impl Live {
     pub fn end(file: Option<&Arc<PosixLock>>) {
         let Some(f) = file else { return };
         let _ = f.set_len(0);
-        if let Some(path) = f.sibling(REASONING) {
-            if let Ok(reasoning) = own_file(&path, OpenOptions::new().write(true)) {
-                let _ = reasoning.set_len(0);
-            }
-        }
+        clear_reasoning(f);
     }
 }
 
@@ -789,6 +802,11 @@ mod tests {
 
         drop(held);
         assert_eq!(worker(&dir).unwrap(), None);
+
+        // The next worker removes the reasoning that a killed one left.
+        std::fs::write(dir.join(REASONING), "old text\nabandoned").unwrap();
+        drop(attend(&dir).unwrap());
+        assert_eq!(std::fs::read(dir.join(REASONING)).unwrap(), b"");
 
         // `attend_briefly()` must report `reads_notes() == false` while holding the OS lock.
         let brief = attend_briefly(&dir).unwrap();

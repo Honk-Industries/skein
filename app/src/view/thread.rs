@@ -350,6 +350,19 @@ pub fn rows_between_with(
     out
 }
 
+/// The note below text that was printed while it was received and then interrupted. `reasoning`: the
+/// number that was printed for its reasoning. A later output can receive the same number.
+pub fn interrupted(reasoning: Option<usize>) -> Row {
+    let what = match reasoning {
+        Some(n) => format!("This text and its reasoning (/{n}) are"),
+        None => "This text is".into(),
+    };
+    vec![p(
+        S::Bad,
+        format!("  … the response was interrupted here. {what} not stored in the thread."),
+    )]
+}
+
 /// The response being received, formatted like a completed one.
 pub fn written(text: &str, width: usize) -> Vec<Row> {
     [vec![Row::new()], prose(text, S::Plain, 2, width)].concat()

@@ -449,10 +449,6 @@ impl ThreadHistory {
                         _ => DiffersKind::Mismatch,
                     },
                 };
-                if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
-                    self.put(Ev::Differs { text: d, kind });
-                }
-                self.differs = differs;
                 if let Some((kind, all)) = reasoning(&value["reasoning"]) {
                     self.put(Ev::Reasoning {
                         kind,
@@ -465,6 +461,11 @@ impl ThreadHistory {
                     // Some models end their output with empty lines.
                     self.put(Ev::Text(words.trim_end().into()));
                 }
+                // After the text, which may already have been displayed while it was received.
+                if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
+                    self.put(Ev::Differs { text: d, kind });
+                }
+                self.differs = differs;
             }
             "tool" => {
                 let (name, all) = (text(value, "name")?, sent(value));
@@ -1007,6 +1008,7 @@ mod tests {
             let kept = history.all_events().into_iter().filter_map(|e| match e.ev {
                 Ev::Reasoning { text, live, .. } => Some(format!("{text}/{live}")),
                 Ev::Partial(t) | Ev::Text(t) => Some(t),
+                Ev::Differs { text, .. } => Some(text),
                 _ => None,
             });
             kept.collect::<Vec<_>>()
@@ -1024,9 +1026,9 @@ mod tests {
             ["Let me see./true", "Yes"]
         );
         let reply = json!({"event": "reply", "id": "1", "ms": 1, "seq": 1, "text": "Yes.",
-            "cost": {"kind": "not_metered"}, "differs": null,
+            "cost": {"kind": "not_metered"}, "differs": "a deviation",
             "reasoning": {"kind": "text", "text": "Let me see."}});
-        assert_eq!(hear(reply), ["Let me see./false", "Yes."]);
+        assert_eq!(hear(reply), ["Let me see./false", "Yes.", "a deviation"]);
     }
 
     #[test]

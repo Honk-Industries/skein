@@ -7,7 +7,7 @@
 use super::chat::THOUGHT;
 use super::Api;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::borrow::Cow;
 
 /// What a provider returned.
@@ -45,6 +45,10 @@ pub struct Reasoning<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     pub text: Cow<'a, str>,
 }
+
+/// The type of the item that keeps the reasoning of an interrupted response for display. Such a
+/// response is never sent to a model, and no provider uses this type.
+const INTERRUPTED: &str = "interrupted_reasoning";
 
 /// The kind and text of one entry of OpenRouter's `reasoning_details`.
 fn detail(item: &Value) -> Option<(ReasoningKind, &str)> {
@@ -92,6 +96,11 @@ fn parts(item: &Value) -> Vec<(ReasoningKind, &str)> {
                 item["thinking"].as_str().unwrap_or(""),
             ),
         ],
+        Some(INTERRUPTED) => {
+            let kind = item["kind"].as_str().and_then(ReasoningKind::from_name);
+            let text = item["text"].as_str().unwrap_or("");
+            kind.map(|kind| (kind, text)).into_iter().collect()
+        }
         Some("redacted_thinking") => vec![(ReasoningKind::Encrypted, "")],
         _ => detail(item).into_iter().collect(),
     }
@@ -102,7 +111,10 @@ fn parts(item: &Value) -> Vec<(ReasoningKind, &str)> {
 /// nothing to read.
 pub fn of_items(items: &[Value]) -> Option<Reasoning<'_>> {
     // Some providers send the same text a second time in a different field.
-    let has_details = items.iter().any(|item| detail(item).is_some());
+    let has_details = items
+        .iter()
+        .filter_map(detail)
+        .any(|(_, text)| !text.trim().is_empty());
     let all: Vec<_> = items
         .iter()
         .filter(|item| !(has_details && item["type"] == THOUGHT))
@@ -142,9 +154,17 @@ pub struct Stream {
     /// The part of the response to which the last text belongs.
     part: Option<String>,
     has_details: bool,
+    /// The last format given for a detail. Later pieces may omit it.
+    format: Value,
 }
 
 impl Stream {
+    /// The first `length` bytes of the reasoning as an item of an interrupted reply.
+    pub fn interrupted(&self, length: usize) -> Option<Value> {
+        let text = self.text.get(..length).filter(|t| !t.trim().is_empty())?;
+        Some(json!({"type": INTERRUPTED, "kind": self.kind?.name(), "text": text}))
+    }
+
     /// Whether a line may contain reasoning, before it is parsed.
     pub fn may_contain(api: Api, data: &str) -> bool {
         match api {
@@ -160,8 +180,14 @@ impl Stream {
             Api::Chat => {
                 let delta = &event["choices"][0]["delta"];
                 for item in delta["reasoning_details"].as_array().into_iter().flatten() {
-                    if let Some((kind, text)) = detail(item) {
-                        self.has_details = true;
+                    let mut item = item.clone();
+                    if item["format"].is_string() {
+                        self.format = item["format"].clone();
+                    } else if item.is_object() {
+                        item["format"] = self.format.clone();
+                    }
+                    if let Some((kind, text)) = detail(&item) {
+                        self.has_details |= !text.is_empty();
                         self.add(kind, format!("{}{}", item["type"], item["index"]), text);
                     }
                 }
@@ -209,7 +235,6 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn of(items: Value) -> Option<(ReasoningKind, String)> {
         of_items(items.as_array().unwrap()).map(|r| (r.kind, r.text.into_owned()))
@@ -247,6 +272,11 @@ mod tests {
                 json!([{"type": "reasoning.encrypted", "data": "secret"}]),
                 encrypted.clone(),
             ),
+            // Readable text beside encrypted data.
+            (
+                json!([{"type": "reasoning.encrypted", "data": "x"}, {"type": THOUGHT, "text": "a"}]),
+                Some(text("a")),
+            ),
             // The Responses API.
             (
                 json!([{"type": "reasoning", "encrypted_content": "x",
@@ -282,6 +312,20 @@ mod tests {
         assert_eq!(
             (chat.kind, chat.text.as_str()),
             (Some(ReasoningKind::Text), "one two")
+        );
+
+        // Only the first piece names the format.
+        let mut summary = Stream::default();
+        for (format, piece) in [(json!("google-gemini-v1"), "one"), (Value::Null, " two")] {
+            summary.read(
+                Api::Chat,
+                &json!({"choices": [{"delta": {"reasoning_details":
+                    [{"type": "reasoning.text", "index": 0, "text": piece, "format": format}]}}]}),
+            );
+        }
+        assert_eq!(
+            (summary.kind, summary.text.as_str()),
+            (Some(ReasoningKind::Summary), "one two")
         );
 
         let mut responses = Stream::default();

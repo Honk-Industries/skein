@@ -46,8 +46,8 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
     // `told` counts printed entries and `written` counts rows of the response being received.
     // `first` prints the header once, and `end` is set once the work has finished.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
-    // Whether the line for the reasoning of that response has been printed.
-    let mut reasoned = false;
+    // The number in the line for the reasoning of that response, if it has been printed.
+    let mut reasoned = None;
     loop {
         let sent = end.is_some() && world.with_subagents(&name)?;
         let model = Model::build(&world, &world.events(), now());
@@ -56,6 +56,8 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
         if std::mem::take(&mut first) {
             show(view::head(&model, agent, &agent.first_route, width));
         }
+        // A line for reasoning that became known only after its answer had been printed.
+        let mut late = Vec::new();
         while told < agent.entries.len() {
             let entry = &agent.entries[told].1;
             if matches!(entry, Entry::Reasoning { live: true, .. })
@@ -64,10 +66,12 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                 break;
             }
             let rows = view::entry_rows_with(agent, told, width, &details);
-            let was_printed = std::mem::take(&mut reasoned);
+            let was_printed = reasoned.take();
             if matches!(entry, Entry::Reasoning { .. }) {
-                if !was_printed {
+                if was_printed.is_none() && written == 0 {
                     show(rows);
+                } else if was_printed.is_none() {
+                    late = rows;
                 }
                 told += 1;
                 continue;
@@ -78,15 +82,13 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                 0
             };
             if std::mem::take(&mut written) > 0 {
-                show([vec![(
-                    S::Bad,
-                    "  … the response was interrupted here. This text is not stored in the thread."
-                        .into(),
-                )]]);
+                show([view::interrupted(was_printed)]);
             }
             show(rows.into_iter().skip(skip));
+            show(std::mem::take(&mut late));
             told += view::span(agent, told);
         }
+        show(late);
         if let Some(code) = end {
             if !agent.pending.is_empty() {
                 show([
@@ -130,8 +132,9 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
                     agent.entries.get(told),
                     Some((_, Entry::Reasoning { live: true, .. }))
                 );
-                if is_live && !std::mem::replace(&mut reasoned, true) {
+                if is_live && reasoned.is_none() {
                     show(view::entry_rows_with(agent, told, width, &details));
+                    reasoned = details.no(told);
                 }
                 let new = rows.len();
                 show(rows.into_iter().skip(written));

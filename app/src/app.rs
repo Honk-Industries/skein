@@ -464,8 +464,8 @@ pub struct App {
     printed: HashMap<String, usize>,
     /// Byte length of the streamed response prefix already printed to scrollback.
     streamed: usize,
-    /// Whether the line for the reasoning of that response has been printed as well.
-    reasoned: bool,
+    /// The number in the line for the reasoning of that response, if it has been printed as well.
+    reasoned: Option<usize>,
     unfinished: Vec<Row>,
     last_thread: Option<String>,
     asks: HashSet<String>,
@@ -575,7 +575,7 @@ impl App {
             cut: Default::default(),
             printed: HashMap::new(),
             streamed: 0,
-            reasoned: false,
+            reasoned: None,
             unfinished: Vec::new(),
             last_thread: None,
             asks,

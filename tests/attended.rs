@@ -84,7 +84,7 @@ impl Model {
                     } else if text.starts_with("KEY") {
                         for piece in ["your key is ", "sk-pl", "anted-k"] {
                             let _ = send(
-                                json!({"model": "mock", "choices": [{"delta": {"content": piece}}]}),
+                                json!({"model": "mock", "choices": [{"delta": {"content": piece, "reasoning_content": piece}}]}),
                             );
                         }
                         // The test either stops the server at this point or lets the connection
@@ -680,10 +680,18 @@ fn partial_keys_are_redacted() {
         }
     }
     assert!(files >= 2);
+    let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
     assert!(
         h.state(&name)["state"] == "stopped"
-            && text(&h.skein("one", &["show", "-j", &name]).stdout).contains("your key is")
+            && shown.contains(r#""text":"your key is "#)
+            && shown.contains(r#""reasoning":{"kind":"text","text":"your key is "#),
+        "{shown}"
     );
+    // The reasoning of an interrupted response is displayed but never sent to a model.
+    let before = m.asked();
+    h.skein("one", &["reply", &name, "hi"]);
+    assert_eq!(m.asked(), before + 1);
+    assert!(!m.body(before).to_string().contains("your key is"));
 }
 
 #[test]

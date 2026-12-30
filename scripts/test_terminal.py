@@ -944,6 +944,39 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertEqual([lines.count(x) for x in ("reasoning · /1", "First part.")], [1, 1], lines)
         self.assertNotIn("interrupted", lines)
 
+        # Encrypted data becomes known only with the complete answer and does not divide it.
+        MockModel.hold.clear()
+        hidden = {"type": "reasoning.encrypted", "data": "opaque", "index": 0}
+        begin = {"reasoning_details": [hidden], "content": "Third part.\n\n"}
+        MockModel.replies[:] = [(begin, "Fourth part.")]
+        p.type("And then?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Third part"), p.screen())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("not readable"), p.screen())
+        lines = p.history()
+        order = [lines.index(x) for x in ("Third part.", "Fourth part.", "reasoning not readable")]
+        self.assertEqual(order, sorted(order), lines)
+
+        # Reasoning received before a stop is kept, so its number remains valid.
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Hm.", "content": "Fifth part.\n\n"}, "Never.")]
+        p.type("Go on.")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Fifth part"), p.screen())
+        p.type("/stop")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("You stopped it"), p.screen())
+        MockModel.hold.set()
+        MockModel.replies[:] = [{"command": "seq 1 5"}, "Counted."]
+        p.type("Count.")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Counted"), p.screen())
+        self.assertIn("/3", p.screen())
+        p.type("/2")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(r"reasoning · from the model *\n\s*Hm\."), p.screen())
+
     # DESIGN.md WORK-01
     def test_detached_work_survives_quit_window_close_sigkill_and_binary_upgrade(self) -> None:
         """Detached workers survive Ctrl-D, window close, SIGKILL, and Homebrew-style upgrades."""
