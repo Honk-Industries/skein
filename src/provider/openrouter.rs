@@ -39,10 +39,13 @@ pub(super) fn key_refused(file: &str, said: &str) -> String {
     }
 }
 
-/// The cost of a rejected request. OpenRouter doesn't charge if no response was started (see "Zero Completion
-/// Insurance" in its documentation). After a provider error or a timeout, a response may have been started.
+/// The cost of a rejected request. OpenRouter does not charge when no response was started (see "Zero
+/// Completion Insurance" in its documentation). HTTP 408, 429, and 5xx errors other than 503 may have
+/// started a response or incurred a charge (OpenRouter documents exceptional billed 429 and partial-output
+/// failover paths), so without proof of no charge Skein classifies them as unknown and does not auto-retry.
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
-    let no_response_started = status == 503 || ((400..500).contains(&status) && status != 408);
+    let no_response_started =
+        status == 503 || ((400..500).contains(&status) && !matches!(status, 408 | 429));
     match route.is_openrouter() && no_response_started {
         true => BillingOutcome::VerifiedZero {
             reason: format!("openrouter_charges_no_refusal: HTTP {status}"),

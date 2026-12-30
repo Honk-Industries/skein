@@ -921,8 +921,8 @@ fn rejection_is_free_only_at_openrouter() {
             && explain_restriction(&there, "busy").is_empty()
     );
     for status in [400, 401, 402, 403, 404, 408, 429, 500, 502, 503, 504] {
-        // These may have started a response.
-        let open = [408, 500, 502, 504].contains(&status);
+        // These may have started a response or incurred a charge (including ambiguous OpenRouter 429s).
+        let open = [408, 429, 500, 502, 504].contains(&status);
         let zero = matches!(
             refused_cost(&there, status),
             BillingOutcome::VerifiedZero { .. }
@@ -936,6 +936,91 @@ fn rejection_is_free_only_at_openrouter() {
             "{status}"
         );
     }
+}
+
+/// Metered HTTP 429s without proof of no charge must record unknown cost and must not auto-retry,
+/// generic 402s must not retry, and local busy retries on 429/503 must remain intact.
+#[test]
+fn metered_429_and_402_do_not_auto_retry_and_record_unknown_cost() {
+    let openrouter_route = RunConfig::parse_strict_json(
+        &json!({
+            "route": {
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": "m",
+                "billing": "metered",
+                "credential_file": "/keys/one",
+                "provider_only": ["acme"],
+                "expected_response_provider": "Acme"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .route;
+    assert!(
+        matches!(
+            refused_cost(&openrouter_route, 429),
+            BillingOutcome::Unknown { .. }
+        ),
+        "OpenRouter HTTP 429 must be classified as Unknown cost without proof of no charge"
+    );
+
+    let dir = Dir::new();
+    let refusal = |status: u16, extra_headers: &str| {
+        (
+            format!("{status} X{extra_headers}"),
+            json!({"error": {"message": "rate or payment refused"}}).to_string(),
+        )
+    };
+    let ok_reply = || {
+        (
+            "200 OK\r\ncontent-type: application/json".to_string(),
+            reply("mock", "ok").1,
+        )
+    };
+
+    for (name, status) in [("metered-429", 429u16), ("metered-402", 402u16)] {
+        let (url, seen) = serve_each(vec![refusal(status, "\r\nretry-after: 1"), ok_reply()]);
+        let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}});
+        let thread = dir.0.join(name);
+        let err = ask(&cfg, "hi", &thread).unwrap_err();
+        assert!(err.contains(&format!("HTTP {status}")), "{name}: {err}");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "{name}: must not auto-retry without proof of no charge"
+        );
+        let (journal_thread, _) = journal::read(&thread).unwrap();
+        let receipts: Vec<_> = journal_thread
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Receipt {
+                    outcome: Outcome::Model(m),
+                    ..
+                } => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            receipts[0].again_in, None,
+            "{name}: must not record retry delay"
+        );
+        assert!(
+            matches!(receipts[0].billing, BillingOutcome::Unknown { .. }),
+            "{name}: billing must be Unknown, got {:?}",
+            receipts[0].billing
+        );
+    }
+
+    // Local 429 busy retries remain intact.
+    let (url, seen) = serve_each(vec![refusal(429, "\r\nretry-after: 1"), ok_reply()]);
+    let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "local"}});
+    let thread = dir.0.join("local-429");
+    let done = ask(&cfg, "hi", &thread).unwrap();
+    assert_eq!(done.assistant_text, "ok");
+    assert_eq!(seen.lock().unwrap().len(), 2, "local 429 must still retry");
 }
 
 #[test]
