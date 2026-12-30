@@ -311,8 +311,12 @@ pub fn dispatch(
     } else {
         "application/json"
     };
+    #[cfg(test)]
+    let base = test_base_url().unwrap_or_else(|| route.base_url.clone());
+    #[cfg(not(test))]
+    let base = route.base_url.clone();
     let mut req = http_api::client()
-        .post(&format!("{}/{path}", route.base_url.trim_end_matches('/')))
+        .post(&format!("{}/{path}", base.trim_end_matches('/')))
         .timeout(timeout)
         .set("Content-Type", "application/json")
         .set("Accept", accept)
@@ -433,6 +437,36 @@ pub fn dispatch(
         },
         _ => reply,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BASE_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn test_base_url() -> Option<String> {
+    TEST_BASE_URL
+        .with(|slot| slot.borrow().clone())
+        .or_else(|| std::env::var("SKEIN_TEST_BASE_URL").ok())
+}
+
+#[cfg(test)]
+pub(crate) struct TestBaseUrlGuard;
+
+#[cfg(test)]
+impl Drop for TestBaseUrlGuard {
+    fn drop(&mut self) {
+        TEST_BASE_URL.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+/// Redirect outgoing HTTP requests on this test thread to a local mock server while preserving
+/// `route.base_url` (e.g. `https://openrouter.ai/api/v1`) for OpenRouter billing/header logic.
+#[cfg(test)]
+pub(crate) fn install_test_base_url(url: String) -> TestBaseUrlGuard {
+    TEST_BASE_URL.with(|slot| *slot.borrow_mut() = Some(url));
+    TestBaseUrlGuard
 }
 
 #[cfg(test)]

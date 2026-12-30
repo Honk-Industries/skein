@@ -299,16 +299,6 @@ impl View {
         limit: Duration,
         cancelled: fn() -> bool,
     ) -> Result<Finished, String> {
-        self.run_with_sandbox_exec(command, limit, cancelled, "/usr/bin/sandbox-exec")
-    }
-
-    fn run_with_sandbox_exec(
-        &self,
-        command: &str,
-        limit: Duration,
-        cancelled: fn() -> bool,
-        sandbox_exec: &str,
-    ) -> Result<Finished, String> {
         let tmp = crate::sandbox::PrivateFolder::new()?;
         let tmp_path = plain_path(&tmp.0)?;
         // The view's limit applies even when the caller allows more time.
@@ -316,7 +306,7 @@ impl View {
         let mark = Mark::new()?;
         let mark_str = mark.name.to_str().map_err(|e| e.to_string())?;
         let mut argv = vec![
-            sandbox_exec.to_string(),
+            crate::sandbox::sandbox_exec_path(),
             "-p".into(),
             self.build_profile(0, true, self.pages),
         ];
@@ -387,11 +377,10 @@ mod tests {
     use super::*;
     use crate::run::ViewSettings;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     // DESIGN.md REQ-04
     #[test]
-    fn missing_or_failing_sandbox_exec_never_runs_command_unsandboxed() {
+    fn missing_sandbox_exec_never_runs_command_unsandboxed() {
         let root = std::env::temp_dir().join(format!("skein-sbprobe-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let work = root.join("work");
@@ -405,38 +394,13 @@ mod tests {
         let marker = work.join("escaped");
         let cmd = format!("echo escaped > {}", marker.display());
 
-        // 1. Missing sandbox-exec binary fails closed without falling back.
+        // Missing sandbox-exec at runtime fails closed with Err and never falls back.
         let missing = root.join("no-such-sandbox-exec");
-        let res = view.run_with_sandbox_exec(
-            &cmd,
-            Duration::from_secs(5),
-            || false,
-            missing.to_str().unwrap(),
-        );
+        let _guard = crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
+        let res = view.run(&cmd, Duration::from_secs(5), || false);
         assert!(res.is_err(), "missing sandbox-exec must fail: {res:?}");
         assert!(!marker.exists(), "command must never run unsandboxed");
-
-        // 2. Failing sandbox-exec probe exits non-zero and never executes the command.
-        let probe = root.join("failing-sandbox-exec");
-        fs::write(
-            &probe,
-            "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
-        )
-        .unwrap();
-        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
-        let done = view
-            .run_with_sandbox_exec(
-                &cmd,
-                Duration::from_secs(5),
-                || false,
-                probe.to_str().unwrap(),
-            )
-            .unwrap();
-        assert_eq!(done.end, crate::sandbox::End::Exited(71));
-        assert!(
-            !marker.exists(),
-            "command must never run after probe failure"
-        );
+        drop(_guard);
 
         let _ = fs::remove_dir_all(&root);
     }

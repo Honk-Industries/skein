@@ -16,7 +16,7 @@ use crate::config::validate_no_duplicate_json_keys;
 use crate::durability::{durable_sync_dir, durable_sync_file};
 use crate::interrupt::is_cancelled;
 use crate::role::{check_name, short};
-use crate::sandbox::{PrivateFolder, View, COMMAND_PATH, SANDBOX_AVAILABLE};
+use crate::sandbox::{PrivateFolder, View, COMMAND_PATH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skein_shared::text::{sanitize_text, single_line};
@@ -587,32 +587,7 @@ pub(crate) fn spawn_confined_stdio(
     cwd: Option<&Path>,
     credential_files: &[String],
 ) -> Result<ProcessGroupGuard, String> {
-    spawn_confined_stdio_with(
-        command,
-        args,
-        env_allow,
-        temp_dir,
-        view,
-        cwd,
-        credential_files,
-        SANDBOX_AVAILABLE,
-        "/usr/bin/sandbox-exec",
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_confined_stdio_with(
-    command: &str,
-    args: &[String],
-    env_allow: &[String],
-    temp_dir: &Path,
-    view: Option<&View>,
-    cwd: Option<&Path>,
-    credential_files: &[String],
-    sandbox_available: bool,
-    sandbox_exec: &str,
-) -> Result<ProcessGroupGuard, String> {
-    if !sandbox_available {
+    if !crate::sandbox::confinement_available() {
         return Err(
             "sandbox_unavailable: external MCP servers and custom tools require macOS sandboxing"
                 .into(),
@@ -629,7 +604,6 @@ fn spawn_confined_stdio_with(
             view,
             cwd,
             credential_files,
-            sandbox_exec,
         );
         return Err(
             "sandbox_unavailable: external MCP servers and custom tools require macOS sandboxing"
@@ -671,7 +645,11 @@ fn spawn_confined_stdio_with(
                 View::minimal_mcp_sandbox_args(temp_dir, &extra_files, credential_files, mark_str)?
             }
         };
-        let mut argv = vec![sandbox_exec.to_string(), "-p".to_string(), profile];
+        let mut argv = vec![
+            crate::sandbox::sandbox_exec_path(),
+            "-p".to_string(),
+            profile,
+        ];
         for param in params {
             argv.push("-D".to_string());
             argv.push(param);
@@ -1333,50 +1311,91 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let cfg = McpServerConfig {
+            command: child.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env_allow: Vec::new(),
+            timeout_seconds: 5,
+            max_output_bytes: 65_536,
+            approved: true,
+            about: None,
+            tools: Vec::new(),
+        };
 
         // 1. Platform confinement unavailable fails closed immediately with sandbox_unavailable.
-        let err = match spawn_confined_stdio_with(
-            child.to_str().unwrap(),
-            &[],
-            &[],
-            &root,
-            None,
-            None,
-            &[],
-            false,
-            "/usr/bin/sandbox-exec",
-        ) {
-            Ok(_) => panic!("expected sandbox_unavailable error"),
-            Err(err) => err,
-        };
-        assert!(err.starts_with("sandbox_unavailable:"), "{err}");
-        assert!(
-            !marker.exists(),
-            "child must not run when confinement is unavailable"
-        );
+        {
+            let _guard = crate::sandbox::install_test_sandbox(Some(false), None);
+            let err = match StdioSession::open(
+                &cfg,
+                None,
+                None,
+                &[],
+                Instant::now() + Duration::from_secs(5),
+            ) {
+                Ok(_) => panic!("expected sandbox_unavailable error"),
+                Err(err) => err,
+            };
+            assert!(err.starts_with("sandbox_unavailable:"), "{err}");
+            assert!(
+                !marker.exists(),
+                "child must not run when confinement is unavailable"
+            );
+        }
 
-        // 2. Missing sandbox-exec binary fails closed without launching child unsandboxed.
+        // 2. Missing sandbox-exec binary fails closed with sandbox_unavailable before launching.
         #[cfg(target_os = "macos")]
         {
             let missing = root.join("missing-sandbox-exec");
-            let err = match spawn_confined_stdio_with(
-                child.to_str().unwrap(),
-                &[],
-                &[],
-                &root,
+            let _guard =
+                crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
+            let err = match StdioSession::open(
+                &cfg,
                 None,
                 None,
                 &[],
-                true,
-                missing.to_str().unwrap(),
+                Instant::now() + Duration::from_secs(5),
             ) {
-                Ok(_) => panic!("expected missing sandbox-exec error"),
+                Ok(_) => panic!("expected sandbox_unavailable for missing launcher"),
                 Err(err) => err,
             };
-            assert!(!err.is_empty());
+            assert!(err.starts_with("sandbox_unavailable:"), "{err}");
             assert!(
                 !marker.exists(),
                 "child must not run when sandbox-exec is missing"
+            );
+        }
+
+        // 3. Failing sandbox-exec probe (exits nonzero) fails StdioSession::open and never runs child.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let probe = root.join("failing-sandbox-exec");
+            fs::write(
+                &probe,
+                "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+            )
+            .unwrap();
+            fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+            let _guard = crate::sandbox::install_test_sandbox(None, Some(probe.to_str().unwrap()));
+            let err = match StdioSession::open(
+                &cfg,
+                None,
+                None,
+                &[],
+                Instant::now() + Duration::from_secs(5),
+            ) {
+                Ok(_) => panic!("expected StdioSession::open to fail on sandbox probe error"),
+                Err(err) => err,
+            };
+            assert!(
+                err.contains("sandbox_init failed")
+                    || err.contains("closed")
+                    || err.contains("failed"),
+                "unexpected error: {err}"
+            );
+            assert!(
+                !marker.exists(),
+                "child must not run when sandbox probe exits nonzero"
             );
         }
 

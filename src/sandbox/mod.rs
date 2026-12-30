@@ -25,9 +25,72 @@ use std::time::Duration;
 
 /// Whether commands can be sandboxed on this system. If not, no commands are run.
 pub const SANDBOX_AVAILABLE: bool = cfg!(target_os = "macos");
+#[cfg(target_os = "macos")]
+pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const UNSUPPORTED: &str =
     "commands require macOS, because sandboxing is not implemented on this system. Only roles whose view is null can \
                         be used";
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SANDBOX_AVAILABLE: std::cell::RefCell<Option<bool>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_SANDBOX_EXEC: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestSandboxGuard;
+
+#[cfg(test)]
+impl Drop for TestSandboxGuard {
+    fn drop(&mut self) {
+        TEST_SANDBOX_AVAILABLE.with(|slot| *slot.borrow_mut() = None);
+        TEST_SANDBOX_EXEC.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_sandbox(
+    available: Option<bool>,
+    exec: Option<&str>,
+) -> TestSandboxGuard {
+    TEST_SANDBOX_AVAILABLE.with(|slot| *slot.borrow_mut() = available);
+    TEST_SANDBOX_EXEC.with(|slot| *slot.borrow_mut() = exec.map(str::to_string));
+    TestSandboxGuard
+}
+
+/// Path to the macOS Seatbelt launcher. Always `/usr/bin/sandbox-exec` in non-test builds.
+#[cfg(target_os = "macos")]
+pub(crate) fn sandbox_exec_path() -> String {
+    #[cfg(test)]
+    if let Some(path) = TEST_SANDBOX_EXEC.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
+    SANDBOX_EXEC.to_string()
+}
+
+/// Whether OS confinement is available on this system right now. Checks both compile-time platform
+/// support and that the macOS Seatbelt launcher exists before any model request is sent.
+pub(crate) fn confinement_available() -> bool {
+    #[cfg(test)]
+    if let Some(avail) = TEST_SANDBOX_AVAILABLE.with(|slot| *slot.borrow()) {
+        if !avail {
+            return false;
+        }
+    }
+    if !SANDBOX_AVAILABLE {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Path::new(&sandbox_exec_path()).is_file()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
 
 /// A view whose directories have been validated.
 #[derive(Debug, Clone)]
@@ -147,15 +210,7 @@ impl View {
     /// `resolved` is set, a directory that no longer resolves to the recorded path rejects the
     /// view, so that nothing runs against a different directory than the user approved.
     pub fn open(cfg: &ViewSettings, credential_file: Option<&str>) -> Result<Self, String> {
-        Self::open_with_availability(cfg, credential_file, SANDBOX_AVAILABLE)
-    }
-
-    fn open_with_availability(
-        cfg: &ViewSettings,
-        credential_file: Option<&str>,
-        sandbox_available: bool,
-    ) -> Result<Self, String> {
-        if !sandbox_available {
+        if !confinement_available() {
             return Err(UNSUPPORTED.to_string());
         }
         let homes = homes(std::env::var_os("HOME").as_deref())?;
@@ -450,8 +505,16 @@ mod tests {
             read: vec![dir.to_string_lossy().into_owned()],
             ..ViewSettings::default()
         };
-        let err = View::open_with_availability(&cfg, None, false).unwrap_err();
-        assert_eq!(err, UNSUPPORTED);
+        {
+            let _guard = install_test_sandbox(Some(false), None);
+            assert_eq!(View::open(&cfg, None).unwrap_err(), UNSUPPORTED);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let missing = dir.join("no-such-sandbox-exec");
+            let _guard = install_test_sandbox(None, Some(missing.to_str().unwrap()));
+            assert_eq!(View::open(&cfg, None).unwrap_err(), UNSUPPORTED);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
