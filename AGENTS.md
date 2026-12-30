@@ -53,7 +53,8 @@ areas.
   `scripts/publish.sh` orchestrates publication. `scripts/measure.sh` is
   advisory.
 - `docs/` contains the machine contracts (`json.md`), writing conventions
-  (`style.md`), and non-normative historical rationale (`design/`).
+  (`style.md`), the README included in release archives (`installed.md`), and
+  non-normative historical rationale (`design/`).
 - `art/` contains documentation screenshots and their source art.
 - `skein.1`, `_skein`, and `skein.bash` are the manual and shell completions.
 
@@ -132,8 +133,9 @@ prompt changes separately. Update documentation with behavior changes.
 
 Each document has one role: `DESIGN.md` defines guarantees, `skein.1` describes
 the user interface, `docs/json.md` defines machine contracts, `docs/style.md`
-defines writing and code conventions, and `docs/design/` records history. Link
-to an authoritative rule instead of copying it.
+defines writing and code conventions, `docs/installed.md` describes an installed
+release, and `docs/design/` records history. Link to an authoritative rule
+instead of copying it.
 
 ## Verification
 
