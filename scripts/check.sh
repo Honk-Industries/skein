@@ -17,6 +17,10 @@ cd "$root"
 # Always build into this working tree, whatever CARGO_TARGET_DIR the environment names.
 export CARGO_TARGET_DIR="$root/target"
 
+command -v python3 >/dev/null 2>&1 || {
+	printf 'check.sh: python3 is required for the development tools\n' >&2
+	exit 1
+}
 command -v mandoc >/dev/null 2>&1 || {
 	printf 'check.sh: mandoc is required to lint skein.1\n' >&2
 	exit 1

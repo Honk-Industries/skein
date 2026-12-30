@@ -28,20 +28,51 @@ Approval covers the authorized task. Do not ask again within that scope.
 Treat memory notes and session summaries as interpretations. Check consequential
 instructions against the owner's original request.
 
-## Repository map
+## Repository organization
 
-Pay particular attention to the following security boundaries.
+Pay particular attention to the following security boundaries and ownership
+areas.
 
 - `src/` contains the engine and CLI. Check `role.rs` for authority, `sandbox/`
   for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs`
   and `tools.rs` for external processes, and `journal.rs` and `accounting.rs`
-  for recovery and charges.
+  for recovery and charges. `provider/chatgpt_signin.rs` and
+  `provider/chatgpt_auth.rs` share one credential format, lock, and renewal
+  protocol.
 - `app/` contains the terminal application. Review consent, drafts, input
   handling, and display of untrusted output.
 - `shared/` contains code used by both binaries. Check text sanitization and
   editor arguments in both callers.
-- `src/provider/chatgpt_signin.rs` and `src/provider/chatgpt_auth.rs` handle
-  sign-in and renewal. Protect tokens and credential files.
+- `tests/` contains Rust integration tests and their fixtures. `tests/support/`
+  contains generic cross-suite helpers; protocol-specific mocks stay with their
+  tests. `tests/fixtures/` contains shared data and test probes.
+- `examples/` contains Cargo test-fixture programs, not public examples. They
+  are built by `cargo build --examples` and are never installed.
+- `scripts/` contains development and release tools. `scripts/check.sh` is the
+  verification entry point; `scripts/release.py` owns release data;
+  `scripts/publish.sh` orchestrates publication. `scripts/measure.sh` is
+  advisory.
+- `docs/` contains the machine contracts (`json.md`), writing conventions
+  (`style.md`), and non-normative historical rationale (`design/`).
+- `art/` contains documentation screenshots and their source art.
+- `skein.1`, `_skein`, and `skein.bash` are the manual and shell completions.
+
+Use Rust for shipped programs, libraries, and native tests. Use POSIX `sh` for
+process orchestration and system utilities, not for parsing JSON, checksums,
+TOML, or archive metadata. Use Python for development tools only where its
+standard library provides a material advantage; installed products must not
+require Python. Use another language only where the operating system interface
+justifies it, such as the test-only Mach probe in `tests/fixtures/`.
+
+Each responsibility has one authoritative implementation. Do not add
+miscellaneous utility directories, duplicated helpers, compatibility wrappers,
+or speculative abstractions. A new directory or file needs a clear purpose and
+an owner. Prefer established Cargo and Unix conventions.
+
+Experiments stay outside tracked source or in an ignored scratch area. Generated
+build output, release archives, logs, and temporary files are never committed.
+A fixture or generated document is committed only when it is an input to the
+repository, such as a compatibility fixture or documentation screenshot.
 
 ## Engineering
 
@@ -94,21 +125,37 @@ Use [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion
 for `skein.1`. Use structured data for machine interfaces. Review model-facing
 prompt changes separately. Update documentation with behavior changes.
 
+Each document has one role: `DESIGN.md` defines guarantees, `skein.1` describes
+the user interface, `docs/json.md` defines machine contracts, `docs/style.md`
+defines writing and code conventions, and `docs/design/` records history. Link
+to an authoritative rule instead of copying it.
+
+## Tests and fixtures
+
+Use unit tests beside the code they test, integration tests in `tests/`, and
+acceptance tests in `scripts/` when a real PTY, archive, or release boundary is
+required. Use `scripts/measure.sh` for advisory performance measurements.
+
+Tests use loopback mocks only and must not contact real providers or spend
+money. The simulated web hook is compiled only into debug builds; release
+acceptance tests must not depend on it. Add regression tests for fixes and
+preserve tests of guarantees. Cite the relevant ID above each guarantee test,
+for example `// DESIGN.md WEB-04`. Use `#` for Python tests.
+
+Keep generic temporary-directory, process, and loopback HTTP helpers in
+`tests/support/`. Keep protocol-specific mocks local. Put shared fixture data
+and probes in `tests/fixtures/`. Do not add ignored tests. Test scaling when
+work depends on input size or collection cardinality; prefer deterministic
+operation counts over wall-clock assertions. Measure performance changes
+against a representative baseline.
+
 ## Verification
 
-Use mocks. Run simulated web and search tests only in debug builds. Release
-builds can send real requests. Add regression tests for fixes. Preserve tests
-of guarantees. Cite the relevant IDs above each test, for example
-`// DESIGN.md WEB-04`. Use `#` for Python tests.
-
-Test scaling when work depends on input size or collection cardinality.
-Prefer deterministic operation counts over wall-clock assertions. Measure
-performance changes against a representative baseline.
-
-Before a push or milestone, run the checks for each affected area.
-For ordinary pushes, choose equivalent checks if needed and reuse results
-only for unchanged inputs. Report exact commands and outcomes. Fix
-failures and repeat affected checks. Ordinary Markdown edits need no code tests.
+Before a push or milestone, run the checks for each affected area. For ordinary
+pushes, choose equivalent checks if needed and reuse results only for unchanged
+inputs. Report exact commands and outcomes. Fix failures and repeat affected
+checks. Non-normative prose edits need no code tests; changes to guarantees
+require their tests, and interface changes require the manual checks.
 
 | Change | Checks |
 | --- | --- |
@@ -121,19 +168,24 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 ### Verification scripts
 
 Verification relies on standard tools (`cargo`, `python3 -m unittest`,
-`mandoc`, and POSIX `sh`) with inherited standard I/O and ordinary exit
-statuses. Custom scripts exist only where standard tools do not cover the
-requirement.
+`mandoc`, `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit
+statuses. Python is a development prerequisite for the Python tools; it is not
+a runtime prerequisite for installed Skein programs. Custom scripts exist only
+where standard tools do not cover the requirement.
 
 | Script | Responsibility | Exit status |
 | --- | --- | --- |
-| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_login.py`, `test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `mandoc` and `tmux`. | `0` pass, non-zero on first failure |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `python3`, `mandoc`, and `tmux`. | `0` pass, non-zero on first failure |
 | `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
+| `scripts/release.py` | Owns workspace version checks, reproducible archive construction, archive naming, SHA-256 parsing, required archive files, formula data, and GitHub release metadata. | `0` pass, non-zero on failure |
+| `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
 | `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
 | `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. | `0` |
 | `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
 Run from the repository root. Terminal integration tests require `tmux`.
+`scripts/check.sh` is the authoritative full sequence; these are targeted
+development commands.
 
 ```sh
 # Run the full mandatory verification suite.
@@ -150,9 +202,6 @@ python3 -B scripts/check_deps.py
 cargo build --offline --locked --examples
 cargo test --offline --locked --test ask
 
-# Run workspace Rust unit and integration tests (including app and shared).
-cargo test --offline --locked --workspace --no-fail-fast
-
 # Build the release binaries and run real-terminal integration tests.
 cargo build --offline --release --locked
 python3 -B -W ignore -m unittest scripts/test_terminal.py
@@ -164,7 +213,16 @@ python3 scripts/check_language.py
 After Claude Code updates, obtain approval before manually checking tool
 restrictions, process termination, session isolation, and subscription billing.
 
-## Review and publication
+## Commits and review
+
+Keep each commit focused on one behavior. Include the tests for a behavior in
+the same commit. Separate editorial, formatting, and pure-move changes from
+behavior changes. A commit must build and pass its affected checks so that the
+history is bisectable. Inspect `git diff --cached` before every commit.
+
+Add or change a dependency and `Cargo.lock` in the same commit with the
+required approval. Never commit credentials, personal information, private
+paths, raw reviews, transcripts, handoff notes, or generated scratch output.
 
 Before pushing changes to security boundaries, permissions, credentials,
 accounting, or persistent storage, obtain independent review. Also require
@@ -175,12 +233,9 @@ diff since the last relevant review. Resolve material findings, recheck
 fixes, and report remaining limitations. Other routine work needs no
 independent review.
 
-Separate editorial and behavioral commits. Inspect outgoing commits for
-credentials, personal information, private paths, raw reviews, transcripts,
-and handoff notes. Never publish them. After verification and any required
-review, commit and push your own work without asking, including to `main`.
-After pushing from another worktree, run `git pull --ff-only` in the primary
-checkout only if it is clean and on `main`.
+After verification and any required review, commit and push your own work
+without asking, including to `main`. After pushing from another worktree, run
+`git pull --ff-only` in the primary checkout only if it is clean and on `main`.
 
 ## Releases and Homebrew
 

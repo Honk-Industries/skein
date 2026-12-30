@@ -6,6 +6,30 @@ The repository's `rustfmt` configuration and Clippy checks govern Rust.
 The same rules apply to people, agents, and generated material. Existing
 wording and past commits do not establish exceptions.
 
+## Repository and languages
+
+Follow established Cargo and Unix conventions. Keep each directory responsible
+for one kind of artifact, and give each responsibility one authoritative
+implementation.
+
+- Use Rust for shipped programs, libraries, and native tests. Keep the engine
+  and CLI in `src/`, the terminal application in `app/`, and code used by both
+  in `shared/`.
+- Use POSIX `sh` for process orchestration and system utilities. Do not parse
+  JSON, checksums, TOML, or archive metadata in shell.
+- Use Python for development tooling only where its standard library provides a
+  material advantage. Installed products must not require Python. Use another
+  language only where the operating system interface justifies it.
+- Put development tools in `scripts/`, Rust integration tests in `tests/`,
+  generic test support in `tests/support/`, and shared fixture data and probes
+  in `tests/fixtures/`. Treat `examples/` as Cargo test-fixture programs, not
+  public examples.
+- Keep experiments outside tracked source or in an ignored scratch area. Do not
+  commit generated build output, release archives, logs, or temporary files.
+  Commit a generated fixture or document only when it is a repository input.
+- Avoid miscellaneous utility directories, duplicated helpers, compatibility
+  wrappers, unnecessary nesting, and speculative abstractions.
+
 ## Code and comments
 
 Follow [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE)
@@ -25,6 +49,21 @@ and the [FreeBSD Developers' Handbook policies](https://docs.freebsd.org/en/book
 For example, `Acquire the lock` adds little beside a lock call.
 `Check for duplicates under the lock because another writer may have
 accepted the message` explains why the order matters.
+
+## Tests and fixtures
+
+- Put unit tests beside the code they test, integration tests in `tests/`, and
+  acceptance tests in `scripts/` when a real PTY, archive, or release boundary
+  is required.
+- Use loopback mocks only. Tests must not contact real providers or spend money.
+  Do not depend on debug-only simulation hooks in release acceptance tests.
+- Keep generic temporary-directory, process, and loopback HTTP helpers in
+  `tests/support/`. Keep protocol-specific mocks with their suite. Put shared
+  fixture data and probes in `tests/fixtures/`.
+- Name a test for the behavior it verifies. Cite the relevant `DESIGN.md` ID
+  above each guarantee test. Do not add ignored tests.
+- Test scaling when work depends on input size or collection cardinality.
+  Prefer deterministic operation counts over wall-clock assertions.
 
 ## Technical prose
 
@@ -73,7 +112,13 @@ conditions where users need them.
 ## Commits
 
 Follow the [FreeBSD Committer's Guide](https://docs.freebsd.org/en/articles/committers-guide/).
-Keep each commit focused. Start the subject with the component and an
-imperative verb. Explain the motivation in the body. Include relevant
-tradeoffs, limitations, and measured results. Keep editorial changes separate
-from behavior changes.
+Keep each commit focused on one behavior. Start the subject with the component
+and an imperative verb. Explain the motivation in the body. Include relevant
+tradeoffs, limitations, and measured results.
+
+Include tests for a behavior in the same commit. Keep editorial, formatting,
+and pure-move changes separate from behavior changes. Add or change a dependency
+and `Cargo.lock` in the same commit. A commit must build and pass its affected
+checks so that the history is bisectable. Inspect `git diff --cached` before
+committing. Never commit credentials, personal information, private paths, raw
+reviews, transcripts, handoff notes, or generated scratch output.
