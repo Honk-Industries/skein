@@ -209,3 +209,18 @@ timings do not predict every real store. Measurements were wall-clock medians
 on one host, not deterministic operation counts. The application tests cover
 behavioral equivalence; no live model requests, energy measurements, or
 dollar-cost comparisons were performed.
+
+## Follow-up changes
+
+After this review, several remaining items were addressed without changing guarantees:
+
+- The application's subagent and ask lookups use a parent index built when agents open, so they no longer scan every agent for each thread.
+- Ignored-file filtering compares each path with the ignored directories that are its ancestors instead of every ignored folder.
+- The system word list is loaded once per process; copied word sequences use a set of four-word windows; number checks try exact set membership before the substring fallback; duplicate findings use a set.
+- Stopping a subagent replays its journal only when the journal file changes, and checks the last record without cloning it.
+- A desk row derives terms once, finds its opening, first message and last answer in one pass, and computes the ending and provider effort in one pass.
+- Pending tool calls and tool answers are matched in one pass over the records after a response, in `Thread::next` and `turns_for`.
+
+Private history checking (`src/words.rs`) still has superlinear checks for task words inside private text and private long words inside task words: O(T(H+L)) in the worst case for T task words, H hidden bytes, and L long private words, plus a substring fallback for numbers. The exact WEB-06 copied-text rules must not change; the check runs once per web or search delegation, not per model step, and the review rejected an Aho-Corasick matcher as disproportionate. Keep this justification if the workload grows, or replace the substring checks with a linear multi-pattern matcher.
+
+Batch JSON output (`skein show -j --batch`) remains sequential. The review measured 249 ms for 1000 threads; benchmark on a representative store before adding parallel workers.

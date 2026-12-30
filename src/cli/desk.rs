@@ -116,15 +116,16 @@ fn row(
     config_dir: Option<&Path>,
     route_cache: Option<&RouteCache>,
 ) -> Value {
-    let (state, detail, failure) = match tail {
-        _ if *working == Ok(true) => ("working", None, None),
+    let terms = thread.terms();
+    let (state, detail, failure, effort_used) = match tail {
+        _ if *working == Ok(true) => ("working", None, None, events::effort_used(thread)),
         _ if working.is_err() => {
             let err = working.clone().err();
             let failure = err.as_ref().map(|detail| Failure::Storage {
                 kind: StorageFailureKind::LockIo,
                 detail: detail.clone(),
             });
-            ("unknown", err, failure)
+            ("unknown", err, failure, events::effort_used(thread))
         }
         Err(e) => (
             "damaged",
@@ -133,6 +134,7 @@ fn row(
                 kind: StorageFailureKind::JournalCorrupt,
                 detail: e.clone(),
             }),
+            events::effort_used(thread),
         ),
         Ok(Tail::Torn { detail, .. }) => (
             "damaged",
@@ -141,6 +143,7 @@ fn row(
                 kind: StorageFailureKind::JournalTorn,
                 detail: detail.clone(),
             }),
+            events::effort_used(thread),
         ),
         Ok(Tail::Corrupt { detail, .. }) => (
             "damaged",
@@ -149,29 +152,39 @@ fn row(
                 kind: StorageFailureKind::JournalCorrupt,
                 detail: detail.clone(),
             }),
+            events::effort_used(thread),
         ),
         Ok(Tail::Clean) => {
-            let ending = events::ending(thread);
+            let (ending, effort_used) = events::ending_and_effort(thread);
             let failure = if ending.broke_off {
                 Failure::from_process(process_exit, follow::read_worker_stderr(&location.dir))
                     .or(ending.failure)
             } else {
                 ending.failure
             };
-            (ending.state, ending.why, failure)
+            (ending.state, ending.why, failure, effort_used)
         }
     };
-    let began = thread.records.iter().find_map(|record| match record {
-        Record::Open { unix_ms, .. } => Some(*unix_ms),
-        _ => None,
-    });
+    let (mut began, mut asked, mut answer) = (None, None, None);
+    for record in &thread.records {
+        match record {
+            Record::Open { unix_ms, .. } if began.is_none() => began = Some(*unix_ms),
+            Record::Say { text, pictures, .. } if asked.is_none() => {
+                asked = Some((text, pictures));
+            }
+            // The model's last answer, not including text that accompanied a tool call.
+            Record::Receipt {
+                outcome: Outcome::Model(reply),
+                ..
+            } if reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty() => {
+                answer = Some(&reply.text);
+            }
+            _ => {}
+        }
+    }
     // Do not suggest a command that sends a request while a response may still be pending.
     let idle = *working == Ok(false);
     let brief = |all: &[Picture]| all.iter().map(Picture::brief).collect::<Value>();
-    let asked = thread.records.iter().find_map(|record| match record {
-        Record::Say { text, pictures, .. } => Some((text, pictures)),
-        _ => None,
-    });
     let waiting: Vec<Value> = notes::waiting(&location.dir, idle.then_some(thread))
         .into_iter()
         .map(|mut note| {
@@ -181,17 +194,7 @@ fn row(
             value
         })
         .collect();
-    // The model's last answer, not including text that accompanied a tool call.
-    let answer = thread.records.iter().rev().find_map(|record| match record {
-        Record::Receipt {
-            outcome: Outcome::Model(reply),
-            ..
-        } if reply.status == ReplyStatus::Completed && reply.tool_calls.is_empty() => {
-            Some(&reply.text)
-        }
-        _ => None,
-    });
-    let needs = match thread.terms() {
+    let needs = match terms {
         _ if !idle => None,
         None => Some("folder"),
         Some(terms)
@@ -204,8 +207,8 @@ fn row(
         Some(_) => None,
     };
     let context = skein::context_usage::of_thread(thread);
-    let recorded_route = thread.terms().map(|terms| &terms.route);
-    let configured_route = thread.terms().and_then(|terms| {
+    let recorded_route = terms.map(|terms| &terms.route);
+    let configured_route = terms.and_then(|terms| {
         if let (Some(cfg_dir), Some(cache)) = (config_dir, route_cache) {
             let key = (
                 terms.route.name.clone(),
@@ -257,7 +260,7 @@ fn row(
         // The name of the route, if recorded.
         "route": recorded_route.map(|route| &route.name),
         "away": is_archived(&location.dir, thread),
-        "folder": thread.terms().map(|terms| &terms.folder),
+        "folder": terms.map(|terms| &terms.folder),
         "state": state,
         "detail": detail,
         "asked": asked.map(|a| a.0),
@@ -271,11 +274,11 @@ fn row(
         "resend": thread.last_call_unanswered(),
         // The provider that will receive the next message, if it has not received this thread
         // before.
-        "new_provider": thread.terms().and_then(|terms| new_provider(thread, &terms.route)),
+        "new_provider": terms.and_then(|terms| new_provider(thread, &terms.route)),
         "new_price": configured_route.as_ref().and_then(|route| new_price(thread, route)),
         // Changes to the route file that the user has to accept.
         "new_route": recorded_route.zip(configured_route.as_ref()).and_then(|(recorded, current)| Some(json!({"name": recorded.name, "changes": recorded.changed(current)?}))),
-        "effort_used": events::effort_used(thread),
+        "effort_used": effort_used,
         "context_measured": context.measured,
         "context_estimated": context.estimated,
         "context_limit": configured_route.as_ref().and_then(|route| route.context_tokens),

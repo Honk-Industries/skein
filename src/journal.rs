@@ -993,10 +993,19 @@ impl Thread {
                     if reach(then) != reach(self.terms()) {
                         return Next::CallModel;
                     }
+                    let answered: HashSet<&str> = answers(&self.records[i + 1..])
+                        .filter_map(|record| match record {
+                            Record::Intent {
+                                effect: Effect::Tool(call),
+                                ..
+                            } => Some(call.id.as_str()),
+                            _ => None,
+                        })
+                        .collect();
                     let pending: Vec<ToolCall> = reply
                         .tool_calls
                         .iter()
-                        .filter(|c| tool_intent(&self.records[i + 1..], &c.id).is_none())
+                        .filter(|call| !answered.contains(call.id.as_str()))
                         .cloned()
                         .collect();
                     return if pending.is_empty() {
@@ -1025,44 +1034,34 @@ fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     })
 }
 
-/// The intent of the tool call with this ID, if it was recorded after the response.
-fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
-    answers(after).find_map(|r| match r {
-        Record::Intent {
-            id,
-            effect: Effect::Tool(c),
-        } if c.id == call_id => Some(id.as_str()),
-        _ => None,
-    })
-}
-
-/// The result of a tool call, and its position in `after`.
+/// The results of a response's tool calls, and their positions in `after`, in call order.
 ///
 /// If the process was killed between `Record::Answer`/`Record::Withdraw` and the corresponding
 /// `ask_user` `Record::Receipt`, the structured answer is recovered deterministically from the
-/// journal so user input is never lost.
-fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
-    let Some(intent) = tool_intent(after, call_id) else {
-        return (
-            None,
-            json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string(),
-        );
-    };
-    let result = answers(after).enumerate().find_map(|(at, r)| match r {
-        Record::Receipt {
-            id,
-            outcome: Outcome::Tool(t),
-            ..
-        } if id == intent => Some((Some(at), t.content.clone())),
-        _ => None,
-    });
-    if let Some(found) = result {
-        return found;
-    }
-    // Crash-recovery fallback for `ask_user` when killed between Answer/Withdraw and Receipt.
-    let mut matched_ask: Option<OpenAsk> = None;
+/// journal so user input is never lost. The records are read once for all calls.
+fn tool_answers(after: &[Record], calls: &[ToolCall]) -> Vec<(Option<usize>, String)> {
+    let mut intents: HashMap<&str, &str> = HashMap::new();
+    let mut receipts: HashMap<&str, (usize, &str)> = HashMap::new();
+    let mut open: HashMap<&str, OpenAsk> = HashMap::new();
+    let mut open_ids: HashMap<&str, &str> = HashMap::new();
+    let mut asked: HashMap<&str, (usize, String)> = HashMap::new();
     for (at, record) in answers(after).enumerate() {
         match record {
+            Record::Intent {
+                id,
+                effect: Effect::Tool(call),
+            } => {
+                intents.entry(call.id.as_str()).or_insert(id.as_str());
+            }
+            Record::Receipt {
+                id,
+                outcome: Outcome::Tool(t),
+                ..
+            } => {
+                receipts
+                    .entry(id.as_str())
+                    .or_insert((at, t.content.as_str()));
+            }
             Record::Ask {
                 id,
                 ask_kind,
@@ -1071,43 +1070,73 @@ fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
                 choices,
                 waits,
                 tool_intent_id,
-            } if tool_intent_id.as_deref() == Some(intent) => {
-                matched_ask = Some(OpenAsk {
-                    id: id.clone(),
-                    kind: *ask_kind,
-                    title: title.clone(),
-                    facts: facts.clone(),
-                    choices: choices.clone(),
-                    waits: waits.clone(),
-                    tool_intent_id: tool_intent_id.clone(),
-                });
+            } => {
+                if let Some(intent) = tool_intent_id.as_deref() {
+                    if let Some(old) = open.insert(
+                        intent,
+                        OpenAsk {
+                            id: id.clone(),
+                            kind: *ask_kind,
+                            title: title.clone(),
+                            facts: facts.clone(),
+                            choices: choices.clone(),
+                            waits: waits.clone(),
+                            tool_intent_id: tool_intent_id.clone(),
+                        },
+                    ) {
+                        open_ids.remove(old.id.as_str());
+                    }
+                    open_ids.insert(id.as_str(), intent);
+                }
             }
             Record::Answer {
                 id, choice, text, ..
             } => {
-                if let Some(open) = &matched_ask {
-                    if open.id == *id {
-                        return (
-                            Some(at),
-                            crate::clarify::format_answer_for_model(open, *choice, text),
-                        );
+                if let Some(intent) = open_ids.get(id.as_str()) {
+                    if !asked.contains_key(intent) {
+                        if let Some(ask) = open.get(intent) {
+                            asked.insert(
+                                intent,
+                                (
+                                    at,
+                                    crate::clarify::format_answer_for_model(ask, *choice, text),
+                                ),
+                            );
+                        }
                     }
                 }
             }
             Record::Withdraw { id, why } => {
-                if let Some(open) = &matched_ask {
-                    if open.id == *id {
-                        return (
-                            Some(at),
+                if let Some(intent) = open_ids.get(id.as_str()) {
+                    asked.entry(intent).or_insert_with(|| {
+                        (
+                            at,
                             json!({"error": format!("stopped_by_owner: {why}")}).to_string(),
-                        );
-                    }
+                        )
+                    });
                 }
             }
             _ => {}
         }
     }
-    (None, unknown())
+    calls
+        .iter()
+        .map(|call| {
+            let Some(&intent) = intents.get(call.id.as_str()) else {
+                return (
+                    None,
+                    json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string(),
+                );
+            };
+            if let Some(&(at, content)) = receipts.get(intent) {
+                return (Some(at), content.to_string());
+            }
+            if let Some((at, text)) = asked.get(intent) {
+                return (Some(*at), text.clone());
+            }
+            (None, unknown())
+        })
+        .collect()
 }
 
 /// The tool result for an action whose outcome was not recorded.
@@ -1318,9 +1347,8 @@ pub(crate) fn turns_for(
                 // would invalidate the provider's cache and Claude's reasoning.
                 tell_last(&mut out, asked.and_then(|a| a.params[LAST].as_str()));
                 out.push(Turn::Reply(m, asked));
-                let answers = m.tool_calls.iter();
-                out.extend(answers.map(|c| {
-                    let (at, whole) = tool_answer(&records[i + 1..], &c.id);
+                let results = tool_answers(&records[i + 1..], &m.tool_calls);
+                out.extend(m.tool_calls.iter().zip(results).map(|(c, (at, whole))| {
                     let is_out = at.is_some_and(|at| i + 1 + at < short);
                     Turn::Answer(
                         c,

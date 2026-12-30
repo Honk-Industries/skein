@@ -573,12 +573,7 @@ impl Before {
         }
         files.extend(self.list.files.keys().cloned());
         // An ignored directory covers everything inside it.
-        let folders: Vec<String> = ignored
-            .iter()
-            .filter(|i| i.ends_with('/'))
-            .cloned()
-            .collect();
-        ignored.retain(|i| !folders.iter().any(|f| i != f && i.starts_with(f.as_str())));
+        remove_covered_ignored(&mut ignored);
         files.retain(|f| !is_hidden(Path::new(f)));
         Ok((files, ignored))
     }
@@ -1557,9 +1552,54 @@ fn restore_file(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
         .inspect_err(|_| drop(fs::remove_file(&new)))
 }
 
+/// Remove ignored paths covered by an ignored directory. Compares each path with the ignored
+/// directories that are prefixes of it, so the work is proportional to the total path length
+/// rather than to the product of the two sets.
+fn remove_covered_ignored(ignored: &mut BTreeSet<String>) {
+    let folders: std::collections::HashSet<&str> = ignored
+        .iter()
+        .filter(|path| path.ends_with('/'))
+        .map(String::as_str)
+        .collect();
+    let covered: Vec<String> = ignored
+        .iter()
+        .filter(|path| {
+            path.char_indices()
+                .filter(|(_, c)| *c == '/')
+                .any(|(slash, _)| {
+                    let prefix = &path[..=slash];
+                    prefix != path.as_str() && folders.contains(prefix)
+                })
+        })
+        .cloned()
+        .collect();
+    for path in covered {
+        ignored.remove(&path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_folders_cover_only_their_descendants() {
+        let mut ignored: BTreeSet<String> = [
+            "build/",
+            "build/out.o",
+            "build/deep/file",
+            "other/",
+            "other/file",
+            "build",
+            "root.txt",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        remove_covered_ignored(&mut ignored);
+        let left: Vec<&str> = ignored.iter().map(String::as_str).collect();
+        assert_eq!(left, ["build", "build/", "other/", "root.txt"]);
+    }
 
     #[test]
     fn git_error_detail_prefers_fatal_after_marker_and_ignores_filenames() {

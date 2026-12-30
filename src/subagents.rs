@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1160,6 +1161,31 @@ struct Sent<'a> {
     began: Option<Instant>,
     /// How long the process ran.
     duration_ms: Option<u64>,
+    /// The last journal stamp checked while stopping, and whether its last record is a renewal.
+    renewal: Option<(JournalStamp, bool)>,
+}
+
+/// The identity and size of a journal file, used to avoid replaying it while it is unchanged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct JournalStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl JournalStamp {
+    fn of(dir: &Path) -> Option<Self> {
+        let metadata = fs::metadata(dir.join(journal::FILE)).ok()?;
+        Some(Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            len: metadata.len(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+        })
+    }
 }
 
 impl Sent<'_> {
@@ -1246,6 +1272,7 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
                 code: None,
                 began: None,
                 duration_ms: None,
+                renewal: None,
             }
         })
         .collect();
@@ -1340,8 +1367,8 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
             }
             Some(at) if at.elapsed() >= Duration::from_secs(8) => {
                 let elapsed = at.elapsed();
-                for sent in &all {
-                    if elapsed >= Duration::from_secs(40) || !is_renewing_sign_in(&sent.dir) {
+                for sent in &mut all {
+                    if elapsed >= Duration::from_secs(40) || !is_renewing_sign_in(sent) {
                         sent.signal(libc::SIGKILL);
                     }
                 }
@@ -1384,18 +1411,28 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
 }
 
 /// Whether the subagent is renewing a sign-in, which takes at most 30 seconds. Interrupting it
-/// could invalidate the sign-in.
-fn is_renewing_sign_in(dir: &Path) -> bool {
-    let last = journal::read(dir)
-        .ok()
-        .and_then(|(t, _)| t.records.last().cloned());
-    matches!(
-        last,
-        Some(Record::Intent {
-            effect: Effect::Renewal { .. },
-            ..
-        })
-    )
+/// could invalidate the sign-in. The journal is replayed only when the file changes.
+fn is_renewing_sign_in(sent: &mut Sent) -> bool {
+    let Some(stamp) = JournalStamp::of(&sent.dir) else {
+        sent.renewal = None;
+        return false;
+    };
+    if let Some((seen, renewing)) = sent.renewal {
+        if seen == stamp {
+            return renewing;
+        }
+    }
+    let renewing = journal::read(&sent.dir).ok().is_some_and(|(thread, _)| {
+        matches!(
+            thread.records.last(),
+            Some(Record::Intent {
+                effect: Effect::Renewal { .. },
+                ..
+            })
+        )
+    });
+    sent.renewal = Some((stamp, renewing));
+    renewing
 }
 
 /// The state of a subagent that never ran.

@@ -12,10 +12,11 @@ use crate::journal::{Effect, Outcome, Record, Speaker, Thread};
 use crate::subagents;
 use std::collections::HashSet;
 use std::fs;
+use std::sync::OnceLock;
 
 /// The system word list. Its capitalized entries are mostly names, and they are ignored, so that a
 /// name which appears only in private material is still treated as revealing.
-const DICTIONARY: &str = "/usr/share/dict/words";
+const DICTIONARY_PATH: &str = "/usr/share/dict/words";
 /// Words missing from the dictionary that reveal nothing.
 const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven hadn couldn wouldn shouldn won ain \
     january february march april june july august september october november december monday tuesday wednesday \
@@ -212,12 +213,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let all = fs::read_to_string(DICTIONARY).unwrap_or_default();
-    let mut dictionary: HashSet<&str> = all
-        .lines()
-        .filter(|w| !w.starts_with(char::is_uppercase))
-        .collect();
-    dictionary.extend(COMMON.split_whitespace());
+    let dictionary = dictionary();
     let is_common = |w: &str| forms(w).iter().any(|f| dictionary.contains(f.as_str()));
     let known: HashSet<String> = words(&hidden).collect();
     // A task word that contains one of these long private words is rejected as well.
@@ -228,8 +224,9 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
     let all: Vec<&str> = split(task).collect();
     let low: Vec<String> = all.iter().map(|w| w.to_lowercase()).collect();
     let mut found: Vec<String> = Vec::new();
+    let mut found_seen: HashSet<String> = HashSet::new();
     let mut hold = |what: String| {
-        if !found.iter().any(|f| f.eq_ignore_ascii_case(&what)) {
+        if found_seen.insert(what.to_ascii_lowercase()) {
             found.push(what);
         }
     };
@@ -264,31 +261,57 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             hold(all[index].to_string());
         }
     }
-    let private: String = long_numbers(&hidden).join(" ");
-    let own: String = long_numbers(&said).join(" ");
+    let private_numbers = long_numbers(&hidden);
+    let own_numbers = long_numbers(&said);
+    let private_set: HashSet<&str> = private_numbers.iter().map(String::as_str).collect();
+    let own_set: HashSet<&str> = own_numbers.iter().map(String::as_str).collect();
     for number in long_numbers(task) {
-        if !is_plain(&number) && private.contains(&number) && !own.contains(&number) {
+        let in_private = private_set.contains(number.as_str())
+            || private_numbers.iter().any(|part| part.contains(&number));
+        let in_own = own_set.contains(number.as_str())
+            || own_numbers.iter().any(|part| part.contains(&number));
+        if !is_plain(&number) && in_private && !in_own {
             hold(number);
         }
     }
     // Detect sentences and passphrases, which consist of common words in a specific order.
-    let line = |words: &mut dyn Iterator<Item = String>| {
-        let filtered: Vec<String> = words.filter(|word| word.len() > 3).collect();
-        format!(" {} ", filtered.join(" "))
+    let line = |text: &str| -> Vec<String> { words(text).filter(|word| word.len() > 3).collect() };
+    let runs = |all: &[String]| -> HashSet<String> {
+        all.windows(COPIED_SEQUENCE_LENGTH)
+            .map(|run| format!(" {} ", run.join(" ")))
+            .collect()
     };
-    let (private, own) = (line(&mut words(&hidden)), line(&mut words(&said)));
+    let private_runs = runs(&line(&hidden));
+    let own_runs = runs(&line(&said));
     let of_task: Vec<&String> = low.iter().filter(|w| w.len() > 3).collect();
     let copied = |run: &&[&String]| {
-        let run = format!(
+        let key = format!(
             " {} ",
             run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" ")
         );
-        private.contains(&run) && !own.contains(&run)
+        private_runs.contains(&key) && !own_runs.contains(&key)
     };
     if let Some(run) = of_task.windows(COPIED_SEQUENCE_LENGTH).find(copied) {
         hold(run.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" "));
     }
     found
+}
+
+/// The system word list, loaded once per process. Its capitalized entries are mostly names, and
+/// they are ignored, so that a name which appears only in private material is still treated as
+/// revealing.
+fn dictionary() -> &'static HashSet<String> {
+    static DICTIONARY: OnceLock<HashSet<String>> = OnceLock::new();
+    DICTIONARY.get_or_init(|| {
+        let all = fs::read_to_string(DICTIONARY_PATH).unwrap_or_default();
+        let mut dictionary: HashSet<String> = all
+            .lines()
+            .filter(|word| !word.starts_with(char::is_uppercase))
+            .map(str::to_string)
+            .collect();
+        dictionary.extend(COMMON.split_whitespace().map(str::to_string));
+        dictionary
+    })
 }
 
 /// The dictionary contains only the base form of each word.
