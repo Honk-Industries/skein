@@ -57,9 +57,10 @@ without brackets, including when empty.
 `RouteChoice`: `name: string`, `about: string|null`, `brief: string|null`, `current: boolean`,
 `selected: boolean`, `levels: array<EffortLevel>`, `new_provider: string|null`,
 `changed: string|null`, `trouble: string|null`, `trouble_kind: string|null`, `model: string|null`,
-`payer: string|null`, `metered: boolean`, `add: string|null`, `only_effort: boolean`,
-`source: string`, `description: string|null`, `readiness: Readiness`,
-`readiness_note: string|null`.
+`payer: string|null`, `metered: boolean`, `context_tokens: integer|null`, `add: string|null`,
+`only_effort: boolean`, `source: string`, `description: string|null`, `readiness: Readiness`,
+`readiness_note: string|null`. `context_tokens` is the route's configured context-window size in tokens,
+or null when that metadata is unavailable.
 
 `Readiness`: `"ready"|"not_ready"|"unverifiable_offline"`. The check uses local evidence only and never
 contacts a provider. `ready` means that local checks pass and either no remote check is needed or cached
@@ -441,9 +442,10 @@ Returned by `skein tools -j` for each subcommand:
 ## Stability rules
 
 Version numbers are separate for each document. Adding an optional field does not change a version.
-The `readiness`, `readiness_note` and `RoleChoice.search` additions do not change their document versions.
-The `terms.delegation`, `RoleChoice.delegation` and `RoleChoice.mcp` additions also leave their document versions
-unchanged. Changing a required field's meaning, type or nullability, or removing a field, requires a new version.
+The `readiness`, `readiness_note`, `RouteChoice.context_tokens` and `RoleChoice.search` additions do not change
+their document versions. The `terms.delegation`, `RoleChoice.delegation` and `RoleChoice.mcp` additions also leave
+their document versions unchanged. Changing a required field's meaning, type or nullability, or removing a field,
+requires a new version.
 Writers must keep required nullable fields present as `null`. Optional fields are omitted when inapplicable;
 an optional field whose type does not include `null` must not appear as `null`. `tests/json_contracts.rs`
 checks versions, field types, required presence, the nullable/optional distinction, nested objects and

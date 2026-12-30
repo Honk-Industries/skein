@@ -22,7 +22,7 @@ Running `skein` with no arguments opens `skein-app`. Every workflow is available
 
 ![A question, the command that was run, the answer with the lines it names, and the cost](art/screens/answer.webp)
 
-Conversations print into ordinary terminal scrollback, so scrolling, searching, and copying work with your terminal's own bindings. Press `→` to inspect cited files, diffs, command output, or subagent results (`↑`/`↓` to pick, `Enter` to open, `←` to go back). Pager views use `j`, `k`, `/`, `n`, and `q`. Press `Ctrl-X` (or `/bg` and `/fg`) to park the open thread and return later to its exact draft, selection, and scroll position. Press `?` for searchable help.
+Conversations print into ordinary terminal scrollback, so scrolling, searching, and copying work with your terminal's own bindings. Press `→` to inspect cited files, diffs, command output, or subagent results (`↑`/`↓` to pick, `Enter` to open, `←` to go back). Pager views use `j`, `k`, `/`, `n`, and `q`. In the thread list, `a` archives or restores the selected thread, `A` toggles archived threads, `r` renames the selection, and `w` filters to the current directory. Press `Ctrl-X` (or `/bg` and `/fg`) to park the open thread and return later—or open a switcher when multiple backgrounded threads exist—preserving draft, selection, and scroll position. The composer accepts multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or trailing `\` before `Enter`) and interactive `@` file completion. Press `Shift-Tab` to switch roles, `Alt-M`/`Alt-E`/`Alt-R` to open `/model`, `/effort`, or `/role` without clearing the draft, and `?` for searchable help.
 
 Cited source files open at the referenced line. If the file changed or the line moved since the model read it, Skein says so instead of pointing at the wrong line:
 
@@ -111,6 +111,7 @@ skein undo names                # revert the turn if files were not changed exte
 Other day-to-day workflows:
 
 - **Detached and queued messages:** close the terminal while a turn runs, steer mid-turn with `skein reply`, queue a follow-up with `--later`, or interrupt with `Ctrl-C` / `skein stop`.
+- **Reversible archiving:** `skein put-away` archives a thread, and `skein put-away -u` restores it.
 - **Images and context control:** attach PNG, JPEG, GIF, or WebP files with `-p` (or drag-and-drop into the TUI), and drop old command output on demand with `skein shorten` (`/omit-output`) without model-written summaries.
 - **Conversations without files:** start `skein` in your home directory or pass `-r talk` anywhere. A read-only role with web or search enabled can instead research from home or another excluded directory without local file access. Only web or search subagents retrieve public material.
 - **Clarification pauses:** opt in with `skein role -s clarify=on ROLE` or `skein ask --clarify` so a model can pause with `ask_user` instead of guessing; answer in the TUI or with `skein answer`.
