@@ -327,7 +327,9 @@ impl World for Skein {
                     args.push(words.clone());
                 }
                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                let res = ask(&self.program, &arg_refs).map(|_| target_thread.clone());
+                let res = self
+                    .run_with_input(&arg_refs, "")
+                    .map(|_| target_thread.clone());
                 let name = res.map_err(|e| {
                     let _ = self.refresh_threads();
                     let _ = self.need(&target_thread, true);
