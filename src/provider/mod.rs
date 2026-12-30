@@ -313,6 +313,11 @@ pub fn dispatch(
     };
     #[cfg(test)]
     let base = test_base_url().unwrap_or_else(|| route.base_url.clone());
+    #[cfg(test)]
+    assert!(
+        is_loopback_base_url(&base),
+        "test build refused live network dispatch to non-loopback URL: {base}"
+    );
     #[cfg(not(test))]
     let base = route.base_url.clone();
     let mut req = http_api::client()
@@ -470,6 +475,23 @@ pub(crate) fn install_test_base_url(url: String) -> TestBaseUrlGuard {
 }
 
 #[cfg(test)]
+fn is_loopback_base_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -504,5 +526,25 @@ mod tests {
         let streamed = request_body_with(&params, "messages", &messages).unwrap();
         let via_value = request_body(&params, "messages", json!(messages)).unwrap();
         assert_eq!(streamed, via_value);
+    }
+
+    #[test]
+    #[should_panic(expected = "test build refused live network dispatch")]
+    fn test_build_refuses_live_network_dispatch_without_loopback_override() {
+        let route: RouteConfig = serde_json::from_value(json!({
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "acme/swift",
+            "billing": "metered"
+        }))
+        .unwrap();
+        let _ = dispatch(
+            &route,
+            None,
+            "",
+            b"{}",
+            None,
+            Duration::from_secs(1),
+            &mut |_| {},
+        );
     }
 }

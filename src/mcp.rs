@@ -1296,11 +1296,9 @@ mod tests {
     // DESIGN.md TOOL-03
     #[test]
     fn unavailable_confinement_or_failing_sandbox_probe_refuses_to_launch_child() {
-        let root = std::env::temp_dir().join(format!("skein-mcp-unavail-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let marker = root.join("ran-unsandboxed");
-        let child = root.join("child.sh");
+        let root = PrivateFolder::new().unwrap();
+        let marker = root.0.join("ran-unsandboxed");
+        let child = root.0.join("child.sh");
         fs::write(
             &child,
             format!("#!/bin/sh\necho ran > {}\n", marker.display()),
@@ -1345,7 +1343,7 @@ mod tests {
         // 2. Missing sandbox-exec binary fails closed with sandbox_unavailable before launching.
         #[cfg(target_os = "macos")]
         {
-            let missing = root.join("missing-sandbox-exec");
+            let missing = root.0.join("missing-sandbox-exec");
             let _guard =
                 crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
             let err = match StdioSession::open(
@@ -1365,14 +1363,19 @@ mod tests {
             );
         }
 
-        // 3. Failing sandbox-exec probe (exits nonzero) fails StdioSession::open and never runs child.
+        // 3. Failing sandbox-exec probe (always exits 71) is rejected pre-launch with
+        //    `sandbox_unavailable:` and never starts the child.
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::PermissionsExt;
-            let probe = root.join("failing-sandbox-exec");
+            let probe_marker = root.0.join("probe-3-ran");
+            let probe = root.0.join("failing-sandbox-exec");
             fs::write(
                 &probe,
-                "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+                format!(
+                    "#!/bin/sh\necho ran > {}\necho 'sandbox_init failed' >&2\nexit 71\n",
+                    probe_marker.display()
+                ),
             )
             .unwrap();
             fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1384,21 +1387,54 @@ mod tests {
                 &[],
                 Instant::now() + Duration::from_secs(5),
             ) {
-                Ok(_) => panic!("expected StdioSession::open to fail on sandbox probe error"),
+                Ok(_) => panic!("expected sandbox_unavailable on failing probe"),
                 Err(err) => err,
             };
-            assert!(
-                err.contains("sandbox_init failed")
-                    || err.contains("closed")
-                    || err.contains("failed"),
-                "unexpected error: {err}"
-            );
+            assert!(err.starts_with("sandbox_unavailable:"), "{err}");
+            assert!(probe_marker.exists(), "failing sandbox probe must have run");
             assert!(
                 !marker.exists(),
                 "child must not run when sandbox probe exits nonzero"
             );
         }
 
-        let _ = fs::remove_dir_all(&root);
+        // 4. Launcher that passes the availability probe but fails on the MCP profile reports
+        //    `mcp_disconnected:` with the launcher's stderr and never runs the child.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let probe_marker = root.0.join("probe-4-ran");
+            let probe = root.0.join("runtime-failing-sandbox-exec");
+            fs::write(
+                &probe,
+                format!(
+                    "#!/bin/sh\ncase \"$2\" in\n  *'(allow default)'*) exit 0 ;;\n  *) echo ran > {}; echo 'sandbox_init failed' >&2; exit 71 ;;\nesac\n",
+                    probe_marker.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+            let _guard = crate::sandbox::install_test_sandbox(None, Some(probe.to_str().unwrap()));
+            let err = match StdioSession::open(
+                &cfg,
+                None,
+                None,
+                &[],
+                Instant::now() + Duration::from_secs(5),
+            ) {
+                Ok(_) => panic!("expected StdioSession::open to fail on runtime sandbox error"),
+                Err(err) => err,
+            };
+            assert!(err.starts_with("mcp_disconnected:"), "{err}");
+            assert!(err.contains("sandbox_init failed"), "{err}");
+            assert!(
+                probe_marker.exists(),
+                "runtime failing sandbox launcher must have run"
+            );
+            assert!(
+                !marker.exists(),
+                "child must not run when runtime sandbox initialization fails"
+            );
+        }
     }
 }

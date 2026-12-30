@@ -74,7 +74,13 @@ impl View {
     /// Cloning a directory would include protected files, because the sandbox checks only the
     /// directory itself, so it is denied. Cloning a single file is checked like reading it and is
     /// allowed.
-    fn build_profile(&self, extra_count: usize, allow_writes: bool, include_pages: bool) -> String {
+    fn build_profile(
+        &self,
+        extra_count: usize,
+        allow_writes: bool,
+        include_pages: bool,
+        has_started: bool,
+    ) -> String {
         let mut folders = String::new();
         let mut parents = String::new();
         for index in 0..self.folders.len() {
@@ -122,6 +128,11 @@ impl View {
         } else {
             String::new()
         };
+        let started_rule = if has_started {
+            "(allow file-read-metadata file-test-existence file-write* (literal (param \"STARTED\")))\n(deny file-write-unlink (literal (param \"STARTED\")))\n"
+        } else {
+            ""
+        };
         // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these
         // sections:
         // 1. `{git_config}` must sit between `{folder_rule}` and `TMP`, so that `TMP` stays exempt
@@ -138,7 +149,7 @@ impl View {
 {extra_rule}
 {git_config}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
-{changes}
+{started_rule}{changes}
 (allow mach-lookup (global-name (param "MARK")))
 (deny file-write-flags file-write-setugid)
 (deny file-clone (vnode-type DIRECTORY))
@@ -157,6 +168,7 @@ impl View {
         mark_name: &str,
         extra_read_files: &[String],
         include_writes: bool,
+        started_path: Option<&str>,
     ) -> Vec<String> {
         let mut params = Vec::new();
         for (i, folder) in self.folders.iter().enumerate() {
@@ -177,6 +189,9 @@ impl View {
             params.push(format!("KEY{i}={file}"));
         }
         params.push(format!("TMP={temp_path}"));
+        if let Some(started) = started_path {
+            params.push(format!("STARTED={started}"));
+        }
         params.push(format!("MARK={mark_name}"));
         params
     }
@@ -192,12 +207,13 @@ impl View {
         extra_read_files: &[String],
         mark_name: &str,
     ) -> (String, Vec<String>) {
-        let profile = self.build_profile(extra_read_files.len(), false, false);
+        let profile = self.build_profile(extra_read_files.len(), false, false, false);
         let params = self.param_bindings(
             &temp_dir.display().to_string(),
             mark_name,
             extra_read_files,
             false,
+            None,
         );
         (profile, params)
     }
@@ -252,8 +268,8 @@ impl View {
 /// The `trap` prevents zsh from replacing itself with the last program of the command. macOS would
 /// then discard the resource usage of the processes zsh had waited for, and `make && ls` would
 /// appear to have used nothing.
-const START: &str = "s='HUP INT QUIT ABRT PIPE ALRM TERM XCPU VTALRM PROF USR1 USR2'; trap '' $s; \
-                     { read -r _; kill -9 0; } <&0 >&- 2>&- & trap - $s; ulimit -c 0 -f 131072 -t \"$1\" && exec /bin/zsh --emulate sh -o no_rcs -c \"trap : EXIT; $2\" </dev/null";
+const START: &str = ": > \"$1\"; s='HUP INT QUIT ABRT PIPE ALRM TERM XCPU VTALRM PROF USR1 USR2'; trap '' $s; \
+                     { read -r _; kill -9 0; } <&0 >&- 2>&- & trap - $s; ulimit -c 0 -f 131072 -t \"$2\" && exec /bin/zsh --emulate sh -o no_rcs -c \"trap : EXIT; $3\" </dev/null";
 
 /// Where Apple's compiler and `make` look for tools. They would otherwise query a service that is
 /// not accessible.
@@ -299,8 +315,16 @@ impl View {
         limit: Duration,
         cancelled: fn() -> bool,
     ) -> Result<Finished, String> {
-        let tmp = crate::sandbox::PrivateFolder::new()?;
-        let tmp_path = plain_path(&tmp.0)?;
+        use std::os::unix::fs::DirBuilderExt;
+        let outer = crate::sandbox::PrivateFolder::new()?;
+        let tmp_dir = outer.0.join("tmp");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&tmp_dir)
+            .map_err(|e| format!("create temporary directory: {e}"))?;
+        let tmp_path = plain_path(&tmp_dir)?;
+        let started = outer.0.join("started");
+        let started_path = plain_path(&started)?;
         // The view's limit applies even when the caller allows more time.
         let limit = limit.min(self.timeout);
         let mark = Mark::new()?;
@@ -308,14 +332,15 @@ impl View {
         let mut argv = vec![
             crate::sandbox::sandbox_exec_path(),
             "-p".into(),
-            self.build_profile(0, true, self.pages),
+            self.build_profile(0, true, self.pages, true),
         ];
-        for binding in self.param_bindings(&tmp_path, mark_str, &[], true) {
+        for binding in self.param_bindings(&tmp_path, mark_str, &[], true, Some(&started_path)) {
             argv.push("-D".into());
             argv.push(binding);
         }
         argv.extend(["--", "/bin/sh", "-c", START, "sh"].map(String::from));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        argv.push(started_path);
         argv.push((limit.as_secs().max(1) * cores).to_string());
         argv.push(command.to_string());
         let mut env = vec![
@@ -362,11 +387,35 @@ impl View {
             cancelled,
             &mark,
         )?;
+        // If `sandbox-exec` exited or died before `/bin/sh` touched the un-unlinkable sentinel
+        // outside `$TMPDIR`, confinement failed to initialize and the command never ran.
+        if !started.exists() {
+            match done.end {
+                crate::sandbox::End::Exited(code) => {
+                    let detail = done
+                        .output
+                        .text()
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .map(|l| format!("exit {code}: {}", l.trim()))
+                        .unwrap_or_else(|| format!("exit {code}"));
+                    return Err(format!(
+                        "sandbox_unavailable: macOS sandbox failed to start command ({detail})"
+                    ));
+                }
+                crate::sandbox::End::Signalled(sig) => {
+                    return Err(format!(
+                        "sandbox_unavailable: macOS sandbox terminated by signal {sig} before starting command"
+                    ));
+                }
+                crate::sandbox::End::TimedOut | crate::sandbox::End::Cancelled => {}
+            }
+        }
         // A command moved one of the user's protected files here. It would be deleted together with
         // this directory.
-        if !self.writes.is_empty() && super::rules::contains_protected(&tmp.0) {
+        if !self.writes.is_empty() && super::rules::contains_protected(&tmp_dir) {
             done.kept = Some(tmp_path);
-            std::mem::forget(tmp);
+            std::mem::forget(outer);
         }
         Ok(done)
     }
@@ -377,13 +426,13 @@ mod tests {
     use super::*;
     use crate::run::ViewSettings;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     // DESIGN.md REQ-04
     #[test]
-    fn missing_sandbox_exec_never_runs_command_unsandboxed() {
-        let root = std::env::temp_dir().join(format!("skein-sbprobe-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let work = root.join("work");
+    fn missing_or_failing_sandbox_exec_is_classified_as_sandbox_unavailable() {
+        let root = crate::sandbox::PrivateFolder::new().unwrap();
+        let work = root.0.join("work");
         fs::create_dir_all(&work).unwrap();
         let cfg = ViewSettings {
             read: vec![work.to_string_lossy().into_owned()],
@@ -394,14 +443,42 @@ mod tests {
         let marker = work.join("escaped");
         let cmd = format!("echo escaped > {}", marker.display());
 
-        // Missing sandbox-exec at runtime fails closed with Err and never falls back.
-        let missing = root.join("no-such-sandbox-exec");
-        let _guard = crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
-        let res = view.run(&cmd, Duration::from_secs(5), || false);
-        assert!(res.is_err(), "missing sandbox-exec must fail: {res:?}");
-        assert!(!marker.exists(), "command must never run unsandboxed");
-        drop(_guard);
+        // 1. Missing sandbox-exec at runtime fails closed with Err and never falls back.
+        let missing = root.0.join("no-such-sandbox-exec");
+        {
+            let _guard =
+                crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
+            let res = view.run(&cmd, Duration::from_secs(5), || false);
+            assert!(res.is_err(), "missing sandbox-exec must fail: {res:?}");
+            assert!(!marker.exists(), "command must never run unsandboxed");
+        }
 
-        let _ = fs::remove_dir_all(&root);
+        // 2. Failing sandbox-exec launcher (exits 71 before starting /bin/sh) is classified as
+        //    `sandbox_unavailable:` rather than an ordinary command exit 71.
+        let probe = root.0.join("failing-sandbox-exec");
+        fs::write(
+            &probe,
+            "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+        )
+        .unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+        {
+            let _guard = crate::sandbox::install_test_sandbox(None, Some(probe.to_str().unwrap()));
+            let err = view
+                .run(&cmd, Duration::from_secs(5), || false)
+                .unwrap_err();
+            assert!(err.starts_with("sandbox_unavailable:"), "{err}");
+            assert!(err.contains("sandbox_init failed"), "{err}");
+            assert!(
+                !marker.exists(),
+                "command must never run when sandbox initialization fails"
+            );
+        }
+
+        // 3. An ordinary sandboxed command exiting 71 still succeeds as `End::Exited(71)`.
+        let done = view
+            .run("exit 71", Duration::from_secs(5), || false)
+            .unwrap();
+        assert_eq!(done.end, crate::sandbox::End::Exited(71));
     }
 }

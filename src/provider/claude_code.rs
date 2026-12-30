@@ -298,7 +298,7 @@ impl Session {
     /// Start Claude Code for one turn inside the sandbox profile. The environment is cleared, so
     /// that an API key cannot take precedence over the subscription.
     fn start(program: &str, request: &Value) -> Result<Self, String> {
-        if !crate::sandbox::SANDBOX_AVAILABLE {
+        if !crate::sandbox::confinement_available() {
             return Err("routes through Claude Code currently require macOS".into());
         }
         let real = |p: &Path| plain_path(&p.canonicalize().unwrap_or(p.to_path_buf()));
@@ -311,7 +311,7 @@ impl Session {
         }
         let folder = PrivateFolder::new()?;
         let tmp = plain_path(&folder.0)?;
-        let mut command = Command::new("/usr/bin/sandbox-exec");
+        let mut command = Command::new(crate::sandbox::sandbox_exec_path());
         command.args(["-p", PROFILE]);
         for (name, value) in [
             ("PROGRAM", program.clone()),

@@ -61,17 +61,32 @@ pub(crate) fn install_test_sandbox(
 }
 
 /// Path to the macOS Seatbelt launcher. Always `/usr/bin/sandbox-exec` in non-test builds.
-#[cfg(target_os = "macos")]
 pub(crate) fn sandbox_exec_path() -> String {
     #[cfg(test)]
     if let Some(path) = TEST_SANDBOX_EXEC.with(|slot| slot.borrow().clone()) {
         return path;
     }
-    SANDBOX_EXEC.to_string()
+    "/usr/bin/sandbox-exec".to_string()
 }
 
-/// Whether OS confinement is available on this system right now. Checks both compile-time platform
-/// support and that the macOS Seatbelt launcher exists before any model request is sent.
+/// Probe whether `exec` can actually initialize a macOS Seatbelt sandbox.
+#[cfg(target_os = "macos")]
+fn probe_sandbox_exec(exec: &str) -> bool {
+    if !Path::new(exec).is_file() {
+        return false;
+    }
+    std::process::Command::new(exec)
+        .args(["-p", "(version 1)(allow default)", "--", "/usr/bin/true"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether OS confinement is available on this system right now. Checks compile-time platform
+/// support and verifies that the macOS Seatbelt launcher initializes before any model request is
+/// sent (cached once per process for the production `/usr/bin/sandbox-exec` binary).
 pub(crate) fn confinement_available() -> bool {
     #[cfg(test)]
     if let Some(avail) = TEST_SANDBOX_AVAILABLE.with(|slot| *slot.borrow()) {
@@ -84,7 +99,12 @@ pub(crate) fn confinement_available() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        Path::new(&sandbox_exec_path()).is_file()
+        #[cfg(test)]
+        if let Some(path) = TEST_SANDBOX_EXEC.with(|slot| slot.borrow().clone()) {
+            return probe_sandbox_exec(&path);
+        }
+        static PROBED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PROBED.get_or_init(|| probe_sandbox_exec(SANDBOX_EXEC))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -498,11 +518,9 @@ mod tests {
     // DESIGN.md REQ-04
     #[test]
     fn unavailable_sandbox_rejects_view_before_sending() {
-        let dir = std::env::temp_dir().join(format!("skein-view-unavail-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = PrivateFolder::new().unwrap();
         let cfg = ViewSettings {
-            read: vec![dir.to_string_lossy().into_owned()],
+            read: vec![dir.0.to_string_lossy().into_owned()],
             ..ViewSettings::default()
         };
         {
@@ -511,10 +529,22 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            let missing = dir.join("no-such-sandbox-exec");
+            let missing = dir.0.join("no-such-sandbox-exec");
             let _guard = install_test_sandbox(None, Some(missing.to_str().unwrap()));
             assert_eq!(View::open(&cfg, None).unwrap_err(), UNSUPPORTED);
         }
-        let _ = fs::remove_dir_all(&dir);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let probe = dir.0.join("failing-sandbox-exec");
+            fs::write(
+                &probe,
+                "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+            )
+            .unwrap();
+            fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+            let _guard = install_test_sandbox(None, Some(probe.to_str().unwrap()));
+            assert_eq!(View::open(&cfg, None).unwrap_err(), UNSUPPORTED);
+        }
     }
 }

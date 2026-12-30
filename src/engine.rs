@@ -545,6 +545,7 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
     }
     let done = match view.run(&args, wall, is_cancelled) {
         Ok(done) => done,
+        Err(e) if e.starts_with("sandbox_unavailable:") => return refuse(false, e),
         Err(e) => return refuse(true, format!("exec_failed: {e}")),
     };
     let mut content = json!({"output": done.output.text()});
@@ -1678,16 +1679,20 @@ fn take_test_retry_sleeps() -> Vec<u64> {
 }
 
 #[cfg(test)]
+type CapturedBodies = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+#[cfg(test)]
 fn serve_http_sequence(
     responses: Vec<String>,
-) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+) -> (String, CapturedBodies, std::sync::mpsc::Receiver<()>) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let bodies_ref = Arc::clone(&bodies);
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for raw_resp in responses {
             let Ok((mut stream, _)) = listener.accept() else {
@@ -1728,9 +1733,12 @@ fn serve_http_sequence(
                 }
             }
             let _ = stream.write_all(raw_resp.as_bytes());
+            let _ = stream.flush();
+            drop(stream);
+            let _ = tx.send(());
         }
     });
-    (format!("http://{addr}/v1"), bodies)
+    (format!("http://{addr}/v1"), bodies, rx)
 }
 
 #[cfg(test)]
@@ -1787,24 +1795,22 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
     //    exercises real `provider::dispatch`, `http::retry_delay`, `openrouter::refused_cost`,
     //    `chat::parse_reply`, `retry_pause`, `wait_before_retry`, and on-disk Journal recording.
     {
-        let root = std::env::temp_dir().join(format!("skein-retry-ok-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = openrouter_test_cfg(&root);
+        let root = crate::sandbox::PrivateFolder::new().unwrap();
+        let cfg = openrouter_test_cfg(&root.0);
         let reset_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64
             + 2_500;
-        let (url, bodies) = serve_http_sequence(vec![
+        let (url, bodies, _) = serve_http_sequence(vec![
             http_err(503, "Retry-After: 3\r\n", "busy 1"),
             http_err(503, &format!("X-RateLimit-Reset: {reset_ms}\r\n"), "busy 2"),
             http_ok,
         ]);
         let _url_guard = crate::provider::install_test_base_url(url);
         let _sleep_guard = install_test_retry_sleeper();
-        let thread = root.join("thread");
-        let anchors = root.join("anchors");
+        let thread = root.0.join("thread");
+        let anchors = root.0.join("anchors");
         let outcome = execute(
             &cfg,
             "op",
@@ -1882,24 +1888,23 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
                 cost_picos: expected_picos
             }
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // 2. Per-attempt re-check (REQ-08, REQ-09): attempt 1 is 503 (VerifiedZero) so attempt 2 runs;
-    //    attempt 2 is 429 (Unknown cost) so attempt 3 MUST NOT be sent.
+    //    attempt 2 is 429 (Unknown cost) so attempt 3 MUST NOT be sent. Setting
+    //    `accept_unknown_cost: true` prevents `Spend::may_send_request()` from masking a
+    //    regression in `retry_pause()`.
     {
-        let root = std::env::temp_dir().join(format!("skein-retry-stop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = openrouter_test_cfg(&root);
-        let (url, bodies) = serve_http_sequence(vec![
+        let root = crate::sandbox::PrivateFolder::new().unwrap();
+        let cfg = openrouter_test_cfg(&root.0);
+        let (url, bodies, _) = serve_http_sequence(vec![
             http_err(503, "Retry-After: 1\r\n", "busy"),
             http_err(429, "Retry-After: 1\r\n", "rate limited"),
         ]);
         let _url_guard = crate::provider::install_test_base_url(url);
         let _sleep_guard = install_test_retry_sleeper();
-        let thread = root.join("thread");
-        let anchors = root.join("anchors");
+        let thread = root.0.join("thread");
+        let anchors = root.0.join("anchors");
         let err = execute(
             &cfg,
             "op",
@@ -1909,46 +1914,71 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
             CancelBoundary::None,
             RunOptions {
                 anchors: Some(&anchors),
+                accept_unknown_cost: true,
                 ..RunOptions::default()
             },
         )
         .unwrap_err();
-        assert!(err.contains("429"), "{err}");
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert!(err.contains("upstream HTTP 429"), "{err}");
+        {
+            let sent = bodies.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[0], sent[1], "retry request body must be identical");
+        }
         assert_eq!(take_test_retry_sleeps(), vec![1]);
         let (loaded, _) = crate::journal::read(&thread).unwrap();
-        let bills: Vec<&BillingOutcome> = loaded
+        let intents: Vec<&str> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Model(_),
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let bills: Vec<(&str, &BillingOutcome)> = loaded
             .records
             .iter()
             .filter_map(|r| match r {
                 Record::Receipt {
+                    id,
                     outcome: Outcome::Model(m),
                     ..
-                } => Some(&m.billing),
+                } => Some((id.as_str(), &m.billing)),
                 _ => None,
             })
             .collect();
+        assert_eq!(intents, vec!["op", "op-r2"]);
         assert_eq!(bills.len(), 2);
-        assert!(matches!(bills[0], BillingOutcome::VerifiedZero { .. }));
-        assert!(matches!(bills[1], BillingOutcome::Unknown { .. }));
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(bills[0].0, "op");
+        assert!(matches!(bills[0].1, BillingOutcome::VerifiedZero { .. }));
+        assert_eq!(bills[1].0, "op-r2");
+        assert!(matches!(bills[1].1, BillingOutcome::Unknown { .. }));
+        assert!(matches!(
+            loaded.records.last(),
+            Some(Record::Receipt {
+                id,
+                outcome: Outcome::Model(m),
+                ..
+            }) if id == "op-r2" && m.status == ReplyStatus::Refused
+        ));
     }
 
     // 3. `X-Should-Retry: false` forbids retry even on verified-zero OpenRouter 503 (REQ-08).
     {
-        let root = std::env::temp_dir().join(format!("skein-retry-forbid-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = openrouter_test_cfg(&root);
-        let (url, bodies) = serve_http_sequence(vec![http_err(
+        let root = crate::sandbox::PrivateFolder::new().unwrap();
+        let cfg = openrouter_test_cfg(&root.0);
+        let (url, bodies, _) = serve_http_sequence(vec![http_err(
             503,
             "X-Should-Retry: false\r\nRetry-After: 1\r\n",
             "do not retry",
         )]);
         let _url_guard = crate::provider::install_test_base_url(url);
         let _sleep_guard = install_test_retry_sleeper();
-        let thread = root.join("thread");
-        let anchors = root.join("anchors");
+        let thread = root.0.join("thread");
+        let anchors = root.0.join("anchors");
         let err = execute(
             &cfg,
             "op",
@@ -1962,20 +1992,55 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
             },
         )
         .unwrap_err();
-        assert!(err.contains("503"), "{err}");
+        assert!(err.contains("upstream HTTP 503"), "{err}");
         assert_eq!(bodies.lock().unwrap().len(), 1);
         assert_eq!(take_test_retry_sleeps(), Vec::<u64>::new());
-        let _ = std::fs::remove_dir_all(&root);
+        let (loaded, _) = crate::journal::read(&thread).unwrap();
+        let intents: Vec<&str> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Model(_),
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let receipts: Vec<(&str, &ReplyStatus, &BillingOutcome)> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Receipt {
+                    id,
+                    outcome: Outcome::Model(m),
+                    ..
+                } => Some((id.as_str(), &m.status, &m.billing)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(intents, vec!["op"]);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].0, "op");
+        assert_eq!(receipts[0].1, &ReplyStatus::Refused);
+        assert!(matches!(receipts[0].2, BillingOutcome::VerifiedZero { .. }));
+        assert!(matches!(
+            loaded.records.last(),
+            Some(Record::Receipt {
+                id,
+                outcome: Outcome::Model(m),
+                ..
+            }) if id == "op" && m.status == ReplyStatus::Refused
+        ));
     }
 
-    // 4. Retry limit exhaustion (REQ-07): 4 consecutive 503s use default backoff [2, 5, 15] and
-    //    stop after 1 initial + 3 retries = 4 total attempts.
+    // 4. Retry limit exhaustion (REQ-07, REQ-09): 4 consecutive 503s use default backoff
+    //    [2, 5, 15], stop after 1 initial + 3 retries = 4 total attempts, and record every
+    //    attempt separately in the on-disk journal.
     {
-        let root = std::env::temp_dir().join(format!("skein-retry-limit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = openrouter_test_cfg(&root);
-        let (url, bodies) = serve_http_sequence(vec![
+        let root = crate::sandbox::PrivateFolder::new().unwrap();
+        let cfg = openrouter_test_cfg(&root.0);
+        let (url, bodies, _) = serve_http_sequence(vec![
             http_err(503, "", "busy 1"),
             http_err(503, "", "busy 2"),
             http_err(503, "", "busy 3"),
@@ -1983,8 +2048,8 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
         ]);
         let _url_guard = crate::provider::install_test_base_url(url);
         let _sleep_guard = install_test_retry_sleeper();
-        let thread = root.join("thread");
-        let anchors = root.join("anchors");
+        let thread = root.0.join("thread");
+        let anchors = root.0.join("anchors");
         let err = execute(
             &cfg,
             "op",
@@ -1998,10 +2063,54 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
             },
         )
         .unwrap_err();
-        assert!(err.contains("503"), "{err}");
-        assert_eq!(bodies.lock().unwrap().len(), 4);
+        assert!(err.contains("upstream HTTP 503"), "{err}");
+        {
+            let sent = bodies.lock().unwrap();
+            assert_eq!(sent.len(), 4);
+            for pair in sent.windows(2) {
+                assert_eq!(pair[0], pair[1], "retry request bodies must be identical");
+            }
+        }
         assert_eq!(take_test_retry_sleeps(), vec![2, 5, 15]);
-        let _ = std::fs::remove_dir_all(&root);
+        let (loaded, _) = crate::journal::read(&thread).unwrap();
+        let intents: Vec<&str> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Model(_),
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let receipts: Vec<(&str, &ReplyStatus, &BillingOutcome)> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Receipt {
+                    id,
+                    outcome: Outcome::Model(m),
+                    ..
+                } => Some((id.as_str(), &m.status, &m.billing)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(intents, vec!["op", "op-r2", "op-r3", "op-r4"]);
+        assert_eq!(receipts.len(), 4);
+        for (i, expected_id) in ["op", "op-r2", "op-r3", "op-r4"].iter().enumerate() {
+            assert_eq!(receipts[i].0, *expected_id);
+            assert_eq!(receipts[i].1, &ReplyStatus::Refused);
+            assert!(matches!(receipts[i].2, BillingOutcome::VerifiedZero { .. }));
+        }
+        assert!(matches!(
+            loaded.records.last(),
+            Some(Record::Receipt {
+                id,
+                outcome: Outcome::Model(m),
+                ..
+            }) if id == "op-r4" && m.status == ReplyStatus::Refused
+        ));
     }
 }
 
@@ -2029,22 +2138,23 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
         return;
     }
 
-    let root = std::env::temp_dir().join(format!("skein-retry-cancel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let cfg = openrouter_test_cfg(&root);
+    let root = crate::sandbox::PrivateFolder::new().unwrap();
+    let cfg = openrouter_test_cfg(&root.0);
     let body = json!({"error": {"message": "busy"}}).to_string();
     let resp_503 = format!(
         "HTTP/1.1 503 Err\r\nContent-Type: application/json\r\nRetry-After: 25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let (url, bodies) = serve_http_sequence(vec![resp_503]);
+    let (url, bodies, replied) = serve_http_sequence(vec![resp_503]);
     std::env::set_var("SKEIN_TEST_BASE_URL", &url);
-    let thread = root.join("thread");
+    let thread = root.0.join("thread");
     std::fs::create_dir_all(&thread).unwrap();
-    let anchors = root.join("anchors");
-    let canceler = std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(120));
+    let anchors = root.0.join("anchors");
+    let canceler = std::thread::spawn(move || {
+        // Wait until the first 503 response has been written and flushed before requesting
+        // cancellation, ensuring cancellation occurs inside `wait_before_retry`.
+        replied.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
         crate::interrupt::request_cancellation();
     });
     let live_lock = OnceCell::new();
@@ -2069,7 +2179,10 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
         "cancellation during retry wait took {:?}",
         began.elapsed()
     );
-    assert!(err.contains("stopped_by_owner"), "{err}");
+    assert!(
+        err.contains("stopped_by_owner: you stopped it before the retry"),
+        "expected retry-wait stop diagnostic, got: {err}"
+    );
     assert_eq!(
         bodies.lock().unwrap().len(),
         1,
@@ -2087,17 +2200,15 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
         "expected Why::Stopped journal end, got {:?}",
         loaded.records.last()
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // DESIGN.md REQ-04
 #[test]
 fn execute_rejects_unavailable_confinement_before_sending_any_request() {
-    let root = std::env::temp_dir().join(format!("skein-req04-sb-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let work = root.join("work");
+    let root = crate::sandbox::PrivateFolder::new().unwrap();
+    let work = root.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let (url, bodies) = serve_http_sequence(vec![]);
+    let (url, bodies, _) = serve_http_sequence(vec![]);
     let raw = json!({
         "route": {
             "base_url": url,
@@ -2110,28 +2221,95 @@ fn execute_rejects_unavailable_confinement_before_sending_any_request() {
         }
     });
     let cfg = RunConfig::parse_strict_json(&raw.to_string()).unwrap();
-    let missing = root.join("no-such-sandbox-exec");
-    let _guard = crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
-    let thread = root.join("thread");
-    let anchors = root.join("anchors");
-    let err = execute(
-        &cfg,
-        "op",
-        RunAction::Say("hello"),
-        Some(&thread),
-        CrashStep::None,
-        CancelBoundary::None,
-        RunOptions {
-            anchors: Some(&anchors),
-            ..RunOptions::default()
-        },
-    )
-    .unwrap_err();
-    assert!(err.contains("sandboxing"), "{err}");
-    assert_eq!(
-        bodies.lock().unwrap().len(),
-        0,
-        "must reject unavailable confinement before sending any model request"
-    );
-    let _ = std::fs::remove_dir_all(&root);
+
+    // 1. Missing sandbox-exec fails before sending any model request.
+    {
+        let missing = root.0.join("no-such-sandbox-exec");
+        let _guard = crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
+        let thread = root.0.join("thread-missing");
+        let anchors = root.0.join("anchors");
+        let err = execute(
+            &cfg,
+            "op",
+            RunAction::Say("hello"),
+            Some(&thread),
+            CrashStep::None,
+            CancelBoundary::None,
+            RunOptions {
+                anchors: Some(&anchors),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("sandboxing"), "{err}");
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            0,
+            "must reject missing sandbox-exec before sending any model request"
+        );
+    }
+
+    // 2. Existing but non-initializing sandbox-exec (exits 71) also fails before sending.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = root.0.join("failing-sandbox-exec");
+        std::fs::write(
+            &probe,
+            "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _guard = crate::sandbox::install_test_sandbox(None, Some(probe.to_str().unwrap()));
+        let thread = root.0.join("thread-probe");
+        let anchors = root.0.join("anchors");
+        let err = execute(
+            &cfg,
+            "op",
+            RunAction::Say("hello"),
+            Some(&thread),
+            CrashStep::None,
+            CancelBoundary::None,
+            RunOptions {
+                anchors: Some(&anchors),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("sandboxing"), "{err}");
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            0,
+            "must reject failing sandbox-exec probe before sending any model request"
+        );
+    }
+
+    // 3. Runtime sandbox initialization failure inside `run_exec` is classified as `ran: false`
+    //    with `sandbox_unavailable:`, never as an ordinary command exit 71.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let view = View::open(cfg.view.as_ref().unwrap(), None).unwrap();
+        let probe = root.0.join("runtime-failing-sandbox-exec");
+        std::fs::write(
+            &probe,
+            "#!/bin/sh\necho 'sandbox_init failed' >&2\nexit 71\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _guard = crate::sandbox::install_test_sandbox(None, Some(probe.to_str().unwrap()));
+        let call = ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: crate::provider::ToolCallFunction {
+                name: "exec".into(),
+                arguments: json!({"command": "echo hi"}).to_string(),
+            },
+        };
+        let (result, _) = run_exec(&view, &call, Duration::from_secs(5));
+        assert!(!result.ran, "sandbox failure must not report ran: true");
+        let err = result.error.as_deref().unwrap_or("");
+        assert!(err.starts_with("sandbox_unavailable:"), "{err}");
+        assert!(err.contains("sandbox_init failed"), "{err}");
+    }
 }
