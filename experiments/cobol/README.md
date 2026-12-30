@@ -28,6 +28,10 @@ Implemented and tested:
   construction, plain JSON and SSE streaming, Content-Length and chunked
   decoding, usage/cost extraction, tool calls, redirect/proxy refusal and
   provider/model checks.
+- Configuration validation (`src/config.cob`): strict `SkeinConfig` and
+  `RouteConfig` parsing, unknown-field and duplicate-key rejection, route
+  destination/request/effort/subscription/Claude Code checks, view and limit
+  bounds, price and stop validation, and canonical JSON output.
 - Command sandbox (`src/sandbox.cob`): macOS Seatbelt profile generation,
   view validation and canonicalization, secret and protected-name rules,
   private temporary directories, confined spawn with stripped Mach ports,
@@ -37,7 +41,8 @@ Implemented and tested:
   input, input editing, transcript rendering, sanitization and terminal
   restoration.
 
-Partial or not ported: role/route configuration resolution, MCP/custom tools,
+Partial or not ported: role/route file resolution and inheritance, MCP/custom
+tools,
 web/search, full thread navigation/CLI, and the worker-side engine. See
 [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).

@@ -18,7 +18,8 @@ implemented with named gaps; **not ported** means no COBOL implementation.
 | Subagent worker engine | not ported | — | — | Test worker is the Rust differential harness. Worker-side engine, journal writing during turns, and lead-death watcher (`SUB-09`) are not implemented as a COBOL worker. |
 | Streaming provider (chat) | partial | `src/provider.cob`, `src/netshim.c` | `tests/test_provider.py` | HTTP/1.1, SSE, chunked, JSON, usage/cost, tool_calls, redirect/proxy refusal, model/provider checks, timeout, busy. No Responses API/Claude Code, retry loop, streaming tool_calls, credential-file loading; TLS compiles but offline tests do not exercise it. |
 | Terminal interface | partial (prototype) | `src/terminal.cob`, `src/termshim.c` | `tests/test_terminal.py` | Raw mode, alternate screen, editing, sanitized transcript, restoration. No thread list/navigation, consent UI, drafts, paging, attachments, or model interaction. |
-| Provider routing/config | not ported | — | — | Role/route JSON resolution, inheritance, limits, views, route selection, prices not ported. Provider profile input is a direct route object. |
+| Configuration validation | ported | `src/config.cob` | `tests/test_config.py` | Strict `SkeinConfig`/`RouteConfig` validation: unknown fields, duplicate keys, route destination/request safety, efforts, subscriptions, Claude Code, view/limits bounds, stop/price validation, canonical JSON. |
+| Role and route resolution | partial | `src/config.cob` | `tests/test_config.py` | Route parsing/validation is ported. Role files, inheritance, built-in prompts, project roles, route selection, offers/specialists, and settings assembly are not ported yet. Provider profile input remains a direct route object. |
 | Tool execution and sandbox | ported (command sandbox) | `src/sandbox.cob`, `src/osshim.c` | `tests/test_sandbox.py` | View validation/canonicalization, exclusion rules, Seatbelt profile with secret/protected rules, private temp dirs, confined spawn, process-group and Mach-mark termination, timeout/cancellation, head/tail output bounding, protected-file retention, leader resource usage. MCP and custom tools are not ported. |
 | Thread persistence/navigation | partial | `src/journal.cob`, `src/journal_write.cob` | journal tests | Read/write records; no thread list/show/fork/delete/undo/search/diff, no anchors, no v1 format. |
 | Web and search | not ported | — | — | Address numbering, retrieval, page storage, copied-text checks, search sharing, citations not ported. |
@@ -29,8 +30,8 @@ implemented with named gaps; **not ported** means no COBOL implementation.
 
 | Guarantee area | Coverage | Evidence and gaps |
 | --- | --- | --- |
-| `REQ-01..10` | partial | One chat request per invocation; no redirects/proxies; provider/model checks; busy reply carries `again_in`; no retry policy, no Responses/Claude Code, no preflight settings validation. |
-| `PERM-01..12` | not ported | Roles, consent, delegation policy, subscription checks not ported. |
+| `REQ-01..10` | partial | One chat request per invocation; no redirects/proxies; provider/model checks; busy reply carries `again_in`; strict config/route preflight validation is ported. No retry policy, Responses API, or Claude Code transport. |
+| `PERM-01..12` | partial | Route destination/subscription/Claude Code preflight checks are ported; role files, consent, delegation policy, and project-role restrictions are not ported. |
 | `COST-01..08` | partial | Cost classification/parsing for provider responses and subagent results; no thresholds, forks, retained records, or reports. |
 | `JRN-01..08` | partial | Framed hash chain, durable append, torn/corrupt handling, writer lock, and command resource usage capture; no schema validation on write, recovery tooling, forks, anchors, diff, or accounting record pipeline. |
 | `CTX-01..03` | not ported | No context shortening or history rendering. |

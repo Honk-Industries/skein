@@ -441,6 +441,69 @@ fn main() {
             let (result, requests, searches) = subagents::send(&jobs, maxc);
             println!("{}", json!({"content": result.content, "error": result.error, "ran": result.ran, "requests": requests, "searches": searches}));
         }
+        Some("config-parse") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            match SkeinConfig::parse_strict_json(&raw) {
+                Err(e) => println!("{}", json!({"ok": false, "error": e})),
+                Ok(c) => {
+                    let r = &c.route;
+                    let route = json!({
+                        "base_url": r.base_url,
+                        "model": r.model,
+                        "billing": r.billing,
+                        "claude_code": r.claude_code,
+                        "expected_response_model": r.expected_response_model,
+                        "provider_only": r.provider_only,
+                        "expected_response_provider": r.expected_response_provider,
+                        "credential_file": r.credential_file,
+                        "credits_blocked_on": r.credits_blocked_on,
+                        "reasoning_effort": r.reasoning_effort,
+                        "efforts": r.efforts,
+                        "service_tier": r.service_tier,
+                        "max_tokens": r.max_tokens,
+                        "stream": r.stream,
+                        "disable_provider_cache": r.disable_provider_cache,
+                        "prompt_cache": r.prompt_cache,
+                        "request": r.request,
+                        "timeout_seconds": r.timeout_seconds,
+                        "context_tokens": r.context_tokens,
+                        "shorten_at": r.shorten_at,
+                        "good_for": r.good_for,
+                        "price": r.price.as_ref().map(|p| serde_json::to_value(p).unwrap()),
+                    });
+                    let view = c.view.as_ref().map(|v| json!({
+                        "read": v.read,
+                        "write": v.write,
+                        "timeout_seconds": v.timeout_seconds,
+                        "max_output_bytes": v.max_output_bytes,
+                    }));
+                    let limits = c.limits.as_ref().map(|l| json!({
+                        "max_requests": l.max_requests,
+                        "max_tool_calls": l.max_tool_calls,
+                        "max_wall_seconds": l.max_wall_seconds,
+                        "max_subagent_requests": l.max_subagent_requests,
+                        "max_searches": l.max_searches,
+                        "max_subagent_concurrency": l.max_subagent_concurrency,
+                    }));
+                    let stop = c.stop.as_ref().map(|st| json!({
+                        "warn_usd": st.warn_usd,
+                        "stop_usd": st.stop_usd,
+                    }));
+                    let out = json!({
+                        "ok": true,
+                        "config": {
+                            "route": route,
+                            "system_prompt": c.system_prompt,
+                            "authority": {"allow_dispatch": c.authority.allow_dispatch},
+                            "view": view,
+                            "limits": limits,
+                            "stop": stop,
+                        }
+                    });
+                    println!("{}", out);
+                }
+            }
+        }
         Some("sandbox-open") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
             let cred = args.get(3).map(String::as_str).filter(|s| !s.is_empty());

@@ -11,6 +11,9 @@ uses fixed working-storage tables with explicit errors:
   ask IDs: 256 bytes each.
 - Provider response: 4 MiB; subagent content/output buffers: 1 MiB per result.
 - Orchestrator jobs: 8 (matching `MAX_SUBAGENTS`), job JSON pool: 4 MiB.
+- Configuration arrays: 64 provider pins, 64 efforts, 64 conditional prices
+  per price; strings in paths are limited to 4 KiB; schema errors use
+  descriptive text without serde's line/column suffix.
 - Sandbox views: 32 read directories, 32 write directories, 8 Skein-owned
   paths, 16 credential files; profile 64 KiB; command arguments 128 KiB;
   command text 1 MiB; output limit 256..=262144 bytes.
@@ -70,6 +73,21 @@ Exceeding these limits returns an explicit `resource_limit:` or
   chunk terminator, so a keep-alive server that ignores `Connection: close`
   would wait for the timeout.
 
+## Configuration and role gaps
+
+- `src/config.cob` parses and validates a complete `SkeinConfig` or
+  `RouteConfig` JSON document and emits canonical JSON. It covers unknown
+  fields, duplicate keys, route destination and request safety, effort
+  validation, subscription and Claude Code constraints, view/limits bounds,
+  stop thresholds, and price amounts/dates.
+- Role files, user/project/built-in precedence, inheritance merging, built-in
+  prompts, route file loading, route selection, subagent offers/specialists,
+  and `role::settings` assembly are not ported yet. Configuration schema
+  diagnostics differ from Rust's serde wording and omit line/column numbers;
+  validation diagnostics match for the tested cases.
+- Price conditional days/hours are type-checked but not value-normalized or
+  displayed; price and request objects are emitted as validated raw JSON.
+
 ## Sandbox gaps
 
 - The command sandbox implements view validation, Seatbelt confinement,
@@ -99,6 +117,6 @@ Exceeding these limits returns an explicit `resource_limit:` or
 
 ## Not ported
 
-Role/route configuration and inheritance, MCP/custom tools, web retrieval,
+Role/route file resolution and inheritance, MCP/custom tools, web retrieval,
 search, thread navigation/CLI commands, deletion, fork, undo, and Claude Code
 transport are not ported. See `docs/parity-matrix.md`.

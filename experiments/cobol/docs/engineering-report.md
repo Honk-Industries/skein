@@ -5,15 +5,16 @@
 The experiment started with the hardest component, concurrent subagent
 process orchestration, and then ported the next hardest components that were
 practical: JSON, journal integrity and persistence, ending/result derivation,
-streaming provider protocol handling, macOS Seatbelt command sandboxing, and
-a raw-mode terminal prototype.
+streaming provider protocol handling, strict configuration validation, macOS
+Seatbelt command sandboxing, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 53 automated tests, including differential tests against
+shims in C. It passes 58 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
-sandbox confinement/validation/termination, and a protocol test suite for the
-streaming provider. It is not a complete port of Skein.
+sandbox confinement/validation/termination, configuration validation, and a
+protocol test suite for the streaming provider. It is not a complete port of
+Skein.
 
 ## Size and interoperability
 
@@ -28,13 +29,14 @@ Source lines (excluding tests, harness, and build artifacts):
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
 | `src/provider.cob` | 1,694 | HTTP/1.1 chat and SSE/chunked protocol |
+| `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonical JSON |
 | `src/sandbox.cob` | 3,506 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL total** | **13,847** | |
+| **COBOL total** | **18,341** | |
 | `src/osshim.c` | 895 | POSIX syscall/spawn/poll/signal/file/sandbox/CommonCrypto shim |
 | `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
-| **C shim total** | **1,217** | 8.1% of source lines |
+| **C shim total** | **1,217** | 6.2% of source lines |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, or terminal state logic. It only exposes system interfaces that
@@ -142,6 +144,14 @@ Most of the difficulty was inherent to Skein's requirements, not Rust:
   ports, process-group plus Mach-mark termination, and head/tail output
   retention. The profile generation and process loop are COBOL; only the
   Mach/Seatbelt system calls and directory/process enumeration live in C.
+- Strict configuration validation mirrors serde's deny-unknown-fields and
+  cross-field checks: route destination/request safety, effort and
+  subscription constraints, Claude Code rules, price amounts/dates, stop
+  thresholds, view and limit bounds. The COBOL version needs explicit
+  type/field dispatch and fixed-size tables for every option; it produced the
+  largest single source file in the experiment (~4,500 lines) for a
+  configuration schema that Rust expresses in a few hundred lines of derives
+  and helper functions.
 
 Rust reduced the cost of expressing these rules through enums, `Result`,
 iterators, owned strings, and crates (`serde_json`, `ureq`, `sha2`, `libc`),
