@@ -643,7 +643,7 @@ fn reasoning_is_followed_live_and_recorded() {
 
     // A reply without reasoning does not claim any.
     let name = h.leave(&["hi"]);
-    assert!(h.skein("one", &["show", "-f", &name]).status.success());
+    assert!(h.skein("one", &["show", "-fj", &name]).status.success());
     let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
     assert!(!shown.contains("\"reasoning\""), "{shown}");
 }
