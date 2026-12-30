@@ -145,6 +145,29 @@ checkout only if it is clean and on `main`.
 
 ## Releases and Homebrew
 
+Versions follow [Semantic Versioning 2.0.0](https://semver.org/). The public
+interface is the command line, the machine-readable JSON documents in
+[docs/json.md](docs/json.md), the settings and role files in
+`~/.config/skein`, the thread journals and retained records in
+`~/.local/state/skein`, and the archive layout. Human-readable display text
+and the separate document version fields in `docs/json.md` follow their own
+rules.
+
+- Increment MAJOR for a backward-incompatible change to the public interface.
+- Increment MINOR for backward-compatible functionality or a deprecation.
+- Increment PATCH for backward-compatible fixes only.
+- Reset lower components to zero when a higher component increases.
+- Choose the increment from the most significant change since the previous
+  release.
+- While the major version is zero, increment MINOR for incompatible changes or
+  new functionality and PATCH for backward-compatible fixes. The public
+  interface is not stable until version 1.0.0.
+- Never modify a released version. Any change after publication requires a new
+  version.
+- Use normal `X.Y.Z` versions with non-negative integers and no leading zeroes.
+  The release script accepts only normal versions, not pre-release identifiers
+  or build metadata.
+
 1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
    `Cargo.lock`. All three packages inherit `[workspace.package].version`.
    The tag is `vX.Y.Z`.
