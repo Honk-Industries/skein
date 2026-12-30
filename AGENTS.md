@@ -270,6 +270,7 @@ rules.
    It refreshes only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
 
-Keep `honk-industries/homebrew-tap` public and retain exclusive owner write
-access. Retain standalone archives. Preserve repository visibility,
-`~/.config/skein`, and `~/.local/state/skein`.
+Keep `honk-industries/homebrew-tap` public. Only the owner, or a release workflow
+explicitly approved by the owner, may write to the tap. Retain standalone
+archives. Preserve repository visibility, `~/.config/skein`, and
+`~/.local/state/skein`.
