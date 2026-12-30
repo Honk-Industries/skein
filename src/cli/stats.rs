@@ -234,12 +234,15 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
         .flatten()
         .filter_map(|c| Some((c.usage?.tokens_out?, c)))
         .max_by_key(|(n, _)| *n);
-    let name = |dir: &PathBuf| {
-        sites
-            .iter()
-            .find(|site| site.dir == *dir)
-            .map(|site| site.command_name.clone())
-    };
+    // Index the first site for each directory once, so naming every thread is O(T) instead of a
+    // linear scan of all sites per thread.
+    let mut names: HashMap<&std::path::Path, &str> = HashMap::with_capacity(sites.len());
+    for site in &sites {
+        names
+            .entry(site.dir.as_path())
+            .or_insert(site.command_name.as_str());
+    }
+    let name = |dir: &PathBuf| names.get(dir.as_path()).copied();
     let most_time = threads
         .iter()
         .filter(|(_, w)| w.ms > 0)

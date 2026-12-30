@@ -1160,6 +1160,58 @@ fn stats_include_subagent_working_time_and_resolve_ties_by_name() {
     assert_eq!(longest(&h), longest(&h));
 }
 
+// DESIGN.md COST-06 COST-08
+#[test]
+fn stats_resolve_duplicate_thread_names_by_role_and_ties_by_command_name() {
+    let h = Home::new();
+    let worked = |id: &str, duration_ms: u64, picos: i128| match answer(id, "Done.") {
+        Record::Receipt {
+            id,
+            outcome: Outcome::Model(mut m),
+            ..
+        } => {
+            m.billing = BillingOutcome::Settled {
+                cost_picos: PicoUsd::from_picos(picos).unwrap(),
+            };
+            Record::Receipt {
+                id,
+                duration_ms,
+                outcome: Outcome::Model(m),
+            }
+        }
+        r => r,
+    };
+    // The same top-level name in two roles is qualified by role in command names.
+    drop(h.thread(
+        "look",
+        "same",
+        vec![say("q"), request("a"), worked("a", 20_000, 120_000_000_000)],
+    ));
+    drop(h.thread(
+        "work",
+        "same",
+        vec![say("q"), request("b"), worked("b", 20_000, 240_000_000_000)],
+    ));
+    let stats = h.data(&["stats", "-j"]);
+    let records = &stats["records"];
+    // Equal working time is resolved by the qualified command name.
+    assert_eq!(
+        records["longest_working_thread"],
+        json!({"thread": "look:same", "ms": 20_000})
+    );
+    assert_eq!(
+        records["most_expensive_thread"],
+        json!({"thread": "work:same", "settled": "$0.24"})
+    );
+    let text = String::from_utf8(h.skein(&["stats"]).stdout).unwrap();
+    assert!(
+        text.contains(
+            "longest-working thread  look:same, 20 s\nmost expensive thread   work:same, $0.24\n"
+        ),
+        "{text}"
+    );
+}
+
 /// A fork contains copies of the requests, which belong to the original.
 #[test]
 fn copied_requests_do_not_count_as_work_of_the_fork() {
