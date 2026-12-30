@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,6 +33,8 @@ const TOKEN_BAD_NONCE: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJod
 const TOKEN_BAD_NONCE_NULL: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6ImMiLCJzdWIiOiJzIiwiZXhwIjoyMDAwMDAwMDAwLCJub25jZSI6bnVsbH0.U2syrOe1hWF4LEQwxdTXpM3hc2StHebv3ttuaNpZphT21jnXzZQP5aTre8QbEUMZPWivO3avsBS9WJMvVBYdRZfmtLDHP6_25XXr1R6-gJarqIkvk-U2jHCVth-yBmSbGo_xIyigc2eisNIA3ILXSUtPlR4-4wBqWYtZn81R-fcvdoBFk2E2BiF1xH-t_170vaA0F1sS4lyPDGQC3kapLBuKhtfiI-w6Q1Yh9mXu_dWKC4MCe4ssPCkES2SUq8N65yDn2PKgpW79N3iWXjl3d8ZqvbRr03HK7mqI6eV7blv0xeEwzgY0J2coz6fLewf0CJuKUoSx8SP8VOsHKH8yNA";
 const TOKEN_BAD_SUB: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6ImMiLCJzdWIiOiIiLCJleHAiOjIwMDAwMDAwMDAsIm5vbmNlIjoibiJ9.Gf0E3idb0ZLHdoKEZEpuW4UEwCLeVRWtA8w3xrTJ6y8rV2NgICuxTkbbTPUHo24Brg8jtVoq5oK7stYJTVqr5rS6JdnRFsBC-JsOuiuSP9_sJmbZZ6rsGEqd4Bh8UX4W8gsi9CwRnDv5lwOnYshSE6eT5OZ6X2yZ5kJCR2tiiQWHlZdCpq4j7zwe9E3f4K-ydWu4WKAWS9CcHnSI_xyYRb1irFXPTttVBsnKbllBo09n3ZvNa8QCxD0jRKhSA4O49iqFsN5zA7WwZVqR36NkDu2uahG4UDRkhIX8AaLPCgCbvCLdQLylZZcjAgbkQFeW85SDq25PPgFSm0S7T8LGEg";
 const TOKEN_WEAK: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6ImMiLCJzdWIiOiJzIiwiZXhwIjoyMDAwMDAwMDAwLCJub25jZSI6Im4ifQ.GiOrpVTJeLZqru0fDNBXaEhcOMg8NuVuWPuyAqMh7HLAjXzNqYnpc7JQF2jfAoNbKHHWf-UAeI9L8SGZaf2ML43xRpm51N0jH5eWCFdJKqp3BpvDgzbCFXCQMh7Ge5GvFS8HLZXVrQ-BGlvwkTlbb8hpGO03IDhE6jkq48ILWg4";
+
+type TokenClock = Arc<Mutex<Option<(Arc<AtomicU64>, u64)>>>;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -90,6 +92,7 @@ struct MockOpenAI {
     jwks_url: String,
     forms: Arc<Mutex<Vec<String>>>,
     answer: Arc<Mutex<(u16, String)>>,
+    token_clock: TokenClock,
 }
 
 impl MockOpenAI {
@@ -98,14 +101,19 @@ impl MockOpenAI {
         let port = listener.local_addr().unwrap().port();
         let forms = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new(Mutex::new((200, reply(TOKEN_SIGNIN_1).to_string())));
+        let token_clock = Arc::new(Mutex::new(None));
         let server_forms = Arc::clone(&forms);
         let server_answer = Arc::clone(&answer);
+        let server_clock = Arc::clone(&token_clock);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { break };
                 let server_forms = Arc::clone(&server_forms);
                 let server_answer = Arc::clone(&server_answer);
-                thread::spawn(move || handle_openai(stream, &server_forms, &server_answer));
+                let server_clock = Arc::clone(&server_clock);
+                thread::spawn(move || {
+                    handle_openai(stream, &server_forms, &server_answer, &server_clock)
+                });
             }
         });
         Self {
@@ -113,7 +121,12 @@ impl MockOpenAI {
             jwks_url: format!("http://127.0.0.1:{port}/keys"),
             forms,
             answer,
+            token_clock,
         }
+    }
+
+    fn advance_clock_on_token(&self, clock: Arc<AtomicU64>, to: u64) {
+        *self.token_clock.lock().unwrap() = Some((clock, to));
     }
 
     fn set_reply(&self, value: Value) {
@@ -129,7 +142,12 @@ impl MockOpenAI {
     }
 }
 
-fn handle_openai(mut stream: TcpStream, forms: &Mutex<Vec<String>>, answer: &Mutex<(u16, String)>) {
+fn handle_openai(
+    mut stream: TcpStream,
+    forms: &Mutex<Vec<String>>,
+    answer: &Mutex<(u16, String)>,
+    token_clock: &TokenClock,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -174,6 +192,9 @@ fn handle_openai(mut stream: TcpStream, forms: &Mutex<Vec<String>>, answer: &Mut
         (200, keys(KEY_N).to_string())
     } else if method == "POST" && path == "/token" {
         forms.lock().unwrap().push(body);
+        if let Some((clock, to)) = token_clock.lock().unwrap().clone() {
+            clock.store(to, Ordering::SeqCst);
+        }
         answer.lock().unwrap().clone()
     } else {
         (404, "{}".to_string())
@@ -690,34 +711,31 @@ fn token_endpoint_errors_and_redirects_are_refused() {
 }
 
 #[test]
-fn expiry_starts_after_the_browser_wait() {
+fn expiry_starts_after_the_browser_and_token_wait() {
     let dir = Dir::new("clock-start");
     let openai = MockOpenAI::new();
     let path = dir.file();
-    let calls = AtomicUsize::new(0);
-    let clock = || {
-        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            NOW + 100
-        } else {
-            NOW + 101
-        }
-    };
+    let clock = Arc::new(AtomicU64::new(NOW));
+    openai.advance_clock_on_token(Arc::clone(&clock), NOW + 150);
+    let browser_clock = Arc::clone(&clock);
+    let read_clock = Arc::clone(&clock);
     let endpoints = endpoints(&openai);
     sign_in_with(
         &path,
         &secrets("1"),
         |address| {
+            browser_clock.store(NOW + 100, Ordering::SeqCst);
             assert_eq!(
                 callback(address, &[("code", "code-1"), ("client_id", "oaiapp_1")]),
                 200
             );
         },
-        clock,
+        move || read_clock.load(Ordering::SeqCst),
         Duration::from_secs(5),
         &endpoints,
     )
     .unwrap();
-    assert_eq!(saved(&path)["expires_at"], NOW + 100 + 3600);
+    assert_eq!(saved(&path)["expires_at"], NOW + 150 + 3600);
 }
 
 #[test]

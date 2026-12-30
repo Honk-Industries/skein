@@ -202,7 +202,6 @@ where
         }
     }
 
-    let started = clock();
     let code = answer.get("code").map(String::as_str).unwrap_or("");
     let form = [
         ("grant_type", "authorization_code"),
@@ -213,6 +212,7 @@ where
         ("resource", RESOURCE),
     ];
     let tokens = fetch(endpoints.token, Some(&form))?;
+    let started = clock();
     let keys = fetch(endpoints.jwks, None)?;
     let verified_at = clock();
     let claims = verified_identity(
