@@ -88,6 +88,10 @@ validity scope. Prefer linear algorithms where practical. Eliminate redundant
 work before introducing parallelism. Preserve integrity, freshness, and
 concurrency guarantees.
 
+Unbounded workloads MUST NOT incur quadratic or worse complexity without
+documented justification. Test algorithmic scaling where practical by counting
+operations rather than relying solely on elapsed time.
+
 Report consequential assumptions, results, and open issues. Stop when
 progress requires an owner decision or practical feedback.
 
