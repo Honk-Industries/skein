@@ -2250,6 +2250,26 @@ def editing(url):
         and "[at 7" not in after_much,
         t.screen(),
     )
+    # Regression fixture: verify unwrap_soft_wrapped handles a deliberately long TMPDIR path
+    # across mid-token wraps, word-boundary wraps, and intentional newlines.
+    long_dir = "/private/var/folders/aa/example000000000000000000000000/T/long-tmpdir-regression-fixture-0123456789-abcdefghijklmnopqrstuvwxyz"
+    wrapped_fixture = (
+        f"  % Why no {long_dir}/         01:43\n"
+        f"    work/out.\n"
+        f"    png and {long_dir}/work/other.png\n"
+        f"    and {long_dir}/work/third.png\n\n"
+        f"    command: {long_dir}/\n"
+        f"    mock-mcp.py\n"
+        f"    args: (none)\n"
+        f"    env_allow: (none)\n"
+    )
+    unwrapped_fixture = unwrap_soft_wrapped(wrapped_fixture)
+    ok(
+        "soft-wrapped long temporary directory paths reconstruct while preserving field newlines",
+        f"{long_dir}/work/out.png and {long_dir}/work/other.png and {long_dir}/work/third.png" in unwrapped_fixture
+        and f"command: {long_dir}/mock-mcp.py\n    args: (none)\n    env_allow: (none)" in unwrapped_fixture,
+        unwrapped_fixture,
+    )
     # Interrupted while an image is being sent.
     Model.replies[:] = [{"command": "echo 1 > half"}, {"command": "sleep 60"}, "Never."]
     t.type("Make half of it")
@@ -3995,6 +4015,8 @@ def main(parts):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for part in parts:
         globals()[part](f"http://127.0.0.1:{server.server_port}/v1")
+    if not check.passed and not check.failed:
+        check.failed.append("no checks ran")
     print(f"\n{len(check.failed)} failed" if check.failed else "\nall passed")
     return bool(check.failed)
 
@@ -4007,7 +4029,20 @@ if __name__ == "__main__":
     if sys.argv[2:]:
         sys.exit(main(sys.argv[2:]))
     runs = [subprocess.Popen([sys.executable, "-B", __file__, BIN, *p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for p in PARTS]
-    ends = [(r.communicate()[0], r.returncode) for r in runs]
+    try:
+        ends = [(r.communicate()[0], r.returncode) for r in runs]
+    except (KeyboardInterrupt, SystemExit):
+        # Signal all part subprocesses so each runs its own tmux/temp-dir cleanup before exiting.
+        for r in runs:
+            if r.poll() is None:
+                r.terminate()
+        for r in runs:
+            try:
+                r.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                r.kill()
+                r.wait(timeout=2)
+        raise
     print("".join(out.replace("\nall passed\n", "") for out, _ in ends))
     bad = sum(code != 0 for _, code in ends)
     print(f"\n{bad} of {len(ends)} parts failed" if bad else "\nall passed")
