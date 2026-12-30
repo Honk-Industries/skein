@@ -32,6 +32,7 @@ class Handler(BaseHTTPRequestHandler):
     model = "mock"
     provider = "Mock"
     cost = "0.000001"
+    mode = "json"
 
     def log_message(self, *args):
         pass
@@ -40,6 +41,19 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
         Handler.seen.append((self.path, dict(self.headers), body))
+        if Handler.mode == "error":
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if Handler.mode == "busy":
+            self.send_response(429)
+            self.send_header("Retry-After", "2")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         reply = json.dumps(
             {
                 "model": Handler.model,
@@ -163,6 +177,7 @@ class CobolWorkerTests(unittest.TestCase):
         Handler.model = "mock"
         Handler.provider = "Mock"
         Handler.cost = "0.000001"
+        Handler.mode = "json"
 
     def temp_dir(self):
         d = Path(tempfile.mkdtemp(prefix="skein-cobol-worker-"))
@@ -296,6 +311,56 @@ class CobolWorkerTests(unittest.TestCase):
         )
         ids = [record["id"] for record in r["records"] if record["kind"] == "intent"]
         self.assertEqual(len(ids), len(set(ids)))
+
+    def test_provider_error_and_busy_become_failed_receipts(self):
+        for mode in ("error", "busy"):
+            with self.subTest(mode=mode):
+                Handler.mode = mode
+                lead = self.temp_dir()
+                route = self.route()
+                result = self.run_lead(lead, [job(lead, "one", "task", route)])
+                sub = json.loads(result["content"])["subagents"][0]
+                # A busy reply has again_in and is not an ending event, so Rust
+                # reports the thread as stopped without an answer; HTTP 500 is
+                # a failed ending.
+                expected_state = "failed" if mode == "error" else "stopped"
+                self.assertEqual(sub["state"], expected_state, sub)
+                self.assertEqual(sub["requests"], 1, sub)
+                r = self.rust_read(lead / "helpers" / "one")
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(r["tail"], {"kind": "clean"})
+                self.assertEqual(r["ending"]["state"], expected_state)
+                receipt = r["records"][4]["outcome"]
+                self.assertEqual(receipt["status"], "failed")
+                self.assertEqual(receipt["http_status"], 500 if mode == "error" else 429)
+                if mode == "busy":
+                    self.assertEqual(receipt["again_in"], 2)
+                    self.assertIsNone(receipt["error"])
+                else:
+                    self.assertIsInstance(receipt["error"], str)
+
+    def test_worker_rejects_missing_route_with_json_error(self):
+        lead = self.temp_dir()
+        bad = job(lead, "one", "task", None)
+        result = self.run_lead(lead, [bad])
+        self.assertFalse(result["ran"], result)
+        self.assertEqual(result["error"], "no_answer: no subagent finished")
+        sub = json.loads(result["content"])["subagents"][0]
+        self.assertEqual(sub["state"], "not sent", sub)
+        self.assertIn("route", sub["why"])
+        self.assertFalse((lead / "helpers" / "one" / "journal.hlog").exists())
+
+    def test_task_escaping_and_unicode_round_trip(self):
+        lead = self.temp_dir()
+        route = self.route()
+        task = 'quote " and backslash \\ and newline\nand unicode \u00e9'
+        self.run_lead(lead, [job(lead, "one", task, route)])
+        sent = json.loads(Handler.seen[0][2])
+        self.assertEqual(sent["messages"][0]["content"], task)
+        r = self.rust_read(lead / "helpers" / "one")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["records"][2]["text"], task)
+        self.assertEqual(r["ending"]["state"], "finished")
 
 
 if __name__ == "__main__":
