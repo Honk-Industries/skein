@@ -761,13 +761,13 @@ fn token_expiring_during_a_turn_is_renewed() {
     };
     // Each new token is valid for one request but not for the one after the next command.
     let short = |n: u8| {
-        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 7});
+        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 3});
         (200, new.to_string())
     };
     let replies = vec![
-        asks("a", "sleep 4"),
+        asks("a", "sleep 1.5"),
         short(1),
-        asks("b", "sleep 4"),
+        asks("b", "sleep 1.5"),
         short(2),
         answer("done"),
     ];
@@ -776,9 +776,9 @@ fn token_expiring_during_a_turn_is_renewed() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let v = json!({"access_token": "access-0", "expires_at": now + 8, "refresh_token": "refresh-0", "client_id": "app_1"});
+    let v = json!({"access_token": "access-0", "expires_at": now + 3, "refresh_token": "refresh-0", "client_id": "app_1"});
     let mut cfg = config(&url, &dir.private("a.json", &v.to_string()));
-    cfg["route"]["timeout_seconds"] = json!(5);
+    cfg["route"]["timeout_seconds"] = json!(2);
     cfg["view"] = json!({"read": [dir.0]});
     cfg["limits"] = json!({"max_wall_seconds": 28_800});
     let thread = dir.0.join("thread");

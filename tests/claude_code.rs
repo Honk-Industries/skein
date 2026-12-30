@@ -308,76 +308,85 @@ fn kind(r: &Record) -> char {
 // DESIGN.md CC-01 CC-04
 #[test]
 fn claude_code_runs_only_on_the_subscription() {
-    for account in [
-        json!({"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"}),
-        json!({"subscriptionType": "Claude Max", "apiKeySource": "/login managed key", "apiProvider": "firstParty"}),
-        json!({"subscriptionType": "Claude Max", "apiProvider": "bedrock"}),
-        json!({"tokenSource": "none", "apiProvider": "firstParty"}),
-        json!({"subscriptionType": "Claude Free", "apiProvider": "firstParty"}),
-        Value::Null,
-    ] {
-        let home = Home::new(json!([{"text": "Paid."}]));
-        home.script("account", account.clone());
-        let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
-        assert!(
-            !ok && out.is_empty() && err.contains("skein login claude"),
-            "{account}: {out}{err}"
-        );
-        assert_eq!(home.replies()[0].status, ReplyStatus::NotSent);
-        assert!(
-            home.handed().is_empty(),
-            "the model must receive no message"
-        );
-    }
-    for (usage, cost) in [
-        (json!({"overageStatus": "allowed"}), "not_metered"),
-        (
-            json!({"isUsingOverage": true, "overageStatus": "allowed"}),
-            "extra_usage",
-        ),
-    ] {
-        let home = Home::new(json!([{"calls": [exec("ls")], "usage": usage}, {"text": "More."}]));
-        let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
-        assert!(
-            !ok && err.contains("extra usage is on") && err.contains("rm '"),
-            "{err}"
-        );
-        // The cost is attributed to the current request, and the command is not run.
-        let replies = home.replies();
-        let billing = serde_json::to_string(&replies[0].billing).unwrap();
-        assert!(billing.contains(cost), "{billing}");
-        assert_eq!(
-            (replies.len(), home.results().len(), home.steps_begun()),
-            (1, 0, 1),
-            "the turn must not continue"
-        );
-
-        // Nothing else is sent either, in any thread, until the user has checked the account and
-        // confirmed it.
-        for words in [
-            &["ask", "-n", "new", "?"][..],
-            &["reply", "t", "?"],
-            &["retry", "t"],
+    std::thread::scope(|s| {
+        for account in [
+            json!({"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"}),
+            json!({"subscriptionType": "Claude Max", "apiKeySource": "/login managed key", "apiProvider": "firstParty"}),
+            json!({"subscriptionType": "Claude Max", "apiProvider": "bedrock"}),
+            json!({"tokenSource": "none", "apiProvider": "firstParty"}),
+            json!({"subscriptionType": "Claude Free", "apiProvider": "firstParty"}),
+            Value::Null,
         ] {
-            let (ok, _, err) = home.skein(words);
-            assert!(
-                !ok && err.contains("extra usage was reported"),
-                "{words:?}: {err}"
-            );
+            s.spawn(move || {
+                let home = Home::new(json!([{"text": "Paid."}]));
+                home.script("account", account.clone());
+                let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
+                assert!(
+                    !ok && out.is_empty() && err.contains("skein login claude"),
+                    "{account}: {out}{err}"
+                );
+                assert_eq!(home.replies()[0].status, ReplyStatus::NotSent);
+                assert!(
+                    home.handed().is_empty(),
+                    "the model must receive no message"
+                );
+            });
         }
-        assert!(home
-            .skein(&["config"])
-            .1
-            .contains("extra usage was reported"));
-        assert_eq!(
-            (home.handed().len(), home.steps_begun()),
-            (1, 1),
-            "nothing more may be sent"
-        );
-        fs::remove_file(home.0.join(".local/state/skein/claude-extra-usage")).unwrap();
-        let (ok, out, err) = home.skein(&["retry", "t"]);
-        assert!(ok && out == "More.\n", "{err}");
-    }
+    });
+    std::thread::scope(|s| {
+        for (usage, cost) in [
+            (json!({"overageStatus": "allowed"}), "not_metered"),
+            (
+                json!({"isUsingOverage": true, "overageStatus": "allowed"}),
+                "extra_usage",
+            ),
+        ] {
+            s.spawn(move || {
+                let home =
+                    Home::new(json!([{"calls": [exec("ls")], "usage": usage}, {"text": "More."}]));
+                let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
+                assert!(
+                    !ok && err.contains("extra usage is on") && err.contains("rm '"),
+                    "{err}"
+                );
+                // The cost is attributed to the current request, and the command is not run.
+                let replies = home.replies();
+                let billing = serde_json::to_string(&replies[0].billing).unwrap();
+                assert!(billing.contains(cost), "{billing}");
+                assert_eq!(
+                    (replies.len(), home.results().len(), home.steps_begun()),
+                    (1, 0, 1),
+                    "the turn must not continue"
+                );
+
+                // Nothing else is sent either, in any thread, until the user has checked the account and
+                // confirmed it.
+                for words in [
+                    &["ask", "-n", "new", "?"][..],
+                    &["reply", "t", "?"],
+                    &["retry", "t"],
+                ] {
+                    let (ok, _, err) = home.skein(words);
+                    assert!(
+                        !ok && err.contains("extra usage was reported"),
+                        "{words:?}: {err}"
+                    );
+                }
+                assert!(home
+                    .skein(&["config"])
+                    .1
+                    .contains("extra usage was reported"));
+                assert_eq!(
+                    (home.handed().len(), home.steps_begun()),
+                    (1, 1),
+                    "nothing more may be sent"
+                );
+                fs::remove_file(home.0.join(".local/state/skein/claude-extra-usage")).unwrap();
+                let (ok, out, err) = home.skein(&["retry", "t"]);
+                assert!(ok && out == "More.\n", "{err}");
+            });
+        }
+    });
     // If the billing type is not reported, no command is run. A later omission means that the
     // billing type is unchanged.
     let home = Home::new(json!([{"calls": [exec("ls")], "usage": false}, {"text": "More."}]));

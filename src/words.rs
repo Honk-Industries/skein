@@ -349,4 +349,46 @@ mod tests {
             );
         }
     }
+
+    // DESIGN.md WEB-06
+    #[test]
+    fn copied_private_terms_numbers_unicode_and_phrases_are_detected() {
+        let mut t = Thread::default();
+        let text = "the plan is called Zanzibarium and costs 734512\n\
+            the pass phrase is correct horse battery staple, hunter22\n\
+            card 4111 1111 1111 1111, bought on 2026-12-24 for 10000\n\
+            M\u{fc}ller doesn't use JSON or GitHub on Monday\n";
+        t.records.push(Record::Receipt {
+            id: "c".into(),
+            duration_ms: 0,
+            outcome: Outcome::Tool(ToolResult {
+                ran: true,
+                error: None,
+                content: json!({"output": text}).to_string(),
+                used: None,
+            }),
+        });
+        for hidden in [
+            "x-zanzibarium-x",
+            "ZANZIBARIUM",
+            "rezanzibariums",
+            "nzibariu",
+            "zanzi\u{200b}barium",
+            "734512",
+            "73 45 12",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "hunt er22",
+            "Mu\u{308}ller",
+            "a correct horse, battery staple",
+        ] {
+            assert!(
+                !private(&t, &format!("Look for {hidden}")).is_empty(),
+                "expected match for {hidden:?}"
+            );
+        }
+        let plain =
+            "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
+        assert!(private(&t, plain).is_empty(), "public text must pass");
+    }
 }

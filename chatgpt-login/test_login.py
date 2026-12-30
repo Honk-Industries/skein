@@ -18,12 +18,15 @@ def prime(rng, bits):
 
 
 class Key:
-    """A disposable RSA key with a fixed seed. It protects nothing."""
+    """A disposable RSA key with fixed test parameters. It protects nothing."""
 
-    def __init__(self, seed, bits=2048):
-        rng = random.Random(seed)
-        p, q = prime(rng, bits // 2), prime(rng, bits // 2)
-        self.n, self.d = p * q, pow(65537, -1, (p - 1) * (q - 1))
+    def __init__(self, seed=None, bits=2048, n=None, d=None):
+        if n is not None and d is not None:
+            self.n, self.d = n, d
+        else:
+            rng = random.Random(seed)
+            p, q = prime(rng, bits // 2), prime(rng, bits // 2)
+            self.n, self.d = p * q, pow(65537, -1, (p - 1) * (q - 1))
         self.size = bits // 8
 
     def jwk(self, kid="k1"):
@@ -38,7 +41,15 @@ class Key:
         return signed + "." + login.b64(number.to_bytes(self.size, "big"))
 
 
-KEY, OTHER = Key(1), Key(2)
+# Precomputed from Key(1) and Key(2) so module import avoids ~1.5s of pure-Python primality testing.
+KEY = Key(
+    n=0xE9AC7F543760B9491E11FAD0C85BFA418CE79C4683906CAAD69786BA0177538E6488BBC46BDC5F2CCEE7E4D63D1BA030FE48FC40C0553C58DDD3B926AAE1E10DCB941C67DCBE8BC060339CF1F77980877DED9CCD6D2DBE931EE68907D629BE6ED2B6516701AFBD728B8E6CD4CE9950DCE16451291F70D97314233131C646FA983CFCF174C4E866823D726933E26FEC3622773084F4FEC6B8EA184F08D55E41A6DB8C904D3C504517351A07D2FB1B1A5EE6EC7BD51CE45EA03896CC32E3AE857C1E366A9F5BF9E37E643665337F47F2B8AE16AE27181AAA908120E94367A317D5FFCF284296008DEA7A61B28BFA9E9B2372AEE82B9FE366B14BC15FADF0034A19,
+    d=0xE8DD4C2E82D9530C387936782592F37BAB8D8C41010F461BA1AA734A9DF76A3F3694C479E3FB42A586B3B56A828F2B3E67CA1807F72379F61D69C6D36FEB95B987ACDBF9ED13BE7541E96D77FC650ADEFB7175978A3BD1F50F103272AACC02C8B2179A5B8A64B5E89686A2921828D55AA90AAD8ECB944C3ED04C99D3BE82316AE94813E8FD9EC8144D44A49F135C4A2C675BF459FE9867D39D8B9A39096AEA613D0E31FD839D02629197965B0B5A6AA5E35B8767F2EADAC0A24E15C2FCDB91DD8A57FC0C32CD91044E44D2FB9DCDE6A632311A9F538B2796F7F020AA9263C9AB0ABFA2B55B76C965EC7BE11431F95C52DE74335488DE161A6B81A1BB8A571DB9,
+)
+OTHER = Key(
+    n=0xBB26400EFDE6E947782BA7F5F20B2DCBFE6A355CE1B5F225B0FCF6369781FFCD0E27ACAC003D34341F798F169EA6F33D3D156ABA88CBF369B0A378133C23E4741A4744DE88579DCCB33C0B2667DD64A28824F914BAA04F628053CAE872D89A373C3158DD8C25372A577E1D20FDD566D54FF05C057CC38042635872C6B0806293F2ED8AFCD148E272609919BE22D3E940A1D089DF0851F128DE32F06D61B869BEC06DC83359AC1EB9A3A5C8DB5C01AA802E5C3F96406A533C9837D1A81B549532CEA8534F3BAF5233AF9F1CDE195D8A4BD8A48226FC177AC46987A034658DF854D798694347272CA83D5CD7B351A9B7001EFE3B3390E1D262BC5839332999EAED,
+    d=0xAA5BBA4A2B53EC1C53C6A1A11F508FC2B6F7E555845D046CCCFCA7FFAFD0F592AA84F108AD3B096F3D0B81761CBB6A85DF39C4AAC265AD51132AEADDCF8BF8A4BB5B0ED4E715A29E38B5BA8C9E55890AEE95816B1E2B59B8178AAF15039E2A5B875E803F4418886BF1B2EA3F22F10427BF19D41A66A4EBF702C9FBC8E3D82A62663309A101C906698890B0071ABA92DC15AFE2365D30A5ECAB8CDE0D597BEDE7145AED35B21E7BCCB03E0FE14C69075968CBB608A6BA79D6F622871A58C46DA77EA7537187F05AACC47039FC8DF392CCFB170D7174A95222489C1E37C45EFD366AFC15C0C46CEBDA23C82F07860B296545B9741A70C5188ADA4F37B3EA2C44C1,
+)
 
 
 class OpenAI:
@@ -73,7 +84,9 @@ class OpenAI:
                 pass
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         test.addCleanup(self.server.server_close)
         test.addCleanup(self.server.shutdown)
         base = f"http://127.0.0.1:{self.server.server_port}"
@@ -121,9 +134,9 @@ class SignIn(unittest.TestCase):
         with open(self.path, encoding="utf-8") as f:
             return json.load(f)
 
-    def refuses(self, why):
+    def refuses(self, why, wait=1):
         with self.assertRaises(login.Refused) as caught:
-            self.run_it(wait=1)
+            self.run_it(wait=wait)
         self.assertIn(why, str(caught.exception))
         for secret in ("access-1", "refresh-1", "code-1"):
             self.assertNotIn(secret, str(caught.exception))
@@ -171,7 +184,7 @@ class SignIn(unittest.TestCase):
 
     def test_redirect_without_the_expected_state_is_rejected(self):
         self.openai.callback = {"state": "guess"}
-        self.refuses("timed out waiting for the browser")
+        self.refuses("timed out waiting for the browser", wait=0.2)
         self.assertEqual(self.openai.forms, [], "no code is exchanged")
 
     def test_idle_and_slow_connections_change_nothing(self):
@@ -197,8 +210,8 @@ class SignIn(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 3, "the real answer does not wait for them")
             began = time.monotonic()
             with self.assertRaisesRegex(login.Refused, "timed out"):
-                login.sign_in(self.path, lambda url: browser(url, None), wait=1)
-            self.assertLess(time.monotonic() - began, 3, "nor does the time limit")
+                login.sign_in(self.path, lambda url: browser(url, None), wait=0.2)
+            self.assertLess(time.monotonic() - began, 2, "nor does the time limit")
         finally:
             stop.set()
             for s in busy:

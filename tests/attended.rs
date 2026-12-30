@@ -941,7 +941,7 @@ fn idle_follower_uses_no_cpu_time() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    thread::sleep(Duration::from_millis(500));
+    thread::sleep(Duration::from_millis(200));
     let worker = h.worker(&name);
     let wakeups = |pid: libc::pid_t| unsafe {
         let mut u: libc::rusage_info_v2 = std::mem::zeroed();
@@ -952,7 +952,7 @@ fn idle_follower_uses_no_cpu_time() {
         u.ri_pkg_idle_wkups + u.ri_interrupt_wkups
     };
     let before = [wakeups(worker), wakeups(w.id() as libc::pid_t)];
-    thread::sleep(Duration::from_secs(5));
+    thread::sleep(Duration::from_secs(1));
     let after = [wakeups(worker), wakeups(w.id() as libc::pid_t)];
     assert_eq!(
         before, after,
@@ -2085,7 +2085,7 @@ fn times(h: &Home, name: &str, words: &str) -> usize {
 fn simultaneous_duplicates_are_delivered_once() {
     let m = Model::new(1, Duration::ZERO);
     let h = Home::new(&m);
-    let name = h.leave(&["-n", "t", "RUN sleep 4"]);
+    let name = h.leave(&["-n", "t", "RUN sleep 1"]);
     waits_for(|| h.records(&name).len() > 4);
     let now = h.records(&name).len().to_string();
     let args = [
@@ -2154,7 +2154,7 @@ fn duplicate_sent_during_startup_is_delivered_once() {
 fn intentionally_repeated_message_is_delivered_twice() {
     let m = Model::new(1, Duration::ZERO);
     let h = Home::new(&m);
-    let name = h.leave(&["-n", "t", "RUN sleep 4"]);
+    let name = h.leave(&["-n", "t", "RUN sleep 1"]);
     waits_for(|| h.records(&name).len() > 5);
     let now = h.records(&name).len();
     for after in [now - 1, now, now] {

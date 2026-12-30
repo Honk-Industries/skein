@@ -68,6 +68,10 @@ fn serve() -> (String, Seen) {
                     call("delegate", args.to_string())
                 } else if let Some(command) = text.strip_prefix("RUN ") {
                     call("exec", json!({"command": command}).to_string())
+                } else if let Some(ms) = text.strip_prefix("PAUSE ") {
+                    let ms: u64 = ms.parse().unwrap();
+                    thread::sleep(Duration::from_millis(ms));
+                    json!({"content": "alone"})
                 } else if let Some(n) = text.strip_prefix("MEET ") {
                     let (here, more) = &*meeting;
                     let n: usize = n.parse().unwrap();
@@ -797,12 +801,16 @@ fn subagent_renewing_the_token_is_not_killed() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let plan = format!("http://{}/v1", listener.local_addr().unwrap());
     let begun = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
     let n = Arc::clone(&begun);
+    let gate = Arc::clone(&release);
     thread::spawn(move || {
         for s in listener.incoming() {
             let mut s = s.unwrap();
             n.fetch_add(1, Ordering::SeqCst);
-            thread::sleep(Duration::from_secs(10));
+            let (lock, cvar) = &*gate;
+            let guard = lock.lock().unwrap();
+            let _ = cvar.wait_timeout_while(guard, Duration::from_secs(10), |ready| !*ready);
             let _ = s.read(&mut [0; 4096]);
             let new =
                 json!({"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 9000}).to_string();
@@ -829,7 +837,22 @@ fn subagent_renewing_the_token_is_not_killed() {
         .status
         .success());
     home.until("it is renewed", || begun.load(Ordering::SeqCst) == 1);
-    home.skein(&["stop", "t"]);
+    let stop_handle = {
+        let mut cmd = home.command(&["stop", "t"]);
+        cmd.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    // Keep the renewal in flight briefly while `stop` is running so we prove `stop` does not
+    // interrupt it, then release the renewal response immediately.
+    thread::sleep(Duration::from_millis(250));
+    {
+        let (lock, cvar) = &*release;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let _ = stop_handle.wait_with_output();
     home.until("all have ended", || home.state("t")["state"] == "stopped");
     let now: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
@@ -1005,61 +1028,77 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
 
 #[test]
 fn time_is_reserved_for_the_answer() {
-    let (url, seen) = serve();
-    let home = Home::new(&url);
-    home.role(
-        "look",
-        json!({"limits": {"max_requests": 200, "max_wall_seconds": 5}}),
-    );
-    let own = home.skein(&["ask", "-n", "late", "DEAF"]);
-    assert_eq!(text(&own.stdout).trim(), "what I have so far", "{own:?}");
-    // The final answer is not requested repeatedly.
-    let before = seen.lock().unwrap().len();
-    let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
-    assert!(
-        !mad.status.success() && text(&mad.stderr).contains("max_wall_seconds"),
-        "{mad:?}"
-    );
-    assert_eq!(
-        seen.lock().unwrap()[before..]
-            .iter()
-            .filter(|b| b["tool_choice"] == "none")
-            .count(),
-        1
-    );
-    // The final answer is not requested if there is so little time left that the answer would be
-    // interrupted but billed.
-    let before = seen.lock().unwrap().len();
-    let tardy = home.skein(&["ask", "-n", "tardy", "TARDY"]);
-    assert!(
-        text(&tardy.stderr).contains("max_wall_seconds"),
-        "{tardy:?}"
-    );
     let told = |b: &&Value| {
         b["messages"]
             .to_string()
             .contains("Provide your final answer now")
     };
-    assert_eq!(
-        seen.lock().unwrap()[before..].iter().filter(told).count(),
-        1
-    );
-    // A single command cannot use all of the remaining time.
-    let began = Instant::now();
-    let own = home.skein(&["ask", "-n", "long", "RUN sleep 60"]);
-    assert!(
-        own.status.success() && began.elapsed().as_secs() < 5,
-        "{own:?}"
-    );
-    let last = seen.lock().unwrap().last().unwrap()["messages"].to_string();
-    assert!(last.contains("Provide your final answer now"), "{last}");
-    // The reserve is subtracted from the time of subagents only once.
-    home.role("look", json!({"limits": {"max_wall_seconds": 27}}));
-    assert!(home
-        .send(json!([{"name": "one", "task": "Look"}]))
-        .status
-        .success());
-    assert_eq!(home.back()["subagents"][0]["state"], "finished");
+    let make_home = |wall: u64| {
+        let (url, seen) = serve();
+        let home = Home::new(&url);
+        home.role(
+            "look",
+            json!({"limits": {"max_requests": 200, "max_wall_seconds": wall}}),
+        );
+        (home, seen)
+    };
+    // The four independent wall-time reserve scenarios run concurrently in isolated homes.
+    thread::scope(|s| {
+        s.spawn(|| {
+            let (home, _) = make_home(5);
+            let own = home.skein(&["ask", "-n", "late", "DEAF"]);
+            assert_eq!(text(&own.stdout).trim(), "what I have so far", "{own:?}");
+        });
+        s.spawn(|| {
+            // The final answer is not requested repeatedly.
+            let (home, seen) = make_home(5);
+            let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
+            assert!(
+                !mad.status.success() && text(&mad.stderr).contains("max_wall_seconds"),
+                "{mad:?}"
+            );
+            assert_eq!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["tool_choice"] == "none")
+                    .count(),
+                1
+            );
+        });
+        s.spawn(|| {
+            // The final answer is not requested if there is so little time left that the answer
+            // would be interrupted but billed.
+            let (home, seen) = make_home(5);
+            let tardy = home.skein(&["ask", "-n", "tardy", "TARDY"]);
+            assert!(
+                text(&tardy.stderr).contains("max_wall_seconds"),
+                "{tardy:?}"
+            );
+            assert_eq!(seen.lock().unwrap().iter().filter(told).count(), 1);
+        });
+        s.spawn(|| {
+            // A single command cannot use all of the remaining time.
+            let (home, seen) = make_home(5);
+            let began = Instant::now();
+            let own = home.skein(&["ask", "-n", "long", "RUN sleep 60"]);
+            assert!(
+                own.status.success() && began.elapsed().as_secs() < 5,
+                "{own:?}"
+            );
+            let last = seen.lock().unwrap().last().unwrap()["messages"].to_string();
+            assert!(last.contains("Provide your final answer now"), "{last}");
+        });
+        s.spawn(|| {
+            // The reserve is subtracted from the time of subagents only once.
+            let (home, _) = make_home(27);
+            assert!(home
+                .send(json!([{"name": "one", "task": "Look"}]))
+                .status
+                .success());
+            assert_eq!(home.back()["subagents"][0]["state"], "finished");
+        });
+    });
 }
 
 /// The input of a subagent is recorded, so the request can be rebuilt regardless of later messages.
@@ -1889,13 +1928,13 @@ fn user_turn_with_a_subagent_can_be_stopped_and_undone() {
 fn unread_subagent_message_is_kept_and_reported() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    // Its only request waits eight seconds for a second one that never arrives.
-    let words = json!({"subagents": [{"name": "one", "task": "MEET 2"}]});
+    // Its only request pauses long enough for the follow-up message to queue before it ends.
+    let words = json!({"subagents": [{"name": "one", "task": "PAUSE 900"}]});
     assert!(home
         .skein(&["ask", "-d", "-n", "t", &format!("SEND {words}")])
         .status
         .success());
-    home.until("it is asked", || !of_subagent(&seen, "MEET").is_empty());
+    home.until("it is asked", || !of_subagent(&seen, "PAUSE").is_empty());
     let o = home.skein(&["reply", "t/one", "And b.txt?"]);
     let said = text(&o.stderr);
     assert!(

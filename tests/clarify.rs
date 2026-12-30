@@ -6,83 +6,19 @@ mod support;
 use serde_json::{json, Value};
 use skein::journal::{self, AskKind, Journal, Record};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
+use support::TempDir as Dir;
 
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        Self(support::temp_dir("clarify"))
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn dir_new() -> Dir {
+    Dir::new("clarify")
 }
 
 /// Answers each reply in order over one connection per request and records the parsed request
 /// bodies.
 fn serve(replies: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let seen_clone = Arc::clone(&seen);
-    thread::spawn(move || {
-        for reply in replies {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut raw = Vec::new();
-            let mut chunk = [0u8; 4096];
-            let mut body_start = None;
-            let mut content_len = 0usize;
-            loop {
-                let n = stream.read(&mut chunk).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                raw.extend_from_slice(&chunk[..n]);
-                if body_start.is_none() {
-                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&raw[..pos]);
-                        for line in headers.lines() {
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.eq_ignore_ascii_case("content-length") {
-                                    content_len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                        }
-                        body_start = Some(pos + 4);
-                    }
-                }
-                if let Some(start) = body_start {
-                    if raw.len() >= start + content_len {
-                        let body: Value =
-                            serde_json::from_slice(&raw[start..start + content_len]).unwrap();
-                        seen_clone.lock().unwrap().push(body);
-                        break;
-                    }
-                }
-            }
-            let payload = reply.to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                payload.len(),
-                payload
-            );
-            let _ = stream.write_all(response.as_bytes());
-        }
-    });
-    (format!("http://{addr}/v1"), seen)
+    support::serve_json(replies)
 }
 
 fn says(text: &str) -> Value {
@@ -125,7 +61,7 @@ struct Home {
 
 impl Home {
     fn new(base_url: &str, clarify: bool) -> Self {
-        let dir = Dir::new();
+        let dir = dir_new();
         let config = dir.0.join(".config/skein");
         fs::create_dir_all(config.join("routes")).unwrap();
         fs::create_dir_all(config.join("roles")).unwrap();
@@ -310,7 +246,7 @@ fn clarification_accepts_free_text_and_stop_withdraws_open_question() {
 
 #[test]
 fn permission_request_rejects_free_text_and_never_infers_consent() {
-    let dir = Dir::new();
+    let dir = dir_new();
     let thread_dir = dir.0.join("perm-thread");
     fs::create_dir_all(&thread_dir).unwrap();
     let mut journal = Journal::open(&thread_dir).unwrap();

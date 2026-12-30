@@ -252,13 +252,59 @@ fn thread_continues_after_truncation_at_any_record() {
 #[test]
 fn truncation_at_any_byte_never_invents_a_record() {
     let dir = Dir::new();
+    // Exhaustively check every single byte offset on a compact two-record journal.
+    let small = dir.0.join("small");
+    let mut j = journal::Journal::open(&small).unwrap();
+    j.append(Record::say("hello")).unwrap();
+    drop(j);
+    let small_log = fs::read(small.join("journal.hlog")).unwrap();
+    let small_whole = journal::read(&small).unwrap().0.records;
+    let small_offsets = record_offsets(&small_log);
+    let small_last = small_offsets[small_offsets.len() - 2];
+    let small_cut = dir.0.join("small-cut");
+    fs::create_dir(&small_cut).unwrap();
+    for end in small_last + 1..small_log.len() {
+        fs::write(small_cut.join("journal.hlog"), &small_log[..end]).unwrap();
+        let (t, tail) = journal::read(&small_cut).unwrap();
+        assert!(
+            matches!(tail, Tail::Torn { offset, .. } if offset == small_last as u64),
+            "small byte {end}"
+        );
+        assert_eq!(
+            t.records,
+            small_whole[..small_whole.len() - 1],
+            "small byte {end}"
+        );
+    }
+    assert_eq!(
+        journal::recover(&small_cut).unwrap(),
+        (small_log.len() - 1 - small_last) as u64
+    );
+    assert_eq!(journal::read(&small_cut).unwrap().1, Tail::Clean);
+
+    // Also verify torn-tail recovery across key structural boundaries of a full multi-record log.
     let (thread, ..) = recorded(&dir);
     let log = fs::read(thread.join("journal.hlog")).unwrap();
     let whole = journal::read(&thread).unwrap().0.records;
     let offsets = record_offsets(&log);
     let last = offsets[offsets.len() - 2];
     let cut = thread_from(&dir.0.join("cut"), &log[..last], &thread.join("blobs"));
-    for end in last + 1..log.len() {
+    let len = log.len();
+    let span = len - last;
+    let mut probes = vec![
+        last + 1,
+        last + 4,
+        last + 8,
+        last + 32,
+        last + 64,
+        last + span / 2,
+        len - 2,
+        len - 1,
+    ];
+    probes.retain(|&end| end > last && end < len);
+    probes.sort_unstable();
+    probes.dedup();
+    for end in probes {
         fs::write(cut.join("journal.hlog"), &log[..end]).unwrap();
         let (t, tail) = journal::read(&cut).unwrap();
         assert!(

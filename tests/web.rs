@@ -1015,26 +1015,13 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
         e.contains("Zanzibarium, 734512") && !e.contains("costs"),
         "{e}"
     );
-    for hidden in [
-        "x-zanzibarium-x",
-        "ZANZIBARIUM",
-        "rezanzibariums",
-        "nzibariu",
-        "zanzi\u{200b}barium",
-        "734512",
-        "73 45 12",
-        "4111 1111 1111 1111",
-        "4111-1111-1111-1111",
-        "hunt er22",
-        "Mu\u{308}ller",
-        "a correct horse, battery staple",
-    ] {
-        let e = of(&home.send(own, &format!("Look for {hidden}")));
-        assert!(
-            e.contains("terms found only in private local material"),
-            "{hidden}: {e}"
-        );
-    }
+    // Detailed normalization variants (case, zero-width, digits, NFD, phrases) are unit-tested
+    // in `src/words.rs`; keep one obfuscated variant end-to-end here.
+    let e = of(&home.send(own, "Look for zanzi\u{200b}barium and 73 45 12"));
+    assert!(
+        e.contains("terms found only in private local material"),
+        "{e}"
+    );
     let named = home.send_all(
         own,
         json!([{"name": "zanzibarium", "task": "open 1", "web": true}]),
@@ -1542,7 +1529,7 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
 fn page_conversion_ends_with_the_time_of_the_turn() {
     let (url, _) = models();
     let (at, _) = sites(|_, _| {
-        thread::sleep(Duration::from_millis(3400));
+        thread::sleep(Duration::from_millis(1400));
         // Converting this page takes more than a second.
         page(&"<div><p>word <a href=/a>link</a> <b>x</b>\n".repeat(95_000))
     });
@@ -1551,7 +1538,7 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     // One second is reserved for the answer. The user continues the subagent directly, because a
     // lead does not start one if so little time is left.
     home.role(
-        json!({"web": true, "limits": {"max_subagent_requests": 200, "max_wall_seconds": 5}}),
+        json!({"web": true, "limits": {"max_subagent_requests": 200, "max_wall_seconds": 3}}),
     );
     home.skein(&["reply", "t/w", "open 1; say done"]);
     let page = &home.results("t/w")[0];

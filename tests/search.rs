@@ -1001,7 +1001,7 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
     let answer = |q: &[String], _: &Value| match q[0].as_str() {
         "busy" => (
             429,
-            "retry-after: 7\r\ncontent-type: application/json".to_string(),
+            "retry-after: 1\r\ncontent-type: application/json".to_string(),
             refused(429, "slow down").2,
         ),
         "broken" => (

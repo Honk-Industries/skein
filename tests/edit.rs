@@ -462,7 +462,7 @@ fn undo_keeps_user_edits_made_between_commands() {
 #[test]
 fn threads_in_one_directory_run_commands_in_turn() {
     let (one, _) = serve(vec![
-        runs("echo 1 > a.txt; sleep 2; echo 1 >> a.txt"),
+        runs("echo 1 > a.txt; sleep 1; echo 1 >> a.txt"),
         says("done"),
     ]);
     let (two, _) = serve(vec![runs("echo 2 > b.txt"), says("done")]);
@@ -483,7 +483,7 @@ fn threads_in_one_directory_run_commands_in_turn() {
     }
     home.route(&two);
     let mut second = ask("y");
-    thread::sleep(Duration::from_millis(700));
+    thread::sleep(Duration::from_millis(300));
     assert_eq!(
         home.read("b.txt"),
         "0\n",
@@ -1160,7 +1160,7 @@ fn new_ignored_files_are_reported_and_key_like_directories_denied() {
 #[test]
 fn thread_in_a_subdirectory_also_waits_its_turn() {
     let (one, _) = serve(vec![
-        runs("echo 1 > a.txt; sleep 2; echo 1 >> a.txt"),
+        runs("echo 1 > a.txt; sleep 1; echo 1 >> a.txt"),
         says("done"),
     ]);
     let (two, _) = serve(vec![runs("echo 2 > b.txt"), says("done")]);
