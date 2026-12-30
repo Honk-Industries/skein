@@ -1,26 +1,12 @@
 #!/usr/bin/env python3
-"""The skein gate: every test, plus size, dependencies and licences (Python 3 stdlib only).
+"""Coordinate Skein's mandatory verification suite (Python 3 stdlib only).
 
-`cargo fmt --check` and Clippy run first, because they fail within seconds. Warnings are errors. If a Rust
-update adds new lints, fix them in a separate commit.
+Usage: scripts/check.py [--json] [--out PATH] [--verbose] [--keep-going]
+Exit status: 0 when every mandatory check passes; 1 on failure or timeout;
+128 + signal on SIGINT/SIGTERM.
 
-Checks:
-1. Lines of code in the core. Above 10,000 in total, or 1,000 in a file, the gate asks for a review and
-   an explanation but does not fail (decided by the owner on 2026-12-24). Also reports metrics for the
-   whole system.
-2. Explicit Cargo.toml direct dependency allowlist, Cargo.lock banned-crate audit,
-   active host `cargo tree --offline` count, and local-cache SPDX license audit.
-3. One run of every test Cargo discovers. Fails on a failed, ignored or filtered test,
-   on a test binary that reports no result, on an empty run, or if one of the five
-   tests it requires by name did not pass.
-4. The application: its own line threshold and dependencies, and its two test programs, which use a real
-   terminal. They require `tmux`; without it the gate fails.
-
-Limitations: the gate protects against accidents, not against a malicious author.
-- A documentation example marked `no_run` is only compiled but counts as passed.
-- A test that prints a fake result line could hide a missing required test.
-- Code for other operating systems is not compiled, so run the gate on each platform.
-- The gate is run manually. Nothing prevents a push without it.
+Progress and failure diagnostics go to stderr. `--json` writes a compact
+structured report to stdout; `--out PATH` writes the same report to PATH.
 """
 from __future__ import annotations
 
@@ -28,616 +14,641 @@ import argparse
 import json
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-MAX_CORE_LOC = 10_000
-MAX_FILE_LOC = 1_000
+import check_deps  # noqa: E402
 
-ALLOWED_DIRECT_DEPS = frozenset({
-    "html5gum",
-    "libc",
-    "serde",
-    "serde_json",
-    "sha2",
-    "ureq",
-})
+# Five core invariants required by name so none can silently disappear:
+# exact accounting, no unsolicited requests, zero storage I/O when disabled,
+# fail-closed settings validation, and SIGKILL recovery at every step.
+REQUIRED_CORE_TESTS = (
+    "pico_usd_amounts_are_exact_and_conserved",
+    "no_request_is_sent_without_user_input",
+    "disabled_storage_performs_no_io",
+    "invalid_settings_fail_closed",
+    "sigkill_at_every_step_is_recoverable",
+)
 
-MAX_APP_LOC = 9_000
-ALLOWED_APP_DEPS = frozenset({"libc", "serde_json", "unicode-segmentation", "unicode-width"})
-ALLOWED_WORKSPACE_DEPS = frozenset({"skein-shared"})
+REQUIRED_APP_SUBCHECKS = (
+    "app_build_release",
+    "app_build_pretend",
+    "app_pretend_tests",
+    "app_real_tests",
+)
 
-BANNED_CRATES = frozenset({
-    "tokio",
-    "tokio-util",
-    "async-std",
-    "smol",
-    "rusqlite",
-    "libsqlite3-sys",
-    "clap",
-    "reqwest",
-    "hyper",
-    "actix",
-    "actix-web",
-    "axum",
-    "tonic",
-    "warp",
-    "rocket",
-    "sqlx",
-})
-
-ALLOWED_SPDX_TOKENS = frozenset({
-    "MIT",
-    "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
-    "ISC",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "Unicode-3.0",
-    "CDLA-Permissive-2.0",
-    "Unlicense",
-    "Zlib",
-    "BSL-1.0",
-    "0BSD",
-})
-
-# Five critical properties: cost accounting, no unsolicited requests, no writes by disabled
-# components, rejection of invalid settings, and recovery after a kill. They are named here so
-# that none of these tests can disappear unnoticed. The gate also runs every other test.
-REQUIRED_SUITE_TESTS = {
-    "1_accounting": "pico_usd_amounts_are_exact_and_conserved",
-    "2_idle_and_unsolicited_inference": "no_request_is_sent_without_user_input",
-    "3_disabled_component_init_zero_storage_io": "disabled_storage_performs_no_io",
-    "4_policy_enforcement_fail_closed": "invalid_settings_fail_closed",
-    "5_interrupted_mutation_recovery": "sigkill_at_every_step_is_recoverable",
+_PACKAGE_META = {
+    "skein": ("core_tests", "Running core tests"),
+    "skein-app": ("app_tests", "Running application tests"),
+    "skein-shared": ("shared_tests", "Running shared tests"),
 }
 
+_UNITTEST_DRIVER = """
+import importlib.util, io, json, sys, unittest
+from pathlib import Path
+test_path, out_path = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+sys.path.insert(0, str(test_path.parent))
+spec = importlib.util.spec_from_file_location(test_path.stem, test_path)
+if spec is None or spec.loader is None:
+    raise SystemExit(f"could not load {test_path}")
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+buf = io.StringIO()
+res = unittest.TextTestRunner(stream=buf, verbosity=1).run(unittest.defaultTestLoader.loadTestsFromModule(mod))
+out_path.write_text(json.dumps({
+    "tests_run": res.testsRun,
+    "failures": [[str(t), tb] for t, tb in res.failures],
+    "errors": [[str(t), tb] for t, tb in res.errors],
+    "skipped": [[str(t), r] for t, r in res.skipped],
+    "expected_failures": [[str(t), tb] for t, tb in res.expectedFailures],
+    "unexpected_successes": [str(t) for t in res.unexpectedSuccesses],
+    "was_successful": res.wasSuccessful(),
+    "output": buf.getvalue(),
+}), encoding="utf-8")
+passed = res.wasSuccessful() and res.testsRun > 0 and not res.skipped and not res.expectedFailures
+raise SystemExit(0 if passed else 1)
+""".strip()
 
-def check_style(repo_root: Path) -> str | None:
-    """Check formatting and lints for every target, including the demo, and return the errors."""
-    for cmd in (
-        ["cargo", "fmt", "--all", "--check"],
-        ["cargo", "clippy", "--offline", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
-    ):
-        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False, timeout=600)
-        if proc.returncode:
-            return f"{(proc.stdout + proc.stderr)[-6000:]}\ngate: FAIL: {' '.join(cmd)} (exit {proc.returncode}); nothing else was run"
-    return None
+
+def _signal_group(proc: subprocess.Popen[str], signum: int) -> None:
+    try:
+        os.killpg(proc.pid, signum)
+    except ProcessLookupError:
+        return
+    except OSError:
+        if signum == signal.SIGKILL:
+            proc.kill()
+        else:
+            proc.terminate()
 
 
-def language_notes(repo_root: Path) -> str:
-    """Comments and test names worth rereading in the changes to be pushed.
+def terminate_group(proc: subprocess.Popen[str], grace_s: float = 2.0) -> None:
+    """Terminate a child process group with SIGTERM, then SIGKILL any surviving members."""
+    _signal_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+    # Always send SIGKILL to the process group even if the direct child already exited,
+    # because a grandchild in the same group may have ignored SIGTERM and kept pipes open.
+    _signal_group(proc, signal.SIGKILL)
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
 
-    The notes never affect the result of the gate.
+
+def _escalate_kill(proc: subprocess.Popen[str], grace_s: float) -> None:
+    time.sleep(grace_s)
+    _signal_group(proc, signal.SIGKILL)
+
+
+def _drain_after_kill(proc: subprocess.Popen[str]) -> tuple[str, str]:
+    try:
+        stdout, stderr = proc.communicate(timeout=5.0)
+        return stdout or "", stderr or ""
+    except subprocess.TimeoutExpired:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        return "", ""
+
+
+def parse_cargo_test_output(
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    *,
+    required_tests: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Parse stable `cargo test` output and verify completeness.
+
+    Stable Rust libtest has no JSON format without nightly `-Z unstable-options`.
+    Assumptions: Cargo prints one `Running ...` or `Doc-tests ...` line to stderr
+    per test binary, each completed binary prints one `test result: ...` summary to
+    stdout, and each test prints `test <name> ... <ok|FAILED|ignored[, reason]>`.
+    Fails closed on non-zero exit, missing/crashed binaries, empty runs,
+    ignored/filtered tests, or missing/duplicate required tests.
     """
-    cmd = [sys.executable, "scripts/check_language.py", "origin/main"]
-    try:
-        return subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=True, timeout=60).stdout
-    except (subprocess.SubprocessError, OSError) as e:
-        return f"gate: warning: check_language.py failed: {e}\n{(getattr(e, 'stderr', None) or '')[-500:]}"
-
-
-def check_core_loc(src_dir: Path) -> dict[str, Any]:
-    """Measure the core sources and list the files and totals at or above the review thresholds."""
-    files: dict[str, dict[str, int]] = {}
-    review: list[str] = []
-    total_physical = 0
-    total_code = 0
-
-    repo_root = src_dir.parent
-    for rs in sorted(src_dir.rglob("*.rs")):
-        rel = rs.relative_to(repo_root).as_posix()
-        lines = rs.read_text(encoding="utf-8").splitlines()
-        phys = len(lines)
-        code = sum(
-            1
-            for ln in lines
-            if ln.strip() and not ln.strip().startswith("//")
-        )
-        files[rel] = {"physical_lines": phys, "non_blank_non_comment_lines": code}
-        total_physical += phys
-        total_code += code
-        if phys >= MAX_FILE_LOC:
-            review.append(f"{rel}: {phys} lines, review threshold {MAX_FILE_LOC}")
-
-    if total_physical >= MAX_CORE_LOC:
-        review.append(
-            f"core: {total_physical} lines, review threshold {MAX_CORE_LOC}"
-        )
-
-    return {
-        "passed": len(files) > 0,
-        "core_file_count": len(files),
-        "total_physical_lines": total_physical,
-        "total_non_blank_non_comment_lines": total_code,
-        "max_file_lines": max((v["physical_lines"] for v in files.values()), default=0),
-        "limits": {"core_max_loc": MAX_CORE_LOC, "file_max_loc": MAX_FILE_LOC},
-        "files": files,
-        "review": review,
-        "violations": [],
-    }
-
-
-def _host_triple() -> str | None:
-    """The `rustc` host triple, or `None` when rustc cannot be run."""
-    try:
-        out = subprocess.check_output(["rustc", "-vV"], text=True, timeout=10.0)
-    except Exception:
-        return None
-    for line in out.splitlines():
-        if line.startswith("host: "):
-            return line.split("host: ", 1)[1].strip()
-    return None
-
-
-def load_cargo_metadata(repo_root: Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Use Cargo's resolver to list the dependencies for this platform."""
-    cargo_toml = repo_root / "Cargo.toml"
-    host = _host_triple()
-    if not host:
-        return None, "could not determine rustc host triple"
-    proc = subprocess.run(
-        [
-            "cargo",
-            "metadata",
-            "--offline",
-            "--locked",
-            "--format-version",
-            "1",
-            "--filter-platform",
-            host,
-            "--manifest-path",
-            str(cargo_toml),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120.0,
-    )
-    if proc.returncode != 0:
-        return None, f"cargo metadata --offline failed: {proc.stderr.strip()[:500]}"
-    try:
-        data = json.loads(proc.stdout)
-    except Exception as exc:
-        return None, f"cargo metadata output unparseable: {exc}"
-    if not isinstance(data, dict) or not isinstance(data.get("packages"), list):
-        return None, "cargo metadata output missing packages array"
-    return data, None
-
-
-def parse_cargo_lock_packages(cargo_lock: Path) -> list[tuple[str, str, str]]:
-    """Return `(name, version, source)` for every package in Cargo.lock."""
-    pkgs: list[tuple[str, str, str]] = []
-    cur: dict[str, str] = {}
-    for raw in cargo_lock.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if line == "[[package]]":
-            if cur.get("name") and cur.get("version"):
-                pkgs.append((cur["name"], cur["version"], cur.get("source", "")))
-            cur = {}
-            continue
-        m = re.match(r'^(name|version|source)\s*=\s*"([^"]*)"$', line)
-        if m:
-            cur[m.group(1)] = m.group(2)
-    if cur.get("name") and cur.get("version"):
-        pkgs.append((cur["name"], cur["version"], cur.get("source", "")))
-    return pkgs
-
-
-def _extract_license_from_toml(toml_path: Path) -> str | None:
-    text = toml_path.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r'(?m)^\s*license\s*=\s*"([^"]+)"', text)
-    if m:
-        return m.group(1).strip()
-    m_ws = re.search(r'(?m)^\s*license\.workspace\s*=\s*true', text)
-    if m_ws:
-        return "WORKSPACE_INHERITED"
-    return None
-
-
-def _is_permissive_spdx(expr: str) -> bool:
-    if not isinstance(expr, str):
-        return False
-    expr = expr.strip()
-    if not expr or expr == "WORKSPACE_INHERITED":
-        return False
-    normalized = expr.replace("(", " ").replace(")", " ").replace("/", " OR ")
-    parts = [p.strip() for p in re.split(r"\s+(?:OR|AND)\s+", normalized.strip())]
-    return bool(parts) and all(p and p in ALLOWED_SPDX_TOKENS for p in parts)
-
-
-def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
-    """Audit direct dependencies, banned crates and SPDX licences against the allowlists."""
-    cargo_toml = repo_root / "Cargo.toml"
-    cargo_lock = repo_root / "Cargo.lock"
     violations: list[str] = []
+    if returncode != 0:
+        violations.append(f"cargo test exited with status {returncode}")
 
-    metadata, meta_err = load_cargo_metadata(repo_root)
-    direct: list[str] = []
-    direct_entries: list[dict[str, Any]] = []
-    active_keys: set[tuple[str, str]] = set()
-    metadata_licenses: dict[tuple[str, str], str] = {}
-
-    if metadata is None:
-        violations.append(meta_err or "cargo metadata unavailable")
-    else:
-        root_pkg = None
-        for pkg in metadata["packages"]:
-            if not isinstance(pkg, dict):
-                continue
-            mp = pkg.get("manifest_path")
-            if isinstance(mp, str) and Path(mp).resolve() == cargo_toml.resolve():
-                root_pkg = pkg
-                break
-        if root_pkg is None:
-            violations.append("cargo metadata did not contain root package for Cargo.toml")
-        else:
-            root_id = root_pkg.get("id")
-            workspace_names = {
-                pkg.get("name")
-                for pkg in metadata["packages"]
-                if isinstance(pkg, dict)
-                and pkg.get("id") in metadata.get("workspace_members", [])
-                and pkg.get("id") != root_id
-            }
-            deps = root_pkg.get("dependencies")
-            if not isinstance(deps, list):
-                violations.append("cargo metadata root package missing dependencies array")
-                deps = []
-            for d in deps:
-                if not isinstance(d, dict) or not isinstance(d.get("name"), str):
-                    violations.append(f"cargo metadata malformed dependency entry: {d!r}")
-                    continue
-                name = d["name"]
-                direct_entries.append({
-                    "package": name,
-                    "rename": d.get("rename"),
-                    "kind": d.get("kind") or "normal",
-                    "target": d.get("target"),
-                    "source": d.get("source"),
-                })
-                if not d.get("source"):
-                    allowed_local = name in ALLOWED_WORKSPACE_DEPS and name in workspace_names
-                    if not allowed_local:
-                        violations.append(f"non-registry direct dependency rejected: {name}")
-            direct = sorted({e["package"] for e in direct_entries})
-            for pkg in metadata["packages"]:
-                if not isinstance(pkg, dict):
-                    continue
-                if pkg.get("id") == root_id or pkg.get("id") in metadata.get("workspace_members", []):
-                    continue
-                name, ver = pkg.get("name"), pkg.get("version")
-                if not isinstance(name, str) or not isinstance(ver, str):
-                    violations.append(f"cargo metadata package missing name/version: {pkg!r}")
-                    continue
-                key = (name, ver)
-                active_keys.add(key)
-                lic = pkg.get("license")
-                metadata_licenses[key] = lic if isinstance(lic, str) else ""
-
-    disallowed_direct = sorted(set(direct) - ALLOWED_DIRECT_DEPS - ALLOWED_WORKSPACE_DEPS)
-    if disallowed_direct:
-        violations.append(f"unallowlisted direct dependencies: {disallowed_direct}")
-
-    lock_pkgs = parse_cargo_lock_packages(cargo_lock)
-    external_pkgs = [(n, v) for (n, v, src) in lock_pkgs if src]
-    lock_keys = {(n, v) for (n, v, src) in lock_pkgs if src}
-    banned_found = sorted({n for (n, _, _) in lock_pkgs if n in BANNED_CRATES})
-    if banned_found:
-        violations.append(f"banned crates present in Cargo.lock: {banned_found}")
-    active_banned = sorted({n for (n, _) in active_keys if n in BANNED_CRATES})
-    if active_banned:
-        violations.append(f"banned crates present in active host graph: {active_banned}")
-    if metadata is not None:
-        missing_from_lock = sorted(f"{n} {v}" for (n, v) in active_keys if (n, v) not in lock_keys)
-        if missing_from_lock:
-            violations.append(f"active host crates absent from Cargo.lock: {missing_from_lock}")
-
-    # SPDX audit: active host packages from Cargo metadata; remaining lock
-    # packages (target-specific, not compiled on this host) from local cargo
-    # source cache when present; otherwise retain explicit unavailable evidence.
-    cargo_home = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo"))
-    reg_src = cargo_home / "registry" / "src"
-    src_roots = [p for p in reg_src.iterdir() if p.is_dir()] if reg_src.exists() else []
-
-    license_counts: dict[str, int] = {}
-    non_permissive: list[dict[str, str]] = []
-    unavailable_evidence: list[dict[str, str]] = []
-    verified = 0
-
-    for name, ver in external_pkgs:
-        crate_key = f"{name} {ver}"
-        key = (name, ver)
-        if key in active_keys:
-            lic = metadata_licenses.get(key, "")
-            evidence_source = "cargo_metadata_active_host"
-        else:
-            found_toml: Path | None = None
-            for root in src_roots:
-                cand = root / f"{name}-{ver}" / "Cargo.toml"
-                if cand.exists():
-                    found_toml = cand
-                    break
-            if found_toml is None:
-                unavailable_evidence.append({
-                    "crate": crate_key,
-                    "reason": "not in active host metadata or local cargo registry cache (target-specific; offline)",
-                })
-                continue
-            lic = _extract_license_from_toml(found_toml) or ""
-            evidence_source = "local_cargo_registry_manifest"
-        if not lic:
-            non_permissive.append({"crate": crate_key, "license": "MISSING", "source": evidence_source})
-            violations.append(f"{crate_key}: missing SPDX license ({evidence_source})")
-            continue
-        license_counts[lic] = license_counts.get(lic, 0) + 1
-        if not _is_permissive_spdx(lic):
-            non_permissive.append({"crate": crate_key, "license": lic, "source": evidence_source})
-            violations.append(f"{crate_key}: non-permissive or invalid SPDX license {lic!r}")
-            continue
-        verified += 1
-
-    return {
-        "passed": len(violations) == 0 and metadata is not None and len(active_keys) > 0,
-        "cargo_metadata_ok": metadata is not None,
-        "host_target": _host_triple(),
-        "direct_dependencies": direct,
-        "direct_dependency_entries": direct_entries,
-        "allowed_direct_dependencies": sorted(ALLOWED_DIRECT_DEPS | ALLOWED_WORKSPACE_DEPS),
-        "disallowed_direct": disallowed_direct,
-        "banned_crates_found": banned_found,
-        "cargo_lock_external_count": len(external_pkgs),
-        "active_host_package_count": len(active_keys),
-        "active_host_external_count": len(active_keys),
-        "spdx_verified_local_count": verified,
-        "spdx_unavailable_evidence": unavailable_evidence,
-        "spdx_verification_complete": len(unavailable_evidence) == 0,
-        "spdx_license_counts": dict(sorted(license_counts.items())),
-        "non_permissive_licenses": non_permissive,
-        "violations": violations,
-    }
-
-
-def run_all_tests(repo_root: Path) -> dict[str, Any]:
-    """Run every test that Cargo discovers once, and require the five named above."""
-    proc = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--offline",
-            "--locked",
-            "--no-fail-fast",
-            "--manifest-path",
-            str(repo_root / "Cargo.toml"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=1800,
+    summaries = re.findall(
+        r"(?m)^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out",
+        stdout,
     )
-    violations: list[str] = []
-    if proc.returncode != 0:
-        violations.append(f"cargo test exited {proc.returncode}")
+    totals = [tuple(int(n) for n in m[1:]) for m in summaries]
+    bad_statuses = sorted({m[0] for m in summaries if m[0] != "ok"})
+    passed, failed, ignored, filtered = (sum(c) for c in zip(*totals)) if totals else (0, 0, 0, 0)
+    started = len(re.findall(r"(?m)^\s+(?:Running|Doc-tests) ", stderr))
 
-    # Cargo's own totals are authoritative; the per-test lines only name tests.
-    totals = [
-        tuple(int(n) for n in m)
-        for m in re.findall(
-            r"(?m)^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out",
-            proc.stdout,
-        )
-    ]
-    passed, failed, ignored, filtered = (sum(col) for col in zip(*totals)) if totals else (0, 0, 0, 0)
-    started = len(re.findall(r"(?m)^\s+(?:Running|Doc-tests) ", proc.stderr))
-    if started != len(totals):
+    if started == 0:
+        violations.append("no test binaries were started")
+    elif started != len(totals):
         violations.append(f"{started} test binaries started but {len(totals)} reported a result")
+    if bad_statuses:
+        violations.append(f"test binary reported non-ok status: {', '.join(bad_statuses)}")
     if passed == 0:
         violations.append("no test passed")
     if failed:
         violations.append(f"{failed} test(s) failed")
     if ignored:
-        violations.append(f"{ignored} test(s) ignored; the gate runs every test")
+        violations.append(f"{ignored} test(s) ignored; all tests must run")
     if filtered:
-        violations.append(f"{filtered} test(s) filtered out; the gate runs every test")
+        violations.append(f"{filtered} test(s) filtered out; all tests must run")
 
-    results = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)", proc.stdout)
-    not_ok = sorted(name for name, status in results if status != "ok")
-    ok_names = [name for name, status in results if status == "ok"]
+    # Non-greedy name match captures doc-test names containing spaces as well.
+    results = re.findall(r"(?m)^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)$", stdout)
+    ok_names = [name for name, st in results if st == "ok"]
+    not_ok = sorted(name for name, st in results if st != "ok")
+    for req in required_tests:
+        if (seen := ok_names.count(req)) != 1:
+            violations.append(f"required test {req!r} passed {seen} time(s); expected 1")
 
-    suites: dict[str, Any] = {}
-    for suite, test_name in REQUIRED_SUITE_TESTS.items():
-        ok = ok_names.count(test_name) == 1
-        suites[suite] = {"test_name": test_name, "passed": ok}
-        if not ok:
-            violations.append(f"suite {suite}: {test_name} did not run exactly once and pass")
-
+    excerpt = ""
+    if violations:
+        blocks = re.findall(r"(?ms)^failures:\n.*?(?=^test result: |\Z)", stdout)
+        text = "\n".join(b.strip() for b in blocks).strip() if blocks else (stderr + "\n" + stdout).strip()
+        excerpt = text[-4000:]
     return {
-        "passed": not violations,
-        "returncode": proc.returncode,
-        "test_binaries": len(totals),
-        "tests_passed": passed,
-        "tests_failed": failed,
-        "tests_ignored": ignored,
-        "tests_filtered_out": filtered,
-        "tests_not_ok": not_ok,
-        "output_tail": (proc.stdout + proc.stderr)[-8000:] if violations else "",
-        "ephemeral_cli_idle_note": (
-            "skein is an ephemeral single-process CLI with zero background daemon; "
-            "the idle/unsolicited inference invariant verifies 1 invoke = 1 HTTP request "
-            "with zero hidden auxiliary/catalog requests and no delayed egress."
-        ),
-        "required_suite_tests": dict(REQUIRED_SUITE_TESTS),
-        "five_zero_tolerance_suites": suites,
-        "violations": violations,
+        "ok": not violations, "test_binaries": len(totals), "passed": passed,
+        "failed": failed, "ignored": ignored, "filtered": filtered,
+        "not_ok": not_ok, "violations": violations, "excerpt": excerpt,
     }
 
 
-def check_app(repo_root: Path) -> dict[str, Any]:
-    """The size and dependencies of the application, and its tests in a terminal."""
-    violations: list[str] = []
-    lines = sum(len(f.read_text(encoding="utf-8").splitlines()) for f in (repo_root / "app/src").rglob("*.rs"))
-    review = [f"application: {lines} lines, review threshold {MAX_APP_LOC}"] if lines >= MAX_APP_LOC else []
-    if not lines:
-        violations.append("application: no source")
-    metadata, err = load_cargo_metadata(repo_root)
-    own = [p for p in (metadata or {}).get("packages", []) if p.get("name") == "skein-app"]
-    deps = sorted({d["name"] for p in own for d in p["dependencies"]})
-    if err or len(own) != 1:
-        violations.append(err or "cargo metadata does not contain the application")
-    disallowed = set(deps) - ALLOWED_APP_DEPS - ALLOWED_WORKSPACE_DEPS
-    bad_local = [
-        d["name"]
-        for p in own
-        for d in p.get("dependencies", [])
-        if not d.get("source") and d["name"] not in ALLOWED_WORKSPACE_DEPS
+def discover_workspace_members(repo_root: Path) -> tuple[list[str], str | None]:
+    """Return every Cargo workspace member, including crates excluded by default-members."""
+    meta, err = check_deps.load_cargo_metadata(repo_root, no_deps=True)
+    if meta is None:
+        return [], err or "cargo metadata unavailable"
+    ws_ids = set(meta.get("workspace_members", []))
+    names = [
+        p["name"]
+        for p in meta["packages"]
+        if isinstance(p, dict) and p.get("id") in ws_ids and isinstance(p.get("name"), str)
     ]
-    if disallowed or bad_local:
-        violations.append(f"application: dependencies not allowed: {deps}")
-
-    # Always build into this working tree, whatever CARGO_TARGET_DIR the environment names.
-    env = {**os.environ, "CARGO_TARGET_DIR": str(repo_root / "target")}
-    build = ["cargo", "build", "--release", "--offline", "--locked"]
-    builds = [
-        (build, env),
-        ([*build, "-p", "skein-app", "--features", "pretend"], {**env, "CARGO_TARGET_DIR": str(repo_root / "target/pretend")}),
-    ]
-    checks = [([sys.executable, "-B", str(repo_root / "app/tests" / name)], env) for name in ("check.py", "real.py")]
-    passed, tail = 0, ""
-
-    def run(step: tuple[list[str], dict[str, str]]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(step[0], cwd=repo_root, env=step[1], capture_output=True, text=True, check=False, timeout=1800)
-
-    # Both steps of a group run in parallel because they are independent. Application tests start
-    # only after both builds have finished, and a failure stops the gate before the next group.
-    for steps in (builds, checks):
-        with ThreadPoolExecutor(2) as pool:
-            done = list(pool.map(run, steps))
-        for (cmd, _), proc in zip(steps, done):
-            ok = len(re.findall(r"(?m)^ok ", proc.stdout))
-            passed += ok
-            if proc.returncode or (steps is checks and (ok == 0 or not proc.stdout.rstrip().endswith("all passed"))):
-                violations.append(f"application: {' '.join(cmd[-2:])} failed (exit {proc.returncode})")
-                tail += "\n".join(l for l in (proc.stdout + proc.stderr).splitlines() if not l.startswith("ok "))[-6000:]
-        if tail or violations:
-            break
-    return {"passed": not violations, "lines": lines, "limit": MAX_APP_LOC, "direct_dependencies": deps, "checks_passed": passed, "review": review, "violations": violations, "output_tail": tail}
+    if not names:
+        return [], "cargo metadata returned no workspace members"
+    order = {"skein": 0, "skein-app": 1, "skein-shared": 2}
+    return sorted(set(names), key=lambda n: (order.get(n, 99), n)), None
 
 
-def run_login_tests(repo_root: Path) -> dict[str, Any]:
-    """Run all tests of the sign-in program, which is separate from the core."""
-    proc = subprocess.run(
-        [sys.executable, "-B", "-W", "ignore", str(repo_root / "chatgpt-login" / "test_login.py")],
-        capture_output=True, text=True, check=False, timeout=300,
+def run_process(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout_s: float,
+    current_proc: list[tuple[subprocess.Popen[str], float] | None],
+    interrupted_sig: list[int],
+    grace_s: float = 2.0,
+    inherit_stderr: bool = False,
+) -> tuple[int | None, str, str, bool]:
+    """Run one child command in its own process group with timeout and interrupt cleanup.
+
+    `current_proc` is a single-element slot updated on the main thread without a lock
+    so signal handlers can inspect it safely without self-deadlocking.
+    """
+    if interrupted_sig:
+        return None, "", "", False
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=None if inherit_stderr else subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return 127, "", str(exc), False
+
+    current_proc[0] = (proc, grace_s)
+    timed_out = False
+    try:
+        # Close the window where a signal arrived between Popen() and publishing current_proc.
+        if interrupted_sig:
+            terminate_group(proc, grace_s=grace_s)
+            stdout, stderr = _drain_after_kill(proc)
+            return proc.returncode, stdout, stderr, False
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            terminate_group(proc, grace_s=grace_s)
+            stdout, stderr = _drain_after_kill(proc)
+    finally:
+        current_proc[0] = None
+    return proc.returncode, stdout or "", stderr or "", timed_out
+
+
+def run_unittest_suite(
+    test_path: Path,
+    *,
+    repo_root: Path,
+    room: Path,
+    env: dict[str, str] | None = None,
+    timeout_s: float,
+    current_proc: list[tuple[subprocess.Popen[str], float] | None],
+    interrupted_sig: list[int],
+) -> dict[str, Any]:
+    """Execute a Python unittest module in a subprocess and read its structured JSON result."""
+    result_file = room / f"unittest-{test_path.stem}-{time.monotonic_ns()}.json"
+    cmd = [sys.executable, "-B", "-W", "ignore", "-c", _UNITTEST_DRIVER, str(test_path), str(result_file)]
+    rc, stdout, stderr, timed_out = run_process(
+        cmd,
+        cwd=repo_root,
+        env=env,
+        timeout_s=timeout_s,
+        current_proc=current_proc,
+        interrupted_sig=interrupted_sig,
     )
-    ran = re.search(r"(?m)^Ran (\d+) tests? in ", proc.stderr)
-    passed = int(ran.group(1)) if ran else 0
-    whole = proc.returncode == 0 and passed > 0 and proc.stderr.rstrip().endswith("\nOK")
-    return {
-        "passed": whole,
-        "tests_passed": passed if whole else 0,
-        "violations": [] if whole else [f"login tests did not all pass (exit {proc.returncode}, {passed} ran)"],
-        "output_tail": "" if whole else proc.stderr[-4000:],
-    }
+    if interrupted_sig:
+        return {"status": "interrupted", "count": 0, "detail": "interrupted", "excerpt": ""}
+    if timed_out:
+        return {"status": "timed_out", "count": 0, "detail": f"timed out after {timeout_s}s", "excerpt": ""}
+    if not result_file.is_file():
+        return {
+            "status": "failed",
+            "count": 0,
+            "detail": f"test runner exited {rc} without structured results",
+            "excerpt": (stderr + "\n" + stdout).strip()[-4000:],
+        }
+    try:
+        payload = json.loads(result_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "status": "failed",
+            "count": 0,
+            "detail": f"invalid unittest JSON: {exc}",
+            "excerpt": (stderr + "\n" + stdout).strip()[-4000:],
+        }
+
+    tests_run = int(payload.get("tests_run", 0))
+    failures = payload.get("failures", [])
+    errors = payload.get("errors", [])
+    skipped = payload.get("skipped", [])
+    expected_failures = payload.get("expected_failures", [])
+    unexpected = payload.get("unexpected_successes", [])
+    problems = [p for p in (
+        f"exited with status {rc}" if rc != 0 else "",
+        "no tests ran" if tests_run <= 0 else "",
+        f"{len(failures)} test failure(s)" if failures else "",
+        f"{len(errors)} test error(s)" if errors else "",
+        f"{len(skipped)} test(s) skipped; all tests must run" if skipped else "",
+        f"{len(expected_failures)} expected failure(s); all tests must pass" if expected_failures else "",
+        f"{len(unexpected)} unexpected success(es)" if unexpected else "",
+    ) if p]
+    if not payload.get("was_successful") and not problems:
+        problems.append("unittest reported unsuccessful run")
+    if not problems:
+        return {"status": "passed", "count": tests_run, "detail": "", "excerpt": ""}
+    parts = [tb.strip() for _, tb in failures + errors + expected_failures]
+    if skipped:
+        parts.append("Skipped:\n" + "\n".join(f"  {t}: {r}" for t, r in skipped))
+    excerpt = ("\n\n".join(parts) or payload.get("output", "") or stderr).strip()[-4000:]
+    return {"status": "failed", "count": tests_run, "detail": "; ".join(problems), "excerpt": excerpt}
 
 
-def run_release_tests(repo_root: Path) -> dict[str, Any]:
-    """Run the offline tests for release safety, failure recovery and version inheritance."""
-    proc = subprocess.run(
-        [sys.executable, "-B", "-W", "ignore", str(repo_root / "scripts" / "test_release.py")],
-        capture_output=True, text=True, check=False, timeout=120,
-    )
-    ran = re.search(r"(?m)^Ran (\d+) tests? in ", proc.stderr)
-    passed = int(ran.group(1)) if ran else 0
-    whole = proc.returncode == 0 and passed > 0 and proc.stderr.rstrip().endswith("\nOK")
-    return {
-        "passed": whole,
-        "tests_passed": passed if whole else 0,
-        "violations": [] if whole else [f"release tests did not all pass (exit {proc.returncode}, {passed} ran)"],
-        "output_tail": "" if whole else proc.stderr[-4000:],
-    }
+def _suggest_cargo_repeat(stderr: str, default_cmd: list[str]) -> list[str]:
+    match = re.search(r"error: test failed, to rerun pass `([^`]+)`", stderr)
+    return ["cargo", "test", "--offline", "--locked", *shlex.split(match.group(1))] if match else default_cmd
+
+
+def _validate_app_report(app_report: Any, rc: int | None) -> tuple[list[dict[str, Any]], str | None]:
+    """Validate structured output from `app/tests/run.py`."""
+    if not isinstance(app_report, dict):
+        return [], f"app/tests/run.py exited {rc} without a valid JSON report"
+    raw_checks = app_report.get("checks")
+    if not isinstance(raw_checks, list) or not raw_checks:
+        return [], f"app/tests/run.py exited {rc} with empty checks list"
+    valid_checks: list[dict[str, Any]] = []
+    for item in raw_checks:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("status"), str):
+            return [], f"app/tests/run.py returned malformed check entry: {item!r}"
+        valid_checks.append(item)
+    subchecks_passed = all(c["status"] == "passed" for c in valid_checks)
+    if subchecks_passed:
+        if rc != 0 or app_report.get("ok") is not True or app_report.get("interrupted"):
+            return valid_checks, f"app/tests/run.py exited {rc} (ok={app_report.get('ok')}, interrupted={app_report.get('interrupted')})"
+        names = {c["name"] for c in valid_checks}
+        missing = [n for n in REQUIRED_APP_SUBCHECKS if n not in names]
+        if missing:
+            return valid_checks, f"app/tests/run.py omitted required check(s): {', '.join(missing)}"
+    return valid_checks, None
+
+
+def run_gate(repo_root: Path, *, verbose: bool = False, keep_going: bool = False) -> tuple[dict[str, Any], int]:
+    """Run all mandatory verification stages and return `(report, exit_code)`."""
+    current_proc: list[tuple[subprocess.Popen[str], float] | None] = [None]
+    interrupted_sig: list[int] = []
+
+    def handle_signal(signum: int, _frame: Any) -> None:
+        if not interrupted_sig:
+            interrupted_sig.append(signum)
+        active = current_proc[0]
+        if active is not None:
+            proc, grace_s = active
+            _signal_group(proc, signal.SIGTERM)
+            threading.Thread(target=_escalate_kill, args=(proc, grace_s), daemon=True).start()
+
+    in_main = threading.current_thread() is threading.main_thread()
+    prev_int, prev_term = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    if in_main:
+        signal.signal(signal.SIGINT, handle_signal)
+        signal.signal(signal.SIGTERM, handle_signal)
+
+    t0 = time.monotonic()
+    checks: list[dict[str, Any]] = []
+    host = check_deps.host_triple()
+
+    def stop_now() -> bool:
+        return bool(interrupted_sig) or (not keep_going and any(c["status"] != "passed" for c in checks))
+
+    def record(
+        name: str,
+        label: str,
+        status: str,
+        elapsed: float,
+        cmd: list[str],
+        *,
+        count: int | None = None,
+        detail: str = "",
+        excerpt: str = "",
+        suffix: str = "",
+        extra: dict[str, Any] | None = None,
+        already_printed_output: bool = False,
+    ) -> None:
+        tag = {"passed": "ok", "failed": "FAILED", "timed_out": "TIMED OUT", "interrupted": "INTERRUPTED"}[status]
+        if suffix:
+            note = f" ({suffix}, {elapsed:.1f}s)"
+        elif status == "passed" and count is not None:
+            note = f" ({count}, {elapsed:.1f}s)"
+        else:
+            note = f" ({elapsed:.1f}s)"
+        print(f"{tag}{note}", file=sys.stderr, flush=True)
+        entry: dict[str, Any] = {"name": name, "label": label, "status": status, "duration_s": elapsed, "command": cmd}
+        if count is not None:
+            entry["count"] = count
+        if detail:
+            entry["detail"] = detail
+        if extra:
+            entry.update(extra)
+        checks.append(entry)
+        if status in ("failed", "timed_out"):
+            if detail:
+                print(f"    {detail}", file=sys.stderr)
+            if excerpt and not already_printed_output:
+                print(f"\n{excerpt}", file=sys.stderr)
+            print(f"\nRepeat with:\n    {shlex.join(cmd)}\n", file=sys.stderr, flush=True)
+
+    try:
+        # Short prefix keeps nested terminal-test paths from wrapping inside fixed-width tmux panes.
+        with tempfile.TemporaryDirectory(prefix="skg-", ignore_cleanup_errors=True) as room_str:
+            room = Path(room_str)
+            child_env = {**os.environ, "TMPDIR": room_str, "SKEIN_GATE_TMPDIR": room_str}
+
+            def run_simple(name: str, label: str, cmd: list[str], timeout_s: float) -> None:
+                if stop_now():
+                    return
+                print(f"{label} ... ", end="", file=sys.stderr, flush=True)
+                step_t0 = time.monotonic()
+                rc, stdout, stderr, timed_out = run_process(
+                    cmd, cwd=repo_root, env=child_env, timeout_s=timeout_s,
+                    current_proc=current_proc, interrupted_sig=interrupted_sig,
+                )
+                elapsed = round(time.monotonic() - step_t0, 2)
+                if interrupted_sig:
+                    record(name, label, "interrupted", elapsed, cmd)
+                elif timed_out:
+                    record(name, label, "timed_out", elapsed, cmd, detail=f"timed out after {timeout_s}s")
+                else:
+                    printed = False
+                    if verbose and (stdout or stderr):
+                        print(f"\n{(stdout + stderr).rstrip()}", file=sys.stderr, flush=True)
+                        printed = True
+                    if rc == 0:
+                        record(name, label, "passed", elapsed, cmd)
+                    else:
+                        record(
+                            name, label, "failed", elapsed, cmd,
+                            detail=f"exited with status {rc}",
+                            excerpt=(stdout + "\n" + stderr).strip()[-4000:],
+                            already_printed_output=printed,
+                        )
+
+            # 1. Fast static checks.
+            run_simple("fmt", "Checking formatting", ["cargo", "fmt", "--all", "--check"], 120)
+            run_simple(
+                "clippy",
+                "Checking compiler warnings",
+                ["cargo", "clippy", "--offline", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
+                600,
+            )
+
+            # 2. Dependencies and SPDX licenses (delegated to scripts/check_deps.py).
+            if not stop_now():
+                label, rep = "Checking dependencies and licenses", ["python3", "scripts/check_deps.py"]
+                print(f"{label} ... ", end="", file=sys.stderr, flush=True)
+                step_t0 = time.monotonic()
+                rc, stdout, stderr, timed_out = run_process(
+                    [sys.executable, "-B", str(repo_root / "scripts/check_deps.py"), "--json"],
+                    cwd=repo_root, env=child_env, timeout_s=180,
+                    current_proc=current_proc, interrupted_sig=interrupted_sig,
+                )
+                elapsed = round(time.monotonic() - step_t0, 2)
+                if interrupted_sig:
+                    record("deps", label, "interrupted", elapsed, rep)
+                elif timed_out:
+                    record("deps", label, "timed_out", elapsed, rep, detail="timed out after 180s")
+                else:
+                    try:
+                        dep = json.loads(stdout)
+                    except json.JSONDecodeError:
+                        dep = None
+                    if rc == 0 and isinstance(dep, dict) and dep.get("ok") is True and dep.get("license_verification_complete") is True:
+                        n = dep.get("cargo_lock_external_count", 0)
+                        record("deps", label, "passed", elapsed, rep, count=n, suffix=f"{n} locked crates")
+                    else:
+                        lines: list[str] = []
+                        if isinstance(dep, dict):
+                            lines += [f"policy violation: {v}" for v in dep.get("violations", [])]
+                            lines += [f"unsupported license: {u.get('crate')}: {u.get('reason')}" for u in dep.get("unsupported_licenses", [])]
+                            lines += [f"unavailable license evidence: {e.get('crate')}: {e.get('reason')}" for e in dep.get("unavailable_evidence", [])]
+                        record(
+                            "deps", label, "failed", elapsed, rep,
+                            detail="dependency or license audit failed",
+                            excerpt="\n".join(lines) or (stderr + "\n" + stdout).strip()[-4000:],
+                        )
+
+            # 3. Manual page lint (fail closed when mandoc is missing).
+            if not stop_now():
+                if not shutil.which("mandoc"):
+                    print("Checking manual pages ... ", end="", file=sys.stderr, flush=True)
+                    record("manual", "Checking manual pages", "failed", 0.0, ["mandoc", "-T", "lint", "skein.1"], detail="mandoc is required to lint skein.1")
+                else:
+                    run_simple("manual", "Checking manual pages", ["mandoc", "-T", "lint", "skein.1"], 60)
+
+            # 4. Rust tests across every workspace member (including shared/).
+            if not stop_now():
+                members, meta_err = discover_workspace_members(repo_root)
+                if meta_err:
+                    print("Discovering workspace members ... ", end="", file=sys.stderr, flush=True)
+                    record(
+                        "workspace_discovery", "Discovering workspace members", "failed", 0.0,
+                        ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
+                        detail=meta_err,
+                    )
+                for pkg in members:
+                    if stop_now():
+                        break
+                    name, label = _PACKAGE_META.get(pkg, (f"crate_tests_{pkg}", f"Running {pkg} tests"))
+                    cmd = ["cargo", "test", "--offline", "--locked", "--no-fail-fast", "-p", pkg]
+                    print(f"{label} ... ", end="", file=sys.stderr, flush=True)
+                    step_t0 = time.monotonic()
+                    rc, stdout, stderr, timed_out = run_process(
+                        cmd, cwd=repo_root, env=child_env, timeout_s=1800,
+                        current_proc=current_proc, interrupted_sig=interrupted_sig,
+                    )
+                    elapsed = round(time.monotonic() - step_t0, 2)
+                    if interrupted_sig:
+                        record(name, label, "interrupted", elapsed, cmd)
+                        break
+                    if timed_out:
+                        record(name, label, "timed_out", elapsed, cmd, detail="timed out after 1800s")
+                        continue
+                    printed = False
+                    if verbose and (stdout or stderr):
+                        print(f"\n{(stdout + stderr).rstrip()}", file=sys.stderr, flush=True)
+                        printed = True
+                    parsed = parse_cargo_test_output(
+                        stdout, stderr, rc if rc is not None else 1,
+                        required_tests=REQUIRED_CORE_TESTS if pkg == "skein" else (),
+                    )
+                    if parsed["ok"]:
+                        record(name, label, "passed", elapsed, cmd, count=parsed["passed"], extra={"test_binaries": parsed["test_binaries"]})
+                    else:
+                        record(
+                            name, label, "failed", elapsed, _suggest_cargo_repeat(stderr, cmd),
+                            count=parsed["passed"],
+                            detail="; ".join(parsed["violations"]),
+                            excerpt=parsed["excerpt"],
+                            extra={"failed_tests": parsed["not_ok"]},
+                            already_printed_output=printed,
+                        )
+
+            # 5. Python unittest suites (structured TestResult, no regex output parsing).
+            for name, label, rel, timeout_s in (
+                ("login_tests", "Running sign-in tests", "chatgpt-login/test_login.py", 300),
+                ("release_tests", "Running release tests", "scripts/test_release.py", 120),
+                ("check_tests", "Running verification tests", "scripts/test_check.py", 120),
+            ):
+                if stop_now():
+                    break
+                rep = ["python3", rel]
+                print(f"{label} ... ", end="", file=sys.stderr, flush=True)
+                step_t0 = time.monotonic()
+                res = run_unittest_suite(
+                    repo_root / rel, repo_root=repo_root, room=room, env=child_env,
+                    timeout_s=timeout_s, current_proc=current_proc, interrupted_sig=interrupted_sig,
+                )
+                elapsed = round(time.monotonic() - step_t0, 2)
+                record(
+                    name, label, res["status"], elapsed, rep,
+                    count=res["count"] if res["status"] in ("passed", "failed") else None,
+                    detail=res["detail"], excerpt=res["excerpt"],
+                )
+
+            # 6. Terminal application builds and suites (delegated to app/tests/run.py).
+            # Use a 5s escalation window so run.py's 2s child-group escalation finishes first.
+            if not stop_now():
+                app_cmd = [sys.executable, "-B", str(repo_root / "app/tests/run.py"), "--json"]
+                if verbose:
+                    app_cmd.append("--verbose")
+                if keep_going:
+                    app_cmd.append("--keep-going")
+                step_t0 = time.monotonic()
+                rc, stdout, _stderr, timed_out = run_process(
+                    app_cmd, cwd=repo_root, env=child_env, timeout_s=3600,
+                    current_proc=current_proc, interrupted_sig=interrupted_sig,
+                    grace_s=5.0, inherit_stderr=True,
+                )
+                elapsed = round(time.monotonic() - step_t0, 2)
+                rep = ["python3", "app/tests/run.py"]
+                if interrupted_sig:
+                    checks.append({"name": "app_suites", "label": "Running terminal application suites", "status": "interrupted", "duration_s": elapsed, "command": rep})
+                elif timed_out:
+                    print("Running terminal application suites ... ", end="", file=sys.stderr, flush=True)
+                    record("app_suites", "Running terminal application suites", "timed_out", elapsed, rep, detail="timed out after 3600s")
+                else:
+                    try:
+                        app_report = json.loads(stdout)
+                    except json.JSONDecodeError:
+                        app_report = None
+                    subchecks, app_err = _validate_app_report(app_report, rc)
+                    checks.extend(subchecks)
+                    if app_err:
+                        print("Running terminal application suites ... ", end="", file=sys.stderr, flush=True)
+                        record("app_suites", "Running terminal application suites", "failed", elapsed, rep, detail=app_err)
+    finally:
+        if in_main:
+            signal.signal(signal.SIGINT, prev_int)
+            signal.signal(signal.SIGTERM, prev_term)
+
+    total_s = round(time.monotonic() - t0, 2)
+    interrupted = bool(interrupted_sig)
+    failed_count = sum(1 for c in checks if c["status"] != "passed")
+    ok = not interrupted and bool(checks) and failed_count == 0
+    report = {"ok": ok, "interrupted": interrupted, "host": host, "duration_s": total_s, "checks": checks}
+
+    if interrupted:
+        print(f"\nVerification interrupted after {total_s:.1f} seconds.", file=sys.stderr, flush=True)
+        return report, 128 + interrupted_sig[0]
+    if ok:
+        print(f"\nAll checks passed in {total_s:.1f} seconds.", file=sys.stderr, flush=True)
+        return report, 0
+    print(f"\n{failed_count} {'check' if failed_count == 1 else 'checks'} failed in {total_s:.1f} seconds.", file=sys.stderr, flush=True)
+    return report, 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="skein gate: every test, plus size, dependencies and licences")
-    ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
+    ap = argparse.ArgumentParser(description="Run Skein's mandatory verification suite.")
+    ap.add_argument("--json", action="store_true", help="Write structured JSON report to stdout.")
+    ap.add_argument("--out", type=Path, default=None, help="Write structured JSON report to PATH.")
+    ap.add_argument("--verbose", action="store_true", help="Print subprocess output to stderr.")
+    ap.add_argument("--keep-going", action="store_true", help="Continue running remaining checks after a failure.")
+    ap.add_argument("--repo", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
-    # A temporary directory for all tests, so that files left behind by a killed Skein process are
-    # removed as well.
-    with tempfile.TemporaryDirectory(prefix="skein-gate-", ignore_cleanup_errors=True) as room:
-        os.environ["TMPDIR"] = room
-        return gate(args)
-
-
-def gate(args: argparse.Namespace) -> int:
-    if wrong := check_style(REPO_ROOT):
-        print(wrong, file=sys.stderr)
-        return 1
-    loc = check_core_loc(REPO_ROOT / "src")
-    deps = check_dependencies_and_spdx(REPO_ROOT)
-    invs = run_all_tests(REPO_ROOT)
-    login = run_login_tests(REPO_ROOT)
-    rel = run_release_tests(REPO_ROOT)
-    app = check_app(REPO_ROOT)
-
-    bin_path = REPO_ROOT / "target" / "release" / "skein"
-    bin_bytes = bin_path.stat().st_size if bin_path.exists() else None
-
-    report = {
-        "all_passed": bool(loc["passed"] and deps["passed"] and invs["passed"] and login["passed"] and rel["passed"] and app["passed"]),
-        "loc_check": loc,
-        "dependency_and_spdx_check": deps,
-        "zero_tolerance_invariant_suites": invs,
-        "login_tests": login,
-        "release_tests": rel,
-        "application": app,
-        "whole_system_maintenance_metrics": {
-            "core_physical_loc": loc["total_physical_lines"],
-            "active_host_external_crates": deps["active_host_external_count"],
-            "cargo_lock_external_crates": deps["cargo_lock_external_count"],
-            "release_binary_bytes": bin_bytes,
-            "cli_subcommand_contracts": ["list -j", "show -j", "show -fj", "ask -d -n --typed --after", "reply -d --typed --after", "retry -d --after", "stop"],
-            "operational_daemons": 0,
-            "privileged_os_interfaces": 0,
-            "tested_here": "macos-arm64",
-            "tested_by_hand": "talking, following and stopping on Linux arm64 and FreeBSD arm64, where no commands run",
-            "dependency_evidence_limitations": {
-                "spdx_verification_complete": deps["spdx_verification_complete"],
-                "unavailable_evidence": deps["spdx_unavailable_evidence"],
-            },
-        },
-    }
-
+    report, exit_code = run_gate(args.repo.resolve(), verbose=args.verbose, keep_going=args.keep_going)
     text = json.dumps(report, indent=2) + "\n"
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text, encoding="utf-8")
-    print(text)
-    for violation in loc["violations"] + deps["violations"] + invs["violations"] + login["violations"] + rel["violations"] + app["violations"]:
-        print(f"gate: {violation}", file=sys.stderr)
-    for notice in loc["review"] + app["review"]:
-        print(f"gate: warning: {notice}", file=sys.stderr)
-    if invs["tests_not_ok"]:
-        print(f"gate: not ok: {', '.join(invs['tests_not_ok'])}", file=sys.stderr)
-    if rel["output_tail"]:
-        print(rel["output_tail"], file=sys.stderr)
-    if app["output_tail"]:
-        print(app["output_tail"], file=sys.stderr)
-    print(language_notes(REPO_ROOT).rstrip(), file=sys.stderr)
-    print(
-        f"gate: {'PASS' if report['all_passed'] else 'FAIL'}: "
-        f"{invs['tests_passed']} tests passed, {login['tests_passed']} login tests passed, {rel['tests_passed']} release tests passed, {app['checks_passed']} checks of the application passed, "
-        f"{loc['total_physical_lines']} core lines, {app['lines']} in the application, "
-        f"{len(deps['direct_dependencies'])} direct dependencies",
-        file=sys.stderr,
-    )
-    return 0 if report["all_passed"] else 1
+    if args.json:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    return exit_code
 
 
 if __name__ == "__main__":
