@@ -29,7 +29,6 @@ SEMVER_RE = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
 REQUIRED_ARCHIVE_FILES = (
     "bin/skein",
     "bin/skein-app",
-    "bin/skein-login",
     "share/man/man1/skein.1",
     "share/zsh/site-functions/_skein",
     "share/bash-completion/completions/skein",
@@ -188,7 +187,6 @@ def build(target, revision, root=ROOT):
         def put(place, file, mode=0o644):
             files[place] = ((tree / file).read_bytes(), mode)
 
-        put("bin/skein-login", "chatgpt-login/skein-login", 0o755)
         put("share/man/man1/skein.1", "skein.1")
         manual, mode = files["share/man/man1/skein.1"]
         stated = manual.replace(b"\n.Os\n", f"\n.Os Skein {version}\n".encode(), 1)
@@ -305,7 +303,6 @@ def formula(archive, url=None, github=False, tag=None):
   test do
     assert_equal "skein #{{version}}\\n", shell_output("#{{bin}}/skein -V")
     assert_match "skein_tools", shell_output("#{{bin}}/skein tools -j")
-    assert_match "Sign in to ChatGPT", shell_output("#{{bin}}/skein-login --help")
   end
 end
 """

@@ -118,7 +118,7 @@ def check(archive):
             code, out, err = skein("ask", "-d", "-r", "active", "-n", "in-flight", "Finish across upgrade")
             ok("active worker starts before upgrade", code == 0, out + err)
             # Unlink the binaries mid-flight, as `brew upgrade` replaces the cellar links.
-            for rel in ("bin/skein", "bin/skein-app", "bin/skein-login"):
+            for rel in ("bin/skein", "bin/skein-app"):
                 (local / rel).unlink()
             install()
             release_event.set()

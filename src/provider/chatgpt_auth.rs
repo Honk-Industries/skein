@@ -33,14 +33,14 @@ pub fn token_url(base_url: &str) -> Result<String, String> {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
 /// Read and validate a stored sign-in. Each rejection names the corrective action: sign in again.
-fn load(path: &str) -> Result<Map<String, Value>, String> {
+pub(super) fn load(path: &str) -> Result<Map<String, Value>, String> {
     let record: Map<String, Value> = serde_json::from_str(&read_private(path)?)
         .map_err(|_| bad(path, "not a saved ChatGPT sign-in"))?;
     if !record
@@ -97,7 +97,7 @@ pub fn read_token(path: &str, needed_for: Duration) -> Result<Option<String>, St
 }
 
 /// Replace the file atomically. The caller must hold the lock.
-fn save(path: &str, record: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn save(path: &str, record: &Map<String, Value>) -> Result<(), String> {
     let temporary = format!("{path}.new");
     let write = || {
         // The temporary file exists only after a crash. It is recreated to ensure correct
@@ -234,13 +234,13 @@ fn unknown(path: &str) -> String {
 
 /// The error code, if it has the expected format. The response body is never included, because it
 /// could contain a token.
-fn error_code(body: &str) -> String {
+pub(super) fn error_code(body: &str) -> String {
     let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = value["error"]["code"]
         .as_str()
         .or(value["error"].as_str())
         .unwrap_or("");
-    let like_a_code =
-        (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    let like_a_code = (1..=64).contains(&code.len())
+        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if like_a_code { code } else { "no error code" }.to_string()
 }

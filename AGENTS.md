@@ -40,7 +40,8 @@ Pay particular attention to the following security boundaries.
   handling, and display of untrusted output.
 - `shared/` contains code used by both binaries. Check text sanitization and
   editor arguments in both callers.
-- `chatgpt-login/` handles sign-in. Protect tokens and credential files.
+- `src/provider/chatgpt_signin.rs` and `src/provider/chatgpt_auth.rs` handle
+  sign-in and renewal. Protect tokens and credential files.
 
 ## Engineering
 
@@ -114,7 +115,6 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 | `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
 | `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
 | Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
-| `chatgpt-login/` | `python3 -B -m unittest chatgpt-login/test_login.py` for sign-in |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 

@@ -35,7 +35,7 @@ recorded commit. After a change to `main`, repeat verification.
 
 With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproducibly with `scripts/release.py --twice`, runs `scripts/test_archive.py`, and prints the generated formula without modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]` also verifies tap privacy, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
 
-`scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein`, `skein-app`, and `skein-login`), the manual page (`skein.1`), zsh and Bash completions, and third-party license texts without requiring Rust.
+`scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein` and `skein-app`), the manual page (`skein.1`), zsh and Bash completions, and third-party license texts without requiring Rust or Python.
 
 `scripts/test_archive.py ARCHIVE` verifies installation, an upgrade while a worker thread is in flight, reinstallation, removal, symbolic-link preservation, and preservation of `~/.config/skein` and `~/.local/state/skein` in an isolated temporary home directory. `brew upgrade` deletes old binaries. After an upgrade, close open Skein windows and start them again. In-flight threads finish cleanly.
 
@@ -57,7 +57,7 @@ With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproduci
 |---|---|
 | GitHub releases | Primary. Other channels refer to these archives |
 | Homebrew tap | Published privately in `honk-industries/homebrew-tap` for Apple Silicon macOS |
-| `cargo install --git` | Works, but installs neither the manual nor `skein-login` |
+| `cargo install --git` | Works, but installs neither the manual nor `skein-app` |
 | crates.io | Rejected. The name belongs to another package, and Skein is not a library |
 | `curl … \| sh` | Rejected. It requires trust in a script that performs the work of one `tar` command |
 | Self-update | Rejected. It would be the only part of Skein that contacts its developer |

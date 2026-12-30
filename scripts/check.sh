@@ -58,8 +58,7 @@ done
 
 cargo test --offline --locked --workspace --no-fail-fast
 
-# 3. Python unit tests: sign-in, dependency policy, and release safety.
-python3 -B -W ignore -m unittest chatgpt-login/test_login.py
+# 3. Python unit tests: dependency policy and release safety.
 python3 -B -W ignore -m unittest scripts/test_deps.py
 python3 -B -W ignore -m unittest scripts/test_release.py
 

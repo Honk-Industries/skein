@@ -62,7 +62,7 @@ The incorrect statement had survived several reviews because it was plausible an
 
 API keys are read from private files, not from the environment. No command can read those files. If a provider's response contains an API key, Skein discards the response. Reviews tried eight encodings of a key, including escaped characters, nested JSON, and a key split across chunks. Skein did not store the key in any of these cases.
 
-`skein-login` is a separate program. For Claude, Skein never handles the token: `skein login claude` starts Claude Code.
+Skein performs ChatGPT sign-in itself and stores the resulting private file with the same locking and durability rules that renewal uses. For Claude, Skein never handles the token: `skein login claude` starts Claude Code.
 
 ## Claude Code as a transport
 

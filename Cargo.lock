@@ -403,6 +403,7 @@ version = "0.4.1"
 dependencies = [
  "html5gum",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

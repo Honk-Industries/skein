@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod chatgpt_auth;
+pub mod chatgpt_signin;
 pub mod claude_code;
 pub mod http;
 pub mod models;

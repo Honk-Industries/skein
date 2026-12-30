@@ -402,8 +402,9 @@ For
 Claude Code performs the sign-in and keeps the credentials.
 For
 .Cm chatgpt ,
-.Pa skein-login
-does.
+.Nm
+signs in through the browser and saves the sign-in in
+.Pa ~/.config/skein/chatgpt.json .
 The key for
 .Cm openrouter
 is not echoed when typed, and can also be read from a pipe.

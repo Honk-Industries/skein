@@ -67,7 +67,7 @@ To build and install from source with Rust:
 
 ```sh
 cargo build --release --locked
-install -m 755 target/release/skein target/release/skein-app chatgpt-login/skein-login ~/.local/bin/
+install -m 755 target/release/skein target/release/skein-app ~/.local/bin/
 install -d ~/.local/share/man/man1 && install -m 644 skein.1 ~/.local/share/man/man1/
 install -m 644 _skein /opt/homebrew/share/zsh/site-functions/   # zsh completion
 install -m 644 skein.bash /opt/homebrew/etc/bash_completion.d/  # bash completion

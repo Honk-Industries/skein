@@ -1254,6 +1254,25 @@ fn stored_sign_in_and_route_readiness_are_checked_locally() {
     ));
 }
 
+#[test]
+fn chatgpt_login_runs_in_the_engine_without_a_helper_program() {
+    let dir = Dir::new();
+    let folder = dir.0.join(".config/skein");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("chatgpt.json");
+    fs::write(&file, "{not json").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["login", "chatgpt"])
+        .env("HOME", &dir.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("not a saved ChatGPT sign-in"), "{said}");
+    assert!(!said.contains("skein-login"), "{said}");
+}
+
 // DESIGN.md COST-04
 #[test]
 fn subscription_turn_is_bounded_by_request_limit() {
