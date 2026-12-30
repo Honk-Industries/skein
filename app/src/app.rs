@@ -725,6 +725,26 @@ impl App {
         if new && self.bell {
             self.term.bell();
         }
+        if self
+            .menus
+            .last()
+            .is_some_and(|m| m.what == MenuKind::Background)
+        {
+            let selected_id = self
+                .menus
+                .last()
+                .and_then(|m| m.marked())
+                .map(|i| i.id.clone());
+            let items = self.background_menu_items();
+            if let Some(menu) = self.menus.last_mut() {
+                menu.items = items;
+                if let Some(id) = selected_id {
+                    menu.go_to(&id);
+                } else {
+                    menu.at = menu.at.min(menu.fits().len().saturating_sub(1));
+                }
+            }
+        }
         let count = self.m.asks().len();
         // The window title, for when a different tab is active.
         let title = if count > 0 {

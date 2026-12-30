@@ -660,21 +660,45 @@ impl Skein {
     }
 
     /// Read the activity and cost of subagents that are not known yet in a single batched
-    /// `skein show -j` process. Without them, the total would be incomplete.
+    /// `skein show -j` process. Includes subagents recorded in the lead's `Ev::Sent` events that
+    /// were created while the lead ran in the background (so they are not yet in `self.all`).
     fn read_subagents(&mut self, who: &str) -> Result<(), String> {
-        let unread = |assignment: &&Assignment| {
-            assignment.all.is_none()
+        let mut names: Vec<String> = Vec::new();
+        let mut known_in_list: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for assignment in &self.all {
+            let stale = assignment.all.is_none()
+                || matches!(assignment.fact.state.as_str(), "working" | "needs_you");
+            if stale
                 && assignment
                     .name
                     .strip_prefix(who)
                     .is_some_and(|suffix| suffix.starts_with('/'))
-        };
-        let names: Vec<String> = self
-            .all
-            .iter()
-            .filter(unread)
-            .map(|assignment| assignment.name.clone())
-            .collect();
+            {
+                known_in_list.insert(assignment.name.clone());
+                names.push(assignment.name.clone());
+            }
+        }
+        if !who.contains('/') {
+            if let Some(history) = self.get(who).and_then(|a| a.all.as_ref()) {
+                for event in &history.events {
+                    if let Ev::Sent { all, .. } = &event.ev {
+                        for sub in all {
+                            if sub.name.is_empty() {
+                                continue;
+                            }
+                            let sub_who = format!("{who}/{}", sub.name);
+                            let loaded = self.get(&sub_who).is_some_and(|a| {
+                                a.all.is_some()
+                                    && !matches!(a.fact.state.as_str(), "working" | "needs_you")
+                            });
+                            if !loaded && !names.contains(&sub_who) {
+                                names.push(sub_who);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if names.is_empty() {
             return Ok(());
         }
@@ -686,12 +710,14 @@ impl Skein {
                     self.put(assignment);
                     true
                 }
-                Err(e) => {
+                Err(e) if known_in_list.contains(name) => {
                     failed = Some(format!(
                         "Failed to read the activity and cost of {name}: {e}"
                     ));
                     false
                 }
+                // A subagent rejected before creating a journal has no directory on disk.
+                Err(_) => true,
             })?;
             if let Some(err) = failed {
                 return Err(err);
@@ -865,7 +891,11 @@ impl Skein {
                                 if let Some(old) =
                                     self.all.iter_mut().find(|a| a.name == updated.name)
                                 {
-                                    updated.all = old.all.take();
+                                    // Drop cached history when the journal advanced so `known()` reflects
+                                    // the live `Fact` until the user reopens the thread.
+                                    if old.fact.records == updated.fact.records {
+                                        updated.all = old.all.take();
+                                    }
                                     *old = updated;
                                     changed = true;
                                 }

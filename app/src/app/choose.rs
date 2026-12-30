@@ -358,75 +358,78 @@ impl App {
                 Ok(menu)
             }
             MenuKind::Background => {
-                let candidates = self.background_candidates();
-                if candidates.is_empty() {
+                let items = self.background_menu_items();
+                if items.is_empty() {
                     return Err("No backgrounded or active threads.".into());
                 }
-                let items: Vec<Item> = candidates
-                    .into_iter()
-                    .filter_map(|(who, group)| {
-                        let agent = self.m.get(&who)?;
-                        let asks = self.m.asks_of(&agent.who).len();
-                        let subs = self.m.subagents(&agent.who);
-                        let sub_busy = subs.iter().filter(|s| s.busy()).count();
-                        let mut status = if asks > 0 {
-                            "needs you".to_string()
-                        } else {
-                            agent.state.word().to_string()
-                        };
-                        if sub_busy > 0 {
-                            status.push_str(&format!(
-                                " · {} working",
-                                view::plural(sub_busy, "subagent")
-                            ));
-                        }
-                        let saved_page = self
-                            .saved_views
-                            .get(&agent.who)
-                            .and_then(|v| v.page.as_deref())
-                            .filter(|p| *p != "talk")
-                            .map(str::to_string);
-                        let mut detail = Vec::new();
-                        if !agent.route.is_empty() {
-                            let model = agent.route.split([',', '·']).next().unwrap_or("").trim();
-                            if !model.is_empty() {
-                                detail.push(model.to_string());
-                            }
-                        }
-                        if let Some(page) = saved_page {
-                            detail.push(page);
-                        }
-                        let activity = if agent.busy() {
-                            crate::text::one_line(&agent.current_activity())
-                        } else if let Some(q) = &agent.ask {
-                            format!("needs you: {}", crate::text::one_line(&q.title))
-                        } else {
-                            crate::text::one_line(&agent.title)
-                        };
-                        let mut about = Vec::new();
-                        if !activity.is_empty() {
-                            about.push((S::Plain, activity));
-                        }
-                        about.push((
-                            S::Dim,
-                            "Enter restores this thread at its saved position and draft.".into(),
-                        ));
-                        Some(Item {
-                            id: agent.who.clone(),
-                            name: agent.name.clone(),
-                            cols: vec![status, detail.join(" · ")],
-                            group: group.into(),
-                            about,
-                            ..Item::default()
-                        })
-                    })
-                    .collect();
                 let mut menu =
                     Menu::new(MenuKind::Background, "Background & active threads", items);
                 menu.keys = vec!["Enter restores", "Esc closes"];
                 Ok(menu)
             }
         }
+    }
+
+    pub(super) fn background_menu_items(&self) -> Vec<Item> {
+        self.background_candidates()
+            .into_iter()
+            .filter_map(|(who, group)| {
+                let agent = self.m.get(&who)?;
+                let asks = self.m.asks_of(&agent.who).len();
+                let subs = self.m.subagents(&agent.who);
+                let sub_busy = subs.iter().filter(|s| s.busy()).count();
+                let mut status = if asks > 0 {
+                    "needs you".to_string()
+                } else {
+                    agent.state.word().to_string()
+                };
+                if sub_busy > 0 {
+                    status.push_str(&format!(
+                        " · {} working",
+                        view::plural(sub_busy, "subagent")
+                    ));
+                }
+                let saved_page = self
+                    .saved_views
+                    .get(&agent.who)
+                    .and_then(|v| v.page.as_deref())
+                    .filter(|p| *p != "talk")
+                    .map(str::to_string);
+                let mut detail = Vec::new();
+                if !agent.route.is_empty() {
+                    let model = agent.route.split([',', '·']).next().unwrap_or("").trim();
+                    if !model.is_empty() {
+                        detail.push(model.to_string());
+                    }
+                }
+                if let Some(page) = saved_page {
+                    detail.push(page);
+                }
+                let activity = if agent.busy() {
+                    crate::text::one_line(&agent.current_activity())
+                } else if let Some(q) = &agent.ask {
+                    format!("needs you: {}", crate::text::one_line(&q.title))
+                } else {
+                    crate::text::one_line(&agent.title)
+                };
+                let mut about = Vec::new();
+                if !activity.is_empty() {
+                    about.push((S::Plain, activity));
+                }
+                about.push((
+                    S::Dim,
+                    "Enter restores this thread at its saved position and draft.".into(),
+                ));
+                Some(Item {
+                    id: agent.who.clone(),
+                    name: agent.name.clone(),
+                    cols: vec![status, detail.join(" · ")],
+                    group: group.into(),
+                    about,
+                    ..Item::default()
+                })
+            })
+            .collect()
     }
 
     /// Why nothing can be selected at the moment, for example because the thread is working. The menu can

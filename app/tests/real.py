@@ -3678,6 +3678,233 @@ def phase4(url):
     shutil.rmtree(h.dir)
 
 
+def daily_driver(url):
+    """The daily driver: model selection, role transitions, Desk organization, background switching and
+    multiline input with @file completion."""
+    h = Home(url)
+    conf = h.dir + "/.config/skein/"
+    Model.to = {}
+    Model.hold.set()
+    Model.replies[:] = []
+    # A local model with a context size, and a metered model whose credential is missing, so /model has to
+    # show its context, readiness and price although it can't be used.
+    json.dump({"base_url": url, "model": "mock", "billing": "local", "stream": True,
+               "efforts": ["low", "high"], "context_tokens": 128000},
+              open(conf + "routes/fast.json", "w"))
+    json.dump({"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True,
+               "credential_file": "/nonexistent", "context_tokens": 200000,
+               "price": {"input_usd": 3.0, "output_usd": 15.0, "checked_on": "2026-12-01"}},
+              open(conf + "routes/paid-unready.json", "w"))
+    json.dump({"routes": ["mock", "fast"], "system_prompt": "Be brief.", "view": {"read": ["."]}},
+              open(conf + "roles/look.json", "w"))
+    json.dump({"routes": ["mock"], "system_prompt": "Make the change.",
+               "view": {"read": ["."], "write": ["."]}}, open(conf + "roles/edit.json", "w"))
+
+    def listed():
+        return {x["name"] for x in json.loads(h.run("list", "-aj")[1])["threads"]}
+
+    # 1. Selecting a model: Alt-M, pricing on an unready route, the role default, and a preserved draft.
+    t = Window(h, desk=False)
+    t.until("What shall we do")
+    t.type("Keep this draft")
+    t.key("M-m", wait=0.6)
+    ok("Alt-M opens /model on the Start screen", "Model for the next new thread" in t.flat(), t.screen())
+    s = t.screen()
+    ok("the model menu shows a local model's context size", re.search(r"fast +mock · 128k", s), s)
+    ok("the model menu shows an unready model's context, badge and price",
+       re.search(r"paid-unready +paid-mock · 200k · not ready", s) and "$3 in, $15 out" in s, s)
+    t.key("Down", wait=0.2)
+    t.key("C-s", wait=0.5)
+    ok("Ctrl-S makes an allowed model the default of the role",
+       "Set fast as the default model for role look." in t.flat()
+       and json.load(open(conf + "roles/look.json"))["routes"][0] == "fast", t.screen())
+    t.type("paid-unready", wait=0.3)
+    ok("the highlighted entry is the unready model", re.search(r"(?m)^› +paid-unready", t.screen()), t.screen())
+    t.key("C-s", wait=0.4)
+    ok("Ctrl-S refuses to bypass consent for a model the role doesn't allow",
+       "Allow paid-unready for role look with Enter first" in t.flat(), t.screen())
+    t.key("Escape", wait=0.4)
+    ok("closing the model menu keeps the draft", re.search(r"(?m)^% Keep this draft$", t.screen()), t.screen())
+
+    # 2. Role transitions: Shift-Tab on Start, a session-sticky role, and a confirmed fork.
+    t.key("C-u", wait=0.2)
+    t.key("BTab", wait=0.6)
+    ok("Shift-Tab on Start selects the edit role and reports the change",
+       "role edit (changes files)" in t.flat(), t.screen())
+    Model.replies[:] = ["Edited."]
+    t.type("First edit work")
+    t.key("Enter", wait=0)
+    ok("the edit thread answers", t.until("Edited.") is not None, t.screen())
+    first_name = next(n for n in listed() if "first" in n)
+    t.key("C-x", wait=0.6)
+    ok("Ctrl-X backgrounds the thread and lands on a clean Start",
+       "What shall we do" in t.flat() and "Enter continues with" not in t.flat(), t.screen())
+    ok("the chosen role still applies to the next new thread in this session",
+       "role edit (changes files)" in t.flat(), t.screen())
+    look_name, code, out, err = h.ask("Research auth", replies=["Found it."])
+    ok("the look thread starts", code == 0 and look_name, (code, out, err))
+    t.type(f"/show {look_name}")
+    t.key("Enter", wait=0.5)
+    t.until("Found it.")
+    t.type("Apply the fix now")
+    before = listed()
+    t.key("BTab", wait=0.6)
+    s = t.flat()
+    ok("Shift-Tab in a conversation offers a fork with the permission increase",
+       "Fork" in s and "Permission increase" in s and "write access" in s and "Enter forks into this role" in s,
+       t.screen())
+    t.key("Escape", wait=0.4)
+    ok("Esc cancels the role change, keeps the draft and creates no fork",
+       "Role unchanged." in t.flat() and re.search(r"(?m)^% Apply the fix now$", t.screen())
+       and listed() == before, t.screen())
+    n = Model.asked
+    t.key("BTab", wait=0.6)
+    time.sleep(0.5)
+    t.key("Enter", wait=0.8)
+    ok("Enter forks into the edit role and carries the draft without sending",
+       "role edit (write)" in t.flat() and re.search(r"(?m)^% Apply the fix now$", t.screen())
+       and Model.asked == n, t.screen())
+    forked = listed() - before
+    ok("exactly one new thread is forked", len(forked) == 1, (before, forked))
+    t.key("C-u", wait=0.2)
+    t.close()
+
+    # 3. Organizing the Desk: a multi-word search, archive, restore, rename and a directory filter.
+    t = Window(h)
+    t.type("/search work first", wait=0.5)
+    ok("/search finds a thread by two out-of-order words", t.until(f"Enter opens {first_name}", 5), t.screen())
+    t.key("Escape", "Escape", wait=0.3)
+    t.key("a", wait=0.6)
+    s = t.flat()
+    m = re.search(r"Archived (\S+)\. Press A to show archived threads", s)
+    ok("a archives the selected thread", m is not None, s)
+    archived = m[1] if m else ""
+    t.key("A", wait=0.6)
+    ok("A shows archived threads", "archived · Enter or A hides" in t.flat() and archived in t.screen(), t.screen())
+    for _ in range(12):
+        t.key("j", wait=0.04)
+    t.key("a", wait=0.6)
+    ok("a restores an archived thread", f"Restored {archived} to the thread list." in t.flat(), t.screen())
+    t.key("r", wait=0.4)
+    ok("r pre-fills /rename on the desk", re.search(r"(?m)^% /rename", t.screen()), t.screen())
+    t.type("a fresh name")
+    t.key("Enter", wait=0.8)
+    ok("the thread is renamed from the desk", "fresh-name" in listed(), listed())
+    t.key("w", wait=0.5)
+    ok("w shows only this directory", "Showing threads in this directory only" in t.flat()
+       and "This directory only · press w to show all directories" in t.screen(), t.screen())
+    t.key("w", wait=0.5)
+    ok("w shows all directories again", "Showing threads from all directories." in t.flat(), t.screen())
+
+    # 4. The background switcher: two working threads and Ctrl-X to restore one.
+    t.key("n", wait=0.4)
+    t.until("What shall we do")
+    Model.hold.clear()
+    Model.replies[:] = [("Part A ", "done A")]
+    t.type("Background alpha")
+    t.key("Enter", wait=0)
+    t.until("Part A")
+    t.key("C-x", wait=0.7)
+    ok("Ctrl-X backgrounds a working thread", "What shall we do" in t.flat(), t.screen())
+    Model.replies[:] = [("Part B ", "done B")]
+    t.type("Background beta")
+    t.key("Enter", wait=0)
+    t.until("Part B")
+    t.key("C-x", wait=0.7)
+    ok("two backgrounded threads return to a clean Start", "What shall we do" in t.flat(), t.screen())
+    t.key("C-x", wait=0.7)
+    s = t.screen()
+    ok("Ctrl-X with two backgrounded threads opens the switcher listing both",
+       "Background & active threads" in t.flat() and "background-alpha" in s and "background-beta" in s, s)
+    t.key("Enter", wait=0.8)
+    ok("Enter restores the selected background thread", "Say something to background-beta" in t.flat(), t.screen())
+    Model.hold.set()
+    ok("the restored thread finishes", t.until(r"done [AB]", 20) is not None, t.screen())
+    t.close()
+
+    # 5. Multiline input and interactive @file completion.
+    # A thread that was neither archived nor renamed in step 3 keeps its name.
+    keeper = next(n for n in (first_name, look_name) if n != archived and n in listed())
+    open(h.work + "/alpha_file.rs", "w").write("fn main() {}\n")
+    open(h.work + "/alpha_other.rs", "w").write("fn other() {}\n")
+    t = Window(h, desk=False)
+    t.until("What shall we do")
+    t.type(f"/show {keeper}")
+    t.key("Enter", wait=0.6)
+    t.until("Edited.|Found it.")
+    n = Model.asked
+    t.type("line one\\")
+    t.key("Enter", wait=0.3)
+    t.type("line two")
+    s = t.screen()
+    ok("a trailing backslash and Enter start a second line, without sending",
+       re.search(r"(?m)^% line one$", s) and "line two" in s and Model.asked == n, s)
+    t.key("C-u", "C-u", "BSpace", "C-u", wait=0.3)
+    ok("clearing the multiline draft leaves nothing to send",
+       "line one" not in t.screen() and "line two" not in t.screen(), t.screen())
+    t.type("see @alpha", wait=0.3)
+    t.key("Down", wait=0.2)
+    t.key("Tab", wait=0.3)
+    ok("Down then Tab completes @alpha to the second file", "@alpha_other.rs" in t.screen(), t.screen())
+    t.close()
+
+    # 6. Established-thread workflow: choose role, delegate to an explicitly selected worker,
+    # background/restore while working, and inspect which model actually ran and its exact cost.
+    json.dump(
+        {"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True, "provider_only": ["acme"]},
+        open(conf + "routes/paid-worker.json", "w"),
+    )
+    json.dump(
+        {"routes": ["mock", "paid-worker"], "subagents": ["paid-worker"], "view": {"read": ["."]}},
+        open(conf + "roles/delegator.json", "w"),
+    )
+    Model.cost = 0.25
+    t = Window(h, desk=False)
+    t.until("What shall we do")
+    t.type("/role delegator", wait=0.3)
+    t.key("Enter", wait=0.4)
+    ok("role delegator is selected for the established-thread workflow", "role delegator" in t.flat(), t.screen())
+    Model.replies[:] = ["Initial lead reply."]
+    t.type("Established delegation thread")
+    t.key("Enter", wait=0)
+    ok("established thread completes its first turn", t.until("Initial lead reply\\.") is not None, t.screen())
+    Model.hold.clear()
+    Model.to["Check alpha_file.rs"] = [("Worker scanning ", "Worker checked alpha_file.rs.")]
+    Model.replies[:] = ["Lead synthesized worker findings."]
+    t.type("/with paid-worker Check alpha_file.rs", wait=0.3)
+    t.key("Enter", wait=0)
+    ok("explicit /with worker starts on the established thread", t.until("subagent|paid-worker") is not None, t.screen())
+    t.key("C-x", wait=0.6)
+    ok("Ctrl-X backgrounds the delegating thread cleanly", "What shall we do" in t.flat(), t.screen())
+    Model.hold.set()
+    # Wait for the live event-driven background follower to report completion, then restore via Ctrl-X.
+    ok(
+        "backgrounded delegating thread updates live to finished on Start",
+        t.until("established-delegation +finished", 15) is not None,
+        t.screen(),
+    )
+    t.key("C-x", wait=0.5)
+    if "Background & active threads" in t.flat():
+        t.key("Enter", wait=0.6)
+    ok("restoring the delegating thread shows the lead synthesis", t.until("Lead synthesized worker findings\\.", 15) is not None, t.screen())
+    s_restored = t.screen()
+    ok(
+        "restored thread reports which model ran on the worker and the exact total cost",
+        "paid-mock" in s_restored and "$0.25" in s_restored,
+        s_restored,
+    )
+    t.type("/subagents", wait=0.2)
+    t.key("Enter", wait=0.4)
+    ok("/subagents shows the worker model and exact cost", "paid-mock" in t.flat() and "$0.25" in t.flat(), t.screen())
+    t.key("Left", wait=0.3)
+    t.type("/cost established-delegation", wait=0.2)
+    t.key("Enter", wait=0.4)
+    ok("/cost reports the exact $0.25 settled total and subagent attribution", "$0.25" in t.flat() and "Subagents" in t.flat(), t.screen())
+    Model.to.clear()
+    t.close()
+    shutil.rmtree(h.dir)
+
+
 def main(parts):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -3688,7 +3915,7 @@ def main(parts):
 
 
 # Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
-PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3", "phase4"]]
+PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3", "phase4", "daily_driver"]]
 
 if __name__ == "__main__":
     if sys.argv[2:]:
