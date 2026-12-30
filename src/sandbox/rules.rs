@@ -71,8 +71,8 @@ pub(super) fn is_protected(name: &str) -> bool {
 /// beginning. Every other file whose name begins with one of these names, followed by anything but
 /// a letter, is also hidden, because it is probably a copy or a variant, such as `.env.local`,
 /// `.env~` or `id_rsa_work`. These lists determine both the rules for the sandbox and `is_hidden`.
-/// They are described in the README. Shared beginnings are not repeated, because this makes the
-/// sandbox noticeably faster.
+/// The manual and `docs/design/security.md` describe the rules and their gaps. Shared beginnings
+/// are not repeated, because this makes the sandbox noticeably faster.
 pub(super) const SECRET_FILES: [&str; 8] = [
     "env",
     "envrc",

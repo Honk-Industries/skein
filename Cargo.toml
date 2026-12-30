@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository = "https://github.com/honk-industries/skein"
 publish = false # the name belongs to another crate on crates.io
-description = "A small agent runtime that tells you the truth about what it did"
+description = "Unix agent runtime for software engineering and research"
 
 [workspace]
 members = ["app", "shared"]
