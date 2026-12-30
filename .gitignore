@@ -23,6 +23,7 @@ credentials/
 scratch/
 bench-out/
 tmp/
+ats/
 
 # Language build outputs (future phases)
 target/
