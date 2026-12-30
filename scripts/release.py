@@ -60,10 +60,24 @@ def licences(tree, env, target):
             continue
         out.append(f"\n{'=' * 78}\n{p['name']} {p['version']}: {p['license'] or 'see below'}\n{p['repository'] or ''}\n")
         folder = Path(p["manifest_path"]).parent
-        texts = sorted(f for f in folder.iterdir() if f.is_file() and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", f.name))
+        texts = sorted(
+            (
+                f
+                for f in folder.rglob("*")
+                if f.is_file()
+                and re.match(
+                    r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)",
+                    f.name,
+                )
+            ),
+            key=lambda f: str(f.relative_to(folder)),
+        )
         if not texts:
             out.append("\n(it brings no text of its own)\n")
-        out += [f"\n--- {f.name}\n{f.read_text(encoding='utf-8', errors='replace').strip()}\n" for f in texts]
+        out += [
+            f"\n--- {f.relative_to(folder)}\n{f.read_text(encoding='utf-8', errors='replace').strip()}\n"
+            for f in texts
+        ]
     return "".join(out)
 
 

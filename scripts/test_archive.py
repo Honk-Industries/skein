@@ -105,7 +105,14 @@ def check(archive):
         code, out, err = skein("config")
         ok("skein config creates the settings", (home / ".config/skein/roles").is_dir(), out + err)
         ok("man finds the manual", "skein" in subprocess.run(["man", "-M", str(local / "share/man"), "-w", "skein"], env=env, capture_output=True, text=True).stdout or not shutil.which("man"))
-        ok("the archive contains the third-party licenses", "ring" in (local / "share/doc/skein/THIRD-PARTY").read_text())
+        third_party = (local / "share/doc/skein/THIRD-PARTY").read_text()
+        ok(
+            "the archive contains the third-party licenses and nested notices",
+            "ring 0.17.14" in third_party
+            and "--- src/polyfill/once_cell/LICENSE-MIT" in third_party
+            and "--- third_party/fiat/LICENSE" in third_party
+            and "fiat-crypto authors" in third_party,
+        )
         ok("the programs contain no build paths", not any(w in p.read_bytes() for w in (b"/Users/", b"/home/runner", b"skein-release-") for p in (local / "bin").iterdir()))
 
         # Files that the user already had before the upgrade.
