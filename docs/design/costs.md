@@ -42,7 +42,10 @@ The rule for failed requests to a local model needed four corrections:
 1. At first, every failed request had an unknown cost, even to a model on the same computer. This was confusing and made real unknown costs less noticeable.
 2. Failed local requests were then counted as zero. A review pointed out that a local address can be a proxy for a metered provider.
 3. The next version treated failures as unknown once a local route in the thread had reported a cost. This was still wrong for the first request of a thread.
-4. The current rule requires positive evidence: Skein records a failed request to a `local` route as zero only after local routes have answered in this thread exclusively without charge.
+4. Skein uses earlier free replies to estimate some incomplete local responses.
+   It never applies that inference to HTTP 429 or 503. A proxy can charge for
+   a later attempt even when earlier requests were free. Only verified zero
+   cost for the current attempt permits an automatic retry.
 
 Two further places had not been updated, and one test expected the wrong result. Every wrong version erred toward zero.
 

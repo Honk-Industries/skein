@@ -248,6 +248,24 @@ const MAX_RETRY_DELAY: u64 = 60;
 /// shorter.
 const MIN_TIME_AFTER_DELAY: u64 = 30;
 
+/// The provider has already checked the HTTP status and retry headers.
+fn retry_pause(
+    billing: &BillingOutcome,
+    busy: Option<usize>,
+    asked: u64,
+    left: Duration,
+    timeout: u64,
+) -> Option<u64> {
+    if !matches!(billing, BillingOutcome::VerifiedZero { .. }) {
+        return None;
+    }
+    let default = *RETRY_DELAYS.get(busy?)?;
+    let delay = if asked == 0 { default } else { asked };
+    (delay <= MAX_RETRY_DELAY
+        && Duration::from_secs(delay + MIN_TIME_AFTER_DELAY.min(timeout)) <= left)
+        .then_some(delay)
+}
+
 /// Sleep for the retry delay, and stop early if the user stops the thread.
 fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     let until = Instant::now() + Duration::from_secs(seconds);
@@ -364,8 +382,8 @@ fn call_model(
         trigger_sigkill();
     }
 
-    // An incomplete response from a model whose earlier responses were all free of charge is also
-    // counted as free.
+    // A local proxy can bill an overload response even after a free request.
+    // Never use earlier costs to authorize a retry or price a busy response.
     let bare = reply.status == ReplyStatus::Refused || reply.raw.is_empty();
     if let BillingOutcome::Unknown {
         reason,
@@ -374,6 +392,7 @@ fn call_model(
     {
         if (bare || reason == NO_ANSWER)
             && cfg.route.billing == Billing::Local
+            && !matches!(reply.http_status, Some(429 | 503))
             && Spend::local_is_free(journal.thread())
         {
             reply.billing = BillingOutcome::VerifiedZero {
@@ -430,19 +449,10 @@ fn call_model(
     }
 
     if let Some(asked) = reply.again_in.take() {
-        // Retry only if the failed attempt was free of charge. Otherwise the user decides.
-        let free = cfg.route.billing == Billing::Local
-            || matches!(reply.billing, BillingOutcome::VerifiedZero { .. });
-        let pause = busy
-            .and_then(|n| RETRY_DELAYS.get(n))
-            .map(|p| if asked > 0 { asked } else { *p });
         let left = over.map_or(Duration::MAX, |o| {
             o.saturating_duration_since(Instant::now())
         });
-        let fits = |p: u64| {
-            Duration::from_secs(p + MIN_TIME_AFTER_DELAY.min(cfg.route.timeout_seconds)) <= left
-        };
-        reply.again_in = pause.filter(|p| free && *p <= MAX_RETRY_DELAY && fits(*p));
+        reply.again_in = retry_pause(&reply.billing, busy, asked, left, cfg.route.timeout_seconds);
         if asked > MAX_RETRY_DELAY {
             let said = reply
                 .error
@@ -1515,3 +1525,31 @@ pub const NOTHING: &str = "nothing to retry: this thread is waiting for a questi
 
 /// The application sent the same request twice.
 pub const ALREADY_ACCEPTED: &str = "this request was already accepted and was not repeated";
+
+// DESIGN.md REQ-07 REQ-08 REQ-09
+#[test]
+fn only_verified_free_attempts_can_retry_within_the_turn_budget() {
+    let free = BillingOutcome::VerifiedZero {
+        reason: "no response started".into(),
+    };
+    let pause = |bill: &BillingOutcome, n, wait, seconds| {
+        retry_pause(bill, n, wait, Duration::from_secs(seconds), 90)
+    };
+    for (n, delay) in [2, 5, 15].into_iter().enumerate() {
+        assert_eq!(pause(&free, Some(n), 0, 100), Some(delay));
+    }
+    assert_eq!(pause(&free, Some(0), 1, 31), Some(1));
+    assert_eq!(pause(&free, Some(0), 1, 30), None);
+    assert_eq!(pause(&free, Some(3), 1, 100), None);
+    assert_eq!(pause(&free, None, 1, 100), None);
+    assert_eq!(pause(&free, Some(0), 61, 100), None);
+    for bill in [
+        crate::provider::unknown_cost(Api::Chat, "http_error_429"),
+        BillingOutcome::NotMetered,
+        BillingOutcome::Settled {
+            cost_picos: PicoUsd::ZERO,
+        },
+    ] {
+        assert_eq!(pause(&bill, Some(0), 1, 100), None);
+    }
+}

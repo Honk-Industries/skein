@@ -2240,22 +2240,15 @@ def editing(url):
     t.key("Tab", wait=0.4)
     ok("Tab leaves words that are not paths unchanged", re.search("% Is it either/or *$", t.screen(), re.M), t.screen())
     t.key("C-u", wait=0.2)
-    # A local model that is temporarily busy, for example while loading.
+    # Even after earlier free replies, a local proxy may have charged this request.
     n = Model.asked
-    Model.replies[:] = ["BUSY", "Here I am."]
+    Model.replies[:] = ["BUSY", "Unexpected automatic retry."]
     t.type("Are you there?")
     t.key("Enter", wait=0)
-    ok("a busy provider is retried after a delay, and the thread shows it", t.until("busy\\s+HTTP 429\\. Retrying in 2 s\\.") and Model.asked == n + 1, t.screen())
-    ok("the status row shows that Skein is waiting for the provider", t.until("waiting for the provider", 1.5), t.screen())
-    ok("work continues after a successful retry", t.until("Here I am\\.") and Model.asked == n + 2 and "failed" not in t.flat(), t.screen())
-    Model.replies[:] = ["BUSY"]
-    t.type("And now?")
-    t.key("Enter", wait=0)
-    t.until("And now\\?(.|\n)*busy")
-    t.key("C-c", "C-c", wait=0.1)
-    stopped = t.until("And now\\?(.|\n)*You stopped it")
+    ok("a local overload reports the refusal", t.until("HTTP 429"), t.screen())
     time.sleep(2.2)
-    ok("the user can stop the thread during the delay", stopped and Model.asked == n + 3, t.screen())
+    ok("an ambiguous refusal needs an explicit retry", Model.asked == n + 1 and "Retrying in" not in t.flat(), t.screen())
+    Model.replies.clear()
     t.type("/undo")
     ok("a single matching command is described in full", "shows what undo would revert" in t.flat() or "revert it after confirmation" in t.flat(), t.screen())
     t.key("C-u")

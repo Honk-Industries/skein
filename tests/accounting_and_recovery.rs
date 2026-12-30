@@ -1276,14 +1276,16 @@ fn rejection_keeps_the_provider_message_and_unknown_cost() {
     }
 }
 
-/// A local proxy can forward requests to a paid provider. Failed requests are free only if previous
-/// requests were answered at no cost, and not once a price has been reported.
+/// A previous free reply cannot establish the cost of a local overload refusal.
+// DESIGN.md REQ-08 COST-02
 #[test]
-fn failed_local_request_is_free_only_if_previous_ones_were() {
+fn local_overload_cost_stays_unknown_even_after_free_replies() {
     let root = TestDir::new("proxy");
     // Rejected, disconnected before the price, an error in place of an answer, and a truncated
     // response.
     let failures = [
+        ("429 Busy", "no"),
+        ("503 Busy", "no"),
         ("500 No", "no"),
         ("200 OK", r#"{"choices": [{"message": {"content": "Half"#),
         (
@@ -1329,7 +1331,12 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
             unknown.push(spend(&thread).unknown);
         }
         answers.join().unwrap();
-        assert_eq!(unknown, [1, 1, 1, 1, 2], "{failure:?}");
+        let expected = if matches!(failure.0, "429 Busy" | "503 Busy") {
+            [1, 1, 2, 2, 3]
+        } else {
+            [1, 1, 1, 1, 2]
+        };
+        assert_eq!(unknown, expected, "{failure:?}");
     }
 }
 

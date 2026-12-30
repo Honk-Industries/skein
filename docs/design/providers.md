@@ -18,7 +18,12 @@ The setting `request` passes additional parameters to a provider. Parameters tha
 
 ## Retries
 
-One step sends one request with one exception. Skein retries a local model request after HTTP 429 or 503, and an OpenRouter request after HTTP 503, up to three times after a delay, subject to the provider, delay, turn-limit, and stop conditions in `DESIGN.md`. The retry decision treats every local route as free of charge. OpenRouter HTTP 429 is recorded as an unknown cost and is not retried automatically because the attempt may have been billed. A lost response is never retried automatically because it may have been billed and the model may have completed it.
+Each step sends one request, except for the retries permitted by `DESIGN.md`.
+Skein retries an eligible OpenRouter HTTP 503 response up to three times.
+Local HTTP 429 and 503 responses and OpenRouter HTTP 429 responses lack
+proof that the attempt incurred no charge. Skein records their cost as
+unknown and leaves the retry decision to the user. A lost response also
+requires a manual retry.
 
 ## ChatGPT subscriptions
 

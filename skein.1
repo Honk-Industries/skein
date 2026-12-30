@@ -2161,8 +2161,10 @@ OpenRouter HTTP 408, 429, and non-503 5xx responses are classified as
 .Sq unknown
 and are not retried automatically.
 .Pp
-If OpenRouter reports HTTP 503, or a model on this computer reports HTTP 429 or
-503,
+A local service may forward requests to a paid provider.
+Local HTTP 429 and 503 responses have unknown cost and require a manual retry.
+.Pp
+If OpenRouter reports HTTP 503 and the attempt incurred no charge,
 .Nm
 retries up to three times in a row, after the delay requested by the provider or
 after 2, 5, and 15 seconds.

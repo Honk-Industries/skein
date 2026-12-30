@@ -12,7 +12,7 @@ Skein is built around a few hard rules:
 
 - Costs are reported by the provider, recorded as zero with a documented reason, counted against a subscription, or marked `unknown`. Skein never turns a price-table estimate into a bill and never prints an unknown cost as `$0`.
 - Nothing runs behind your back. There is no background daemon, no model-generated thread title, and no silent switch to another model. Active turns finish on their own if you close the window; idle threads hold zero processes and burn zero CPU.
-- Actions do not repeat by accident. Skein writes an intent record before running a request or command and writes the receipt afterwards. Local HTTP 429 and 503 errors and OpenRouter HTTP 503 errors retry up to three times when retry exclusions do not apply. OpenRouter HTTP 429 errors and lost or ambiguous outcomes stay `unknown` until retried by hand.
+- Actions do not repeat by accident. Skein writes an intent record before running a request or command and writes the receipt afterwards. Skein retries an eligible OpenRouter HTTP 503 response up to three times after verifying zero cost. Local HTTP 429 and 503 responses, OpenRouter HTTP 429 responses, and lost replies require a manual retry.
 - History stays verifiable. Each model request records its `request_sha256` and prompt version in the journal, so old requests remain byte-for-byte reproducible across Skein upgrades and host tool changes.
 - Rules fail closed. If Skein cannot enforce a sandbox rule, route pin, or permission boundary, it refuses to run.
 

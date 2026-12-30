@@ -803,10 +803,10 @@ fn deepseek_receives_the_reasoning_of_every_response() {
     );
 }
 
-/// Only an explicit overload response is retried, a few times, and only if this costs nothing.
+/// A local address does not establish the cost of an overload response.
 // DESIGN.md REQ-07 REQ-08 REQ-09 REQ-10
 #[test]
-fn busy_provider_is_retried_but_a_lost_response_is_not() {
+fn local_overload_never_retries_an_unverified_charge() {
     let dir = Dir::new();
     let no = |status: u16, more: &str| {
         (
@@ -847,18 +847,16 @@ fn busy_provider_is_retried_but_a_lost_response_is_not() {
         );
         (done.map(|d| d.assistant_text), waits)
     };
-    // Even in a turn that is limited to one request.
-    let (said, waits) = run("busy", "local", vec![no(503, soon), no(429, soon), yes()]);
-    assert_eq!(
-        (said.unwrap().as_str(), waits),
-        ("ok", vec![Some(1), Some(1), None])
-    );
-    // The response does not specify a time.
-    let (said, waits) = run("mute", "local", vec![no(503, ""), yes()]);
-    assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(2), None]));
-    let (said, waits) = run("always", "local", vec![no(429, soon)]);
-    assert!(said.unwrap_err().contains("HTTP 429: slow down"));
-    assert_eq!(waits, [Some(1), Some(1), Some(1), None]);
+    for status in [429, 503] {
+        for headers in ["", soon] {
+            let name = format!("busy-{status}-{}", headers.len());
+            let (said, waits) = run(&name, "local", vec![no(status, headers), yes()]);
+            assert!(said
+                .unwrap_err()
+                .contains(&format!("HTTP {status}: slow down")));
+            assert_eq!(waits, [None]);
+        }
+    }
     let (said, waits) = run(
         "long",
         "local",
@@ -886,10 +884,10 @@ fn busy_provider_is_retried_but_a_lost_response_is_not() {
     }
 }
 
-/// The limits of a role also apply to retries.
+/// Remaining time and request capacity cannot authorize an unverified retry.
 // DESIGN.md REQ-08 COST-04
 #[test]
-fn retries_respect_the_turn_limits() {
+fn spare_request_capacity_does_not_authorize_a_local_retry() {
     let dir = Dir::new();
     let busy = || ("503 X\r\nretry-after: 1".to_string(), String::new());
     let run = |name: &str, timeout: u64, limits: Value| {
@@ -906,7 +904,7 @@ fn retries_respect_the_turn_limits() {
     };
     assert_eq!(
         run("two", 90, json!({"max_requests": 2, "max_tool_calls": 4})),
-        2
+        1
     );
     // A retry is not attempted when too little time would remain for an answer.
     assert_eq!(
@@ -982,11 +980,10 @@ fn rejection_is_free_only_at_openrouter() {
     }
 }
 
-/// Metered HTTP 429s without proof of no charge must record unknown cost and must not auto-retry,
-/// generic 402s must not retry, and local busy retries on 429/503 must remain intact.
+/// A refusal without proof of zero cost leaves one unknown receipt.
 // DESIGN.md REQ-07 REQ-08 COST-02
 #[test]
-fn metered_429_and_402_do_not_auto_retry_and_record_unknown_cost() {
+fn ambiguous_refusals_stay_unknown_on_metered_and_local_routes() {
     let openrouter_route = RunConfig::parse_strict_json(
         &json!({
             "route": {
@@ -1024,10 +1021,16 @@ fn metered_429_and_402_do_not_auto_retry_and_record_unknown_cost() {
         )
     };
 
-    for (name, status) in [("metered-429", 429u16), ("metered-402", 402u16)] {
+    for (billing, status) in [
+        ("metered", 429u16),
+        ("metered", 402),
+        ("local", 429),
+        ("local", 503),
+    ] {
+        let name = format!("{billing}-{status}");
         let (url, seen) = serve_each(vec![refusal(status, "\r\nretry-after: 1"), ok_reply()]);
-        let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "metered"}});
-        let thread = dir.0.join(name);
+        let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": billing}});
+        let thread = dir.0.join(&name);
         let err = ask(&cfg, "hi", &thread).unwrap_err();
         assert!(err.contains(&format!("HTTP {status}")), "{name}: {err}");
         assert_eq!(
@@ -1058,14 +1061,6 @@ fn metered_429_and_402_do_not_auto_retry_and_record_unknown_cost() {
             receipts[0].billing
         );
     }
-
-    // Local 429 busy retries remain intact.
-    let (url, seen) = serve_each(vec![refusal(429, "\r\nretry-after: 1"), ok_reply()]);
-    let cfg = json!({"route": {"base_url": url, "model": "mock", "billing": "local"}});
-    let thread = dir.0.join("local-429");
-    let done = ask(&cfg, "hi", &thread).unwrap();
-    assert_eq!(done.assistant_text, "ok");
-    assert_eq!(seen.lock().unwrap().len(), 2, "local 429 must still retry");
 }
 
 #[test]

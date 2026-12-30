@@ -1081,19 +1081,26 @@ fn subagent_context_is_rebuilt_from_the_journal() {
     );
 }
 
-/// A retry because of a busy provider is not a command requested by the model.
+/// Even a reserved final request needs proof of no charge before retrying.
+// DESIGN.md REQ-08
 #[test]
-fn provider_retries_do_not_block_commands() {
+fn local_overload_stops_at_the_reserved_final_request() {
     let (url, seen) = serve();
     let home = Home::new(&url);
     home.role("look", json!({"limits": {"max_requests": 4}}));
     let o = home.skein(&["ask", "-n", "t", "BUSY"]);
-    assert_eq!(text(&o.stdout).trim(), "what I have so far", "{o:?}");
-    let all = seen.lock().unwrap().clone();
-    assert!(
-        all.len() == 4 && all.iter().all(|b| b["tool_choice"].is_null()),
+    assert!(!o.status.success(), "{o:?}");
+    let all = seen.lock().unwrap();
+    assert_eq!(
+        all.iter()
+            .filter(|b| b["messages"]
+                .to_string()
+                .contains("Provide your final answer now"))
+            .count(),
+        1,
         "{all:?}"
     );
+    assert!(all.iter().all(|b| b["tool_choice"].is_null()), "{all:?}");
 }
 
 // DESIGN.md SUB-08
