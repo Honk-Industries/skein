@@ -106,12 +106,18 @@ class ReleaseSafetyTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_verification_checks_the_selected_commit_in_isolation(self):
-        # Use a local repository and a tiny gate. No application tests run recursively.
+        # Use a local repository and a tiny gate emitting valid structured JSON.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "scripts").mkdir()
             gate = root / "scripts/check.py"
-            gate.write_text("from pathlib import Path\nassert not Path('ignored').exists()\n")
+            passing_checks = [{"name": n, "status": "passed"} for n in release.REQUIRED_RELEASE_CHECKS]
+            gate.write_text(
+                "import json\nfrom pathlib import Path\n"
+                "assert not Path('ignored').exists()\n"
+                f"print(json.dumps({{'ok': True, 'interrupted': False, 'checks': {passing_checks!r}}}))\n",
+                encoding="utf-8",
+            )
             (root / ".gitignore").write_text("ignored\n")
             (root / "ignored").touch()
             (root / "skein.1").write_text("manual\n")
@@ -125,27 +131,42 @@ class ReleaseSafetyTests(unittest.TestCase):
             git("commit", "-qm", "initial")
             commit = release.release_commit(root)
             checks = []
-            real_run = subprocess.run
+            real_verify = release._run_verification_cmd
 
-            def observe(cmd, **kwargs):
-                if cmd[0] in ("mandoc", sys.executable):
-                    tree = kwargs["cwd"]
-                    self.assertNotEqual(tree, root)
-                    self.assertEqual(release.release_commit(tree), commit)
-                    self.assertTrue(kwargs["check"])
-                    checks.append(cmd)
-                    if cmd[0] == "mandoc":
-                        return subprocess.CompletedProcess(cmd, 0)
-                return real_run(cmd, **kwargs)
+            def observe(cmd, cwd):
+                self.assertNotEqual(cwd, root)
+                self.assertEqual(release.release_commit(cwd), commit)
+                checks.append(cmd)
+                return real_verify(cmd, cwd)
 
             with (mock.patch.object(release.shutil, "which", return_value="mandoc"),
-                  mock.patch.object(release.subprocess, "run", side_effect=observe)):
+                  mock.patch.object(release, "_run_verification_cmd", side_effect=observe)):
                 release.run_release_verification(commit, root)
-                self.assertEqual(checks, [["mandoc", "-T", "lint", "skein.1"], [sys.executable, "scripts/check.py"]])
+                self.assertEqual(checks, [[sys.executable, "-B", "scripts/check.py", "--json"]])
                 git("commit", "--allow-empty", "-qm", "moved")
                 with self.assertRaisesRegex(SystemExit, "main changed"):
                     release.run_release_verification(commit, root)
-                self.assertEqual(len(checks), 2)
+                self.assertEqual(len(checks), 1)
+
+    def test_release_verification_rejects_incomplete_skipped_interrupted_or_malformed_reports(self):
+        complete = [{"name": n, "status": "passed"} for n in release.REQUIRED_RELEASE_CHECKS]
+        # Baseline valid report passes.
+        release._validate_verification_report(json.dumps({"ok": True, "interrupted": False, "checks": complete}))
+
+        # Reject invalid JSON, ok=False, interrupted=True, missing mandatory check, duplicates, or non-passed check.
+        bad_payloads = [
+            ("invalid json", "not json", "invalid JSON"),
+            ("ok false", json.dumps({"ok": False, "interrupted": False, "checks": complete}), "did not pass cleanly"),
+            ("interrupted true", json.dumps({"ok": True, "interrupted": True, "checks": complete}), "did not pass cleanly"),
+            ("missing mandatory check", json.dumps({"ok": True, "interrupted": False, "checks": [c for c in complete if c["name"] != "shared_tests"]}), "omitted mandatory check"),
+            ("duplicate check", json.dumps({"ok": True, "interrupted": False, "checks": complete + [{"name": "fmt", "status": "passed"}]}), "duplicate check entry"),
+            ("skipped check", json.dumps({"ok": True, "interrupted": False, "checks": [{"name": c["name"], "status": "skipped" if c["name"] == "manual" else "passed"} for c in complete]}), "did not pass"),
+            ("failed extra check", json.dumps({"ok": True, "interrupted": False, "checks": complete + [{"name": "crate_tests_extra", "status": "failed"}]}), "did not pass"),
+        ]
+        for label, raw, pattern in bad_payloads:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(SystemExit, pattern):
+                    release._validate_verification_report(raw)
 
     def test_failed_checks_prevent_builds_and_publication(self):
         for dry_run in (True, False):
