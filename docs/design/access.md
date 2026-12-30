@@ -121,7 +121,7 @@ $ skein fork -b 3 parser              # only branch the history
 
 ## Approved guarantee text
 
-This text is quoted for the record and is not in force. Each stage copies the rules that it implements into `DESIGN.md`, starting with stage 3. The uppercase keywords have the meanings defined by BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) once a rule is in `DESIGN.md`.
+This text is quoted for the record and is not in force. Each stage moves the rules that it implements into `DESIGN.md`, with tests that cite their IDs, starting with stage 3. A link then replaces the moved text here. The uppercase keywords have the meanings defined by BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) once a rule is in `DESIGN.md`.
 
 - **PERM-01** Only the user's own settings, commands or confirmation MAY increase a thread's access.
 - **PERM-02** A project MAY supply only prompt text, which the user MUST select or allow by name.
@@ -134,9 +134,9 @@ This text is quoted for the record and is not in force. Each stage copies the ru
 - **PERM-09** Skein MUST list every increase in access and obtain consent before applying it. A typed command is consent only to the increases it names.
 - **PERM-10** Consent MUST cover only the change and thread state shown. If either differs, Skein MUST NOT apply it.
 
-SUB-01, SUB-07, TOOL-02, WEB-01 and SRCH-01 say "the thread's access" instead of "role". The owner reviews their exact wording before stage 3.
+CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 say "the thread's access" instead of "role". The owner reviews their exact wording before stage 3.
 
-CMD, JRN, COST, CTX, DEL, WORK, and WEB-02 to WEB-09 stay unchanged.
+The rules in JRN, COST, CTX, DEL, and WORK, and WEB-02 to WEB-09, stay unchanged. In CMD, only CMD-01 changes its wording, because it refers to roles.
 
 ## Removals
 
@@ -155,7 +155,7 @@ CMD, JRN, COST, CTX, DEL, WORK, and WEB-02 to WEB-09 stay unchanged.
 
 Each stage passes `scripts/check.sh`, updates the manual and `json.md` for what it changes, and receives an independent review before it is pushed. A model reviewer requires the owner's approval. No release before stage 5.
 
-1. **One comparison.** The `Access` type and `src/access.rs`. Failing tests first for two defects: `/role` forks without listing increases, and `Shift-Tab` calls a lower limit an increase. The comparison test becomes required in `check.sh`.
+1. **One comparison.** The `Access` type and `src/access.rs`. Regression tests cover two defects: `/role` forks without listing increases, and `Shift-Tab` calls a lower limit an increase. Existing fixes are verified and moved to the shared comparison. The comparison test becomes required in `check.sh`.
 2. **Complete record.** Store `Access`, with a thread made by v0.5.0 against a mock provider, without personal data, as a fixture that must open and verify its hash chain. Test that a pending command never runs under wider access for every `Access` field, not only paths. Permission answers become typed; the old `granted` field stays readable.
 3. **Change in place.** `skein set` with `-j`, stop-then-reduce, the fork and `-C` rules, the history note with a new prompt version. The application switches from `fork -r` to `skein set` here, and only then does `fork -r` go. Tests kill the process at each step.
 4. **Roles without authority.** New format, prompt-only subagent roles, no `like`, no per-role provider lists. `skein config` shows converted files as a diff, including each renamed limit, and writes only after confirmation.
@@ -164,15 +164,22 @@ Each stage passes `scripts/check.sh`, updates the manual and `json.md` for what 
 
 The release notes will say that v0.5.0 refuses threads changed by 0.6.0. Removing custom executable tools stays a separate change afterwards.
 
-## Notes for implementation
+## Performance
 
-These notes were added after the approval. They clarify the design and do not change the approved guarantee text.
+Correctness, security, and accurate accounting take precedence, as `DESIGN.md` states. Within those limits, the redesign must not undo the improvements in the [performance review](performance.md), and it should remove work.
 
-### Before starting
+- **One pass over the journal:** `Thread::terms` searches backward through the records at each call, and `Thread::next` searches again. The current and earlier access should be derived once during replay and reused while the journal is unchanged.
+- **One resolution of settings:** a thread continues from its journal, so it does not need to resolve its role. Removing `like`, per-role route lists, and specialist intersections also removes the repeated role and route resolution that the review lists as remaining work.
+- **No process for a comparison:** the engine reports a thread's current access in the document that the application already reads. Marking a choice with `Shift-Tab` starts no process and does not read the journal again.
+- **Linear comparison:** `Access::diff` takes time proportional to the sizes of the two values, except for path containment, where the lists are short.
+- **Fewer uncached tokens:** the access note keeps the request prefix unchanged when files or limits change. This affects cost, energy, and time, and the three are measured separately.
+- **Idle use stays at zero:** access changes need no daemon, timer, or polling.
 
-- The approval covers the design, not the start of the work. The owner starts it explicitly.
-- Commits `5ba4a09` and `774924a` address the two defects that stage 1 names. Stage 1 verifies them and builds on them. The `Access` type and the single comparison remain to be done.
-- Live model requests, including a review by a model, require the owner's approval.
+Stages 2, 3, and 5 are compared with release builds of the preceding commit: replay of a large journal, `skein list`, `show -j`, start of a turn, and a switch in the application. Tests count journal reads and process starts instead of asserting times. A slower result is explained or fixed before the next stage.
+
+## Open questions and risks
+
+These points were added after the approval. They do not change the approved guarantee text.
 
 ### Details to settle
 
@@ -181,7 +188,8 @@ These notes were added after the approval. They clarify the design and do not ch
 - **Time limits:** roles store seconds, and the example uses minutes. Some values cannot be converted exactly. Keeping seconds avoids this.
 - **Stages 2 and 3:** roles keep their authority until stage 4. From stage 2, the recorded access already takes precedence over a later edit of the role.
 - **"This turn" in stage 6:** a message queued during a turn joins that turn. The permission therefore ends with the turn, not with the next message.
-- **Missing text:** the new wording of SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 is not written. The owner reviews it before stage 3.
+- **Missing text:** the new wording of CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 is not written. The definition of "Role", REQ-05, and the architecture sections about permissions, roles, and routes also need review. The owner reviews all of it before stage 3.
+- **Rule numbers:** the new PERM-04 states a different rule, and `DESIGN.md` forbids reusing a retired ID. The proposal is to retire PERM-04 and give the new rule the next unused number. PERM-02, PERM-03, and PERM-06 keep their subjects and numbers. The owner decides this with the missing text.
 
 ### Unverified assumptions
 
