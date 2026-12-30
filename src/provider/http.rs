@@ -180,6 +180,7 @@ pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
             .filter_map(|l| l.trim().strip_prefix("data:"));
         cut(&reply.text)
             || cut(&reply.raw)
+            || reply.items.iter().any(|item| any(item, &cut))
             || events.any(|e| serde_json::from_str(e).is_ok_and(|v| any(&v, &cut)))
     };
     if reply.status != ReplyStatus::Completed && ends_in_it() {
@@ -354,5 +355,12 @@ mod tests {
 
         reply.raw = "{\"ok\":true}".to_string();
         assert!(!reply_contains_key(&reply, key));
+
+        // An interrupted response whose reasoning ends within the key.
+        reply.items =
+            vec![serde_json::json!({"type": "reasoning_content", "text": "It is sk-test-12"})];
+        assert!(!reply_contains_key(&reply, key));
+        reply.status = ReplyStatus::Incomplete;
+        assert!(reply_contains_key(&reply, key));
     }
 }
