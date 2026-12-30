@@ -482,13 +482,43 @@ fn is_loopback_base_url(url: &str) -> bool {
     else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Reject userinfo (`user@host`), backslashes, and whitespace unconditionally so a crafted
+    // authority like `http://127.0.0.1:80@evil.example/` can never bypass the loopback tripwire.
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((h, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        let port = match tail {
+            "" => None,
+            s => {
+                let Some(p) = s.strip_prefix(':') else {
+                    return false;
+                };
+                Some(p)
+            }
+        };
+        (h, port)
     } else {
-        authority.split(':').next().unwrap_or("")
+        match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
     };
-    matches!(host, "127.0.0.1" | "::1" | "localhost")
+    if let Some(p) = port {
+        if p.is_empty() || p.parse::<u16>().is_err() {
+            return false;
+        }
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -526,6 +556,21 @@ mod tests {
         let streamed = request_body_with(&params, "messages", &messages).unwrap();
         let via_value = request_body(&params, "messages", json!(messages)).unwrap();
         assert_eq!(streamed, via_value);
+    }
+
+    #[test]
+    fn loopback_tripwire_rejects_userinfo_bypasses_and_hostnames() {
+        assert!(is_loopback_base_url("http://127.0.0.1:8080/v1"));
+        assert!(is_loopback_base_url("http://127.0.0.1/v1"));
+        assert!(is_loopback_base_url("http://[::1]:8080/v1"));
+        assert!(is_loopback_base_url("http://[::1]/v1"));
+        assert!(!is_loopback_base_url("https://openrouter.ai/api/v1"));
+        assert!(!is_loopback_base_url("http://127.0.0.1:80@evil.example/v1"));
+        assert!(!is_loopback_base_url("http://[::1]:80@evil.example/v1"));
+        assert!(!is_loopback_base_url("http://user@127.0.0.1:8080/v1"));
+        assert!(!is_loopback_base_url("http://localhost:8080/v1"));
+        assert!(!is_loopback_base_url("http://127.0.0.1\\evil.example/v1"));
+        assert!(!is_loopback_base_url("http://127.0.0.1:99999/v1"));
     }
 
     #[test]

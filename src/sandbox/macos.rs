@@ -128,10 +128,14 @@ impl View {
         } else {
             String::new()
         };
-        let started_rule = if has_started {
-            "(allow file-read-metadata file-test-existence file-write* (literal (param \"STARTED\")))\n(deny file-write-unlink (literal (param \"STARTED\")))\n"
+        let (started_ancestors, started_allow, started_deny) = if has_started {
+            (
+                " (path-ancestors (param \"STARTED\"))",
+                "(allow file-read-metadata file-test-existence file-write* (literal (param \"STARTED\")))\n",
+                "(deny file-write-unlink (literal (param \"STARTED\")))\n",
+            )
         } else {
-            ""
+            ("", "", "")
         };
         // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these
         // sections:
@@ -140,22 +144,24 @@ impl View {
         // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folder_rule}`, `TMP` and
         //    `{changes}`, so that protected files and Skein directories override every read and
         //    write grant above.
-        // 3. `{page_rules}` must come last, so that web-subagent binary restrictions override
+        // 3. `{started_deny}` must follow `{changes}` so even a broad writable ancestor cannot
+        //    permit unlinking the `STARTED` sentinel.
+        // 4. `{page_rules}` must come last, so that web-subagent binary restrictions override
         //    `BASE`.
         format!(
             r#"{BASE}
-(allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
+(allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")){started_ancestors})
 {folder_rule}
 {extra_rule}
 {git_config}
 (allow file-read* file-test-existence file-write* (subpath (param "TMP")))
-{started_rule}{changes}
+{started_allow}{changes}
 (allow mach-lookup (global-name (param "MARK")))
 (deny file-write-flags file-write-setugid)
 (deny file-clone (vnode-type DIRECTORY))
 {secrets}
 (deny file-read* file-test-existence file-write*{own}{keys})
-{page_rules}
+{started_deny}{page_rules}
 "#
         )
     }
@@ -315,15 +321,12 @@ impl View {
         limit: Duration,
         cancelled: fn() -> bool,
     ) -> Result<Finished, String> {
-        use std::os::unix::fs::DirBuilderExt;
-        let outer = crate::sandbox::PrivateFolder::new()?;
-        let tmp_dir = outer.0.join("tmp");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&tmp_dir)
-            .map_err(|e| format!("create temporary directory: {e}"))?;
-        let tmp_path = plain_path(&tmp_dir)?;
-        let started = outer.0.join("started");
+        let tmp = crate::sandbox::PrivateFolder::new()?;
+        let tmp_path = plain_path(&tmp.0)?;
+        // Separate private directory for the start sentinel so keeping `tmp` (when protected
+        // files were moved there) never leaves behind an undisclosed sentinel directory.
+        let sentinel_dir = crate::sandbox::PrivateFolder::new()?;
+        let started = sentinel_dir.0.join("started");
         let started_path = plain_path(&started)?;
         // The view's limit applies even when the caller allows more time.
         let limit = limit.min(self.timeout);
@@ -378,7 +381,7 @@ impl View {
             env.push(format!("CARGO_HOME={}", home.display()));
             env.push("CARGO_NET_OFFLINE=true".into());
         }
-        let mut done = spawn::run_group(
+        let mut done = match spawn::run_group(
             &argv,
             &env,
             &self.folders[0],
@@ -386,9 +389,17 @@ impl View {
             self.max_output,
             cancelled,
             &mark,
-        )?;
-        // If `sandbox-exec` exited or died before `/bin/sh` touched the un-unlinkable sentinel
-        // outside `$TMPDIR`, confinement failed to initialize and the command never ran.
+        ) {
+            Ok(done) => done,
+            // If the launcher could not even start `/bin/sh` (e.g. missing `sandbox-exec`),
+            // classify as `sandbox_unavailable:` so callers record `ran: false`.
+            Err(e) if !started.exists() => {
+                return Err(format!("sandbox_unavailable: {e}"));
+            }
+            Err(e) => return Err(e),
+        };
+        // If `sandbox-exec` exited or died before `/bin/sh` touched the un-unlinkable sentinel,
+        // confinement failed to initialize and the command never ran.
         if !started.exists() {
             match done.end {
                 crate::sandbox::End::Exited(code) => {
@@ -412,10 +423,10 @@ impl View {
             }
         }
         // A command moved one of the user's protected files here. It would be deleted together with
-        // this directory.
-        if !self.writes.is_empty() && super::rules::contains_protected(&tmp_dir) {
+        // this directory. `sentinel_dir` still drops cleanly on return.
+        if !self.writes.is_empty() && super::rules::contains_protected(&tmp.0) {
             done.kept = Some(tmp_path);
-            std::mem::forget(outer);
+            std::mem::forget(tmp);
         }
         Ok(done)
     }
@@ -443,13 +454,18 @@ mod tests {
         let marker = work.join("escaped");
         let cmd = format!("echo escaped > {}", marker.display());
 
-        // 1. Missing sandbox-exec at runtime fails closed with Err and never falls back.
+        // 1. Missing sandbox-exec at runtime fails closed with `sandbox_unavailable:` and never falls back.
         let missing = root.0.join("no-such-sandbox-exec");
         {
             let _guard =
                 crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
-            let res = view.run(&cmd, Duration::from_secs(5), || false);
-            assert!(res.is_err(), "missing sandbox-exec must fail: {res:?}");
+            let err = view
+                .run(&cmd, Duration::from_secs(5), || false)
+                .unwrap_err();
+            assert!(
+                err.starts_with("sandbox_unavailable:"),
+                "missing launcher must report sandbox_unavailable: {err}"
+            );
             assert!(!marker.exists(), "command must never run unsandboxed");
         }
 
@@ -475,9 +491,22 @@ mod tests {
             );
         }
 
-        // 3. An ordinary sandboxed command exiting 71 still succeeds as `End::Exited(71)`.
-        let done = view
-            .run("exit 71", Duration::from_secs(5), || false)
+        // 3. An ordinary sandboxed command exiting 71 still succeeds as `End::Exited(71)`, even
+        //    when `view.write` covers an ancestor of the sentinel directory and the command tries
+        //    to unlink every `started` file there before exiting 71.
+        let temp_ancestor = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let broad_cfg = ViewSettings {
+            read: vec![temp_ancestor.to_string_lossy().into_owned()],
+            write: vec![temp_ancestor.to_string_lossy().into_owned()],
+            ..ViewSettings::default()
+        };
+        let broad_view = View::open(&broad_cfg, None).unwrap();
+        let done = broad_view
+            .run(
+                "rm -f \"$(dirname \"$TMPDIR\")\"/skein-*/started 2>/dev/null; exit 71",
+                Duration::from_secs(5),
+                || false,
+            )
             .unwrap();
         assert_eq!(done.end, crate::sandbox::End::Exited(71));
     }

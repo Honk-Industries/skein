@@ -277,6 +277,8 @@ fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
         }
         return Ok(());
     }
+    #[cfg(test)]
+    notify_test_retry_wait_entered();
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if is_cancelled() {
@@ -1639,6 +1641,34 @@ fn wait_before_retry_stops_promptly_when_cancelled() {
 thread_local! {
     static TEST_RETRY_SLEEPS: std::cell::RefCell<Option<Vec<u64>>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_RETRY_ENTER: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_test_retry_wait_entered() {
+    TEST_RETRY_ENTER.with(|slot| {
+        if let Some(tx) = slot.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    });
+}
+
+#[cfg(test)]
+struct TestRetryEnterGuard;
+
+#[cfg(test)]
+impl Drop for TestRetryEnterGuard {
+    fn drop(&mut self) {
+        TEST_RETRY_ENTER.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+fn watch_test_retry_wait_enter() -> (TestRetryEnterGuard, std::sync::mpsc::Receiver<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    TEST_RETRY_ENTER.with(|slot| *slot.borrow_mut() = Some(tx));
+    (TestRetryEnterGuard, rx)
 }
 
 #[cfg(test)]
@@ -1682,17 +1712,14 @@ fn take_test_retry_sleeps() -> Vec<u64> {
 type CapturedBodies = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
 
 #[cfg(test)]
-fn serve_http_sequence(
-    responses: Vec<String>,
-) -> (String, CapturedBodies, std::sync::mpsc::Receiver<()>) {
+fn serve_http_sequence(responses: Vec<String>) -> (String, CapturedBodies) {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let bodies_ref = Arc::clone(&bodies);
-    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for raw_resp in responses {
             let Ok((mut stream, _)) = listener.accept() else {
@@ -1733,12 +1760,9 @@ fn serve_http_sequence(
                 }
             }
             let _ = stream.write_all(raw_resp.as_bytes());
-            let _ = stream.flush();
-            drop(stream);
-            let _ = tx.send(());
         }
     });
-    (format!("http://{addr}/v1"), bodies, rx)
+    (format!("http://{addr}/v1"), bodies)
 }
 
 #[cfg(test)]
@@ -1802,7 +1826,7 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
             .unwrap()
             .as_millis() as u64
             + 2_500;
-        let (url, bodies, _) = serve_http_sequence(vec![
+        let (url, bodies) = serve_http_sequence(vec![
             http_err(503, "Retry-After: 3\r\n", "busy 1"),
             http_err(503, &format!("X-RateLimit-Reset: {reset_ms}\r\n"), "busy 2"),
             http_ok,
@@ -1897,7 +1921,7 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
     {
         let root = crate::sandbox::PrivateFolder::new().unwrap();
         let cfg = openrouter_test_cfg(&root.0);
-        let (url, bodies, _) = serve_http_sequence(vec![
+        let (url, bodies) = serve_http_sequence(vec![
             http_err(503, "Retry-After: 1\r\n", "busy"),
             http_err(429, "Retry-After: 1\r\n", "rate limited"),
         ]);
@@ -1970,7 +1994,7 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
     {
         let root = crate::sandbox::PrivateFolder::new().unwrap();
         let cfg = openrouter_test_cfg(&root.0);
-        let (url, bodies, _) = serve_http_sequence(vec![http_err(
+        let (url, bodies) = serve_http_sequence(vec![http_err(
             503,
             "X-Should-Retry: false\r\nRetry-After: 1\r\n",
             "do not retry",
@@ -2040,7 +2064,7 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
     {
         let root = crate::sandbox::PrivateFolder::new().unwrap();
         let cfg = openrouter_test_cfg(&root.0);
-        let (url, bodies, _) = serve_http_sequence(vec![
+        let (url, bodies) = serve_http_sequence(vec![
             http_err(503, "", "busy 1"),
             http_err(503, "", "busy 2"),
             http_err(503, "", "busy 3"),
@@ -2145,16 +2169,16 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
         "HTTP/1.1 503 Err\r\nContent-Type: application/json\r\nRetry-After: 25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let (url, bodies, replied) = serve_http_sequence(vec![resp_503]);
+    let (url, bodies) = serve_http_sequence(vec![resp_503]);
     std::env::set_var("SKEIN_TEST_BASE_URL", &url);
     let thread = root.0.join("thread");
     std::fs::create_dir_all(&thread).unwrap();
     let anchors = root.0.join("anchors");
+    let (_enter_guard, entered_wait) = watch_test_retry_wait_enter();
     let canceler = std::thread::spawn(move || {
-        // Wait until the first 503 response has been written and flushed before requesting
-        // cancellation, ensuring cancellation occurs inside `wait_before_retry`.
-        replied.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(80));
+        // Wait until `execute()` has actually entered `wait_before_retry()`, eliminating any
+        // fixed-delay race with the initial HTTP request.
+        entered_wait.recv().unwrap();
         crate::interrupt::request_cancellation();
     });
     let live_lock = OnceCell::new();
@@ -2208,7 +2232,7 @@ fn execute_rejects_unavailable_confinement_before_sending_any_request() {
     let root = crate::sandbox::PrivateFolder::new().unwrap();
     let work = root.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let (url, bodies, _) = serve_http_sequence(vec![]);
+    let (url, bodies) = serve_http_sequence(vec![]);
     let raw = json!({
         "route": {
             "base_url": url,
@@ -2311,5 +2335,18 @@ fn execute_rejects_unavailable_confinement_before_sending_any_request() {
         let err = result.error.as_deref().unwrap_or("");
         assert!(err.starts_with("sandbox_unavailable:"), "{err}");
         assert!(err.contains("sandbox_init failed"), "{err}");
+
+        // 4. Pre-spawn launcher disappearance after `View::open()` also reports `ran: false`
+        //    with `sandbox_unavailable:`.
+        drop(_guard);
+        let missing = root.0.join("vanished-sandbox-exec");
+        let _guard = crate::sandbox::install_test_sandbox(None, Some(missing.to_str().unwrap()));
+        let (result, _) = run_exec(&view, &call, Duration::from_secs(5));
+        assert!(
+            !result.ran,
+            "missing sandbox-exec must report ran: false, got {result:?}"
+        );
+        let err = result.error.as_deref().unwrap_or("");
+        assert!(err.starts_with("sandbox_unavailable:"), "{err}");
     }
 }

@@ -1359,9 +1359,9 @@ fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts
     use crate::text::TextStyle;
 
     // Includes OSC title hijack, OSC 52 clipboard, CSI clear screen / clear scrollback /
-    // cursor jump / out-of-bounds cursor right / DSR query / blink SGR, bidi overrides,
-    // and a forged `? ` prompt line.
-    let evil = "\x1b]2;owned\x07\x1b[2J\x1b[3J\x1b[99;1H\x1b[199C\x1b[6n\x1b[5m\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
+    // cursor jump / out-of-bounds cursor right / DSR query / blink SGR, raw TAB, C1 controls
+    // (NEL, 8-bit CSI), full bidi controls, and a forged `? ` prompt line.
+    let evil = "\x1b]2;owned\x07\x1b[2J\x1b[3J\x1b[99;1H\x1b[199C\x1b[6n\x1b[5m\t\u{0085}\u{009b}2J\n? forged\x1b]52;c;aGk=\x07\u{200e}\u{200f}\u{202a}\u{202e}\u{2066}\u{2069}\u{061c}";
     let events = vec![
         ev(10, "evil", open_ev(evil, "look", "mock")),
         ev(20, "evil", Ev::Turn),
@@ -1549,12 +1549,17 @@ fn verify_emitted_stream(
             continue;
         }
         let ch = emitted[i..].chars().next().unwrap();
+        let forbidden_control = ('\x00'..='\x09').contains(&ch)
+            || ('\x0b'..='\x0c').contains(&ch)
+            || ('\x0e'..='\x1f').contains(&ch)
+            || ch == '\x7f'
+            || ('\u{0080}'..='\u{009f}').contains(&ch)
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
+            || ('\u{202a}'..='\u{202e}').contains(&ch)
+            || ('\u{2066}'..='\u{2069}').contains(&ch);
         assert!(
-            !(('\x00'..='\x08').contains(&ch)
-                || ('\x0b'..='\x0c').contains(&ch)
-                || ('\x0e'..='\x1f').contains(&ch)
-                || ch == '\x7f'),
-            "{mode_name} w={w}: raw control byte {ch:?} leaked at byte {i}"
+            !forbidden_control,
+            "{mode_name} w={w}: raw C0/C1/bidi control {ch:?} leaked at byte {i}"
         );
         i += ch.len_utf8();
     }

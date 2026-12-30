@@ -981,12 +981,19 @@ impl StdioSession {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.write_message(&json!({
+        if let Err(write_err) = self.write_message(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
-        }))?;
+        })) {
+            let suffix = self
+                .stderr_tail_line()
+                .map_or(String::new(), |t| format!(" (stderr: {t})"));
+            return Err(format!(
+                "mcp_disconnected: MCP server closed before accepting {method}: {write_err}{suffix}"
+            ));
+        }
         loop {
             if is_cancelled() {
                 self.guard.shutdown_and_reap();
@@ -1031,23 +1038,27 @@ impl StdioSession {
                 Ok(Err(error)) => return Err(error),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let tail = self
-                        .stderr_tail
-                        .recv_timeout(Duration::from_millis(100))
-                        .ok()
-                        .and_then(|s| {
-                            s.lines()
-                                .rev()
-                                .find(|l| !l.trim().is_empty())
-                                .map(single_line)
-                        });
-                    let suffix = tail.map_or(String::new(), |t| format!(" (stderr: {t})"));
+                    let suffix = self
+                        .stderr_tail_line()
+                        .map_or(String::new(), |t| format!(" (stderr: {t})"));
                     return Err(format!(
                         "mcp_disconnected: MCP server closed stdout before replying to {method}{suffix}"
                     ));
                 }
             }
         }
+    }
+
+    fn stderr_tail_line(&self) -> Option<String> {
+        self.stderr_tail
+            .recv_timeout(Duration::from_millis(100))
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(single_line)
+            })
     }
 
     fn close(mut self) {
