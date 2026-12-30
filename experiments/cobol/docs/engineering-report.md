@@ -1,0 +1,189 @@
+# Engineering report: COBOL as an alternative implementation language for Skein
+
+## Scope and result
+
+The experiment started with the hardest component, concurrent subagent
+process orchestration, and then ported the next hardest components that were
+practical: JSON, journal integrity and persistence, ending/result derivation,
+streaming provider protocol handling, and a raw-mode terminal prototype.
+
+The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
+shims in C. It passes 43 automated tests, including differential tests against
+the real Rust `skein` crate for journal reading/writing, ending derivation,
+subagent results, orchestration concurrency/cancellation/escalation, and a
+protocol test suite for the streaming provider. It is not a complete port of
+Skein.
+
+## Size and interoperability
+
+Source lines (excluding tests, harness, and build artifacts):
+
+| File | Lines | Role |
+| --- | ---: | --- |
+| `src/json.cob` | 1,351 | Reusable JSON DOM parser/accessors |
+| `src/sha256.cob` | 509 | Native SHA-256 research implementation |
+| `src/journal.cob` | 2,846 | Framing, integrity, blobs, record validation, state reader |
+| `src/journal_write.cob` | 369 | Hash-chained append, blobs, writer lock |
+| `src/result.cob` | 2,044 | Ending and subagent result derivation |
+| `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
+| `src/provider.cob` | 1,694 | HTTP/1.1 chat and SSE/chunked protocol |
+| `src/terminal.cob` | 259 | Raw-mode terminal prototype |
+| **COBOL total** | **10,341** | |
+| `src/osshim.c` | 581 | POSIX syscall/spawn/poll/signal/file/CommonCrypto shim |
+| `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
+| `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
+| **C shim total** | **903** | 8.0% of source lines |
+
+The C code contains no orchestration, JSON, protocol, journal, result, or
+terminal state logic. It only exposes system interfaces that GnuCOBOL cannot
+invoke safely: descriptors, `posix_spawn`, `poll`, `waitpid`, `kill`, signal
+handlers/self-pipe, kqueue, file locking/durable append, CommonCrypto digest,
+TCP/SecureTransport, and termios. The orchestration loop, limits, timers,
+state transitions, parsing, validation, cost arithmetic, and result
+construction are COBOL.
+
+For comparison, the Rust files covering the same general areas (`subagents`,
+`journal`, `frame`, `events`, `interrupt`, `wake`, `money`, `durability`,
+`config`, `role`, `terms`, `run`, `provider/*`) total about 15,000 lines. The
+COBOL implementation is smaller in raw lines but covers fewer features and
+relies on fixed buffers.
+
+## Which parts were easier in COBOL?
+
+- Explicit record/table layouts and fixed-point decimal arithmetic:
+  `PIC 9(30) COMP-3` made pico-dollar cost accumulation and formatting
+  straightforward, and COBOL's native `PIC Z` editing helped with numbers.
+- The orchestration state machine: fixed job tables, explicit `EVALUATE`
+  transitions, and a single-threaded `poll` loop mapped naturally onto COBOL's
+  procedural style. There was no borrow checker, async runtime, or lifetime
+  annotation to fight.
+- Process/file records and line-oriented parsing: fixed-format records and
+  `STRING`/reference modification were convenient for headers, frames, and
+  simple key/value state.
+- The terminal control loop: ANSI escape output and a small input state
+  machine were concise and readable.
+- No dependency management: the only runtime dependency is `libcob`; the
+  implementation builds with one compiler command per binary.
+
+## Which parts were harder?
+
+- Dynamic data structures and strings. Rust's `Vec`, `String`, `HashMap`, and
+  `serde_json::Value` have no direct COBOL equivalent. The JSON parser uses a
+  fixed node table, an explicit container stack, and fixed source/key/output
+  buffers. Every collection needs a documented resource limit and manual
+  bounds checking. This was the largest source of code and defects.
+- String and buffer handling. COBOL reference modification is expressive but
+  error-prone when lengths are computed manually; several early bugs came
+  from off-by-one literal lengths and `STRING` destinations, and GnuCOBOL
+  silently truncates source lines past column 72 unless a warning flag is
+  used.
+- Compiler/runtime surprises. In GnuCOBOL 3.2, `ELSE IF` chains with a single
+  `END-IF` mis-scope in ways that silently skip or swallow later statements;
+  bare `EXIT` inside a paragraph is not an early return (`EXIT PARAGRAPH` is
+  needed); `PERFORM ... VARYING ... FROM expr + 1` is rejected; `PERFORM n
+  TIMES` with a variable count needs care; passing a main program's
+  `LINKAGE SECTION` item to `ACCEPT FROM COMMAND-LINE` crashed; and a `MOVE
+  SPACES` into a 1 MiB linkage output from a 64 KiB caller overflowed memory.
+  These were found and fixed, but they make review and maintenance harder.
+- Bitwise cryptography. GnuCOBOL lacks intrinsic bitwise AND/XOR, so native
+  SHA-256 uses a nibble lookup table and fixed-point division/modulo. It is
+  correct but roughly 34,000 times slower per byte than OpenSSL on the same
+  machine (see `docs/sha256-benchmark.md`).
+- Process and I/O primitives. Safe `fork`/`exec` cannot be implemented in
+  GnuCOBOL application code because the runtime is not async-signal-safe after
+  `fork`; `posix_spawn`, `poll`, signal handlers, and TLS had to live in a C
+  shim. This is the same boundary Rust uses (`libc`/`posix_spawn`), but in
+  Rust it is hidden behind the standard library and `libc` crate.
+- No threads/closures/iterators. The Rust implementation uses threads for
+  detached workers, watchers, and cancellable network calls. The COBOL
+  experiment is single-threaded and event-driven (`poll` + self-pipe), which
+  is sufficient for the orchestrator and provider but required redesigning
+  the Rust control flow rather than translating it line by line.
+
+## Parser complexity and engineering effort
+
+The JSON parser (`src/json.cob`, 1,351 lines) is an iterative parser with an
+explicit container stack, a fixed node table, a separate decoded-key pool, and
+strict validation: duplicate object keys, UTF-8 sequences, control characters,
+Unicode escapes and surrogate pairs, number grammar, trailing data, depth/node/
+string/key limits. It exposes a small DOM API reused by journal, result,
+orchestrator, provider, and config-like inputs. It took several iterations to
+fix UTF-8 continuation checks, `ELSE IF` scoping, and key-pool offsets. Its
+test suite has 11 tests covering valid values, malformed input, duplicate
+keys, invalid UTF-8, escapes, and limits, and was committed independently
+before later components.
+
+Native SHA-256 (509 lines) was similarly isolated and verified independently
+against NIST FIPS 180-4 vectors, padding boundaries, and OpenSSL/hashlib before
+integration. The journal path deliberately uses the verified CommonCrypto
+digest instead; the native implementation remains a comparative research
+artifact.
+
+## Inherent complexity versus Rust
+
+Most of the difficulty was inherent to Skein's requirements, not Rust:
+
+- The journal hash chain, framing/torn-tail rules, blob verification, record
+  consistency checks, and ending semantics are intrinsically detailed.
+- Subagent orchestration has subtle cancellation rules: don't launch queued
+  jobs after cancellation, SIGTERM then 8-second SIGKILL escalation, renewing
+  sign-in exception, role/batch concurrency caps, wait limits, failure
+  isolation, and result derivation from journal plus stderr fallback.
+- Provider protocol handling requires strict redirect/proxy refusal, SSE and
+  chunked decoding, model/provider identity validation, usage/cost
+  classification, and timeouts.
+
+Rust reduced the cost of expressing these rules through enums, `Result`,
+iterators, owned strings, and crates (`serde_json`, `ureq`, `sha2`, `libc`),
+and it made safety boundaries and error propagation more uniform. COBOL made
+the state machines explicit and the data layouts visible, but increased the
+amount of bounds bookkeeping, manual serialization, and test scaffolding.
+
+## Measurements
+
+- Native SHA-256 vs OpenSSL: at 131,072 bytes, COBOL end-to-end median 5.63 s
+  versus OpenSSL 0.0048 s; slope throughput about 0.023 MB/s versus about
+  780 MB/s (roughly 34,000x slower). COBOL read-only baseline was about 5 ms;
+  the difference is hashing. See `docs/sha256-benchmark.md` and
+  `bench/results/sha256_bench.json`/`.svg`.
+- Orchestrator vs Rust release harness (tiny scenarios, same worker):
+  basic 2-job run 0.044 s Rust vs 0.053 s COBOL; concurrent rendezvous 0.206 s
+  vs 0.225 s; cancellation of two hanging workers 0.319 s vs 0.335 s. COBOL
+  max RSS was about 66 MiB versus about 3 MiB for the Rust release harness
+  because of fixed multi-megabyte working-storage buffers. COBOL handled a
+  200 KiB stdout+stderr flood in 0.037 s; the Rust subagent path reads stderr
+  after exit and is not suitable for that comparison. See
+  `docs/orchestrator-benchmark.md`.
+
+## Could COBOL realistically replace Rust for this application?
+
+No, not for production Skein in its current form.
+
+COBOL proved capable of implementing the hard orchestration and protocol
+state machines, and its fixed-point arithmetic and explicit records are a
+good fit for accounting and log processing. However, a production replacement
+would require:
+
+- A safe, bounded string/collection library or much larger generated storage
+  discipline to avoid overflow and truncation defects.
+- A substantially larger C interop surface for networking, TLS, sandboxing,
+  process spawning, file locking, terminal control, and likely credential
+  handling; at that point much of the security boundary lives in C.
+- Reimplementation of role/route policy, sandbox profiles, MCP/web/search,
+  thread navigation, and the full terminal application, with corresponding
+  security review.
+- Performance work for cryptography and JSON/protocol hot paths, or continued
+  reliance on C libraries for those pieces.
+- Tooling and team familiarity: GnuCOBOL's diagnostics and fixed-format
+  quirks make large changes slower and more fragile than Rust's compiler and
+  test ecosystem.
+
+A realistic use of COBOL here is as an experimental or specialized component
+(for example, a journal auditor or fixed-record accounting tool) behind a
+narrow interface, not as the language of the whole runtime. The experiment
+did demonstrate that the language and the engineer were not immediately the
+limiting factor for the orchestration core: the implementation reached
+differential parity on the tested orchestration, cancellation, journal and
+result semantics, and the next limits were fixed-buffer management,
+interoperability breadth, and the cost of reimplementing the remaining
+security-sensitive application surface.

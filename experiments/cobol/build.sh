@@ -1,0 +1,28 @@
+#!/bin/sh
+# Reproducible build for the COBOL experiment (macOS Apple silicon).
+set -eu
+cd "$(dirname "$0")"
+mkdir -p build
+
+cobc -x -fixed -Wcolumn-overflow -o build/json_probe \
+  tests/json_probe.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/sha_probe \
+  tests/sha_probe.cob src/sha256.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/journal_probe \
+  tests/journal_probe.cob src/journal.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/result_probe \
+  tests/result_probe.cob src/result.cob src/journal.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/journal_write_probe \
+  tests/journal_write_probe.cob src/journal_write.cob src/journal.cob \
+  src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/orchestrator \
+  src/orchestrator.cob src/result.cob src/journal.cob src/json.cob \
+  src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
+  -Q "-framework Security -framework CoreFoundation" \
+  -o build/provider src/provider.cob src/json.cob src/netshim.c src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/terminal \
+  src/terminal.cob src/termshim.c
+
+cargo build --offline --manifest-path diff/Cargo.toml
+cargo build --offline --release --manifest-path diff/Cargo.toml

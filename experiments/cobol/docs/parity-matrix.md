@@ -1,0 +1,43 @@
+# Feature parity matrix
+
+Status values: **ported** means behavior is implemented in COBOL and covered
+by differential or protocol tests; **partial** means a substantial subset is
+implemented with named gaps; **not ported** means no COBOL implementation.
+
+## Components
+
+| Component | Status | COBOL source | Tests | Notes |
+| --- | --- | --- | --- | --- |
+| JSON parser | ported | `src/json.cob` | `tests/test_json.py` | Iterative parser, strict duplicate keys, UTF-8/Unicode, limits. |
+| SHA-256 (native) | ported, research only | `src/sha256.cob` | `tests/test_sha256.py`, `bench/bench_sha256.py` | Verified vectors and differential; ~34,000x slower than OpenSSL per byte. |
+| Journal framing/reader | ported | `src/journal.cob` | `tests/test_journal.py` | Hash chain via CommonCrypto, torn/corrupt, blobs, `Thread::check`, all record kinds. |
+| Journal writer | partial | `src/journal_write.cob` | `tests/test_journal_write.py` | Append, timestamps, blobs, lock, durable write; no schema validation before append, no repair/fork/export. |
+| Ending derivation | ported | `src/result.cob` | `tests/test_journal.py`, `tests/test_result.py` | `events::ending` state/why/by_user, including lost/open/ask cases. |
+| Subagent result | partial | `src/result.cob` | `tests/test_result.py` | State, why, answer truncation, requests, cost, stderr/JSON fallback, searched queries basic; `sources` not populated. |
+| Subagent orchestration (lead) | ported | `src/orchestrator.cob` | `tests/test_orchestrator.py` | Spawn, process groups, poll/self-pipe I/O, cancellation, SIGKILL escalation, role caps, wait limits, reaping, failure isolation. |
+| Subagent worker engine | not ported | — | — | Test worker is the Rust differential harness. Worker-side engine, journal writing during turns, and lead-death watcher (`SUB-09`) are not implemented as a COBOL worker. |
+| Streaming provider (chat) | partial | `src/provider.cob`, `src/netshim.c` | `tests/test_provider.py` | HTTP/1.1, SSE, chunked, JSON, usage/cost, tool_calls, redirect/proxy refusal, model/provider checks, timeout, busy. No Responses API/Claude Code, retry loop, streaming tool_calls, credential-file loading; TLS compiles but offline tests do not exercise it. |
+| Terminal interface | partial (prototype) | `src/terminal.cob`, `src/termshim.c` | `tests/test_terminal.py` | Raw mode, alternate screen, editing, sanitized transcript, restoration. No thread list/navigation, consent UI, drafts, paging, attachments, or model interaction. |
+| Provider routing/config | not ported | — | — | Role/route JSON resolution, inheritance, limits, views, route selection, prices not ported. Provider profile input is a direct route object. |
+| Tool execution and sandbox | not ported | — | — | No Seatbelt profile generation, command runner, protected-file rules, resource accounting, or MCP/custom tools. |
+| Thread persistence/navigation | partial | `src/journal.cob`, `src/journal_write.cob` | journal tests | Read/write records; no thread list/show/fork/delete/undo/search/diff, no anchors, no v1 format. |
+| Web and search | not ported | — | — | Address numbering, retrieval, page storage, copied-text checks, search sharing, citations not ported. |
+| Claude Code transport | not ported | — | — | No MCP bridge or transport process. |
+| CLI/application | partial (experiment probes) | probes in `tests/` | all suites | No `skein` command surface or full terminal application. |
+
+## Guarantee coverage (DESIGN.md)
+
+| Guarantee area | Coverage | Evidence and gaps |
+| --- | --- | --- |
+| `REQ-01..10` | partial | One chat request per invocation; no redirects/proxies; provider/model checks; busy reply carries `again_in`; no retry policy, no Responses/Claude Code, no preflight settings validation. |
+| `PERM-01..12` | not ported | Roles, consent, delegation policy, subscription checks not ported. |
+| `COST-01..08` | partial | Cost classification/parsing for provider responses and subagent results; no thresholds, forks, retained records, or reports. |
+| `JRN-01..08` | partial | Framed hash chain, durable append, torn/corrupt handling, writer lock; no schema validation on write, recovery tooling, forks, anchors, diff, or resource accounting. |
+| `CTX-01..03` | not ported | No context shortening or history rendering. |
+| `DEL-01..04` | not ported | No deletion or retained accounting records. |
+| `CMD-01..11` | partial | Process-group kill/reap and output bounding in orchestration; no command sandbox, views, undo, change recording, serialization locks, or output sanitization pipeline. |
+| `TOOL-01..06` | not ported | No MCP or custom tool support. |
+| `SUB-01..09` | partial | Lead orchestration, concurrency, cancellation, role caps, result extraction; no worker engine, lead-death worker termination, delegation policy, or web/search subagent rules. |
+| `WEB-01..09`, `SRCH-01..06` | not ported | — |
+| `WORK-01..05` | partial | `WORK-02` cancellation behavior tested for stalled workers; no detached worker or application work model, no drafts/messages/paging. |
+| `CC-01..04` | not ported | — |
