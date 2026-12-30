@@ -33,6 +33,16 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             Fail::from("-e can't be combined with -s, --prune or --preview").hint("skein role -h"),
         );
     }
+    if let Some(from) = g.value("--from") {
+        let others = g.has_flag("-e") || g.value("-r").is_some() || !changes.is_empty() || prune;
+        return match g.operands.first() {
+            Some(name) if preview && !others => preview_switch(&config, from, name, &here),
+            _ => Err(
+                Fail::from("--from requires --preview and a role, without other changes")
+                    .hint("skein role -h"),
+            ),
+        };
+    }
     if let (Some(name), true) = (g.operands.first(), g.has_flag("-e")) {
         if g.has_flag("-j") {
             return edit_json(&config, name, g.value("-r"), &here);
@@ -1624,6 +1634,27 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         ));
     }
     out
+}
+
+/// Report what a thread in role `from` would additionally be allowed to do in role `name`. The
+/// output is the document that `--preview` writes for a change to a single role.
+fn preview_switch(config: &Path, from: &str, name: &str, here: &Path) -> Result<i32, Fail> {
+    let open = |name: &str| {
+        role::open(config, name, here)
+            .map_err(|e| Fail::from(format!("role {name:?}: {e}")).hint("skein role"))
+    };
+    let (old, new) = (open(from)?, open(name)?);
+    let page = json!({
+        "skein_role_preview": 1,
+        "name": name,
+        "adds_permissions": additional_permissions(config, &old, &new),
+        "followers": role::followers(config, name, here),
+        "pruned": [],
+        "user": new.from == From::User,
+    });
+    write_stdout(&format!("{page}\n"))
+        .map(|()| 0)
+        .map_err(Fail::from)
 }
 
 /// Change settings of a user role. A built-in role is first copied to the user's roles, and a

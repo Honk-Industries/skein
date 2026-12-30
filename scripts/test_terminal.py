@@ -763,7 +763,7 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.type("Escalated follow-up")
         p.key("BTab")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
-        self.assertIn("write access", p.flat())
+        self.assertIn("commands can change this directory", p.flat())
         self.assertIn("Enter forks", p.flat())
         # Mutate the target role externally while confirmation is open -> Enter must NOT fork.
         self.assertEqual(self.home.run("role", "-s", "requests=9", "edit")[0], 0)

@@ -792,28 +792,17 @@ impl World for Skein {
             .chain(changes)
             .chain([name])
             .collect();
-        let all = ask_in(folder, &self.program, &args).map_err(String::from)?;
-        let document = all
-            .first()
-            .filter(|v| v["skein_role_preview"] == 1)
-            .ok_or(OTHER_VERSION)?;
-        let list = |key: &str| -> Result<Vec<String>, String> {
-            let items = document[key].as_array().ok_or(OTHER_VERSION)?;
-            items
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| OTHER_VERSION.into())
-                })
-                .collect()
-        };
-        Ok(RolePreview {
-            adds_permissions: list("adds_permissions")?,
-            followers: list("followers")?,
-            pruned: list("pruned")?,
-            is_user_role: document["user"] == true,
-        })
+        role_preview(&self.program, folder, &args)
+    }
+
+    fn role_increases(
+        &self,
+        from: &str,
+        to: &str,
+        folder: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let args = ["role", "--preview", "-j", "--from", from, to];
+        role_preview(&self.program, folder, &args).map(|preview| preview.adds_permissions)
     }
 
     fn set_role(
@@ -1419,4 +1408,34 @@ fn read_page(program: &Path, who: &str, file: &str) -> Result<Option<(String, St
         f if f.is("page_not_found") => Ok(None),
         f => Err(f.error),
     }
+}
+
+/// Run a `skein role --preview` command and read its document.
+fn role_preview(
+    program: &Path,
+    folder: Option<&str>,
+    args: &[&str],
+) -> Result<RolePreview, String> {
+    let all = ask_in(folder, program, args).map_err(String::from)?;
+    let document = all
+        .first()
+        .filter(|v| v["skein_role_preview"] == 1)
+        .ok_or(OTHER_VERSION)?;
+    let list = |key: &str| -> Result<Vec<String>, String> {
+        let items = document[key].as_array().ok_or(OTHER_VERSION)?;
+        items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| OTHER_VERSION.into())
+            })
+            .collect()
+    };
+    Ok(RolePreview {
+        adds_permissions: list("adds_permissions")?,
+        followers: list("followers")?,
+        pruned: list("pruned")?,
+        is_user_role: document["user"] == true,
+    })
 }

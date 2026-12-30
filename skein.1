@@ -94,7 +94,7 @@
 .Op Fl r Ar role
 .Op Fl s Ar setting Ns = Ns Ar value
 .Op Fl -prune
-.Op Fl -preview
+.Op Fl -preview Op Fl -from Ar role
 .Op Ar role
 .Nm
 .Cm refresh
@@ -571,6 +571,11 @@ The document lists additional permissions, roles that inherit from this role,
 and any pruning.
 It writes no role or prompt file.
 .Pp
+.Fl -preview Fl -from Ar role
+lists what the named role allows in addition to the role given with
+.Fl -from .
+The application uses it before it continues a thread in another role.
+.Pp
 The settings are:
 .Pp
 .Bl -tag -width indent -compact
@@ -817,6 +822,11 @@ select a delegation style and pin it to the thread.
 removes an existing pin and uses the role's current effective style.
 See
 .Cm delegate .
+.It Fl -from Ar role
+With
+.Cm role Fl -preview ,
+compare the named role with this one; see
+.Cm role .
 .It Fl -later
 If the thread is working, deliver the message after the current turn, as a turn
 of its own with new limits and the settings in effect at that time.

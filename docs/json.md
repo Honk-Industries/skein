@@ -29,6 +29,7 @@ readers MUST ignore unknown fields.
 | `skein role -j` | `skein_role: 1` |
 | `skein role -j NAME` | `skein_role: 3` |
 | `skein role --preview [-j] [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
+| `skein role --preview --from OLD [-j] NAME` | `skein_role_preview: 1` |
 | `skein cost -j` | `skein_cost: 1` |
 | `skein stats -j` | `skein_stats: 1` |
 | `skein delegate -j [-r ROLE] [THREAD]` | `skein_delegate: 1` |
@@ -341,6 +342,9 @@ Preview form, `skein role --preview [-j] [--prune] [-s ...] NAME` (emits JSON ev
 The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
 increases across the whole batch. `followers` names the roles that inherit from this role. `pruned` lists dependent
 settings cleaned up by `--prune`. `user` reports whether the named role is one of the user's own roles.
+
+With `--from OLD`, `adds_permissions` lists what role `NAME` allows in addition to role `OLD`, and `pruned` is empty.
+`--from` can't be combined with `-e`, `-r`, `-s` or `--prune`. If either role can't be read, the command fails.
 
 ## `skein_delegate` (version 1)
 

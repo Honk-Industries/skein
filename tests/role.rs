@@ -2421,3 +2421,74 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
         "{clarify_json}"
     );
 }
+
+// DESIGN.md PERM-09
+#[test]
+fn preview_from_another_role_lists_only_increases() {
+    let home = Home::new();
+    let paid =
+        json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered"});
+    home.user_config("routes/paid.json", &paid.to_string());
+    let limits = |requests: u32| json!({"max_wall_seconds": 600, "max_requests": requests, "max_tool_calls": 40});
+    let role = |routes: Value, requests: u32, subagents: Value| {
+        json!({"routes": routes, "subagents": subagents, "limits": limits(requests), "system_prompt": "A.", "view": {"read": ["."]}})
+            .to_string()
+    };
+    home.user_config(
+        "roles/wide.json",
+        &role(json!(["plain", "deep"]), 20, json!([])),
+    );
+    home.user_config("roles/narrow.json", &role(json!(["plain"]), 9, json!([])));
+    home.user_config(
+        "roles/alone.json",
+        &role(json!(["plain", "paid"]), 9, json!(["plain"])),
+    );
+    home.user_config(
+        "roles/led.json",
+        &role(json!(["plain", "paid"]), 9, json!(["paid"])),
+    );
+    let adds = |from: &str, to: &str| {
+        let out = home.skein(&["role", "--preview", "-j", "--from", from, to]);
+        assert!(out.status.success(), "{}", err(&out));
+        let page: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(page["skein_role_preview"], 1);
+        assert_eq!(page["name"], to);
+        page["adds_permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+
+    // Lower limits and fewer routes are not increases.
+    assert_eq!(adds("wide", "narrow"), "");
+    assert_eq!(adds("wide", "wide"), "");
+    let more = adds("narrow", "wide");
+    assert!(
+        more.contains("20 requests instead of 9") && more.contains("deep"),
+        "{more}"
+    );
+    // Models that only subagents can use are included.
+    let led = adds("alone", "led");
+    assert!(led.contains("subagents can use paid"), "{led}");
+
+    for args in [
+        &["role", "--preview", "--from", "missing", "wide"][..],
+        &["role", "--from", "wide", "narrow"],
+        &[
+            "role",
+            "--preview",
+            "--from",
+            "wide",
+            "-s",
+            "requests=9",
+            "narrow",
+        ],
+        &["role", "--preview", "--from", "wide"],
+    ] {
+        let out = home.skein(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", err(&out));
+    }
+}

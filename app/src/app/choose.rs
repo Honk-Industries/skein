@@ -23,77 +23,27 @@ fn item(name: &str) -> Item {
     }
 }
 
-/// Compare the role a thread would leave (`from`) with the role it would enter (`to`), and describe
-/// the change for the confirmation shown before a fork.
+/// Describe the change from one role to another for the confirmation shown before a fork.
 ///
-/// Returns whether the switch increases permissions, and the text to present. When both role pages
-/// are available, their settings are compared as well, which catches access that the summarized
-/// `Choice` does not show, such as a raised limit or an added MCP server. `folder` names the
-/// directory in which file access is granted.
+/// `increases` lists the additional permissions as reported by the engine, which compares the
+/// complete roles. The application does not compare settings itself. `folder` names the directory
+/// that the permissions refer to. Returns whether permissions increase, and the text.
 fn describe_role_transition(
     from: Option<&Choice>,
     to: &Choice,
-    from_page: Option<&RolePage>,
-    to_page: Option<&RolePage>,
+    increases: &[String],
     folder: Option<&str>,
 ) -> (bool, String) {
     let from_files = from.and_then(|r| r.files);
     let to_files = to.files;
-    let from_web = from.is_some_and(|r| r.web);
-    let from_search = from.is_some_and(|r| r.search);
-    let where_text = folder.map_or(String::new(), |f| format!(" in {f}"));
-    let mut gained = Vec::new();
-    // Both `Change` and `ChangeElsewhere` write files, but only `Change` writes in the current
-    // directory. A role that already writes there gains nothing; every other move to a writing
-    // role does.
-    match (from_files, to_files) {
-        (Some(Files::Change), Some(Files::Change)) => {}
-        (Some(Files::ChangeElsewhere), Some(Files::Change)) => {
-            gained.push(format!("grants write access to files{where_text}"));
-        }
-        (_, Some(Files::Change | Files::ChangeElsewhere)) => {
-            gained.push(format!("grants write access to files{where_text}"));
-        }
-        (None | Some(Files::None), Some(Files::Read)) => {
-            gained.push(format!("grants read access to files{where_text}"));
-        }
-        _ => {}
-    }
-    if to.web && !from_web {
-        gained.push("grants web page access".into());
-    }
-    if to.search && !from_search {
-        gained.push("grants web search access".into());
-    }
-    if let (Some(fp), Some(tp)) = (from_page, to_page) {
-        fn setting_val<'a>(page: &'a RolePage, key: &str) -> &'a str {
-            page.settings
-                .iter()
-                .find(|s| s.key == key)
-                .map(|s| s.current_value.as_str())
-                .unwrap_or("")
-        }
-        for (key, label) in [
-            ("mcp", "MCP servers"),
-            ("tools", "custom tools"),
-            ("clarify", "clarification prompts"),
-            ("delegate_roles", "specialist delegation"),
-            ("routes", "allowed routes"),
-            ("minutes", "time limit"),
-            ("requests", "request limit"),
-            ("commands", "command limit"),
-            ("warn", "warning threshold"),
-            ("stop", "stopping threshold"),
-        ] {
-            let old_v = setting_val(fp, key);
-            let new_v = setting_val(tp, key);
-            if old_v != new_v && !new_v.is_empty() && new_v != "none" && new_v != "off" {
-                gained.push(format!("{label}: {new_v}"));
-            }
-        }
-    }
-    if !gained.is_empty() {
-        return (true, format!("Permission increase: {}.", gained.join("; ")));
+    if !increases.is_empty() {
+        let place = folder
+            .filter(|_| to_files.is_some_and(|files| files != Files::None))
+            .map_or(String::new(), |f| format!(" This directory is {f}."));
+        return (
+            true,
+            format!("Permission increase: {}.{place}", increases.join("; ")),
+        );
     }
     if to_files == Some(Files::None) && from_files != Some(Files::None) {
         return (false, "Removes file access (conversation only).".into());
@@ -1418,8 +1368,8 @@ impl App {
     ///
     /// `after_role` is the role offered the last time, so a repeated `Shift-Tab` advances past it.
     /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
-    /// the target role's settings, together with the permission delta from
-    /// `describe_role_transition` and any route change the switch would cause. `role_switch_key`
+    /// the target role's settings, together with the increases reported by
+    /// the engine and any route change the switch would cause. `role_switch_key`
     /// compares both snapshots with the current state before forking, so the user consents only to
     /// what was displayed.
     fn open_role_switch_confirm(&mut self, who: &str, after_role: Option<&str>) {
@@ -1470,21 +1420,27 @@ impl App {
         let from_choice = all.iter().find(|r| r.name == from_role);
         let thread_folder = self.folder_of(Some(who));
         let display_folder = thread_folder.clone().or_else(|| self.world.folder());
-        let from_page = self
-            .world
-            .role_page(&from_role, thread_folder.as_deref())
-            .ok();
-        let to_page = self
+        // Without a complete comparison, the user cannot consent to the change.
+        let compared = self
             .world
             .role_page(&target.name, thread_folder.as_deref())
-            .ok();
-        let (mut escalates, permission_delta) = describe_role_transition(
-            from_choice,
-            &target,
-            from_page.as_ref(),
-            to_page.as_ref(),
-            display_folder.as_deref(),
-        );
+            .and_then(|page| {
+                self.world
+                    .role_increases(&from_role, &target.name, thread_folder.as_deref())
+                    .map(|increases| (page, increases))
+            });
+        let (to_page, increases) = match compared {
+            Ok(compared) => compared,
+            Err(error) => {
+                self.note = Some(format!(
+                    "The role was not changed, because role {} can't be compared with role {from_role}: {error}",
+                    target.name
+                ));
+                return;
+            }
+        };
+        let (mut escalates, permission_delta) =
+            describe_role_transition(from_choice, &target, &increases, display_folder.as_deref());
         // Explicitly disclose if the thread's current route is not allowed by the target role so
         // the user never consents without seeing a route change.
         let current_route = agent
@@ -1494,8 +1450,8 @@ impl App {
             .unwrap_or("")
             .trim()
             .to_string();
-        let route_notice = to_page.as_ref().and_then(|tp| {
-            let routes_setting = tp.settings.iter().find(|s| s.key == "routes")?;
+        let settings = &to_page.settings;
+        let route_notice = settings.iter().find(|s| s.key == "routes").and_then(|routes_setting| {
             let allowed: Vec<&str> = routes_setting
                 .choices
                 .iter()
@@ -1509,8 +1465,7 @@ impl App {
                 return None;
             }
             escalates = true;
-            let fallback = tp
-                .settings
+            let fallback = settings
                 .iter()
                 .find(|s| s.key == "default")
                 .map(|s| s.current_value.as_str())
@@ -1532,7 +1487,8 @@ impl App {
             escalates,
             thread_entries: agent.entries.len(),
             thread_records,
-            to_role_snapshot: to_page.map(|p| p.settings),
+            increases,
+            to_role_snapshot: to_page.settings,
             shown_at: Instant::now(),
             fits: false,
         });
@@ -1577,20 +1533,25 @@ impl App {
                     self.update_state(Some(&confirm.who));
                 }
                 let thread_folder = self.folder_of(Some(&confirm.who));
-                if let Some(expected_settings) = &confirm.to_role_snapshot {
-                    match self
-                        .world
-                        .role_page(&confirm.to_role, thread_folder.as_deref())
-                    {
-                        Ok(current_page) if current_page.settings == *expected_settings => {}
-                        _ => {
-                            self.note = Some(format!(
-                                "Role {} changed since this confirmation was shown. Press Shift-Tab to review again.",
-                                confirm.to_role
-                            ));
-                            return;
-                        }
-                    }
+                // Both roles matter: a restriction of the old role also adds permissions.
+                let same_settings = self
+                    .world
+                    .role_page(&confirm.to_role, thread_folder.as_deref())
+                    .is_ok_and(|page| page.settings == confirm.to_role_snapshot);
+                let same_increases = self
+                    .world
+                    .role_increases(
+                        &confirm.from_role,
+                        &confirm.to_role,
+                        thread_folder.as_deref(),
+                    )
+                    .is_ok_and(|increases| increases == confirm.increases);
+                if !same_settings || !same_increases {
+                    self.note = Some(format!(
+                        "Role {} changed since this confirmation was shown. Press Shift-Tab to review again.",
+                        if same_settings { &confirm.from_role } else { &confirm.to_role }
+                    ));
+                    return;
                 }
                 let Some(agent) = self.m.get(&confirm.who) else {
                     self.note = Some(format!("{} no longer exists.", confirm.who));
@@ -2220,22 +2181,25 @@ mod tests {
             reach: "no files".into(),
             ..Choice::default()
         };
-        let (esc, msg) = describe_role_transition(Some(&look), &edit, None, None, Some("~/work"));
+        let folder = Some("~/work");
+        let change = ["commands can change this directory".to_string()];
+        let (esc, msg) = describe_role_transition(Some(&look), &edit, &change, folder);
         assert!(esc, "look -> edit must flag escalation: {msg}");
         assert!(
-            msg.contains("write access") && msg.contains("~/work"),
+            msg.contains("can change") && msg.contains("~/work"),
             "{msg}"
         );
 
-        let (esc, msg) = describe_role_transition(Some(&talk), &look, None, None, Some("~/work"));
+        let read = ["commands can read this directory".to_string()];
+        let (esc, msg) = describe_role_transition(Some(&talk), &look, &read, folder);
         assert!(esc, "talk -> look must flag escalation: {msg}");
-        assert!(msg.contains("read access"), "{msg}");
+        assert!(msg.contains("can read"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&edit), &look, None, None, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&edit), &look, &[], folder);
         assert!(!esc, "edit -> look narrows permissions: {msg}");
         assert!(msg.contains("read-only"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&look), &talk, None, None, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&look), &talk, &[], folder);
         assert!(!esc, "look -> talk narrows permissions: {msg}");
         assert!(msg.contains("Removes file access"), "{msg}");
     }

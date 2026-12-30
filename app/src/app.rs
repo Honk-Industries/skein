@@ -322,7 +322,8 @@ pub(super) struct RoleSwitchConfirm {
     pub escalates: bool,
     pub thread_entries: usize,
     pub thread_records: Option<u64>,
-    pub to_role_snapshot: Option<Vec<Setting>>,
+    pub increases: Vec<String>,
+    pub to_role_snapshot: Vec<Setting>,
     pub shown_at: Instant,
     pub fits: bool,
 }

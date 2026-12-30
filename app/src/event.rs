@@ -884,6 +884,15 @@ pub trait World {
     ) -> Result<RolePreview, String> {
         Err("This information is not available here.".into())
     }
+    /// What role `to` allows in addition to role `from`, as compared by the engine.
+    fn role_increases(
+        &self,
+        _from: &str,
+        _to: &str,
+        _folder: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        Err("This information is not available here.".into())
+    }
     /// Change settings of a role, each as `key=value`. `like`: create the role, based on this one.
     fn set_role(
         &mut self,

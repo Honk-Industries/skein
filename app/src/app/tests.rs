@@ -10,7 +10,6 @@ use crate::event::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
-#[derive(Default)]
 struct SharedState {
     events: Vec<Event>,
     actions: Vec<PerformedAct>,
@@ -21,6 +20,7 @@ struct SharedState {
     roles: Vec<Choice>,
     role_page: RolePage,
     role_preview: RolePreview,
+    role_increases: Result<Vec<String>, String>,
     role_saves: Vec<(String, Vec<String>)>,
     allowed_grants: Vec<(String, String)>,
     fail_act: Option<String>,
@@ -30,6 +30,32 @@ struct SharedState {
     drafts: HashMap<String, String>,
     folder: Option<String>,
     diff: Diff,
+}
+
+impl Default for SharedState {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            actions: Vec::new(),
+            acts_seen: Vec::new(),
+            routes: Vec::new(),
+            disallowed_routes: Vec::new(),
+            granting_role: String::new(),
+            roles: Vec::new(),
+            role_page: RolePage::default(),
+            role_preview: RolePreview::default(),
+            role_increases: Ok(Vec::new()),
+            role_saves: Vec::new(),
+            allowed_grants: Vec::new(),
+            fail_act: None,
+            fail_draft: None,
+            mcp: McpPage::default(),
+            mcp_actions: Vec::new(),
+            drafts: HashMap::new(),
+            folder: None,
+            diff: Diff::default(),
+        }
+    }
 }
 
 struct MockWorld {
@@ -113,6 +139,15 @@ impl World for MockWorld {
         _prune: bool,
     ) -> Result<RolePreview, String> {
         Ok(self.state.borrow().role_preview.clone())
+    }
+
+    fn role_increases(
+        &self,
+        _from: &str,
+        _to: &str,
+        _folder: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        self.state.borrow().role_increases.clone()
     }
 
     fn set_role(
@@ -747,6 +782,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
             role_choice_fixture("talk", Files::None, "no files"),
         ],
         role_page: editable_role_page("20 requests"),
+        role_increases: Ok(vec!["commands can change this directory".into()]),
         role_preview: RolePreview {
             adds_permissions: vec!["commands can change this directory".into()],
             is_user_role: true,
@@ -804,7 +840,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     let rendered_confirm = bottom_flat(&app);
     assert!(
         rendered_confirm.contains("Permission increase")
-            && rendered_confirm.contains("write access")
+            && rendered_confirm.contains("commands can change this directory")
             && rendered_confirm.contains("~/work")
             && rendered_confirm.contains("Enter forks into this role"),
         "rendered confirmation must visibly display permission delta: {rendered_confirm}"
@@ -834,6 +870,25 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         "{:?}",
         app.note
     );
+
+    // 2a. PERM-10: A restriction of the old role adds permissions, although the target role is the
+    // same.
+    send_key(&mut app, Key::BackTab);
+    if let Some(c) = app.role_switch_confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+    }
+    let shown = state.borrow().role_increases.clone();
+    state.borrow_mut().role_increases = Ok(vec!["a turn can take 20 requests instead of 9".into()]);
+    send_key(&mut app, Key::Enter);
+    assert!(state.borrow().acts_seen.is_empty());
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Role look changed since this confirmation")),
+        "{:?}",
+        app.note
+    );
+    state.borrow_mut().role_increases = shown;
 
     // 2b. PERM-10: Thread state changing while confirmation is open also blocks the fork.
     send_key(&mut app, Key::BackTab);
@@ -1732,4 +1787,45 @@ fn model_menu_enforces_consent_on_ctrl_s_and_displays_readiness_and_web_hint() {
     send_key(&mut app, Key::Esc);
     assert!(app.menus.is_empty());
     assert_eq!(app.line(), "Keep this draft");
+}
+
+// DESIGN.md PERM-09
+#[test]
+fn role_switch_reports_only_increases_and_requires_a_comparison() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("look-thread"),
+        roles: vec![
+            role_choice_fixture("look", Files::Read, "reads files"),
+            role_choice_fixture("plan", Files::Read, "reads files"),
+            role_choice_fixture("talk", Files::None, "no files"),
+        ],
+        role_page: editable_role_page("9 requests"),
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+
+    // The engine reports no increase, so different settings are not presented as one.
+    send_key(&mut app, Key::BackTab);
+    let confirm = app.role_switch_confirm.as_ref().expect("confirmation");
+    assert!(!confirm.escalates, "{}", confirm.permission_delta);
+    assert!(!bottom_flat(&app).contains("Permission increase"));
+    send_key(&mut app, Key::Esc);
+
+    // If the roles cannot be compared, the switch is not offered.
+    state.borrow_mut().role_increases = Err("role \"look\" can't be read".into());
+    send_key(&mut app, Key::BackTab);
+    assert!(app.role_switch_confirm.is_none());
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("The role was not changed") && n.contains("can't be read")),
+        "{:?}",
+        app.note
+    );
+    assert!(state.borrow().acts_seen.is_empty());
 }
