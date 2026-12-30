@@ -187,7 +187,7 @@ impl Stream {
                         item["format"] = self.format.clone();
                     }
                     if let Some((kind, text)) = detail(&item) {
-                        self.has_details |= !text.is_empty();
+                        self.has_details |= !text.trim().is_empty();
                         self.add(kind, format!("{}{}", item["type"], item["index"]), text);
                     }
                 }
@@ -216,8 +216,10 @@ impl Stream {
     }
 
     /// Text of a different kind than the first is omitted here. The recorded reply contains it.
+    /// White space alone is not reasoning, so nothing is reported until other text arrives.
     fn add(&mut self, kind: ReasoningKind, part: String, text: &str) {
         if text.is_empty()
+            || self.text.is_empty() && text.trim().is_empty()
             || kind == ReasoningKind::Encrypted
             || *self.kind.get_or_insert(kind) != kind
         {
@@ -327,6 +329,18 @@ mod tests {
             (summary.kind, summary.text.as_str()),
             (Some(ReasoningKind::Summary), "one two")
         );
+
+        // White space alone is not reasoning.
+        let mut blank = Stream::default();
+        let mut read = |piece: &str| {
+            blank.read(
+                Api::Chat,
+                &json!({"choices": [{"delta": {THOUGHT: piece}}]}),
+            );
+            (blank.kind, blank.text.clone())
+        };
+        assert_eq!(read("\n\n"), (None, String::new()));
+        assert_eq!(read("a "), (Some(ReasoningKind::Text), "a ".to_string()));
 
         let mut responses = Stream::default();
         for (part, piece) in [(0, "a"), (0, "b"), (1, "c")] {
