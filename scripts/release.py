@@ -31,6 +31,7 @@ DEFAULT_TAP_REPO = "honk-industries/homebrew-tap"
 DEFAULT_TAP_NAME = "honk-industries/tap"
 DEFAULT_FORMULA_REF = "honk-industries/tap/skein"
 MANIFESTS = ("Cargo.toml", "app/Cargo.toml", "shared/Cargo.toml")
+SEMVER_CORE = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 REQUIRED_ARCHIVE_FILES = (
     "bin/skein",
     "bin/skein-app",
@@ -72,6 +73,8 @@ def workspace_version(tree):
     ws_version = root_data.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(ws_version, str) or not ws_version:
         sys.exit("release: Cargo.toml must declare [workspace.package] version")
+    if not re.fullmatch(SEMVER_CORE, ws_version):
+        sys.exit(f"release: workspace version {ws_version!r} is not a normal semantic version X.Y.Z")
     for rel in MANIFESTS:
         data = tomllib.loads((tree / rel).read_text(encoding="utf-8"))
         pkg_version = data.get("package", {}).get("version")
@@ -125,8 +128,8 @@ def _tap_ref_from_repo(tap_repo):
 
 def bump(new_version, root=ROOT):
     """Update `[workspace.package]` version in Cargo.toml and refresh Cargo.lock."""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", new_version):
-        sys.exit(f"release: expected semantic version X.Y.Z, not {new_version!r}")
+    if not re.fullmatch(SEMVER_CORE, new_version):
+        sys.exit(f"release: expected normal semantic version X.Y.Z, not {new_version!r}")
     require_clean_tree(root=root)
     current = workspace_version(root)
     if new_version == current:
@@ -248,7 +251,7 @@ def archive_sha256(archive):
 
 
 def verify_archive_manifest(archive):
-    named = re.fullmatch(r"skein-([\d.]+)-macos-arm64\.tar\.gz", archive.name)
+    named = re.fullmatch(rf"skein-({SEMVER_CORE})-macos-arm64\.tar\.gz", archive.name)
     if not named:
         sys.exit("release: a formula requires an archive for macOS on Apple silicon")
     version = named[1]
@@ -567,7 +570,7 @@ def check(archive):
             all(req in brought for req in REQUIRED_ARCHIVE_FILES),
             brought,
         )
-        version = re.match(r"skein-([\d.]+)-", archive.name)[1]
+        version = re.match(rf"skein-({SEMVER_CORE})-", archive.name)[1]
         ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
         ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
         ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
@@ -646,7 +649,7 @@ def check(archive):
         ok("a symbolic link to a directory is kept", (local / "bin").is_symlink() and (local / "bin/other").exists())
 
         # Formula generation verifies SHA-256 and version consistency.
-        if re.fullmatch(r"skein-([\d.]+)-macos-arm64\.tar\.gz", archive.name):
+        if re.fullmatch(rf"skein-({SEMVER_CORE})-macos-arm64\.tar\.gz", archive.name):
             rb = formula(archive, github=True)
             ok("generated Homebrew formula embeds verified version, tag URL, and SHA-256",
                f'version "{version}"' in rb

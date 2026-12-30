@@ -53,6 +53,21 @@ class ReleaseSafetyTests(unittest.TestCase):
                 release.workspace_version(root)
             self.assertIn("version.workspace = true", str(ctx.exception))
 
+            write_workspace(root, version="01.2.3")
+            with self.assertRaises(SystemExit) as ctx:
+                release.workspace_version(root)
+            self.assertIn("is not a normal semantic version X.Y.Z", str(ctx.exception))
+
+    def test_bump_rejects_versions_outside_normal_semantic_versioning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, version="0.2.0")
+            for version in ("01.2.3", "0.02.3", "0.2.03", "1.2", "v1.2.3", "1.2.3-alpha", "1.2.3+build"):
+                with self.subTest(version=version), self.assertRaises(SystemExit) as ctx:
+                    release.bump(version, root=root)
+                self.assertIn("expected normal semantic version X.Y.Z", str(ctx.exception))
+            self.assertEqual(release.workspace_version(root), "0.2.0")
+
     def test_bump_updates_only_workspace_package_version_and_rejects_noop(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
