@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <CommonCrypto/CommonDigest.h>
 
 extern char **environ;
 
@@ -497,4 +498,21 @@ int sp_file_size(const char *path, int *len, long long *size_out) {
     if (rc == 0) *size_out = (long long)st.st_size;
     free(p);
     return rc;
+}
+
+/* Verified library SHA-256 (CommonCrypto) for journal integrity checks. */
+int sp_sha256(const char *prefix, int *prefix_len,
+              const char *data, int *data_len, char *out_hex) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    if (*prefix_len > 0) CC_SHA256_Update(&ctx, prefix, (CC_LONG)*prefix_len);
+    if (*data_len > 0) CC_SHA256_Update(&ctx, data, (CC_LONG)*data_len);
+    CC_SHA256_Final(digest, &ctx);
+    const char *hex = "0123456789abcdef";
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        out_hex[i * 2] = hex[digest[i] >> 4];
+        out_hex[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    return 0;
 }
