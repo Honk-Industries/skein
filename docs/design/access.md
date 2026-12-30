@@ -11,6 +11,21 @@ Findings from reading `3999c9e`; no tests were run.
 - Permissions are compared in at least seven places, which disagree. `/role` in a thread forks without listing permission increases, and `Shift-Tab` reports a lower limit as an increase. Both conflict with PERM-09.
 - `Terms` omits the web and search permission, subagent models, and limits of a lead. Editing a role therefore changes existing threads without a record.
 
+- The route rule protects little, because a route can be added to the role and the thread continued. The effective protection is PERM-07, which identifies a new provider before it receives the history.
+- A fork is not technically required. `-C` already appends new `Terms` to an existing thread, and undo already uses the `Terms` in force at each change.
+
+The comparisons are in `role::build`, `additional_permissions`, `Terms::next`, `fork`, `evaluate_specialist` with `Lead::prepare` and `may_send`, the recheck in `run_subagent`, and `describe_role_transition` in the application.
+
+## Other harnesses
+
+These statements come from documentation and source read on 2026-12-30. The programs were not run.
+
+- **OpenCode** changes the agent with `Shift-Tab` in the same session, from the next model call. The session stores its model separately. Its `plan` agent denies the edit tools, but shell commands run with the user's full authority. A subagent uses its own permissions, not a subset of its parent's. Users reported subagents editing files in plan mode ([#26514](https://github.com/anomalyco/opencode/issues/26514)).
+- **Codex** changes the permission profile within a session. Its model can request exact additional access for the turn, which is the default, or the session. One open report says that the picker showed a change that did not take effect ([#52458](https://github.com/openai/codex/issues/52458)). Skein therefore displays only recorded access as current.
+- **DeepSeek Harness** appends a note to the history when access changes. With its earlier system prompt edits, only 256 tokens stayed cached and about 14,700 were not. Its subagents cannot ask for approval.
+- **Claude Code and Gemini CLI** cycle modes with `Shift-Tab` in a running session. **Goose** keeps existing sessions unchanged when the default changes.
+- **Pi** has no approvals and states that isolation must come from the operating system or a container.
+
 OpenCode, Codex, Claude Code, Gemini CLI, and Goose all change access within a running session. OpenCode also keeps the session's model when the agent changes, but it does not confine shell commands. DeepSeek Harness reports access changes in the conversation instead of the system prompt, which preserves the prompt cache. The design adopts both habits and keeps Skein's sandbox.
 
 ## The design
@@ -20,6 +35,43 @@ OpenCode, Codex, Claude Code, Gemini CLI, and Goose all change access within a r
 - `skein set THREAD files=edit` does the same from the shell. A typed command is consent only to what it names. If it would also add something else, such as a new provider or metered spending, Skein lists that and asks; without a terminal it refuses and prints the command that names everything.
 - `-m`, `-e`, `-C` and `-w` follow the same rule. `-r` only starts new threads and is refused on an existing one.
 - A new provider is confirmed once per thread before it receives the history.
+
+### Settings
+
+- **Model:** any configured route, chosen independently of the role.
+- **Files:** `none`, `read`, or `edit` for the thread's directory, plus optional additional readable directories.
+- **Online:** web access on or off, and one search service or none. Both work only through subagents without access to the user's files.
+- **Subagent models:** an explicit list. If it is absent, only the thread's own model.
+- **Limits:** requests, time, commands, and spending, copied into the thread.
+- **Behavior:** prompt, effort, delegation style, clarification, and tool guidance. These grant no access.
+
+Every role starts from the built-in `look` settings and overrides individual keys, so `like` is not needed:
+
+```json
+{ "model": "claude", "files": "edit", "web": true,
+  "also_read": ["~/.cargo/registry"],
+  "subagents": ["claude", "local"],
+  "limits": { "requests": 40, "commands": 80, "minutes": 30, "command_seconds": 300 },
+  "system_prompt": "You are a software engineering assistant." }
+```
+
+The converter maps `max_requests` to `requests`, `max_tool_calls` to `commands`, `max_wall_seconds` to `minutes`, and `view.timeout_seconds` to `command_seconds`. It must not round a limit up.
+
+### Command line
+
+```console
+$ skein ask "Why does the parser drop the last token?"
+$ skein set parser                    # show each value and when it was set
+$ skein set parser files=edit         # allow changes in the thread's directory
+$ skein reply parser "Fix it."        # same thread, model, and history
+$ skein set parser model=claude       # list a new provider and ask
+$ skein set parser files=read         # stop running work, then reduce
+$ skein fork -b 3 parser              # only branch the history
+```
+
+### Application
+
+`/role` lists only the additions that a role would make. The two-column editor remains, with four groups: Model, Access, Subagents, and Limits. The same page edits a thread or a saved role. A new thread needs no additional confirmation, because its access is visible before Enter. If a command fails because the thread is read-only, the status line suggests `Shift-Tab`.
 
 ## Switching with `Shift-Tab`
 
@@ -42,6 +94,17 @@ OpenCode, Codex, Claude Code, Gemini CLI, and Goose all change access within a r
 - Old flat records stay readable. A field they lack takes the conservative default before any comparison: online access off, the thread's own model for subagents, default limits. Skein shows these values when an old thread is first continued, because they can be lower than its role gave.
 - The list of prompts a lead may choose is a separate `prompts` field outside `Access`, because it grants nothing.
 - A pending command never runs under newer, wider access. A fork takes the source's current access. A crash leaves access narrow.
+
+## Difficult cases
+
+- **Historical data:** a new provider receives everything in the thread. Reducing file access does not remove what was already read, and the interface says so.
+- **Web access after private work:** WEB-02, WEB-06, and SRCH-02 stay unchanged. They depend on the whole journal, not on a role.
+- **Forks before a reduction:** `fork -b` also takes the source's current access. Otherwise, branching earlier would restore revoked access.
+- **Reducing during work:** Skein stops the worker and its subagents, takes the writer lock, appends the record, and then reports success. If a step fails, it reports that the reduction did not happen.
+- **Crashes:** an incomplete increase is discarded. An incomplete reduction was never reported as done. An interrupted action keeps an unknown outcome and is not repeated.
+- **Continued subagents:** they stay within the lead's current access, not the access at their start.
+- **External tools:** the thread names the servers it may use. `skein mcp revoke` still blocks all threads at the next call.
+- **Spending:** raising a limit or adding a metered subagent model is an increase. Thresholds still include costs from before a fork.
 
 ## Telling the model
 
@@ -73,6 +136,21 @@ This text is quoted for the record and is not in force. Each stage copies the ru
 
 SUB-01, SUB-07, TOOL-02, WEB-01 and SRCH-01 say "the thread's access" instead of "role". The owner reviews their exact wording before stage 3.
 
+CMD, JRN, COST, CTX, DEL, WORK, and WEB-02 to WEB-09 stay unchanged.
+
+## Removals
+
+- The settings `like`, `routes`, `preferred_model`, `delegate_roles`, `auto_delegate`, `allow_project_roles`, and `view`.
+- `fork -r`, errors about changed roles, `-C` as a way to accept changed permissions, offers to allow a route in a role, and the permission intersections of specialists.
+- The special cases for starting in the home directory. Such a thread starts with files `none`, which is displayed.
+
+## Migration
+
+- Stored threads are neither rewritten nor moved. Their recorded paths, tools, and route stay in force. The role in the directory name becomes a label.
+- A lead's web and search permission was never recorded, so both are off in old threads until the user enables them.
+- `skein config` shows the converted role files as a diff and writes only after confirmation. It lists the effective subagent models explicitly, so that conversion changes nothing silently.
+- The release is 0.6.0, with new JSON document versions.
+
 ## Stages
 
 Each stage passes `scripts/check.sh`, updates the manual and `json.md` for what it changes, and receives an independent review before it is pushed. A model reviewer requires the owner's approval. No release before stage 5.
@@ -88,8 +166,10 @@ The release notes will say that v0.5.0 refuses threads changed by 0.6.0. Removin
 
 ## Alternatives considered
 
+- **Threads own access (chosen):** one record and one comparison, without a live link to settings. The cost is that a role can no longer exclude a provider permanently. Confirming each new provider replaces that protection.
 - **Repairing roles** would fix the comparisons but keep model, prompt, and authority tied together. Stage 1 is useful on its own for this reason.
 - **Separate Grant and Profile objects** would duplicate `Terms`, which already records the grant.
+- **A consent envelope with manifests, hashes, scopes, and expiry** would add several objects. Typed values and a journal position bind consent without them.
 - **Access per directory** would let a settings edit change existing threads.
 - **Approval per command** causes consent fatigue and depends on judging shell text.
 - **Consent to a list printed by the command** was rejected because the user would see it only after typing the command.
