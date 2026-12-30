@@ -1413,6 +1413,7 @@ pub fn cited(line: &str) -> Cited {
 /// The sources for references such as `7.txt` or `7.txt:120` in an answer, for readers who do not
 /// have these files: the address, when the page was read, and any reference that is incorrect.
 pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
+    let mut line_counts = HashMap::new();
     let mut out: Vec<String> = Vec::new();
     for (at, _) in answer.match_indices(".txt") {
         let before = &answer[..at];
@@ -1461,7 +1462,13 @@ pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
             .parse::<usize>();
         let said = match (page, line) {
             (None, _) => format!("{number}.txt: it opened no such page"),
-            (Some((_, _, text)), Ok(line)) if line == 0 || line > text.lines().count() => {
+            (Some((_, _, text)), Ok(line))
+                if line == 0
+                    || line
+                        > *line_counts
+                            .entry(number)
+                            .or_insert_with(|| text.lines().count()) =>
+            {
                 format!("{number}.txt:{line}: that page has no such line")
             }
             (Some((way, at, _)), _) => {
@@ -1478,3 +1485,6 @@ pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;
