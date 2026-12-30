@@ -370,7 +370,7 @@ def formula(archive, url=None, github=False, tag=None):
     resolved_url = url or (f"{REPO_URL}/releases/download/{resolved_tag}/{archive.name}" if (github or tag) else archive.as_uri())
     digest = archive_sha256(archive)
     return f"""class Skein < Formula
-  desc "Ask a language model about a directory"
+  desc "Unix agent runtime for software engineering and research"
   homepage "{REPO_URL}"
   url "{resolved_url}"
   version "{version}"
