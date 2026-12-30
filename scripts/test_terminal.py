@@ -760,6 +760,20 @@ class TerminalIntegrationTests(unittest.TestCase):
         )
 
         # 7. Real-PTY role escalation consent and mid-confirmation revalidation (PERM-09, PERM-10).
+        # `/role` in a thread lists the increases first, and Esc leaves the thread alone.
+        p.type("/role")
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("changes files"), p.screen())
+        p.type("edit")
+        self.assertIsNotNone(p.until_flat("before a copy of clarify-now"), p.screen())
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
+        self.assertIn("commands can change this directory", p.flat())
+        p.key("Escape")
+        self.assertIsNotNone(p.until_flat("Role unchanged"), p.screen())
+        names = [t["name"] for t in json.loads(self.home.run("list", "-j")[1])["threads"]]
+        self.assertNotIn("clarify-now-2", names)
+
         p.type("Escalated follow-up")
         p.key("BTab")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())

@@ -1789,6 +1789,65 @@ fn model_menu_enforces_consent_on_ctrl_s_and_displays_readiness_and_web_hint() {
     assert_eq!(app.line(), "Keep this draft");
 }
 
+// DESIGN.md PERM-09 PERM-10 WORK-03
+#[test]
+fn role_menu_in_a_thread_lists_increases_before_it_forks() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("look-thread"),
+        roles: vec![
+            role_choice_fixture("look", Files::Read, "reads files"),
+            role_choice_fixture("edit", Files::Change, "changes files"),
+            role_choice_fixture("review", Files::Read, "reads files"),
+        ],
+        role_page: editable_role_page("20 requests"),
+        role_increases: Ok(vec!["commands can change this directory".into()]),
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+    let select = |app: &mut App, role: &str| {
+        app.choose(MenuKind::Role, role);
+        app.paint();
+        send_key(app, Key::Enter);
+    };
+
+    send_text(&mut app, "Apply the fix now");
+    select(&mut app, "edit");
+    assert!(state.borrow().acts_seen.is_empty(), "forked at once");
+    let shown = bottom_flat(&app);
+    assert!(
+        shown.contains("Permission increase: commands can change this directory")
+            && shown.contains("into role edit"),
+        "{shown}"
+    );
+    // The same Enter, held down, does not confirm.
+    send_key(&mut app, Key::Enter);
+    assert!(state.borrow().acts_seen.is_empty());
+    send_key(&mut app, Key::Esc);
+    assert!(app.role_switch_confirm.is_none());
+    assert_eq!(app.line(), "Apply the fix now");
+
+    // A role outside the Shift-Tab cycle uses the same confirmation, and Enter then forks.
+    select(&mut app, "review");
+    app.role_switch_confirm
+        .as_mut()
+        .expect("confirmation")
+        .shown_at = Instant::now() - Duration::from_secs(1);
+    send_key(&mut app, Key::Enter);
+    assert!(
+        matches!(
+            state.borrow().acts_seen.as_slice(),
+            [Act::Fork { role: Some(r), .. }] if r == "review"
+        ),
+        "{:?}",
+        state.borrow().acts_seen
+    );
+}
+
 // DESIGN.md PERM-09
 #[test]
 fn role_switch_reports_only_increases_and_requires_a_comparison() {

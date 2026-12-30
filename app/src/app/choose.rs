@@ -652,7 +652,7 @@ impl App {
                     Some(name) if !now => {
                         let there = if r.files == Some(Files::None) { "" } else { &there };
                         format!(
-                            "Enter continues in a copy of {name} with this role. {name} itself is unchanged.{there}"
+                            "Enter shows what changes before a copy of {name} continues with this role. {name} itself is unchanged.{there}"
                         )
                     }
                     _ => String::new(),
@@ -1226,31 +1226,35 @@ impl App {
         let _ = self.world.need_routes(&who);
     }
 
-    /// Use a role for the next new thread, or for a copy of the open one. Returns whether
-    /// it succeeded.
+    /// Use a role for the next new thread, or ask to continue the open one in a copy with it.
+    /// Returns whether the role was accepted or the confirmation is shown.
     pub(super) fn use_role(&mut self, role: &str) -> bool {
         let act = match self.model_of() {
             Some(a) if a.busy() => {
                 self.note = Some(format!("{} is still working.", a.name));
                 return false;
             }
-            // A thread keeps its role. The copy continues with the new one.
-            Some(a) => Act::Fork {
-                who: a.who.clone(),
-                name: String::new(),
-                role: Some(role.into()),
-                before: None,
-            },
+            Some(a) if a.ask.is_some() => {
+                self.note = Some(format!("{} is waiting for an answer.", a.name));
+                return false;
+            }
+            // A thread keeps its role, and the copy continues with the new one. The confirmation
+            // lists the increases before the copy is created.
+            Some(a) => {
+                let who = a.who.clone();
+                let Some(target) = self.world.roles().into_iter().find(|r| r.name == role) else {
+                    self.note = Some(format!("Role {role} no longer exists."));
+                    return false;
+                };
+                self.confirm_role_switch(&who, target);
+                return self.role_switch_confirm.is_some();
+            }
             None => Act::Role {
                 role: role.into(),
                 persist: true,
             },
         };
         match self.act(act) {
-            Some(Act::Fork { name, .. }) => {
-                self.menus.clear();
-                self.go(Destination::Talk(name));
-            }
             Some(_) => {
                 self.explicit_new_thread();
                 self.note = Some(format!("The next new thread uses role {role}."));
@@ -1364,23 +1368,22 @@ impl App {
         }
     }
 
-    /// Prepare the `Shift-Tab` role-switch confirmation for the open thread `who`.
+    /// The role of a thread, as recorded or as last reported.
+    fn thread_role(&self, agent: &Agent) -> String {
+        self.world
+            .role_of(&agent.who)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| agent.role.clone())
+    }
+
+    /// Offer the next core role for the open thread `who`, for `Shift-Tab`.
     ///
     /// `after_role` is the role offered the last time, so a repeated `Shift-Tab` advances past it.
-    /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
-    /// the target role's settings, together with the increases reported by
-    /// the engine and any route change the switch would cause. `role_switch_key`
-    /// compares both snapshots with the current state before forking, so the user consents only to
-    /// what was displayed.
     fn open_role_switch_confirm(&mut self, who: &str, after_role: Option<&str>) {
         let Some(agent) = self.m.get(who).cloned() else {
             return;
         };
-        let from_role = self
-            .world
-            .role_of(who)
-            .filter(|r| !r.is_empty())
-            .unwrap_or_else(|| agent.role.clone());
+        let from_role = self.thread_role(&agent);
         let all = self.world.roles();
         let mut candidates: Vec<Choice> = Vec::new();
         for name in ["look", "edit", "talk"] {
@@ -1417,6 +1420,23 @@ impl App {
             }
             None => candidates[0].clone(),
         };
+        self.confirm_role_switch(who, target);
+    }
+
+    /// Ask to continue the open thread `who` in a copy with role `target`, for `Shift-Tab` and
+    /// `/role`.
+    ///
+    /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
+    /// the target role's settings, together with the increases reported by
+    /// the engine and any route change the switch would cause. `role_switch_key`
+    /// compares both snapshots with the current state before forking, so the user consents only to
+    /// what was displayed.
+    fn confirm_role_switch(&mut self, who: &str, target: Choice) {
+        let Some(agent) = self.m.get(who).cloned() else {
+            return;
+        };
+        let from_role = self.thread_role(&agent);
+        let all = self.world.roles();
         let from_choice = all.iter().find(|r| r.name == from_role);
         let thread_folder = self.folder_of(Some(who));
         let display_folder = thread_folder.clone().or_else(|| self.world.folder());
@@ -1495,7 +1515,7 @@ impl App {
         self.note = None;
     }
 
-    /// Handle a key while the `Shift-Tab` role-switch confirmation is shown. `BackTab` reopens the
+    /// Handle a key while the role-switch confirmation is shown. `BackTab` reopens the
     /// confirmation for the next role, and `Esc` or `Ctrl-C` cancels it. `Enter` forks the thread
     /// into the new role, but first re-reads the thread state and the target role's settings from
     /// disk and proceeds only if both still match the snapshot taken when the confirmation opened.
@@ -1548,7 +1568,7 @@ impl App {
                     .is_ok_and(|increases| increases == confirm.increases);
                 if !same_settings || !same_increases {
                     self.note = Some(format!(
-                        "Role {} changed since this confirmation was shown. Press Shift-Tab to review again.",
+                        "Role {} changed since this confirmation was shown. Select the role again to review it.",
                         if same_settings { &confirm.from_role } else { &confirm.to_role }
                     ));
                     return;
@@ -1565,7 +1585,7 @@ impl App {
                     || records_changed
                 {
                     self.note = Some(format!(
-                        "{} changed since this confirmation was shown. Press Shift-Tab to review again.",
+                        "{} changed since this confirmation was shown. Select the role again to review it.",
                         agent.name
                     ));
                     return;
