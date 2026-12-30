@@ -409,7 +409,7 @@ fn zero_cost_requires_explicit_valid_token_counts() {
 #[test]
 fn corrupt_length_cannot_erase_committed_frames() {
     let dir = TestDir::new("bad-length");
-    let mut w = Journal::open(&dir.path()).unwrap();
+    let mut w = Journal::open(dir.path()).unwrap();
     for op in ["one", "two"] {
         w.append(Record::say(op.repeat(40))).unwrap();
     }
@@ -426,7 +426,7 @@ fn corrupt_length_cannot_erase_committed_frames() {
         + 1;
     bytes[pos] = if bytes[pos] == b'9' { b'8' } else { b'9' };
     fs::write(&path, &bytes).unwrap();
-    assert!(journal::recover(&dir.path()).is_err());
+    assert!(journal::recover(dir.path()).is_err());
     assert_eq!(
         bytes,
         fs::read(&path).unwrap(),
@@ -1592,7 +1592,7 @@ fn disabled_storage_performs_no_io() {
     );
     let cwd = root.join("cwd");
     fs::create_dir_all(&cwd).unwrap();
-    let root_before = entries_in(&root.path());
+    let root_before = entries_in(root.path());
     let res = run_skein_in(
         &[
             "--config",
@@ -1611,7 +1611,7 @@ fn disabled_storage_performs_no_io() {
         "--no-store must perform zero storage I/O in working directory"
     );
     assert_eq!(
-        entries_in(&root.path()),
+        entries_in(root.path()),
         root_before,
         "--no-store must not create any storage files beside config"
     );
