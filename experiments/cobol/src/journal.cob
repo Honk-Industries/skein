@@ -32,6 +32,7 @@
        01 JR-AT PIC S9(9) COMP-5.
        01 JR-SEQ PIC 9(18).
        01 JR-PREV PIC X(64).
+       01 JR-LAST-SHA PIC X(64).
        01 JR-GENESIS PIC X(64) VALUE ALL "0".
        01 JR-NL PIC S9(9) COMP-5.
        01 JR-HDR-START PIC S9(9) COMP-5.
@@ -192,6 +193,8 @@
        01 L-INDEX PIC S9(9) COMP-5.
        01 L-KIND PIC S9(4) COMP-5.
        01 L-OUT PIC X(4194304).
+       01 L-SHA PIC X(64).
+       01 L-SEQ PIC S9(9) COMP-5.
        01 L-OUTMAX PIC S9(9) COMP-5.
        01 L-OUTLEN PIC S9(9) COMP-5.
        PROCEDURE DIVISION.
@@ -250,6 +253,7 @@
            MOVE 1 TO JR-AT
            MOVE 1 TO JR-SEQ
            MOVE JR-GENESIS TO JR-PREV
+           MOVE JR-GENESIS TO JR-LAST-SHA
            PERFORM UNTIL JR-AT > JR-RAWLEN OR JR-FAIL = 1
               PERFORM JR-READ-FRAME
               IF JR-FAIL = 0 AND JR-TAILCODE NOT = 0
@@ -268,6 +272,14 @@
            MOVE JR-TAILCODE TO L-TAILCODE
            MOVE JR-TAILOFF TO L-TAILOFF
            MOVE JR-TAILDETAIL TO L-TAILDETAIL
+           GOBACK.
+
+       ENTRY "JOURNAL-LAST-SHA" USING L-SHA.
+           MOVE JR-LAST-SHA TO L-SHA
+           GOBACK.
+
+       ENTRY "JOURNAL-SEQ" USING L-SEQ.
+           MOVE JR-COUNT TO L-SEQ
            GOBACK.
 
        ENTRY "JOURNAL-RECORD-COUNT" USING L-COUNT.
@@ -424,6 +436,7 @@
               EXIT PARAGRAPH
            END-IF
            MOVE JR-SHA TO JR-PREV
+           MOVE JR-SHA TO JR-LAST-SHA
            ADD 1 TO JR-SEQ
            ADD 1 TO JR-COUNT
            IF JR-COUNT > JR-REC-MAX

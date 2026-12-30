@@ -516,3 +516,66 @@ int sp_sha256(const char *prefix, int *prefix_len,
     }
     return 0;
 }
+
+int sp_wall_ms(long long *out) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        *out = 0;
+        return errno;
+    }
+    *out = (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    return 0;
+}
+
+int sp_flock_exclusive(const char *path, int *path_len, int *fd_out, int *err_out) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) { *err_out = ENOMEM; return 0; }
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_RDWR | O_CREAT, 0600);
+    free(p);
+    if (fd < 0) { *err_out = errno; *fd_out = -1; return 0; }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        *err_out = errno;
+        close(fd);
+        *fd_out = -1;
+        return 0;
+    }
+    *fd_out = fd;
+    *err_out = 0;
+    return 0;
+}
+
+int sp_append_file(const char *path, int *path_len, const char *buf, int *len, int *mode) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_WRONLY | O_CREAT | O_APPEND, (mode_t)*mode);
+    free(p);
+    if (fd < 0) return errno;
+    int total = 0;
+    while (total < *len) {
+        ssize_t n = write(fd, buf + total, (size_t)(*len - total));
+        if (n > 0) { total += (int)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        int e = errno; close(fd); return e;
+    }
+    int rc = 0;
+#ifdef F_FULLFSYNC
+    if (fcntl(fd, F_FULLFSYNC) != 0) rc = 0; /* fall back to fsync */
+#endif
+    if (fsync(fd) != 0 && rc == 0) rc = errno;
+    if (close(fd) != 0 && rc == 0) rc = errno;
+    return rc;
+}
+
+int sp_sync_dir(const char *path, int *path_len) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_RDONLY);
+    free(p);
+    if (fd < 0) return errno;
+    int rc = fsync(fd) == 0 ? 0 : errno;
+    close(fd);
+    return rc;
+}
