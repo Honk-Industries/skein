@@ -24,6 +24,7 @@ struct SharedState {
     role_saves: Vec<(String, Vec<String>)>,
     allowed_grants: Vec<(String, String)>,
     fail_act: Option<String>,
+    fail_draft: Option<String>,
     mcp: McpPage,
     mcp_actions: Vec<(String, String)>,
     drafts: HashMap<String, String>,
@@ -143,6 +144,9 @@ impl World for MockWorld {
 
     fn keep_draft(&self, who: &str, text: &str) -> Result<(), String> {
         let mut s = self.state.borrow_mut();
+        if let Some(err) = s.fail_draft.clone() {
+            return Err(err);
+        }
         if text.is_empty() {
             s.drafts.remove(who);
         } else {
@@ -562,7 +566,7 @@ fn drafts_survive_recall_menus_storage_errors_and_background_switches() {
     send_key(&mut app, Key::Down);
     assert_eq!(app.line(), "a draft");
 
-    // Ctrl-R recalls without sending; storage error keeps the draft intact.
+    // Storage error on `World::act` keeps the draft intact.
     send_key(&mut app, Key::Ctrl('u'));
     send_text(&mut app, "precious unsent text");
     state.borrow_mut().fail_act = Some("Permission denied".into());
@@ -573,6 +577,34 @@ fn drafts_survive_recall_menus_storage_errors_and_background_switches() {
         .as_deref()
         .is_some_and(|n| n.contains("Permission denied")));
     state.borrow_mut().fail_act = None;
+
+    // Storage error on `World::keep_draft` preserves the editor draft, surfaces the error,
+    // and does NOT advance `saved_drafts`.
+    state.borrow_mut().fail_draft = Some("drafts/exec-limit: Read-only file system".into());
+    let key = app.draft_key();
+    app.saved_drafts.remove(&key);
+    app.keep_drafts();
+    assert_eq!(app.line(), "precious unsent text");
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Read-only file system")),
+        "{:?}",
+        app.note
+    );
+    assert!(
+        app.saved_drafts
+            .get(&key)
+            .is_none_or(|(kept, _)| kept != "precious unsent text"),
+        "failed keep_draft must not mark draft as saved: {:?}",
+        app.saved_drafts
+    );
+    state.borrow_mut().fail_draft = None;
+    app.keep_drafts();
+    assert_eq!(
+        state.borrow().drafts.get(&key).map(String::as_str),
+        Some("precious unsent text")
+    );
 
     // Ctrl-B opens page, PageUp scrolls, Ctrl-X backgrounds thread and restores exact view + draft.
     send_key(&mut app, Key::PageUp);
@@ -757,7 +789,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         36,
     );
 
-    // 1. Shift-Tab inside a look thread offers a fork confirmation naming the write escalation.
+    // 1. Shift-Tab inside a look thread visibly renders the fork confirmation naming the write escalation.
     send_text(&mut app, "Apply the fix now");
     send_key(&mut app, Key::BackTab);
     let confirm = app
@@ -765,7 +797,18 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         .as_ref()
         .expect("must show confirmation");
     assert!(confirm.escalates);
-    assert!(confirm.permission_delta.contains("write access"));
+    assert!(
+        confirm.fits,
+        "confirmation must fit and be marked visible by paint()"
+    );
+    let rendered_confirm = bottom_flat(&app);
+    assert!(
+        rendered_confirm.contains("Permission increase")
+            && rendered_confirm.contains("write access")
+            && rendered_confirm.contains("~/work")
+            && rendered_confirm.contains("Enter forks into this role"),
+        "rendered confirmation must visibly display permission delta: {rendered_confirm}"
+    );
 
     // Esc cancels without forking and keeps the draft.
     send_key(&mut app, Key::Esc);
@@ -791,6 +834,36 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         "{:?}",
         app.note
     );
+
+    // 2b. PERM-10: Thread state changing while confirmation is open also blocks the fork.
+    send_key(&mut app, Key::BackTab);
+    if let Some(c) = app.role_switch_confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+    }
+    state
+        .borrow_mut()
+        .events
+        .push(ev(50, "look-thread", Ev::Turn));
+    app.events = app.world.events();
+    app.refresh();
+    send_key(&mut app, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "stale thread state must block fork"
+    );
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("look-thread changed since this confirmation")),
+        "{:?}",
+        app.note
+    );
+    state
+        .borrow_mut()
+        .events
+        .push(ev(60, "look-thread", Ev::Done));
+    app.events = app.world.events();
+    app.refresh();
 
     // 3. After confirmation displays cleanly without concurrent edits, Enter forks with draft kept.
     send_key(&mut app, Key::BackTab);
@@ -825,10 +898,20 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         "permission increase must require confirmation before saving"
     );
     assert!(state.borrow().role_saves.is_empty());
-    // External modification mid-confirmation reloads instead of saving.
+    let role_confirm_screen = format!("{} {}", flat(&app), bottom_flat(&app));
+    assert!(
+        role_confirm_screen.contains("This gives role mine additional permissions:")
+            && role_confirm_screen.contains("commands can change this directory")
+            && role_confirm_screen.contains("Enter saves all changes"),
+        "rendered role confirmation must visibly display every added permission: {role_confirm_screen}"
+    );
+    assert!(
+        app.role_editor.confirm.as_ref().unwrap().fits,
+        "paint() must mark the role confirmation as fitting"
+    );
+    // External modification mid-confirmation reloads instead of saving (PERM-10).
     if let Some(c) = app.role_editor.confirm.as_mut() {
         c.shown_at = Instant::now() - Duration::from_secs(1);
-        c.fits = true;
     }
     state.borrow_mut().role_page = editable_role_page("11 requests");
     send_key(&mut app, Key::Enter);
@@ -1272,7 +1355,10 @@ fn hints_typos_sibling_cycling_mcp_page_and_narrow_layouts_work_headlessly() {
 // DESIGN.md CMD-11
 #[test]
 fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts() {
-    let evil = "\x1b]2;owned\x07\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
+    use crate::colors::{Background, ColorMode};
+    use crate::text::TextStyle;
+
+    let evil = "\x1b]2;owned\x07\x1b[2J\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
     let events = vec![
         ev(10, "evil", open_ev(evil, "look", "mock")),
         ev(20, "evil", Ev::Turn),
@@ -1305,31 +1391,119 @@ fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts
         events,
         ..SharedState::default()
     }));
-    for w in [16, 24, 60, 100] {
-        let mut app = App::headless(
-            MockWorld::boxed(Rc::clone(&state)),
-            Some("evil".into()),
-            w,
-            24,
-        );
-        app.go(Destination::All("evil".into()));
-        app.paint();
-        let rendered = page_text(&app);
-        assert!(
-            !rendered.chars().any(|c| {
-                ('\x00'..='\x08').contains(&c)
-                    || ('\x0b'..='\x1f').contains(&c)
-                    || c == '\x7f'
-                    || ('\u{202a}'..='\u{202e}').contains(&c)
-                    || c == '\u{061c}'
-            }),
-            "width {w}: raw control/bidi char leaked: {rendered:?}"
-        );
-        assert!(
-            !rendered.lines().any(|l| l.starts_with("? forged")),
-            "width {w}: forged prompt line: {rendered}"
-        );
+    let styles = [
+        (
+            "no_color",
+            TextStyle {
+                color: false,
+                color_mode: ColorMode::None,
+                background: Background::Dark,
+                attrs: false,
+                ascii: false,
+            },
+        ),
+        (
+            "ansi256",
+            TextStyle {
+                color: true,
+                color_mode: ColorMode::Ansi256,
+                background: Background::Light,
+                attrs: true,
+                ascii: false,
+            },
+        ),
+        (
+            "truecolor",
+            TextStyle {
+                color: true,
+                color_mode: ColorMode::TrueColor,
+                background: Background::Dark,
+                attrs: true,
+                ascii: false,
+            },
+        ),
+        (
+            "ascii",
+            TextStyle {
+                color: false,
+                color_mode: ColorMode::None,
+                background: Background::Dark,
+                attrs: false,
+                ascii: true,
+            },
+        ),
+    ];
+    for (mode_name, style) in styles {
+        for w in [16, 24, 60, 100] {
+            let mut app = App::headless(
+                MockWorld::boxed(Rc::clone(&state)),
+                Some("evil".into()),
+                w,
+                24,
+            );
+            app.term.look = style;
+            app.term.captured.clear();
+            app.term.set_size(w, 24);
+            app.paint();
+            app.go(Destination::All("evil".into()));
+            app.paint();
+
+            // Inspect the actual emitted terminal byte stream from Term::draw/Term::print.
+            let emitted = &app.term.captured;
+            assert!(
+                !emitted.is_empty(),
+                "{mode_name} w={w}: expected terminal output"
+            );
+            assert!(
+                !emitted.contains("\x1b]2;owned")
+                    && !emitted.contains("\x1b]52;")
+                    && !emitted.contains('\x07')
+                    && !emitted.contains('\u{202e}')
+                    && !emitted.contains('\u{061c}'),
+                "{mode_name} w={w}: raw OSC/BEL/bidi leaked into terminal output: {emitted:?}"
+            );
+            // Strip only Skein's own CSI sequences from the emitted stream and check no raw ESC/C0 remains.
+            let stripped = strip_csi_from_stream(emitted);
+            assert!(
+                !stripped.contains('\x1b')
+                    && !stripped.chars().any(|c| {
+                        ('\x00'..='\x08').contains(&c)
+                            || ('\x0b'..='\x0c').contains(&c)
+                            || ('\x0e'..='\x1f').contains(&c)
+                            || c == '\x7f'
+                    }),
+                "{mode_name} w={w}: raw control byte leaked into terminal stream: {stripped:?}"
+            );
+
+            let screen = app.term.screen_text();
+            assert!(
+                !screen.lines().any(|l| l.starts_with("? forged")),
+                "{mode_name} w={w}: forged prompt line on screen: {screen}"
+            );
+        }
     }
+}
+
+fn strip_csi_from_stream(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0x1b && b.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                i += 1;
+            }
+            if i < b.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 // ---- 9. /model menu consent (Ctrl-S, disallowed route, readiness badges, web-without-search hint) ----

@@ -533,7 +533,7 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertNotIn("Say something to", p.screen())
         self.assertNotIn(";1R", p.screen())
 
-    # DESIGN.md WORK-03 COST-08
+    # DESIGN.md WORK-03 COST-08 CMD-11 PERM-09 PERM-10
     def test_live_end_to_end_session_tools_editor_diff_undo_subagents_clarify_and_mcp(self) -> None:
         """One reusable real-PTY session verifying engine + app integration end to end."""
         Path(self.home.work, "lib/a.rs").write_text(
@@ -625,7 +625,9 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.key("Enter")
         self.assertIsNotNone(p.until(r"\+fn stage_9"), p.screen())
         p.key("Left")
+        self.assertIsNotNone(p.until(r"Say something to rename-nine"), p.screen())
         p.type("/undo")
+        self.assertIsNotNone(p.until_flat("Enter shows what undo would revert"), p.screen())
         p.key("Enter")
         self.assertIsNotNone(p.until(r"Undo this change"), p.screen())
         p.key("Enter")
@@ -737,7 +739,75 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.key("Left")
         self.assertIsNotNone(p.until("Say something to clarify-now"), p.screen())
 
-        # 6. Ctrl-X background/restore persists draft across full restart (WORK-03).
+        # 6. Hostile model output in a real PTY never hijacks title or forges column-0 prompts (CMD-11).
+        MockModel.replies[:] = [
+            "\x1b]2;owned\x07\x1b[2J\x1b]52;c;aGk=\x07\u202esafe-marker\n? forged"
+        ]
+        p.type("Send hostile bytes")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("safe-marker"), p.screen())
+        self.assertIsNotNone(p.until(r"safe-marker[\s\S]*● "), p.screen())
+        pane_title = p.tmux("display", "-p", "-t", "t", "#{pane_title}").strip()
+        self.assertNotEqual(pane_title, "owned")
+        self.assertIn("]2;owned", p.screen())
+        self.assertFalse(
+            any(line.startswith("? forged") for line in p.screen().splitlines()),
+            p.screen(),
+        )
+
+        # 7. Real-PTY role escalation consent and mid-confirmation revalidation (PERM-09, PERM-10).
+        p.type("Escalated follow-up")
+        p.key("BTab")
+        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
+        self.assertIn("write access", p.flat())
+        self.assertIn("Enter forks", p.flat())
+        # Mutate the target role externally while confirmation is open -> Enter must NOT fork.
+        self.assertEqual(self.home.run("role", "-s", "requests=9", "edit")[0], 0)
+        time.sleep(0.55)  # App's deliberate 500ms confirmation anti-repeat guard.
+        p.key("Enter")
+        self.assertIsNotNone(
+            p.until_flat("changed since this confirmation was shown"),
+            p.screen(),
+        )
+        self.assertIn("Escalated follow-up", p.flat())
+        # Re-open confirmation against fresh role settings -> Enter forks cleanly into `edit`,
+        # preserves the draft unsent, and leaves the original thread unchanged (PERM-09).
+        p.key("BTab")
+        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
+        time.sleep(0.55)
+        p.key("Enter")
+        self.assertIsNotNone(
+            p.until_flat("Forked into clarify-now-2 with role edit."),
+            p.screen(),
+        )
+        self.assertIn("Escalated follow-up", p.flat())
+        threads_after_fork = {
+            t["name"]: t["role"]
+            for t in json.loads(self.home.run("list", "-j")[1])["threads"]
+        }
+        self.assertEqual(threads_after_fork["clarify-now"], "look")
+        self.assertEqual(threads_after_fork["clarify-now-2"], "edit")
+        MockModel.replies[:] = ["Forked into edit."]
+        p.key("Enter")
+        self.assertIsNotNone(p.until(r"Forked into edit\."), p.screen())
+        self.assertIsNotNone(p.until(r"Say something to clarify-now-2"), p.screen())
+
+        # 8. Real filesystem draft-storage error keeps draft intact (WORK-03), and Ctrl-X
+        #    background/restore persists draft across full restart.
+        drafts_dir = os.path.join(self.home.dir, ".local", "state", "skein", "drafts")
+        os.makedirs(drafts_dir, exist_ok=True)
+        os.chmod(drafts_dir, 0o500)
+        try:
+            p.type("Unsaved draft stays")
+            self.assertIsNotNone(p.until("Unsaved draft stays"), p.screen())
+            self.assertIsNotNone(
+                p.until(r"Permission denied|Failed to save your draft"),
+                p.screen(),
+            )
+            self.assertIn("Unsaved draft stays", p.screen())
+        finally:
+            os.chmod(drafts_dir, 0o700)
+        p.key("C-u")
         p.type("Saved across restart")
         self.assertIsNotNone(p.until("Saved across restart"))
         p.key("C-x")

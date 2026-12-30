@@ -103,6 +103,8 @@ pub struct Term {
     pipe: RawFd,
     watch: RawFd,
     out: String,
+    #[cfg(test)]
+    pub(crate) captured: String,
     /// The number of keys in the last read. Manual typing produces one at a time.
     taken: usize,
     pub burst: bool,
@@ -179,6 +181,8 @@ impl Term {
                 pipe: descriptors[0],
                 watch: log.map_or(Ok(-1), watch)?,
                 out: String::new(),
+                #[cfg(test)]
+                captured: String::new(),
                 taken: 0,
                 burst: false,
                 open: true,
@@ -318,6 +322,9 @@ impl Term {
         if !self.out.is_empty() {
             if self.pipe >= 0 {
                 write(&self.out);
+            } else {
+                #[cfg(test)]
+                self.captured.push_str(&self.out);
             }
             self.out.clear();
         }
@@ -344,6 +351,7 @@ impl Term {
             pipe: -1,
             watch: -1,
             out: String::new(),
+            captured: String::new(),
             taken: 0,
             burst: false,
             open: false,
@@ -354,7 +362,11 @@ impl Term {
     pub(crate) fn set_size(&mut self, w: usize, h: usize) {
         self.w = w;
         self.h = h;
-        self.resized();
+        self.shown.clear();
+        self.live.clear();
+        self.live_text.clear();
+        self.live_at = 0;
+        self.was_resized = true;
     }
 
     #[cfg(test)]
@@ -907,6 +919,8 @@ mod tests {
                 pipe: -1,
                 watch: -1,
                 out: String::new(),
+                #[cfg(test)]
+                captured: String::new(),
                 taken: 0,
                 burst: false,
                 open: false,
@@ -942,6 +956,7 @@ mod tests {
             pipe: -1,
             watch: -1,
             out: String::new(),
+            captured: String::new(),
             taken: 0,
             burst: false,
             open: false,
