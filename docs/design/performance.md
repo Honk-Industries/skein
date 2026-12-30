@@ -15,7 +15,7 @@ application-level benefit were rejected and removed.
 
 | Area | Branch | Change | Measured result |
 | --- | --- | --- | --- |
-| Model accent rendering | `perf/color-sgr-cache` | Precomputed model accent SGR table and borrowed lookup; `TextStyle::paint` writes escapes without per-span clones. | ANSI256 `sgr_foreground` 3272 ns to 9.3 ns per call; 84-span paint 280.3 us to 0.9 us per frame. |
+| Model accent rendering | `perf/color-sgr-cache` | Precomputed model accent SGR table and borrowed lookup; `TextStyle::paint` writes escapes without per-span clones. | ANSI256 SGR computation 3272 ns to 9.3 ns per call; 84-span paint 280.3 us to 0.9 us per frame. |
 | Search cost accounting | `perf/spend-search-index` | `Spend::of_records` indexes the first receipt per ID once instead of scanning the slice per search intent. | 16k-search home: `skein list` 785 ms to 210 ms; `show -j` 823 ms to 227 ms; `skein-app show` 2080 ms to 745 ms. |
 | Statistics naming | `perf/stats-name-map` | Prebuilt path-to-command-name map for longest-working and most-expensive thread selection. | 4k-thread `stats -j` 471 ms to 130 ms. |
 | Accounting scans | `perf/parallel-accounting` | Bounded scoped workers read and account journals, then merge in original site order. | 4k-thread `cost -j` 786 ms to 122 ms; `stats -j` 1037 ms to 349 ms. |
@@ -149,9 +149,9 @@ review did not change it.
   `truncate_width` process the full input before applying their output caps.
   The rejected change added fast paths and early stops with differential tests,
   but the application normally passes small strings, and the risk to shared
-  sanitization outweighed the measured application benefit. The functions are
-  still superlinear in repeated calls on very large untrusted strings only if
-  callers pass such strings.
+  sanitization outweighed the measured application benefit. These functions
+  process the complete input even when the result is capped; a smaller change
+  is only worth revisiting if callers pass very large untrusted strings.
 
 ## Rejected candidates
 
