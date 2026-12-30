@@ -1,10 +1,21 @@
 # Machine-readable CLI documents
 
-Commands with `-j` write one JSON document to standard output unless noted (`skein role --preview` also
-writes its JSON document without `-j`). These documents form the interface between `skein`, the
-application, and other local programs. The formats are additive: a new field may appear at any time,
-but existing fields keep their names, types, and meanings. A reader checks the version field and the
-required fields, and ignores unknown fields. A document with an unexpected version is not interpreted.
+This document defines the JSON formats that `skein` writes and the rules
+that the application and other local readers follow. The requirements and
+field definitions in this document are normative. Explanations and examples
+add no requirements.
+
+The key words MUST, MUST NOT, and MAY in this document have the meanings
+defined in IETF BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
+and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) only when written
+in all capitals.
+
+Unless noted below, commands with `-j` write one JSON document to standard
+output. `skein role --preview` also writes JSON without `-j`.
+
+Readers MUST check the version and the required fields. They MUST NOT
+interpret a document with an unexpected version. For a supported version,
+readers MUST ignore unknown fields.
 
 | Command | Version field |
 |---|---|
@@ -39,8 +50,7 @@ its exact string values.
   when the key is present.
 - `[name: true]` means an optional boolean that is present only when it is `true`.
 
-All keys not listed are optional additions and are ignored. Arrays are always present when listed
-without brackets, including when empty.
+Arrays listed without brackets are required even when empty.
 
 ## Common objects
 
@@ -143,7 +153,7 @@ complete suggested command or null.
 | `piped` | `string` | optional (omitted when null) |
 | `after` | `integer` | optional (omitted when null) |
 
-`subagent` was added to `ThreadRecord` without changing the version; readers of version 2 must ignore it
+`subagent` was added to `ThreadRecord` without changing the version; readers of version 2 MUST ignore it
 if they do not use it. No existing field changed.
 
 ## `show -j` event stream (version 2)
@@ -229,8 +239,7 @@ The optional `duration_ms` field on `Returned` reports the elapsed wall-clock ti
 from process launch to observed exit for a started subagent, and is omitted when a queued or
 rejected subagent never starts.
 
-An event line with an unknown `event` or `v` is rejected as a whole. Unknown additional fields are
-ignored.
+Readers MUST reject an event line with an unknown `event` or `v` as a whole.
 
 ## `skein_export` (version 1)
 
@@ -443,12 +452,20 @@ Returned by `skein tools -j` for each subcommand:
 
 ## Stability rules
 
-Version numbers are separate for each document. Adding an optional field does not change a version.
-The `readiness`, `readiness_note`, `RouteChoice.context_tokens`, and `RoleChoice.search` additions do not change
-their document versions. The `terms.delegation`, `RoleChoice.delegation`, and `RoleChoice.mcp` additions also leave
-their document versions unchanged. Changing a required field's meaning, type, or nullability, or removing a field,
-requires a new version.
-Writers must keep required nullable fields present as `null`. Optional fields are omitted when inapplicable;
-an optional field whose type does not include `null` must not appear as `null`. `tests/json_contracts.rs`
-checks versions, field types, required presence, the nullable/optional distinction, nested objects, and
+Each document format has its own version. Writers MAY add optional fields
+without changing the version. Within a version, writers MUST preserve the
+names, types, and meanings of existing fields. Writers MUST use a new
+version to add a required field, remove a field, or change the nullability
+of a required field.
+
+For example, adding `readiness`, `readiness_note`, `RouteChoice.context_tokens`,
+`RoleChoice.search`, `terms.delegation`, `RoleChoice.delegation`, and
+`RoleChoice.mcp` left the corresponding document versions unchanged.
+
+When a required nullable field has no value, writers MUST include it as
+`null`. Writers MUST omit inapplicable optional fields. They MUST NOT
+write `null` for an optional field unless its type permits `null`.
+
+`tests/json_contracts.rs` checks versions, field types, required presence,
+the distinction between nullable and optional fields, nested objects, and
 representative errors.

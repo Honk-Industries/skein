@@ -42,8 +42,21 @@ Apply these principles without claiming formal compliance.
   subjects, and one topic per paragraph. Skein uses neither a restricted
   vocabulary nor fixed word counts.
 - **IETF BCP 14.** Follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
-  and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) in the guarantees
-  in [DESIGN.md](../DESIGN.md). Use ordinary English elsewhere.
+  and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) in normative
+  specifications, including the guarantees in [DESIGN.md](../DESIGN.md)
+  and the [JSON interface](json.md). BCP 14 takes precedence over other
+  drafting conventions for requirement levels.
+
+State which parts of each specification are binding. Identify the BCP 14
+keywords it uses and explain that only uppercase forms carry those meanings.
+Use `MUST` and `MUST NOT` for absolute requirements and prohibitions.
+Use `SHOULD` and `SHOULD NOT` when a justified exception is possible.
+Use `MAY` for a permitted choice.
+
+Use these keywords sparingly. Link to the authoritative requirement when
+another document needs to refer to it. Use ordinary English in examples,
+explanations, comments, manual pages, and historical notes unless quoting
+a requirement.
 
 Diagnostics identify the failed operation, give the cause when known, and
 offer a corrective action when one exists. Preserve uncertainty about

@@ -268,7 +268,7 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         })
         .unwrap();
 
-    // Free text, including a plain `"yes"`, MUST be rejected for a permission request.
+    // Free text, including a plain `"yes"`, must be rejected for a permission request.
     let free_text = journal.append(Record::Answer {
         id: "perm-1".into(),
         choice: None,

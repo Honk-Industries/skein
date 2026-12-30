@@ -1915,7 +1915,7 @@ fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_l
     }
 
     // 2. Per-attempt re-check (REQ-08, REQ-09): attempt 1 is 503 (VerifiedZero) so attempt 2 runs;
-    //    attempt 2 is 429 (Unknown cost) so attempt 3 MUST NOT be sent. Setting
+    //    attempt 2 is 429 (Unknown cost) so attempt 3 must not be sent. Setting
     //    `accept_unknown_cost: true` prevents `Spend::may_send_request()` from masking a
     //    regression in `retry_pause()`.
     {

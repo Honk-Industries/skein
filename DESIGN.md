@@ -54,8 +54,9 @@ preferences. Goals describe potential future work.
 
 These requirements protect security, privacy, consent, accounting, and
 persistent data. Weakening a guarantee requires explicit owner approval.
-Uppercase MUST, MUST NOT, and MAY have the meanings defined in IETF BCP 14
-(RFC 2119 and RFC 8174). Explanations and limitations add no requirements.
+Only uppercase MUST, MUST NOT, and MAY have the meanings defined in IETF
+BCP 14 (RFC 2119 and RFC 8174). Explanations and limitations add no
+requirements.
 
 Every guarantee requires test coverage. Keep IDs stable when moving or
 rewording a rule. Never reuse a retired ID. Untested objectives belong in

@@ -209,7 +209,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
         render_tool_guidance(&discover_optional_tools_in(&[bin_dir.as_path()]), writable)
     };
 
-    // Turn 2 (a normal reply without `-C`) MUST keep the persisted guidance from inventory A
+    // Turn 2 (a normal reply without `-C`) must keep the persisted guidance from inventory A
     // unchanged.
     let (thread_after_1, _) = journal::read(&thread_dir).unwrap();
     let old_terms = thread_after_1.terms().cloned().unwrap();

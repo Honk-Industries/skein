@@ -73,7 +73,22 @@ contributions alike. Use DESIGN.md terminology, explicit subjects, and precise
 diagnostics. Preserve qualifications, uncertainty, intentional humor, and the
 voices of Gossamer, Frank, and Wayne. Avoid personification elsewhere.
 
-Reserve BCP 14 keywords `MUST`, `MUST NOT`, and `MAY` for guarantees in DESIGN.md.
+Use IETF BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
+and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) in normative
+specifications throughout the repository.
+
+Reserve uppercase `MUST`, `MUST NOT`, `SHOULD`, `SHOULD NOT`, and `MAY`
+for their defined meanings. Use them sparingly and consistently. State
+the scope and BCP 14 keywords in each normative document, and explain
+that only uppercase forms carry those meanings.
+
+Use ordinary technical English for explanatory prose, examples,
+implementation comments, manual pages, and historical rationale unless
+quoting a requirement.
+
+Give each requirement one authoritative definition. Reference it
+elsewhere rather than restating it. Where drafting conventions
+conflict, BCP 14 takes precedence for requirement terminology.
 Use [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5)
 for `skein.1`. Use structured data for machine interfaces. Review model-facing
 prompt changes separately. Update documentation with behavior changes.

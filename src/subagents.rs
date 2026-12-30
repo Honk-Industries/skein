@@ -913,7 +913,7 @@ impl Lead<'_> {
                     // - If the user explicitly named a route (`-w @role/route`), any route in BOTH
                     //   lead and specialist `routes` is permitted.
                     // - Otherwise (model delegation OR `-w @role` without an explicit `/route`),
-                    //   routes MUST be authorized by the lead's subagent policy, so that metered
+                    //   routes must be authorized by the lead's subagent policy, so that metered
                     //   routes are never picked implicitly.
                     let parent_routes: Vec<String> = if route_explicit {
                         crate::role::routes(cfg_dir, lead_role, here)?
