@@ -387,6 +387,13 @@ fn thread_name_comes_from_the_question_or_the_user() {
     assert_eq!(ask(&["Warum ist der Himmel blau?"]), "warum-ist-der");
     assert_eq!(ask(&["Größe?"]), "untitled");
     assert_eq!(ask(&["-dn", "mine", "q"]), "mine");
+    // Wait for all five detached workers to send their requests before verifying that duplicate
+    // thread-name rejections send nothing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while seen.lock().unwrap().len() < 5 && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(seen.lock().unwrap().len(), 5);
     let o = home.skein(&["ask", "-dnmine", "q"]);
     assert_eq!(
         o.status.code(),
@@ -397,14 +404,13 @@ fn thread_name_comes_from_the_question_or_the_user() {
         text(&o.stderr),
         "skein: thread mine already exists; try: skein show mine\n"
     );
-    let sent = seen.lock().unwrap().len();
     // Asking the same question with the same thread name is a user error, not a retry by the
     // application.
     assert_eq!(
         home.skein(&["ask", "-n", "mine", "q"]).status.code(),
         Some(2)
     );
-    assert_eq!(seen.lock().unwrap().len(), sent);
+    assert_eq!(seen.lock().unwrap().len(), 5);
 }
 
 #[test]
