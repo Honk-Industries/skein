@@ -1742,3 +1742,111 @@ fn not_sent_closes_pending_request_without_billing_or_unknown_cost() {
     assert_eq!(agent.spend.settled, 0);
     assert_eq!(cost(&agent.spend), "no cost yet");
 }
+
+fn tool(verb: &str, arg: &str, out: &[&str], cut: u64, how: How) -> Vec<Ev> {
+    let id = format!("{verb} {arg}");
+    vec![
+        Ev::Tool {
+            id: id.clone(),
+            verb: verb.into(),
+            arg: arg.into(),
+        },
+        Ev::ToolEnd {
+            id,
+            end: if how.is_ok() {
+                "ok".into()
+            } else {
+                "failed".into()
+            },
+            how,
+            out: out.iter().map(|line| line.to_string()).collect(),
+            cut,
+            ms: 1,
+            used: None,
+        },
+    ]
+}
+
+// DESIGN.md CMD-11 WORK-05
+#[test]
+fn detail_numbers_skip_quiet_and_short_tools_and_link_to_entry_indices() {
+    let long = format!("echo {}", "x".repeat(60));
+    let mut evs = vec![open_ev("Numbered", false), Ev::Turn];
+    evs.extend(tool("read", "a.txt", &["a"], 0, How::Done));
+    evs.extend(tool("read", "b.txt", &["b"], 0, How::Done));
+    evs.extend(tool("ran", "ls", &[], 0, How::Done));
+    evs.extend(tool("ran", &long, &[], 0, How::Done));
+    evs.extend(tool("ran", "echo hi", &["hi"], 0, How::Done));
+    evs.extend(tool("read", "big.txt", &["big"], 10, How::Done));
+    evs.extend(tool("read", "fail.txt", &["error"], 0, How::Failed));
+    evs.extend(tool("ran", "true", &[], 0, How::Failed));
+    evs.push(Ev::Text("done".into()));
+    evs.extend(tool("edited", "x.rs", &["+line"], 0, How::Done));
+    let events: Vec<Event> = evs
+        .into_iter()
+        .enumerate()
+        .map(|(i, ev)| Event {
+            at: i as Ms,
+            who: "t".into(),
+            ev,
+        })
+        .collect();
+    let m = model_of(events, 1000);
+    let agent = m.get("t").unwrap();
+    assert_eq!(span(agent, 1), 2, "consecutive quiet reads are combined");
+    let combined = row_text(&entry_rows(agent, 1, 100));
+    assert!(
+        combined.contains("a.txt") && combined.contains("b.txt"),
+        "{combined}"
+    );
+    assert!(!combined.contains("/1"), "{combined}");
+
+    let expected = [
+        (0, None),
+        (1, None),
+        (2, None),
+        (3, None),
+        (4, Some(1)),
+        (5, Some(2)),
+        (6, Some(3)),
+        (7, Some(4)),
+        (8, None),
+        (9, None),
+        (10, Some(5)),
+    ];
+    let details = DetailIndex::of(agent);
+    for (idx, no) in expected {
+        assert_eq!(detail_no(agent, idx), no, "entry {idx}");
+        assert_eq!(details.no(idx), no, "entry {idx}");
+    }
+    for (no, idx) in [(1, 4), (2, 5), (3, 6), (4, 7), (5, 10)] {
+        assert_eq!(detail(agent, no), Some(idx), "output {no}");
+        assert_eq!(details.find(no), Some(idx), "output {no}");
+    }
+    assert_eq!(detail(agent, 0), None);
+    assert_eq!(detail(agent, 6), None);
+    assert_eq!(last_detail(agent), Some(10));
+    for (idx, no) in [(4, "1"), (5, "2"), (6, "3"), (7, "4"), (10, "5")] {
+        let rows = row_text(&entry_rows(agent, idx, 100));
+        assert!(rows.contains(&format!("/{no}")), "entry {idx}: {rows}");
+    }
+    let index = detail(agent, 5).unwrap();
+    let page = detail_page(agent, index, 100);
+    let text = page
+        .iter()
+        .map(|line| line.row.iter().map(|x| x.1.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("edited") && text.contains("x.rs") && text.contains("+line"),
+        "{text}"
+    );
+    let mut page = vec![Line {
+        row: vec![(S::Plain, " · /2".into())],
+        ..Line::default()
+    }];
+    link_references(&mut page, agent, &[0], &details);
+    assert!(page[0].links.iter().any(
+        |(_, target)| matches!(target, Target::Link(_, inner) if **inner == Target::Detail(5))
+    ));
+}

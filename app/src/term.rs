@@ -400,8 +400,16 @@ impl Term {
     fn take_key(&mut self, give_up: bool) -> Option<Key> {
         const STOP: &[u8] = b"\x1b[201~";
         if let Some(mut got) = self.pasting.take() {
+            let scanned = got.len();
             got.append(&mut self.input);
-            if let Some(index) = got.windows(STOP.len()).position(|window| window == STOP) {
+            // The old buffer had no complete terminator, so a new one starts in the overlap or in
+            // the bytes appended since the last scan.
+            let from = scanned.saturating_sub(STOP.len() - 1);
+            let found = got
+                .get(from..)
+                .and_then(|tail| tail.windows(STOP.len()).position(|window| window == STOP))
+                .map(|offset| from + offset);
+            if let Some(index) = found {
                 self.input = got.split_off(index + STOP.len());
                 got.truncate(index);
                 let text = String::from_utf8_lossy(&got)
@@ -835,5 +843,139 @@ mod tests {
         assert_eq!(parse(b"\x1bm"), Some(Key::Alt('m')));
         assert_eq!(parse(b"\x1be"), Some(Key::Alt('e')));
         assert_eq!(parse(b"\x1br"), Some(Key::Alt('r')));
+    }
+
+    fn test_term(input: Vec<u8>) -> Term {
+        Term {
+            look: TextStyle::detect(false),
+            w: 80,
+            h: 24,
+            alt: false,
+            shown: Vec::new(),
+            live: Vec::new(),
+            live_text: Vec::new(),
+            live_at: 0,
+            cursor: (0, 0),
+            above: Some(0),
+            position_requests: VecDeque::new(),
+            was_resized: false,
+            content_hidden: false,
+            input,
+            pasting: None,
+            pipe: -1,
+            watch: -1,
+            out: String::new(),
+            taken: 0,
+            burst: false,
+            open: false,
+        }
+    }
+
+    fn reference_paste(chunks: &[Vec<u8>]) -> Option<(String, Vec<u8>)> {
+        const STOP: &[u8] = b"\x1b[201~";
+        let mut pasting = Some(Vec::new());
+        let mut input = Vec::new();
+        for chunk in chunks {
+            input.extend_from_slice(chunk);
+            if let Some(mut got) = pasting.take() {
+                got.append(&mut input);
+                if let Some(index) = got.windows(STOP.len()).position(|window| window == STOP) {
+                    input = got.split_off(index + STOP.len());
+                    got.truncate(index);
+                    let text = String::from_utf8_lossy(&got)
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
+                    return Some((text, input));
+                }
+                pasting = Some(got);
+            }
+        }
+        None
+    }
+
+    fn parsed_paste(chunks: &[Vec<u8>]) -> Option<(String, Vec<u8>)> {
+        let mut term = test_term(b"\x1b[200~".to_vec());
+        assert_eq!(term.take_key(false), None);
+        for chunk in chunks {
+            term.input.extend_from_slice(chunk);
+            if let Some(Key::Paste(text)) = term.take_key(false) {
+                return Some((text, term.input.clone()));
+            }
+        }
+        None
+    }
+
+    // DESIGN.md CMD-11
+    #[test]
+    fn bracketed_paste_matches_full_rescan_for_split_terminators_and_invalid_utf8() {
+        let contents: &[&[u8]] = &[
+            b"hello",
+            b"one\r\ntwo\rthree\n",
+            b"a\x1b[201b",
+            b"before\xff\xfeafter\xe2\x82",
+            b"\x1b[201",
+            &[0xff; 32],
+        ];
+        for content in contents {
+            let mut full = content.to_vec();
+            full.extend_from_slice(b"\x1b[201~");
+            let mut trailing = b"\x1b[Aabc".to_vec();
+            full.append(&mut trailing);
+            let chunks = vec![full.clone()];
+            assert_eq!(
+                parsed_paste(&chunks),
+                reference_paste(&chunks),
+                "whole buffer content={content:?}"
+            );
+            for split in 0..=full.len() {
+                let chunks = vec![full[..split].to_vec(), full[split..].to_vec()];
+                assert_eq!(
+                    parsed_paste(&chunks),
+                    reference_paste(&chunks),
+                    "split={split} content={content:?}"
+                );
+            }
+            let chunks: Vec<Vec<u8>> = full.iter().map(|&byte| vec![byte]).collect();
+            assert_eq!(
+                parsed_paste(&chunks),
+                reference_paste(&chunks),
+                "byte chunks content={content:?}"
+            );
+        }
+    }
+
+    // DESIGN.md WORK-05
+    #[test]
+    fn bracketed_paste_leaves_trailing_keys_and_parses_them_after_paste() {
+        let mut term = test_term(b"\x1b[200~hi\x1b[201~\x1b[Aabc".to_vec());
+        assert_eq!(term.take_key(false), Some(Key::Paste("hi".into())));
+        assert_eq!(term.take_key(true), Some(Key::Up));
+        assert_eq!(term.take_key(true), Some(Key::Text("abc".into())));
+        let mut term = test_term(b"\x1b[200~hi\x1b[201~".to_vec());
+        assert_eq!(term.take_key(false), Some(Key::Paste("hi".into())));
+        term.input.extend_from_slice(b"\x1b[");
+        assert_eq!(term.take_key(false), None);
+        term.input.extend_from_slice(b"A");
+        assert_eq!(term.take_key(true), Some(Key::Up));
+    }
+
+    #[test]
+    fn bracketed_paste_handles_large_input_in_chunks() {
+        let total = 256 * 1024;
+        let mut term = test_term(b"\x1b[200~".to_vec());
+        assert_eq!(term.take_key(false), None);
+        let chunk = vec![b'a'; 4096];
+        let mut written = 0;
+        while written < total {
+            let take = (total - written).min(chunk.len());
+            term.input.extend_from_slice(&chunk[..take]);
+            written += take;
+            assert_eq!(term.take_key(false), None);
+        }
+        term.input.extend_from_slice(b"\x1b[201~");
+        match term.take_key(false) {
+            Some(Key::Paste(text)) => assert_eq!(text.len(), total),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

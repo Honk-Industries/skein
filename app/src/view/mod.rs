@@ -283,7 +283,7 @@ pub fn dur(ms: Ms) -> String {
 
 mod desk;
 mod pages;
-mod references;
+pub(crate) mod references;
 mod thread;
 
 pub use desk::*;

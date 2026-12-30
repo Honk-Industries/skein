@@ -88,7 +88,7 @@ impl State {
 }
 
 /// A sum of values that may be missing from some responses.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Count {
     pub sum: u64,
     pub reported: u64,
@@ -109,7 +109,7 @@ impl Count {
     }
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Spend {
     pub settled: u64,
     pub settled_n: u64,
@@ -164,7 +164,7 @@ impl Spend {
 }
 
 /// An entry of a conversation, which occupies one or more rows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     /// `steer`: sent while the thread was working. `lead`: written by the model that started
     /// this subagent.
@@ -396,6 +396,8 @@ pub struct Model {
     pub silent_at: Option<Ms>,
     /// The time of the last refresh, if updates are not automatic.
     pub looked: Option<Ms>,
+    /// Lowercased searchable text and the last search results, built on first use for this model.
+    pub(crate) search: std::cell::RefCell<crate::view::references::SearchCache>,
 }
 
 impl Model {
@@ -406,6 +408,7 @@ impl Model {
             index: HashMap::new(),
             silent_at: None,
             looked: world.refreshed_at(),
+            search: Default::default(),
         };
         // Recorded events are in the past, even if their time is in the future because the clock
         // was changed.

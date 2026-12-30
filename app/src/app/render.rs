@@ -1206,6 +1206,7 @@ impl App {
             return self.term.print(&[], &bottom, rows, (cur.0 + 1, cur.1));
         };
         let done = |entry: &Entry| !matches!(entry, Entry::Tool { end: None, .. });
+        let details = view::DetailIndex::of(agent);
         let mut from = self.printed.get(who).copied().unwrap_or(0);
         // Making the window much smaller can move a short conversation out of view.
         let hidden = std::mem::take(&mut self.term.content_hidden) && !agent.busy();
@@ -1225,7 +1226,9 @@ impl App {
             // Print as many earlier entries as fit in the window.
             let room = self.term.h.saturating_sub(14);
             for &turn in turns.iter().rev().skip(1) {
-                if view::rows_between(agent, turn, agent.entries.len(), width).len() > room {
+                if view::rows_between_with(agent, turn, agent.entries.len(), width, &details).len()
+                    > room
+                {
                     break;
                 }
                 from = turn;
@@ -1273,7 +1276,7 @@ impl App {
             {
                 break;
             }
-            let rows = view::entry_rows(agent, from, width);
+            let rows = view::entry_rows_with(agent, from, width, &details);
             let is_prose = matches!(agent.entries[from].1, Entry::Prose(_));
             if (self.streamed > 0 || !self.unfinished.is_empty()) && !is_prose {
                 lines.append(&mut self.unfinished);
@@ -1317,7 +1320,7 @@ impl App {
         self.printed.insert(who.to_string(), from);
         let mut live: Vec<Row> = Vec::new();
         if from < agent.entries.len() && done(&agent.entries[from].1) {
-            live.extend(view::entry_rows(agent, from, width));
+            live.extend(view::entry_rows_with(agent, from, width, &details));
         }
         if let Some(partial) = &agent.partial {
             // Complete lines are moved to the scrollback. The incomplete one remains here.
