@@ -20,7 +20,7 @@ impl App {
         ("Shift-Tab", "cycle between look, edit and talk (on the start screen for new threads, or with confirmation to fork this thread into another role)", "="),
         ("Ctrl-C", "clears the line. On an empty line, it offers to stop the work or, if there is none, to quit. Press it again to confirm", "clears the line. Twice on an empty line: quit"),
         ("Ctrl-D", "on an empty line: quit. Work continues", "on an empty line: quit"),
-        ("Ctrl-J", "insert a line break", "="),
+        ("Shift-Enter / Ctrl-J", "insert a line break (or end a line with \\ before Enter)", "="),
         ("Ctrl-O", "the complete output of the last command", "="),
         ("Alt-← →", "move by words. Ctrl-A, E, W, U, K and Y work as in a shell", "="),
     ];

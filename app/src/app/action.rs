@@ -748,20 +748,25 @@ impl App {
         // The names of these commands in similar programs.
         const ELSEWHERE: &[(&str, &str)] = &[
             ("agents", "subagents"),
+            ("background", "bg"),
             ("clear", "new"),
             ("compact", "omit-output"),
             ("context", "cost"),
             ("delete", "rm"),
+            ("foreground", "fg"),
             ("ls", "list"),
+            ("models", "model"),
             ("permissions", "role"),
             ("provider", "model"),
             ("resume", "list"),
             ("rewind", "undo"),
+            ("roles", "role"),
             ("sessions", "list"),
             ("status", "list"),
             ("think", "effort"),
             ("threads", "list"),
             ("tokens", "cost"),
+            ("unarchive", "archive"),
             ("usage", "stats"),
         ];
         if let Some((_, name)) = ELSEWHERE.iter().find(|x| x.0 == word) {

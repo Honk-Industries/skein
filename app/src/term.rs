@@ -465,6 +465,9 @@ impl Term {
                         self.pasting = Some(Vec::new());
                         return None;
                     }
+                    // Modified Enter via Kitty CSI-u or xterm modifyOtherKeys inserts a newline.
+                    (b"13;2" | b"13;3" | b"13;5", b'u')
+                    | (b"27;2;13" | b"27;3;13" | b"27;5;13", b'~') => Some(Key::NewLine),
                     // With Alt or Ctrl.
                     (b"1;3" | b"1;5", b'D') => Some(Key::WordLeft),
                     (b"1;3" | b"1;5", b'C') => Some(Key::WordRight),
@@ -789,5 +792,42 @@ mod tests {
         );
         assert!(pending.is_empty());
         assert_eq!(input, b"beforetyped more \x1b[Aafter");
+    }
+
+    #[test]
+    fn escape_parses_shift_enter_backtab_and_alt_shortcuts() {
+        let parse = |seq: &[u8]| {
+            let mut term = Term {
+                look: TextStyle::detect(false),
+                w: 80,
+                h: 24,
+                alt: false,
+                shown: Vec::new(),
+                live: Vec::new(),
+                live_text: Vec::new(),
+                live_at: 0,
+                cursor: (0, 0),
+                above: Some(0),
+                position_requests: VecDeque::new(),
+                was_resized: false,
+                content_hidden: false,
+                input: seq.to_vec(),
+                pasting: None,
+                pipe: -1,
+                watch: -1,
+                out: String::new(),
+                taken: 0,
+                burst: false,
+                open: false,
+            };
+            term.take_key(true)
+        };
+        assert_eq!(parse(b"\x1b[13;2u"), Some(Key::NewLine));
+        assert_eq!(parse(b"\x1b[27;2;13~"), Some(Key::NewLine));
+        assert_eq!(parse(b"\x1b\r"), Some(Key::NewLine));
+        assert_eq!(parse(b"\x1b[Z"), Some(Key::BackTab));
+        assert_eq!(parse(b"\x1bm"), Some(Key::Alt('m')));
+        assert_eq!(parse(b"\x1be"), Some(Key::Alt('e')));
+        assert_eq!(parse(b"\x1br"), Some(Key::Alt('r')));
     }
 }

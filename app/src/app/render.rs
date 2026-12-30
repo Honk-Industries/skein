@@ -31,6 +31,20 @@ impl App {
         self.bare_command().is_some()
             || self.line().starts_with("/search ")
             || with_argument(self.line()).is_some()
+            || self.at_file_palette().is_some()
+    }
+
+    /// Active `@file` completion list shown below the input line, when typing `@` or `@prefix` (or a path
+    /// prefix with `/`).
+    pub(super) fn at_file_palette(&self) -> Option<(usize, String, Vec<String>)> {
+        let editor = self.drafts.get(&self.draft_key())?;
+        let before = &editor.text[..editor.at];
+        let at_trigger = before
+            .rsplit(char::is_whitespace)
+            .next()
+            .is_some_and(|tok| tok.starts_with('@'));
+        self.file_start(false)
+            .filter(|(_, start, _)| at_trigger || !start.is_empty())
     }
 
     /// The thread to which `/model` applies.
@@ -89,10 +103,7 @@ impl App {
     pub(super) fn file_start(&self, any: bool) -> Option<(usize, String, Vec<String>)> {
         let editor = self.drafts.get(&self.draft_key())?;
         // The thread may use a different directory.
-        let who = self
-            .destination()
-            .who()
-            .and_then(|who| self.m.agents.iter().find(|agent| agent.name == who));
+        let who = self.destination().who().and_then(|who| self.m.get(who));
         if who
             .and_then(|agent| agent.folder.as_deref())
             .is_some_and(|folder| !crate::code::starts_in(folder))
@@ -124,14 +135,26 @@ impl App {
 
     pub(super) fn palette(&self) -> Vec<Row> {
         let line = self.line();
-        if let Some((.., fits)) = self.file_start(false).filter(|f| !f.1.is_empty()) {
+        if let Some((.., fits)) = self.at_file_palette() {
+            let pick = self.selected_index.map(|i| i.min(fits.len().min(6) - 1));
             let mut out: Vec<Row> = fits
                 .iter()
                 .take(6)
-                .map(|f| vec![(S::Dim, format!("  {f}"))])
+                .enumerate()
+                .map(|(i, f)| {
+                    let row = vec![(S::Plain, "  ".to_string()), (S::Dim, f.clone())];
+                    if pick == Some(i) {
+                        selected(row, false)
+                    } else {
+                        row
+                    }
+                })
                 .collect();
             if fits.len() > 6 {
-                out.push(vec![(S::Dim, "  and more".into())]);
+                out.push(vec![(
+                    S::Dim,
+                    format!("  {} more · ↑ ↓ select · Tab completes", fits.len() - 6),
+                )]);
             }
             return out;
         }

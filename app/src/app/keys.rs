@@ -257,6 +257,12 @@ impl App {
             Key::PageDown => self.scroll(self.term.h as isize * 2 / 3),
             Key::Tab => self.tab()?,
             Key::BackTab => self.cycle_role(),
+            Key::Enter if !picture::is_command(self.line()) && self.trailing_backslash() => {
+                let editor = self.editor();
+                let at = editor.at;
+                editor.delete(at - 1, at);
+                editor.insert("\n");
+            }
             Key::Enter => return self.enter(false),
             Key::Alt('m') => self.choose(MenuKind::Model, ""),
             Key::Alt('e') => self.choose(MenuKind::Effort, ""),
@@ -320,6 +326,16 @@ impl App {
     }
 
     pub(super) fn move_vertically(&mut self, by: isize) {
+        if let Some((.., fits)) = self.at_file_palette() {
+            let last = fits.len().min(6).saturating_sub(1);
+            self.selected_index = Some(
+                self.selected_index
+                    .unwrap_or(0)
+                    .saturating_add_signed(by)
+                    .min(last),
+            );
+            return;
+        }
         if let Some(all) = self.choosing(self.line()) {
             let part = list_filter(self.line());
             self.selected_index = Some(
@@ -782,17 +798,25 @@ impl App {
             EnterAction::Act(Act::Tell { after: true, .. })
         );
         if let Some((at, start, fits)) = self.file_start(!waits) {
-            if let Some(first) = fits.first() {
+            if !fits.is_empty() {
+                let chosen_idx = self.selected_index.map(|i| i.min(fits.len() - 1));
+                let first = &fits[0];
                 let same = common_utf8_prefix_len(first, &fits);
-                let whole = fits.len() == 1;
-                if whole || same > start.len() {
+                let pick = match chosen_idx {
+                    Some(idx) => Some((&fits[idx][..], true)),
+                    None if fits.len() == 1 => Some((&first[..], true)),
+                    None if same > start.len() => Some((&first[..same], false)),
+                    None => Some((&first[..], true)),
+                };
+                if let Some((replacement, whole)) = pick {
                     let editor = self.editor();
                     // Don't add a space if there already is one.
                     let space = whole && !editor.text[editor.at..].starts_with(char::is_whitespace);
-                    let text = format!("{}{}", &first[..same], if space { " " } else { "" });
+                    let text = format!("{replacement}{}", if space { " " } else { "" });
                     let to = editor.at;
                     editor.delete(at, to);
                     editor.insert(&text);
+                    self.selected_index = None;
                 }
             }
             return Ok(());
@@ -1056,6 +1080,24 @@ impl App {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the cursor sits at the end of a draft immediately after a single trailing backslash (`\`),
+    /// which turns Enter into a newline fallback for terminals without Shift-Enter.
+    fn trailing_backslash(&self) -> bool {
+        let Some(editor) = self.drafts.get(&self.draft_key()) else {
+            return false;
+        };
+        if editor.at != editor.text.len() || !editor.text.ends_with('\\') {
+            return false;
+        }
+        let trailing = editor
+            .text
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
+        trailing % 2 == 1
     }
 
     pub(super) fn hint_unchanged_since_key(&self) -> bool {
