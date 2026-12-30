@@ -436,7 +436,7 @@ fn page_opens_at_the_quoted_text() {
 fn cited_page_that_was_never_read_is_reported() {
     let m = swarm("Yes.");
     let lead = m.get("t").unwrap();
-    let rows = all_of(&subagents(&m, lead, 100, 40));
+    let rows = all_of(&subagents(&m, lead, 100, 40, false));
     assert!(
         rows.contains("1.txt  docs.example/landlock.html")
             && rows.contains("7.txt: there is no such page"),
@@ -969,7 +969,7 @@ fn subagents_page_keeps_failure_reasons_under_height_pressure() {
     let m = model_of(events, base + 1000);
     let lead = m.get("lead").unwrap();
     for height in [6, 10, 20] {
-        let page = subagents(&m, lead, 60, height);
+        let page = subagents(&m, lead, 60, height, false);
         let text = all_of(&page);
         for reason in reasons {
             assert!(text.contains(reason), "height {height}: {text}");

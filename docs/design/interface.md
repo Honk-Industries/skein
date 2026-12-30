@@ -81,4 +81,4 @@ Resizing preserves the draft, the selection, and the reading position. A termina
 
 ## The goose
 
-Gossamer is the only decoration, and she shows the state of the work: she greets, walks while a response is being received, and sleeps when nothing is running. If she is sent away, she stays away, including after an update. A test verifies this. She, Frank, and Wayne are the only parts of Skein whose source code is allowed a voice of its own.
+Gossamer is the only decoration. Since 0.5.1 the interface is neutral by default, and she appears only with `skein --pets` or after `/pets`. She then shows the state of the work: she greets, walks while a response is being received, and sleeps when nothing is running. The status text and the spindle give the same information without her. She, Frank, and Wayne are the only parts of Skein whose source code is allowed a voice of its own.

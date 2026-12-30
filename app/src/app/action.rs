@@ -758,6 +758,7 @@ impl App {
             ("context", "cost"),
             ("delete", "rm"),
             ("foreground", "fg"),
+            ("goose", "pets"),
             ("ls", "list"),
             ("models", "model"),
             ("permissions", "role"),
@@ -804,6 +805,9 @@ impl App {
                 ),
                 None => no("There is no output with that number here."),
             };
+        }
+        if ["honk", "dogs", "frank", "wayne"].contains(&word) && !self.goose.here {
+            return no("The pets are hidden. /pets shows them.");
         }
         if word == "honk" {
             return (EnterAction::Honk, "Enter honks".into());
@@ -1366,12 +1370,13 @@ impl App {
                     ),
                 )
             }
-            "goose" => (
-                EnterAction::Goose,
+            "pets" if crate::goose::is_disabled() => no("SKEIN_GOOSE=0 keeps the pets hidden."),
+            "pets" => (
+                EnterAction::Pets,
                 if self.goose.here {
-                    "Enter sends Gossamer away until you call her".into()
+                    "Enter hides Gossamer, Frank and Wayne".into()
                 } else {
-                    "Enter calls Gossamer back".into()
+                    "Enter shows Gossamer, Frank and Wayne, also after a restart".into()
                 },
             ),
             "quit" => (EnterAction::Leave, "Enter quits. Work continues.".into()),

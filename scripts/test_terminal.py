@@ -838,6 +838,44 @@ class TerminalIntegrationTests(unittest.TestCase):
         p2.key("C-x")
         self.assertIsNotNone(p2.until("Saved across restart"), p2.screen())
 
+    def test_pets_are_hidden_by_default_and_shown_on_request(self) -> None:
+        """`--pets` shows the pets for one run, and `/pets` remembers the choice."""
+        feathers = "\u2580|\u2584"
+        self.home.env.pop("SKEIN_GOOSE", None)
+        preference_file = os.path.join(self.home.conf, "pets")
+
+        def start(args: str = "") -> Pane:
+            p = self.open_pane(w=110, h=30, args=args)
+            self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+            return p
+
+        p = start()
+        # The hint comes from the setting that also decides whether anything is drawn.
+        p.type("/honk")
+        self.assertIsNotNone(p.until_flat("The pets are hidden"), p.screen())
+        self.assertNotRegex(p.screen(), feathers)
+        p.key("C-u")
+        p.close()
+
+        p = start("--pets")
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        p.close()
+        self.assertFalse(os.path.exists(preference_file), "--pets must not store a preference")
+
+        p = start()
+        p.type("/pets")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        self.assertTrue(os.path.exists(preference_file))
+        p.close()
+        p = start()
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        p.close()
+
+        code, _, stderr = self.home.run("--pets", "list")
+        self.assertEqual(code, 2)
+        self.assertIn("--pets can't be combined with a command", stderr)
+
     # DESIGN.md WORK-01
     def test_detached_work_survives_quit_window_close_sigkill_and_binary_upgrade(self) -> None:
         """Detached workers survive Ctrl-D, window close, SIGKILL, and Homebrew-style upgrades."""

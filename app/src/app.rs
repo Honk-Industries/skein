@@ -361,7 +361,7 @@ enum EnterAction {
     Menu(MenuKind),
     Honk,
     Dogs,
-    Goose,
+    Pets,
     /// Send the current thread to the background while keeping work running.
     Background,
     /// Restore the last backgrounded thread, or a named thread, at its saved view.
@@ -490,8 +490,9 @@ pub struct App {
     goose: Goose,
 }
 
-/// The state of Gossamer. She does not cause unnecessary redraws: `next` is her only timer.
+/// The state of the pets, which are hidden unless the user asks for them. Gossamer does not cause unnecessary redraws: `next` is her only timer.
 struct Goose {
+    /// Whether the pets are shown.
     here: bool,
     opened: Ms,
     key: Ms,
@@ -588,7 +589,7 @@ impl App {
             title: String::new(),
             scroll_status: String::new(),
             goose: Goose {
-                here: std::env::var("SKEIN_GOOSE").as_deref() != Ok("0") && !goose::is_away(),
+                here: !goose::is_disabled() && goose::is_invited(),
                 opened: now(),
                 key: now(),
                 honk: 0,
@@ -604,6 +605,12 @@ impl App {
             None => Destination::Start { resume: true },
         });
         app
+    }
+
+    /// Show the pets until the application ends, without changing the stored preference.
+    pub fn with_pets(mut self) -> Self {
+        self.goose.here = !goose::is_disabled();
+        self
     }
 
     pub fn at_desk(mut self) -> Self {

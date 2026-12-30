@@ -295,7 +295,7 @@ pub(super) fn usage() -> String {
         .iter()
         .map(|c| format!("       {}\n", c.line()))
         .collect();
-    format!("usage: skein [-hV]\n{all}See skein(1).\n")
+    format!("usage: skein [-hV] [--pets]\n{all}See skein(1).\n")
 }
 
 /// Check the operands against the synopsis of the command, then run it.

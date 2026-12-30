@@ -556,7 +556,7 @@ pub(crate) fn desk_with(
 
 /// The subagents of a thread, with their tasks, activity, answers and cost. Each can be opened as a
 /// conversation.
-pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> Page {
+pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize, goose: bool) -> Page {
     let mut all = model.subagents(&agent.who);
     // In the order in which they were started, so that the list is stable.
     let order: Vec<&str> = steps_of(agent).map(|s| s.name.as_str()).collect();
@@ -575,7 +575,7 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize) -> P
     row.extend(state_counts(&all));
     put(&mut page, vec![row]);
     let working = all.iter().filter(|x| x.busy()).count();
-    if height >= 20 + 3 * all.len() && working > 1 {
+    if goose && height >= 20 + 3 * all.len() && working > 1 {
         gap(&mut page);
         let birds = crate::goose::flock(working, agent.pulse, agent.color, width - 4);
         put(

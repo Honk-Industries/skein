@@ -1060,14 +1060,14 @@ impl App {
                 }
                 self.goose.dogs = Some((now(), None));
             }
-            EnterAction::Goose => {
+            EnterAction::Pets => {
                 done(self);
                 self.goose.here = !self.goose.here;
                 // If the setting cannot be saved, the hint would be incorrect.
                 if let Err(error) = goose::keep(self.goose.here) {
-                    let so = if self.goose.here { "back" } else { "away" };
+                    let so = if self.goose.here { "shown" } else { "hidden" };
                     self.note = Some(format!(
-                        "Gossamer is {so}, but only until you quit: {error}"
+                        "The pets are {so}, but only until you quit: {error}"
                     ));
                 }
             }

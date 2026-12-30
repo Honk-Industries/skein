@@ -7,6 +7,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl hV
+.Op Fl -pets
 .Nm
 .Cm add
 .Op Fl jl
@@ -835,6 +836,12 @@ With
 .Cm role ,
 remove deleted routes from dependent settings; see
 .Cm role .
+.It Fl -pets
+Show Gossamer, a goose, and the dogs Frank and Wayne while the application is
+idle or working.
+They are decoration, and are hidden by default.
+.Ic /pets
+shows or hides them and remembers the choice.
 .It Fl -preview
 With
 .Cm role ,
@@ -1451,7 +1458,8 @@ or
 .It Ev SKEIN_GOOSE
 If set to
 .Sq 0 ,
-start the application without its goose.
+never show the pets, even with
+.Fl -pets .
 .El
 .Sh FILES
 .Bl -tag -width indent -compact
@@ -1463,6 +1471,10 @@ External local stdio MCP server configurations.
 The API key for OpenRouter.
 .It Pa ~/.config/skein/parallel.key
 The API key for Parallel search.
+.It Pa ~/.config/skein/pets
+An empty file that shows the pets in the application.
+.Ic /pets
+creates or removes it.
 .It Pa ~/.config/skein/roles
 Roles: prompts, permissions, limits, and spending thresholds.
 .It Pa ~/.config/skein/routes
@@ -1480,10 +1492,6 @@ Nothing is sent through Claude Code until you delete this file.
 Thread directories while deletion is in progress.
 .It Pa ~/.local/state/skein/drafts
 Unsent messages from the application.
-.It Pa ~/.local/state/skein/goose-away
-Marker created by
-.Ic /goose
-to keep the idle desk art hidden across restarts.
 .It Pa ~/.local/state/skein/models.json
 The models of your subscriptions, as of the last
 .Ql refresh --models .

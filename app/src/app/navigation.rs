@@ -756,9 +756,13 @@ impl App {
                     here_only: self.desk_here_only,
                 },
             ),
-            Destination::Subagents(who) => {
-                view::subagents(&self.m, lookup_agent(who)?, width, self.term.h)
-            }
+            Destination::Subagents(who) => view::subagents(
+                &self.m,
+                lookup_agent(who)?,
+                width,
+                self.term.h,
+                self.goose.here,
+            ),
             Destination::Question(who) => view::question(lookup_agent(who)?, width),
             Destination::All(who) => view::all(&self.m, lookup_agent(who)?, width),
             Destination::Detail(who, detail_index) => {

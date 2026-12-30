@@ -15,8 +15,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
-        [] => Skein::open()
-            .and_then(|world| App::new(Box::new(world), None)?.run())
+        [] | ["--pets"] => Skein::open()
+            .and_then(|world| {
+                let app = App::new(Box::new(world), None)?;
+                if words.is_empty() {
+                    app
+                } else {
+                    app.with_pets()
+                }
+                .run()
+            })
             .map(|()| 0),
         ["show", name] => thread(name, false),
         ["follow", name] => thread(name, true),

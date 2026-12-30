@@ -6,7 +6,7 @@ A personal Unix agent runtime that keeps receipts.
 
 Skein lets you run language models against local directories inside an operating-system sandbox, from the shell or in a terminal UI. Commands are read-only by default. In your home directory, no local files are exposed; web research uses separate subagents without file access. Every model request, command, and file change is recorded in an append-only, hash-chained journal.
 
-![The greeting: nothing needs you, and a goose](art/screens/greeting.webp)
+![The greeting with `--pets`: nothing needs you, and a goose](art/screens/greeting.webp)
 
 Skein is built around a few hard rules:
 
@@ -39,7 +39,7 @@ Cited source files open at the referenced line. If the file changed or the line 
 ![Thread list showing thread states and subagent counts](art/screens/list.webp)
 ![Streaming answer in progress](art/screens/working.webp)
 ![Searchable help showing keys for the current page and thread commands](art/screens/help.webp)
-![Frank and Wayne asleep beside Gossamer on an idle desk](art/screens/dogs.webp)
+![With `--pets`, Frank and Wayne asleep beside Gossamer on an idle desk](art/screens/dogs.webp)
 
 </details>
 
@@ -196,7 +196,7 @@ Only local stdio MCP servers are supported. Skein ignores project `.mcp.json` fi
 
 ## The desk
 
-Gossamer, a goose, occasionally naps on an idle desk, and Frank and Wayne wander in if you step away long enough. Once settled they use zero CPU, and none of them touch your threads. Run `/goose` if you prefer a strictly bird-free terminal. Their portraits live in [`art/`](art).
+The interface is plain by default. Run `skein --pets`, or `/pets` to make it permanent, and Gossamer, a goose, occasionally naps on an idle desk, and Frank and Wayne wander in if you step away long enough. Once settled they use zero CPU, and none of them touch your threads. Their portraits live in [`art/`](art).
 
 ## Reference
 
