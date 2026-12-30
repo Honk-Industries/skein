@@ -89,12 +89,20 @@ Exceeding these limits returns an explicit `resource_limit:` or
   fields, duplicate keys, route destination and request safety, effort
   validation, subscription and Claude Code constraints, view/limits bounds,
   stop thresholds, and price amounts/dates.
-- Role files, user/project/built-in precedence, inheritance merging, built-in
-  prompts, route file loading, route selection, subagent offers/specialists,
-  and `role::settings` assembly are not ported yet. A source-grounded
-  implementation plan is in `docs/role-resolution-plan.md`. Configuration
-  schema diagnostics differ from Rust's serde wording and omit line/column
-  numbers; validation diagnostics match for the tested cases.
+- Role resolution core is ported (`src/role.cob`): user/project/built-in
+  precedence and project discovery, symlink-safe project role reads, strict
+  role file parsing (unknown/duplicate/legacy rejection, 64 KiB limit),
+  one-level inheritance and merge, prompt heading/join/default-prompt rules,
+  built-in prompt bytes (`src/role_prompts.c`), `Role::parts()`,
+  `can_start_subagents`, origin, role listing, and `default_role`.
+- Still not ported: `role::settings`/RunConfig assembly, route file loading
+  and selection/suggestions, subagent offers/specialists, route readiness and
+  credential-key scanning, and UI/editing helpers. See
+  `docs/role-resolution-plan.md`. Duplicate-key diagnostics omit the key name
+  and line/column; other schema diagnostics use semantic wording without
+  serde line/column/value details. Configuration schema diagnostics differ
+  from Rust's serde wording and omit line/column numbers; validation
+  diagnostics match for the tested cases.
 - Price conditional days/hours are type-checked but not value-normalized or
   displayed; price and request objects are emitted as validated raw JSON.
 

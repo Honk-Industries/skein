@@ -39,6 +39,11 @@ Implemented and tested:
   `RouteConfig` parsing, unknown-field and duplicate-key rejection, route
   destination/request/effort/subscription/Claude Code checks, view and limit
   bounds, price and stop validation, and canonical JSON output.
+- Role resolution core (`src/role.cob`, `src/role_prompts.c`): user, project,
+  and built-in precedence and project discovery, symlink-safe project role
+  reads, strict role file parsing, one-level inheritance and merge, prompt
+  heading/join/default-prompt rules, built-in prompt bytes, `Role::parts()`,
+  `can_start_subagents`, origin, role listing, and `default_role`.
 - Command sandbox (`src/sandbox.cob`): macOS Seatbelt profile generation,
   view validation and canonicalization, secret and protected-name rules,
   private temporary directories, confined spawn with stripped Mach ports,
@@ -48,8 +53,9 @@ Implemented and tested:
   input, input editing, transcript rendering, sanitization and terminal
   restoration.
 
-Partial or not ported: role/route file resolution and inheritance (design plan
-in [docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
+Partial or not ported: role `settings` assembly, route file loading/selection,
+offers/specialists, route readiness (see
+[docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
 tools, web/search, full thread navigation/CLI, and the full worker-side engine
 (tool loop, context rendering, lead-death watching). See
 [docs/parity-matrix.md](docs/parity-matrix.md) and
@@ -81,10 +87,10 @@ python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 The suite covers the JSON parser, native SHA-256, journal reader/writer,
 ending/result derivation, orchestrator concurrency/cancellation/escalation,
 COBOL lead plus COBOL worker end-to-end journal production against a mock
-provider, provider protocol, configuration validation, sandbox
-confinement/validation/termination, and terminal PTY behavior. Rust
-differential tests use `diff/`, a small harness linked against the real
-`skein` crate.
+provider, provider protocol, configuration validation, role resolution and
+inheritance, sandbox confinement/validation/termination, and terminal PTY
+behavior. Rust differential tests use `diff/`, a small harness linked against
+the real `skein` crate.
 
 ## Benchmarks and reports
 

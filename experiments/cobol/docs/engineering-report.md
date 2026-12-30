@@ -9,11 +9,12 @@ streaming provider protocol handling, strict configuration validation, macOS
 Seatbelt command sandboxing, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 61 automated tests, including differential tests against
+shims in C. It passes 80 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
-sandbox confinement/validation/termination, configuration validation, and a
-protocol test suite for the streaming provider. The end-to-end acceptance test
+sandbox confinement/validation/termination, configuration validation, role
+resolution and inheritance, and a protocol test suite for the streaming
+provider. The end-to-end acceptance test
 launches the COBOL lead orchestrator with the COBOL subagent worker against a
 deterministic loopback mock provider and verifies the journal written by the
 COBOL journal writer with the production Rust `journal::read` and
@@ -32,15 +33,17 @@ Source lines (excluding tests, harness, and build artifacts):
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
 | `src/worker.cob` | 1,549 | Subagent worker: job input, provider call, journal records |
-| `src/provider.cob` | 1,694 | HTTP/1.1 chat and SSE/chunked protocol |
+| `src/provider.cob` | 1,779 | HTTP/1.1 chat and SSE/chunked protocol |
 | `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonical JSON |
+| `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,506 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL total** | **19,890** | |
-| `src/osshim.c` | 909 | POSIX syscall/spawn/poll/signal/file/sandbox/CommonCrypto shim |
+| **COBOL total** | **24,211** | |
+| `src/osshim.c` | 1,058 | POSIX syscall/spawn/poll/signal/file/role/sandbox/CommonCrypto shim |
 | `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
-| **C shim total** | **1,231** | 5.8% of source lines |
+| `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
+| **C shim total** | **1,552** | 6.0% of source lines |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, or terminal state logic. It only exposes system interfaces that
