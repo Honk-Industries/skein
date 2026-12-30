@@ -72,6 +72,7 @@ impl App {
         if !matches!(destination, Destination::Mcp(args) if args.is_empty()) {
             self.mcp_confirm = None;
         }
+        self.role_switch_confirm = None;
         if self.world.refreshed_at().is_none() {
             return true;
         }

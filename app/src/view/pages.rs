@@ -216,6 +216,17 @@ pub fn status_line(
     if !used_text.is_empty() {
         who_row.push(p(S::Dim, used_text));
     }
+    if rows >= 2 && !agent.role.is_empty() {
+        let writes = agent.reach.contains("can change");
+        let role_label = if writes {
+            format!(" · role {} (write)", one_line(&agent.role))
+        } else {
+            format!(" · role {}", one_line(&agent.role))
+        };
+        if row_width(&who_row) + display_width(&role_label) + display_width(&cost) + 3 <= width {
+            who_row.push(p(if writes { S::Need } else { S::Dim }, role_label));
+        }
+    }
     let notice = agent
         .view_notice
         .as_deref()

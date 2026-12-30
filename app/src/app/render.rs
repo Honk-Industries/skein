@@ -321,6 +321,9 @@ impl App {
         if self.mcp_confirm.is_some() {
             return self.mcp_confirm_bottom();
         }
+        if self.role_switch_confirm.is_some() {
+            return self.role_switch_bottom();
+        }
         let mut out =
             if self.separator_shows_context() || (self.term.h >= 8 && !self.is_conversation()) {
                 vec![self.separator()]
@@ -569,6 +572,66 @@ impl App {
         (out, (0, 0))
     }
 
+    /// The rows of the inline confirmation for forking an existing conversation into another role.
+    pub(super) fn role_switch_rows(&self, width: usize) -> Vec<Row> {
+        let Some(confirm) = &self.role_switch_confirm else {
+            return Vec::new();
+        };
+        let room = width.saturating_sub(2).max(10);
+        let mut out = Vec::new();
+        let mut say = |style: S, text: &str| {
+            for row in wrap_row(&vec![(style, crate::text::one_line(text))], room) {
+                let mut line = vec![(S::Plain, "  ".to_string())];
+                line.extend(row);
+                out.push(line);
+            }
+        };
+        let head_style = if confirm.escalates { S::Need } else { S::Bold };
+        say(
+            head_style,
+            &format!(
+                "Fork {} from role {} into role {}?",
+                confirm.who, confirm.from_role, confirm.to_role
+            ),
+        );
+        say(head_style, &confirm.permission_delta);
+        if !confirm.to_about.is_empty() {
+            say(S::Dim, &confirm.to_about);
+        }
+        say(
+            S::Dim,
+            &format!(
+                "A thread keeps its role, so this creates a copy. {} itself is unchanged.",
+                confirm.who
+            ),
+        );
+        say(
+            S::Bold,
+            "Enter forks into this role · Shift-Tab next role · Esc cancels",
+        );
+        out
+    }
+
+    pub(super) fn role_switch_fits(&self, width: usize, height: usize) -> bool {
+        let rows = self.role_switch_rows(width);
+        rows.len() < height && rows.iter().all(|row| row_width(row) <= width)
+    }
+
+    fn role_switch_bottom(&self) -> (Vec<Row>, (usize, usize)) {
+        let rows = self.role_switch_rows(self.term.w);
+        let mut out = Vec::new();
+        if self.term.h >= 12 {
+            out.push(self.separator());
+        }
+        if self.role_switch_fits(self.term.w, self.term.h) {
+            out.extend(rows);
+        } else {
+            let message = "This window is too small to show the full role change confirmation.";
+            out.push(vec![(S::Need, cut(message, self.term.w))]);
+        }
+        (out, (0, 0))
+    }
+
     pub(super) fn is_conversation(&self) -> bool {
         matches!(
             self.destination(),
@@ -702,7 +765,13 @@ impl App {
             if role.is_some() || model.is_some() {
                 row.push((S::Dim, " · new thread: ".into()));
                 if let Some(role) = role {
-                    row.push((S::Dim, format!("role {role}")));
+                    let writes = self.world.changes();
+                    let label = if writes {
+                        format!("role {role} (changes files)")
+                    } else {
+                        format!("role {role}")
+                    };
+                    row.push((if writes { S::Need } else { S::Dim }, label));
                     if model.is_some() {
                         row.push((S::Dim, ", ".into()));
                     }
@@ -726,23 +795,26 @@ impl App {
                 .world
                 .folder()
                 .map_or(String::new(), |f| format!(" in {f}"));
-            let role = self
-                .world
-                .role()
-                .map_or(String::new(), |r| format!(" · role {r}"));
+            let writes = self.world.changes();
+            let role_part = self.world.role().map(|r| {
+                if writes {
+                    format!(" · role {r} (changes files)")
+                } else {
+                    format!(" · role {r}")
+                }
+            });
             let accent = crate::text::model_style_for(&r.name, &r.model, S::Dim);
             let (first, rest) = match r.brief.split_once(" · ") {
                 Some((head, tail)) => (head.to_string(), format!(" · {tail}")),
                 None => (r.brief, String::new()),
             };
             // The model and billing come first, in case the line is truncated.
-            wrap_row(
-                &vec![
-                    (accent, first),
-                    (S::Dim, format!("{rest}{role} · a new thread{folder}")),
-                ],
-                w,
-            )
+            let mut spans = vec![(accent, first), (S::Dim, rest)];
+            if let Some(role_text) = role_part {
+                spans.push((if writes { S::Need } else { S::Dim }, role_text));
+            }
+            spans.push((S::Dim, format!(" · a new thread{folder}")));
+            wrap_row(&spans, w)
         };
         let mut out = new.map_or(Vec::new(), begins);
         out.truncate(rows);
@@ -846,6 +918,9 @@ impl App {
             if let Some(confirm) = self.mcp_confirm.as_mut() {
                 confirm.fits = false;
             }
+            if let Some(confirm) = self.role_switch_confirm.as_mut() {
+                confirm.fits = false;
+            }
             return self.term.draw(
                 &[vec![(S::Plain, "The window is too small.".into())]],
                 (1, 0),
@@ -876,6 +951,15 @@ impl App {
         if self.mcp_confirm.is_some() {
             let fits = self.mcp_confirm_fits(self.term.w, self.term.h);
             if let Some(confirm) = self.mcp_confirm.as_mut() {
+                if fits && !confirm.fits {
+                    confirm.shown_at = Instant::now();
+                }
+                confirm.fits = fits;
+            }
+        }
+        if self.role_switch_confirm.is_some() {
+            let fits = self.role_switch_fits(self.term.w, self.term.h);
+            if let Some(confirm) = self.role_switch_confirm.as_mut() {
                 if fits && !confirm.fits {
                     confirm.shown_at = Instant::now();
                 }

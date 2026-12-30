@@ -15,6 +15,10 @@ impl App {
         if !self.menus.is_empty() {
             return self.menu_key(key);
         }
+        if self.role_switch_confirm.is_some() {
+            self.role_switch_key(key);
+            return Ok(false);
+        }
         // On pages, letter keys navigate. Only keys with the same meaning everywhere are handled below.
         if !self.typing() {
             if let Some(leaves) = self.page_key(&key)? {
@@ -252,6 +256,7 @@ impl App {
             Key::PageUp => self.scroll(-(self.term.h as isize * 2 / 3)),
             Key::PageDown => self.scroll(self.term.h as isize * 2 / 3),
             Key::Tab => self.tab()?,
+            Key::BackTab => self.cycle_role(),
             Key::Enter => return self.enter(false),
             Key::Alt('m') => self.choose(MenuKind::Model, ""),
             Key::Alt('e') => self.choose(MenuKind::Effort, ""),

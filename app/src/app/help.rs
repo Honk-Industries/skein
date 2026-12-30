@@ -17,6 +17,7 @@ impl App {
         ("←", "on an empty line: go back, and finally to the list. Alt-→ goes forward again", "="),
         ("Ctrl-B", "on an empty line: the whole thread, starting at its end. So does Page Up. Ctrl-T lists its turns by your messages", "="),
         ("Tab", "send the message after the current work is done. Completes a /command, a path, or a file name after @", "completes a /command, a path, or a file name after @"),
+        ("Shift-Tab", "cycle between look, edit and talk (on the start screen for new threads, or with confirmation to fork this thread into another role)", "="),
         ("Ctrl-C", "clears the line. On an empty line, it offers to stop the work or, if there is none, to quit. Press it again to confirm", "clears the line. Twice on an empty line: quit"),
         ("Ctrl-D", "on an empty line: quit. Work continues", "on an empty line: quit"),
         ("Ctrl-J", "insert a line break", "="),

@@ -1718,7 +1718,7 @@ pub fn start_page(
             };
             out.extend(prose(words, S::Dim, 0, width));
         } else if role.is_none() {
-            let words = "Ask about this directory. Its files can be read but not changed. To allow changes, use /role.";
+            let words = "Ask about this directory. Its files can be read but not changed. To allow changes, press Shift-Tab or use /role.";
             out.extend(prose(words, S::Dim, 0, width));
         }
     }

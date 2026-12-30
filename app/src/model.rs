@@ -228,6 +228,7 @@ pub struct Agent {
     /// `heat-pumps` or `heat-pumps/quotes`. Never changes.
     pub who: String,
     pub name: String,
+    pub role: String,
     pub subagent: bool,
     pub title: String,
     pub route: String,
@@ -474,12 +475,12 @@ impl Model {
     fn apply(&mut self, event: &Event) {
         if let Ev::Open {
             title,
+            role,
             route,
             reach,
             blind,
             lead,
             timed,
-            ..
         } = &event.ev
         {
             let top = event
@@ -493,6 +494,7 @@ impl Model {
             self.agents.push(Agent {
                 who: event.who.clone(),
                 name: event.who.clone(),
+                role: role.clone(),
                 subagent: *lead,
                 title: title.clone(),
                 route: route.clone(),

@@ -365,22 +365,14 @@ impl World for Skein {
             self.resume_following(open.as_deref().filter(|o| !goes && *o != name));
         }
         let act = if let Act::Start { text, with, .. } = act {
-            // The selection applied only to this thread.
-            if self.chosen.take().is_some() {
-                let _ = keep(NEW_MODEL, "");
-            }
-            let (pinned, role, delegation) = (
-                self.pinned.take(),
-                self.role.take(),
-                self.new_delegation.take(),
-            );
-            if pinned.is_some() || role.is_some() || delegation.is_some() {
-                let _ = (keep(NEW_EFFORT, ""), keep(NEW_ROLE, ""));
-                if delegation.is_some() {
-                    let _ = keep(NEW_DELEGATION, "");
-                }
-                self.reload_new_thread_defaults(None);
-            }
+            // Keep explicit role/model/effort/delegation selections sticky within this interactive
+            // session so starting several threads in a row doesn't repeatedly reset the user's
+            // workflow, while clearing the pre-start draft files so a fresh launch tomorrow starts
+            // cleanly on the safe default role and route.
+            let _ = keep(NEW_MODEL, "");
+            let _ = keep(NEW_EFFORT, "");
+            let _ = keep(NEW_ROLE, "");
+            let _ = keep(NEW_DELEGATION, "");
             Act::Start { name, text, with }
         } else if let Act::Fork { role, before, .. } = act {
             Act::Fork {

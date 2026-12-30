@@ -157,7 +157,9 @@ impl App {
                     }
                     Destination::Start { resume: false } => (
                         EnterAction::Nothing,
-                        self.hint_line("Type a question to start a new thread · /role · /model"),
+                        self.hint_line(
+                            "Type a question to start a new thread · Shift-Tab role · Alt-M model",
+                        ),
                     ),
                     _ => (EnterAction::Nothing, self.hint_line("")),
                 },
@@ -368,6 +370,9 @@ impl App {
         if self.mcp_confirm.is_some() {
             return "Enter approves · Esc cancels".into();
         }
+        if self.role_switch_confirm.is_some() {
+            return "Enter forks · Shift-Tab next role · Esc cancels".into();
+        }
         const ALWAYS: u8 = 0;
         const HELP: u8 = 1;
         const BACK: u8 = 2;
@@ -432,6 +437,9 @@ impl App {
                     }
                     if agent.turns().len() > 4 {
                         toolbar.push((MORE, "Ctrl-T turns".into()));
+                    }
+                    if !agent.is_subagent() && self.world.knows("role") {
+                        toolbar.push((MORE, "Shift-Tab role".into()));
                     }
                 }
             }

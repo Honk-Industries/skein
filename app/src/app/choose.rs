@@ -23,6 +23,43 @@ fn item(name: &str) -> Item {
     }
 }
 
+fn describe_role_transition(
+    from: Option<&Choice>,
+    to: &Choice,
+    folder: Option<&str>,
+) -> (bool, String) {
+    let from_files = from.and_then(|r| r.files);
+    let to_files = to.files;
+    let from_web = from.is_some_and(|r| r.web);
+    let from_search = from.is_some_and(|r| r.search);
+    let where_text = folder.map_or(String::new(), |f| format!(" in {f}"));
+    let mut gained = Vec::new();
+    if to_files.is_some_and(Files::can_change) && !from_files.is_some_and(Files::can_change) {
+        gained.push(format!("grants write access to files{where_text}"));
+    } else if to_files == Some(Files::Read) && from_files == Some(Files::None) {
+        gained.push(format!("grants read access to files{where_text}"));
+    }
+    if to.web && !from_web {
+        gained.push("grants web page access".into());
+    }
+    if to.search && !from_search {
+        gained.push("grants web search access".into());
+    }
+    if !gained.is_empty() {
+        return (true, format!("Permission increase: {}.", gained.join("; ")));
+    }
+    if to_files == Some(Files::None) && from_files != Some(Files::None) {
+        return (false, "Removes file access (conversation only).".into());
+    }
+    if to_files == Some(Files::Read) && from_files.is_some_and(Files::can_change) {
+        return (false, "Removes write access (read-only).".into());
+    }
+    (
+        false,
+        format!("Continues with role {} ({}).", to.name, to.reach),
+    )
+}
+
 fn format_context_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
         format!("{}M", tokens / 1_000_000)
@@ -1093,6 +1130,245 @@ impl App {
         true
     }
 
+    /// Core workflow roles cycled by `Shift-Tab`: research (`look`), editing (`edit`), conversation (`talk`).
+    fn core_role_cycle(&mut self) -> Result<Vec<Choice>, String> {
+        if self.world.roles().is_empty() {
+            self.need_roles()?;
+        }
+        let all = self.world.roles();
+        let mut cycle = Vec::new();
+        for name in ["look", "edit", "talk"] {
+            if let Some(role) = all
+                .iter()
+                .find(|r| r.name == name && r.trouble.is_none())
+                .cloned()
+            {
+                cycle.push(role);
+            }
+        }
+        Ok(cycle)
+    }
+
+    /// `Shift-Tab`: cycle between `look`, `edit`, and `talk`. On the start screen, updates the role for new
+    /// threads immediately while preserving the draft. Inside an idle conversation, opens an explicit
+    /// fork-confirmation banner showing any permission change before creating a fork.
+    pub(super) fn cycle_role(&mut self) {
+        if !self.world.knows("role") {
+            return;
+        }
+        match self.destination().clone() {
+            Destination::Start { .. } => {
+                let cycle = match self.core_role_cycle() {
+                    Ok(cycle) => cycle,
+                    Err(error) => {
+                        self.note = Some(error);
+                        return;
+                    }
+                };
+                if cycle.len() < 2 {
+                    let current = cycle
+                        .first()
+                        .map(|r| r.name.as_str())
+                        .unwrap_or("the current role");
+                    self.note = Some(format!(
+                        "Only role {current} is usable here. /role lists all roles."
+                    ));
+                    return;
+                }
+                let current_name = self
+                    .world
+                    .roles()
+                    .into_iter()
+                    .find(|r| r.selected)
+                    .map(|r| r.name)
+                    .unwrap_or_default();
+                let next_idx = cycle
+                    .iter()
+                    .position(|r| r.name == current_name)
+                    .map_or(0, |i| (i + 1) % cycle.len());
+                let next = &cycle[next_idx];
+                if self
+                    .act(Act::Role {
+                        role: next.name.clone(),
+                    })
+                    .is_some()
+                {
+                    self.explicit_new_thread();
+                    let detail = if next.reach.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", next.reach)
+                    };
+                    self.note = Some(format!(
+                        "Role {}{detail} selected for new threads. Shift-Tab cycles.",
+                        next.name
+                    ));
+                }
+            }
+            Destination::Talk(who) => {
+                let Some(agent) = self.m.get(&who).cloned() else {
+                    return;
+                };
+                if agent.is_subagent() {
+                    self.note = Some("A subagent keeps the role assigned by its lead.".into());
+                    return;
+                }
+                if agent.busy() || agent.ask.is_some() {
+                    self.note = Some(format!(
+                        "{} is still working or waiting for an answer.",
+                        agent.name
+                    ));
+                    return;
+                }
+                if let Err(error) = self.need_roles() {
+                    self.note = Some(error);
+                    return;
+                }
+                self.open_role_switch_confirm(&who, None);
+            }
+            _ => {
+                self.choose(MenuKind::Role, "");
+            }
+        }
+    }
+
+    fn open_role_switch_confirm(&mut self, who: &str, after_role: Option<&str>) {
+        let Some(agent) = self.m.get(who).cloned() else {
+            return;
+        };
+        let from_role = self
+            .world
+            .role_of(who)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| agent.role.clone());
+        let all = self.world.roles();
+        let mut candidates: Vec<Choice> = Vec::new();
+        for name in ["look", "edit", "talk"] {
+            if name != from_role {
+                if let Some(role) = all
+                    .iter()
+                    .find(|r| r.name == name && r.trouble.is_none())
+                    .cloned()
+                {
+                    candidates.push(role);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            self.note =
+                Some("No other core role is usable here. Use /role to see all roles.".into());
+            return;
+        }
+        // Default progression: from read-only (`look`, `plan`, `review`, etc.) go straight to `edit` first;
+        // from `talk` go to `look`; from `edit` go to `look`.
+        if from_role != "talk" && from_role != "edit" {
+            if let Some(pos) = candidates.iter().position(|r| r.name == "edit") {
+                let edit = candidates.remove(pos);
+                candidates.insert(0, edit);
+            }
+        }
+        let target = match after_role {
+            Some(prev) => {
+                let idx = candidates
+                    .iter()
+                    .position(|r| r.name == prev)
+                    .map_or(0, |i| (i + 1) % candidates.len());
+                candidates[idx].clone()
+            }
+            None => candidates[0].clone(),
+        };
+        let from_choice = all.iter().find(|r| r.name == from_role);
+        let (escalates, permission_delta) =
+            describe_role_transition(from_choice, &target, self.world.folder().as_deref());
+        self.role_switch_confirm = Some(RoleSwitchConfirm {
+            who: who.to_string(),
+            from_role,
+            to_role: target.name,
+            to_about: target.about,
+            permission_delta,
+            escalates,
+            thread_entries: agent.entries.len(),
+            shown_at: Instant::now(),
+            fits: false,
+        });
+        self.note = None;
+    }
+
+    pub(super) fn role_switch_key(&mut self, key: Key) {
+        let Some(mut confirm) = self.role_switch_confirm.take() else {
+            return;
+        };
+        match key {
+            Key::BackTab => {
+                let who = confirm.who.clone();
+                let prev = confirm.to_role.clone();
+                self.open_role_switch_confirm(&who, Some(&prev));
+            }
+            Key::Esc | Key::Ctrl('c') => {
+                self.note = Some("Role unchanged.".into());
+            }
+            Key::Ctrl('l') => {
+                self.role_switch_confirm = Some(confirm);
+                self.term.resized();
+            }
+            Key::Enter => {
+                let waited = confirm.shown_at.elapsed();
+                if self.term.burst || !confirm.fits || waited < Duration::from_millis(400) {
+                    if waited < Duration::from_millis(400) {
+                        confirm.shown_at = Instant::now();
+                    }
+                    self.note = Some("Check the role change, then press Enter again.".into());
+                    self.role_switch_confirm = Some(confirm);
+                    return;
+                }
+                let Some(agent) = self.m.get(&confirm.who) else {
+                    self.note = Some(format!("{} no longer exists.", confirm.who));
+                    return;
+                };
+                if agent.busy()
+                    || agent.ask.is_some()
+                    || agent.entries.len() != confirm.thread_entries
+                {
+                    self.note = Some(format!(
+                        "{} changed since this confirmation was shown. Press Shift-Tab to review again.",
+                        agent.name
+                    ));
+                    return;
+                }
+                // Preserve any unsent non-command draft so the user can review and send it in the fork.
+                let carried_draft = self
+                    .drafts
+                    .get(&confirm.who)
+                    .map(|e| e.text.clone())
+                    .filter(|t| !t.trim().is_empty() && !picture::is_command(t));
+                let act = Act::Fork {
+                    who: confirm.who.clone(),
+                    name: String::new(),
+                    role: Some(confirm.to_role.clone()),
+                    before: None,
+                };
+                if let Some(Act::Fork { name, .. }) = self.act(act) {
+                    if carried_draft.is_some() {
+                        if let Some(old_editor) = self.drafts.get_mut(&confirm.who) {
+                            *old_editor = Editor::default();
+                        }
+                    }
+                    self.go(Destination::Talk(name.clone()));
+                    if let Some(draft) = carried_draft {
+                        self.editor().set(&draft);
+                    }
+                    self.note = Some(format!(
+                        "Forked into {name} with role {}. Original {} is unchanged.",
+                        confirm.to_role, confirm.who
+                    ));
+                }
+            }
+            _ => {
+                self.role_switch_confirm = Some(confirm);
+            }
+        }
+    }
+
     /// Offer to reset the selected setting of the displayed role.
     pub(super) fn reset_setting(&mut self) {
         let Some(Target::Set(key)) = self.stack.last().and_then(|s| s.sel.clone()) else {
@@ -1641,4 +1917,56 @@ fn role_split_many(key: &str, value: &str) -> Vec<String> {
         .filter(|v| !v.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_transition_detects_permission_escalation_and_narrowing() {
+        let look = Choice {
+            name: "look".into(),
+            files: Some(Files::Read),
+            reach: "reads files".into(),
+            ..Choice::default()
+        };
+        let edit = Choice {
+            name: "edit".into(),
+            files: Some(Files::Change),
+            reach: "changes files".into(),
+            ..Choice::default()
+        };
+        let talk = Choice {
+            name: "talk".into(),
+            files: Some(Files::None),
+            reach: "no files".into(),
+            ..Choice::default()
+        };
+        let (esc, msg) = describe_role_transition(Some(&look), &edit, Some("~/work"));
+        assert!(esc, "look -> edit must flag escalation: {msg}");
+        assert!(
+            msg.contains("write access") && msg.contains("~/work"),
+            "{msg}"
+        );
+
+        let (esc, msg) = describe_role_transition(Some(&talk), &look, Some("~/work"));
+        assert!(esc, "talk -> look must flag escalation: {msg}");
+        assert!(msg.contains("read access"), "{msg}");
+
+        let (esc, msg) = describe_role_transition(Some(&edit), &look, Some("~/work"));
+        assert!(!esc, "edit -> look narrows permissions: {msg}");
+        assert!(msg.contains("read-only"), "{msg}");
+
+        let (esc, msg) = describe_role_transition(Some(&look), &talk, Some("~/work"));
+        assert!(!esc, "look -> talk narrows permissions: {msg}");
+        assert!(msg.contains("Removes file access"), "{msg}");
+    }
+
+    #[test]
+    fn format_context_tokens_uses_compact_units() {
+        assert_eq!(format_context_tokens(128_000), "128k");
+        assert_eq!(format_context_tokens(1_000_000), "1M");
+        assert_eq!(format_context_tokens(1_500_000), "1.5M");
+    }
 }

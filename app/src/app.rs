@@ -309,6 +309,19 @@ pub(super) struct McpApproveConfirm {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct RoleSwitchConfirm {
+    pub who: String,
+    pub from_role: String,
+    pub to_role: String,
+    pub to_about: String,
+    pub permission_delta: String,
+    pub escalates: bool,
+    pub thread_entries: usize,
+    pub shown_at: Instant,
+    pub fits: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct RoleSaveConfirm {
     pub preview: RolePreview,
     pub changes: Vec<String>,
@@ -405,6 +418,8 @@ pub struct App {
     mcp: McpPage,
     /// Pending approval confirmation for a local stdio MCP server.
     mcp_confirm: Option<McpApproveConfirm>,
+    /// Pending confirmation for a Shift-Tab role fork inside an existing conversation.
+    role_switch_confirm: Option<RoleSwitchConfirm>,
     /// The open menus, with the topmost one last.
     menus: Vec<Menu>,
     /// The messages listed in the open fork menu.
@@ -506,6 +521,7 @@ impl App {
             info_page: Default::default(),
             mcp: Default::default(),
             mcp_confirm: None,
+            role_switch_confirm: None,
             menus: Vec::new(),
             disallowed_models: Vec::new(),
             granting_role: String::new(),
