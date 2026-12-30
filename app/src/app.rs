@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 mod choose;
 mod help;
 mod read;
+#[cfg(test)]
+mod tests;
 
 /// Separates the description of an action from the names of attached images.
 const IMAGES_SEPARATOR: &str = " · with ";
@@ -505,6 +507,23 @@ impl App {
     pub fn new(world: Box<dyn World>, start: Option<String>) -> Result<Self, String> {
         let term = Term::open(world.log().as_deref())?;
         code::begin();
+        Ok(Self::with_term(world, start, term))
+    }
+
+    #[cfg(test)]
+    pub(super) fn headless(
+        world: Box<dyn World>,
+        start: Option<String>,
+        w: usize,
+        h: usize,
+    ) -> Self {
+        let mut app = Self::with_term(world, start, Term::headless(w, h));
+        app.goose.here = false;
+        app.paint();
+        app
+    }
+
+    fn with_term(world: Box<dyn World>, start: Option<String>, term: Term) -> Self {
         let events = world.events();
         let model = Model::build(&*world, &events, now());
         let asks = model
@@ -583,7 +602,7 @@ impl App {
             Some(who) => Destination::Talk(who),
             None => Destination::Start { resume: true },
         });
-        Ok(app)
+        app
     }
 
     pub fn at_desk(mut self) -> Self {

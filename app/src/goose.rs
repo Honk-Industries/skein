@@ -389,17 +389,20 @@ fn mark() -> Option<std::path::PathBuf> {
 }
 
 /// If the file cannot be read, it may exist, so she stays away.
+fn is_away_at(file: &std::path::Path) -> bool {
+    file.try_exists().unwrap_or(true)
+}
+
 pub fn is_away() -> bool {
-    mark().is_some_and(|file| file.try_exists().unwrap_or(true))
+    mark().is_some_and(|file| is_away_at(&file))
 }
 
 /// Record whether she stays away. `here` removes the marker file, and otherwise the marker is
 /// created with a private directory.
-pub fn keep(here: bool) -> Result<(), String> {
+fn keep_at(file: &std::path::Path, here: bool) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let file = mark().ok_or("HOME is not set")?;
     let done = if here {
-        std::fs::remove_file(&file).or_else(|error| {
+        std::fs::remove_file(file).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
             } else {
@@ -407,12 +410,68 @@ pub fn keep(here: bool) -> Result<(), String> {
             }
         })
     } else {
-        let dir = file.parent().unwrap_or(&file);
+        let dir = file.parent().unwrap_or(file);
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)
-            .and_then(|()| std::fs::write(&file, ""))
+            .and_then(|()| std::fs::write(file, ""))
     };
     done.map_err(|error| format!("{}: {error}", file.display()))
+}
+
+pub fn keep(here: bool) -> Result<(), String> {
+    let file = mark().ok_or("HOME is not set")?;
+    keep_at(&file, here)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn dismissal_marker_persists_restores_and_fails_closed_when_unreadable() {
+        let base = std::env::temp_dir().join(format!("skein-goose-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let state = base.join(".local/state/skein");
+        let file = state.join("goose-away");
+
+        assert!(!is_away_at(&file), "visible by default");
+        keep_at(&file, false).unwrap();
+        assert!(is_away_at(&file), "stays away once dismissed");
+
+        // Unreadable state directory fails closed (stays hidden).
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(is_away_at(&file), "unreadable marker stays hidden");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Calling back removes the marker and is idempotent.
+        keep_at(&file, true).unwrap();
+        assert!(!is_away_at(&file));
+        keep_at(&file, true).unwrap();
+
+        // Unwritable parent reports an error instead of panicking.
+        let readonly = base.join("readonly");
+        std::fs::create_dir_all(&readonly).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(keep_at(&readonly.join(".local/state/skein/goose-away"), false).is_err());
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn greeting_and_at_work_stop_scheduling_timers_when_idle() {
+        // Greeting walks in, blinks/idles, sleeps at AWAKE, and schedules COMPANY.
+        let awake = greeting(500, 0, 0, 0, false, 0);
+        assert!(awake.next.is_some());
+        let sleeping = greeting(AWAKE, 0, 0, 0, false, 0);
+        assert_eq!(sleeping.next, Some(COMPANY));
+        let company = greeting(COMPANY, 0, 0, 0, false, 0);
+        assert_eq!(company.next, None);
+
+        // At-work sits down with no timer after 30s of inactivity.
+        assert!(at_work(1_000, 0, 1, true, 0, 0).next.is_some());
+        assert_eq!(at_work(35_000, 0, 1, false, 0, 0).next, None);
+    }
 }

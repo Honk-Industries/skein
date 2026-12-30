@@ -316,9 +316,63 @@ impl Term {
 
     pub fn flush(&mut self) {
         if !self.out.is_empty() {
-            write(&self.out);
+            if self.pipe >= 0 {
+                write(&self.out);
+            }
             self.out.clear();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn headless(w: usize, h: usize) -> Self {
+        Self {
+            look: TextStyle::detect(false),
+            w,
+            h,
+            alt: false,
+            shown: Vec::new(),
+            live: Vec::new(),
+            live_text: Vec::new(),
+            live_at: 0,
+            cursor: (0, 0),
+            above: Some(0),
+            position_requests: VecDeque::new(),
+            was_resized: false,
+            content_hidden: false,
+            input: Vec::new(),
+            pasting: None,
+            pipe: -1,
+            watch: -1,
+            out: String::new(),
+            taken: 0,
+            burst: false,
+            open: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_size(&mut self, w: usize, h: usize) {
+        self.w = w;
+        self.h = h;
+        self.resized();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_alt(&self) -> bool {
+        self.alt
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_text(&self) -> String {
+        let rows = if self.alt {
+            &self.shown
+        } else {
+            &self.live_text
+        };
+        rows.iter()
+            .map(|r| strip_sgr(r))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn bell(&mut self) {
@@ -789,6 +843,29 @@ pub fn watch(path: &Path) -> Result<RawFd, String> {
 pub fn drain(fd: RawFd) {
     let mut buf = [0u8; 4096];
     while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
+#[cfg(test)]
+fn strip_sgr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[cfg(test)]

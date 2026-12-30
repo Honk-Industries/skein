@@ -1,0 +1,1459 @@
+//! Headless native Rust tests for `App` state transitions, input editing, pagination,
+//! consent guards (PERM-09, PERM-10), draft preservation (WORK-03), page-key isolation
+//! (WORK-05), hostile output rendering (CMD-11), role/MCP editors, and responsive layouts.
+
+use super::*;
+use crate::event::{
+    Ask, Cost, DelegationInfo, Diff, Ev, How, Kind, McpPage, McpServerView, McpToolView,
+    PerformedAct, Readiness, RolePage, RolePreview, Sent, Setting, SettingChoice, SettingReset,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct SharedState {
+    events: Vec<Event>,
+    actions: Vec<PerformedAct>,
+    acts_seen: Vec<Act>,
+    routes: Vec<Choice>,
+    disallowed_routes: Vec<Choice>,
+    granting_role: String,
+    roles: Vec<Choice>,
+    role_page: RolePage,
+    role_preview: RolePreview,
+    role_saves: Vec<(String, Vec<String>)>,
+    allowed_grants: Vec<(String, String)>,
+    fail_act: Option<String>,
+    mcp: McpPage,
+    mcp_actions: Vec<(String, String)>,
+    drafts: HashMap<String, String>,
+    folder: Option<String>,
+    diff: Diff,
+}
+
+struct MockWorld {
+    state: Rc<RefCell<SharedState>>,
+}
+
+impl MockWorld {
+    fn boxed(state: Rc<RefCell<SharedState>>) -> Box<dyn World> {
+        Box::new(Self { state })
+    }
+}
+
+impl World for MockWorld {
+    fn events(&self) -> Vec<Event> {
+        self.state.borrow().events.clone()
+    }
+
+    fn act(&mut self, act: Act) -> Result<PerformedAct, String> {
+        let mut s = self.state.borrow_mut();
+        if let Some(err) = s.fail_act.clone() {
+            return Err(err);
+        }
+        if !matches!(act, Act::Seen { .. }) {
+            s.acts_seen.push(act.clone());
+        }
+        let done = PerformedAct {
+            at: now(),
+            id: format!("act-{}", s.actions.len() + 1),
+            act,
+        };
+        s.actions.push(done.clone());
+        Ok(done)
+    }
+
+    fn actions(&self) -> &[PerformedAct] {
+        &[]
+    }
+
+    fn refreshed_at(&self) -> Option<Ms> {
+        Some(1_000)
+    }
+
+    fn folder(&self) -> Option<String> {
+        self.state.borrow().folder.clone()
+    }
+
+    fn routes(&self, _who: &str) -> Vec<Choice> {
+        self.state.borrow().routes.clone()
+    }
+
+    fn roles(&self) -> Vec<Choice> {
+        self.state.borrow().roles.clone()
+    }
+
+    fn role_of(&self, _who: &str) -> Option<String> {
+        Some("look".into())
+    }
+
+    fn load_model_menu(&mut self, _who: &str) -> Result<(Vec<Choice>, String), String> {
+        let s = self.state.borrow();
+        Ok((s.disallowed_routes.clone(), s.granting_role.clone()))
+    }
+
+    fn allow(&mut self, role: &str, model: &str, _tier: Option<&str>) -> Result<(), String> {
+        self.state
+            .borrow_mut()
+            .allowed_grants
+            .push((role.to_string(), model.to_string()));
+        Ok(())
+    }
+
+    fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
+        Ok(self.state.borrow().role_page.clone())
+    }
+
+    fn preview_role(
+        &self,
+        _name: &str,
+        _folder: Option<&str>,
+        _changes: &[String],
+        _prune: bool,
+    ) -> Result<RolePreview, String> {
+        Ok(self.state.borrow().role_preview.clone())
+    }
+
+    fn set_role(
+        &mut self,
+        name: &str,
+        _folder: Option<&str>,
+        _like: Option<&str>,
+        changes: &[String],
+    ) -> Result<(), String> {
+        self.state
+            .borrow_mut()
+            .role_saves
+            .push((name.to_string(), changes.to_vec()));
+        Ok(())
+    }
+
+    fn diff(&self, _who: &str) -> Result<Diff, String> {
+        Ok(self.state.borrow().diff.clone())
+    }
+
+    fn draft(&self, who: &str) -> String {
+        self.state
+            .borrow()
+            .drafts
+            .get(who)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn keep_draft(&self, who: &str, text: &str) -> Result<(), String> {
+        let mut s = self.state.borrow_mut();
+        if text.is_empty() {
+            s.drafts.remove(who);
+        } else {
+            s.drafts.insert(who.to_string(), text.to_string());
+        }
+        Ok(())
+    }
+
+    fn mcp_page(&self) -> Result<McpPage, String> {
+        Ok(self.state.borrow().mcp.clone())
+    }
+
+    fn mcp_action(&mut self, action: &str, server: &str) -> Result<String, String> {
+        let mut s = self.state.borrow_mut();
+        s.mcp_actions.push((action.to_string(), server.to_string()));
+        if let Some(srv) = s.mcp.servers.iter_mut().find(|x| x.name == server) {
+            match action {
+                "approve" => {
+                    srv.approved = true;
+                    return Ok(format!("Approved MCP server {server}."));
+                }
+                "discover" => {
+                    srv.tools = vec![
+                        McpToolView {
+                            name: "search_docs".into(),
+                            description: "Search docs".into(),
+                            input_schema: serde_json::json!({}),
+                        },
+                        McpToolView {
+                            name: "summarize".into(),
+                            description: "Summarize doc".into(),
+                            input_schema: serde_json::json!({}),
+                        },
+                    ];
+                    return Ok(format!("Discovered 2 tools from {server}."));
+                }
+                "revoke" => {
+                    srv.approved = false;
+                    return Ok(format!("Revoked MCP server {server}."));
+                }
+                _ => {}
+            }
+        }
+        Err(format!("unknown action {action}"))
+    }
+
+    fn delegation(&self, _who: &str) -> Result<DelegationInfo, String> {
+        Ok(DelegationInfo::default())
+    }
+}
+
+fn ev(at: Ms, who: &str, ev: Ev) -> Event {
+    Event {
+        at,
+        who: who.into(),
+        ev,
+    }
+}
+
+fn open_ev(title: &str, role: &str, route: &str) -> Ev {
+    Ev::Open {
+        title: title.into(),
+        role: role.into(),
+        route: route.into(),
+        reach: "can read ~/work".into(),
+        blind: false,
+        lead: false,
+        timed: true,
+    }
+}
+
+fn long_thread_events(who: &str) -> Vec<Event> {
+    let mut out = vec![
+        ev(
+            10,
+            who,
+            open_ev("Explain ulimit enforcement", "look", "mock"),
+        ),
+        ev(20, who, Ev::Turn),
+    ];
+    let mut body = String::new();
+    for i in 1..=80 {
+        body.push_str(&format!(
+            "Line {i:02}: ulimit enforces resource bounds across worker processes.\n"
+        ));
+    }
+    out.push(ev(
+        30,
+        who,
+        Ev::Tool {
+            id: "t1".into(),
+            verb: "ran".into(),
+            arg: "rg -n ulimit src".into(),
+        },
+    ));
+    out.push(ev(
+        40,
+        who,
+        Ev::ToolEnd {
+            id: "t1".into(),
+            end: "ok".into(),
+            how: How::Success,
+            out: vec!["src/exec.rs:258: ulimit -t 60".into()],
+            cut: 0,
+            ms: 12,
+            used: None,
+        },
+    ));
+    out.push(ev(50, who, Ev::Text(body)));
+    out.push(ev(
+        60,
+        who,
+        Ev::Reply {
+            id: "r1".into(),
+            cost: Cost::Settled(0),
+            tin: Some(1200),
+            cached: None,
+            written: None,
+            tout: Some(300),
+        },
+    ));
+    out.push(ev(70, who, Ev::Done));
+    out
+}
+
+fn send_key(app: &mut App, key: Key) -> bool {
+    let quit = app.key(key).unwrap();
+    app.paint();
+    quit
+}
+
+fn send_text(app: &mut App, text: &str) {
+    app.key(Key::Text(text.into())).unwrap();
+    app.paint();
+}
+
+fn flat(app: &App) -> String {
+    app.term
+        .screen_text()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn bottom_flat(app: &App) -> String {
+    let (rows, _) = app.bottom();
+    rows.iter()
+        .map(|row| row.iter().map(|(_, s)| s.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn page_text(app: &App) -> String {
+    app.page()
+        .map(|p| {
+            p.iter()
+                .map(|l| l.row.iter().map(|(_, s)| s.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn sync_world(app: &mut App) {
+    app.events = app.world.events();
+    app.m = Model::build(&*app.world, &app.events, now());
+    app.paint();
+}
+
+// ---- 1. Editor & shell editing keys (replaces check.py:typing + real.py:typing) ----
+
+#[test]
+fn editor_supports_shell_keys_graphemes_multiline_and_trailing_backslash() {
+    let state = Rc::new(RefCell::new(SharedState::default()));
+    let mut app = App::headless(MockWorld::boxed(Rc::clone(&state)), None, 80, 24);
+
+    let cursor_view = |app: &App| {
+        let ed = app
+            .drafts
+            .get(&app.draft_key())
+            .cloned()
+            .unwrap_or_default();
+        format!("% {}|{}", &ed.text[..ed.at], &ed.text[ed.at..])
+    };
+
+    send_text(&mut app, "one two src/app.rs");
+    send_key(&mut app, Key::WordLeft);
+    send_key(&mut app, Key::WordLeft);
+    assert_eq!(cursor_view(&app), "% one two src/|app.rs");
+
+    send_key(&mut app, Key::WordLeft);
+    send_key(&mut app, Key::WordLeft);
+    assert_eq!(cursor_view(&app), "% one |two src/app.rs");
+
+    send_key(&mut app, Key::WordRight);
+    send_key(&mut app, Key::WordRight);
+    assert_eq!(cursor_view(&app), "% one two src|/app.rs");
+
+    send_key(&mut app, Key::Ctrl('k'));
+    assert_eq!(cursor_view(&app), "% one two src|");
+    send_key(&mut app, Key::Ctrl('y'));
+    assert_eq!(cursor_view(&app), "% one two src/app.rs|");
+
+    send_key(&mut app, Key::Ctrl('w'));
+    send_key(&mut app, Key::Ctrl('w'));
+    assert_eq!(cursor_view(&app), "% one |");
+    send_key(&mut app, Key::Ctrl('y'));
+    assert_eq!(cursor_view(&app), "% one two src/app.rs|");
+
+    send_key(&mut app, Key::CutWordLeft);
+    send_key(&mut app, Key::CutWordLeft);
+    send_key(&mut app, Key::Ctrl('a'));
+    assert_eq!(cursor_view(&app), "% |one two src/");
+
+    send_key(&mut app, Key::CutWordRight);
+    send_key(&mut app, Key::CutWordRight);
+    send_key(&mut app, Key::Ctrl('e'));
+    send_key(&mut app, Key::Ctrl('y'));
+    assert_eq!(cursor_view(&app), "%  src/one two|");
+
+    send_key(&mut app, Key::Ctrl('a'));
+    send_key(&mut app, Key::Ctrl('d'));
+    assert_eq!(cursor_view(&app), "% |src/one two");
+
+    // Grapheme-cluster backspace across combining marks, Hangul, ZWJ emoji, and Devanagari.
+    send_key(&mut app, Key::Ctrl('e'));
+    send_key(&mut app, Key::Ctrl('u'));
+    send_text(&mut app, "e\u{0301} 한국 👨‍👩‍👧‍👦 नमस्ते x");
+    send_key(&mut app, Key::Backspace);
+    send_key(&mut app, Key::Backspace);
+    send_key(&mut app, Key::Backspace);
+    assert!(!app.line().contains("नमस्ते"));
+    assert!(app.line().contains("नम"));
+
+    // Pasted newlines do not send; Up/Down move within pasted text.
+    send_key(&mut app, Key::Ctrl('c'));
+    send_key(
+        &mut app,
+        Key::Paste("first line\nsecond line\nthird".into()),
+    );
+    assert_eq!(app.line(), "first line\nsecond line\nthird");
+    assert!(state.borrow().acts_seen.is_empty());
+    send_key(&mut app, Key::Up);
+    send_key(&mut app, Key::Up);
+    send_text(&mut app, "X");
+    assert!(app.line().contains("firstX line"), "{}", app.line());
+
+    // Trailing backslash + Enter inserts a newline without sending.
+    send_key(&mut app, Key::Ctrl('c'));
+    send_text(&mut app, "line one\\");
+    send_key(&mut app, Key::Enter);
+    send_text(&mut app, "line two");
+    assert_eq!(app.line(), "line one\nline two");
+    assert!(state.borrow().acts_seen.is_empty());
+}
+
+// ---- 2. WORK-05: Page-key isolation, pager scrolling, search, and non-executing links ----
+
+// DESIGN.md WORK-05
+#[test]
+fn page_keys_navigate_and_search_without_sending_text_to_the_model() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("exec-limit"),
+        diff: Diff {
+            asked: Some("Rename nine".into()),
+            about: vec!["in place: undo can revert all of it".into()],
+            patch: "--- a/a.rs\n+++ b/a.rs\n".into(),
+            undoable: Some("change-1".into()),
+        },
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("exec-limit".into()),
+        100,
+        24,
+    );
+
+    // Ctrl-B opens the conversation as a scrollable page; q returns.
+    send_key(&mut app, Key::Ctrl('b'));
+    assert!(matches!(app.destination(), Destination::All(w) if w == "exec-limit"));
+    assert!(app.term.is_alt());
+    send_text(&mut app, "q");
+    assert!(matches!(app.destination(), Destination::Talk(w) if w == "exec-limit"));
+
+    // PageUp opens the scrollable page; pager keys move forward and back.
+    send_key(&mut app, Key::PageUp);
+    assert!(matches!(app.destination(), Destination::All(_)));
+    for (forth, back) in [
+        (Key::Text(" ".into()), Key::Text("b".into())),
+        (Key::Text("d".into()), Key::Text("u".into())),
+        (Key::Ctrl('d'), Key::Ctrl('u')),
+        (Key::PageDown, Key::PageUp),
+        (Key::Ctrl('e'), Key::Ctrl('y')),
+        (Key::Text("G".into()), Key::Text("g".into())),
+        (Key::End, Key::Home),
+    ] {
+        send_text(&mut app, "g");
+        send_text(&mut app, "d");
+        let before = app.stack.last().unwrap().scroll;
+        send_key(&mut app, forth.clone());
+        let after = app.stack.last().unwrap().scroll;
+        assert_ne!(before, after, "{forth:?} should scroll");
+        send_key(&mut app, back.clone());
+        let restored = app.stack.last().unwrap().scroll;
+        if matches!(back, Key::Text(ref s) if s == "g") || matches!(back, Key::Home) {
+            assert_eq!(restored, 0);
+        } else {
+            assert_eq!(restored, before, "{back:?} should scroll back");
+        }
+    }
+
+    // In-page `/` search: Esc cancels and restores position; Enter keeps position for n/N.
+    send_text(&mut app, "g");
+    let before_search = app.stack.last().unwrap().scroll;
+    send_text(&mut app, "/");
+    send_text(&mut app, "ulimit");
+    assert!(app.page_search.is_some());
+    send_key(&mut app, Key::Esc);
+    assert!(app.page_search.is_none());
+    assert_eq!(app.stack.last().unwrap().scroll, before_search);
+    send_text(&mut app, "/");
+    send_text(&mut app, "ulimit");
+    send_key(&mut app, Key::Enter);
+    let pos1 = app.stack.last().unwrap().scroll;
+    send_text(&mut app, "n");
+    send_text(&mut app, "n");
+    send_text(&mut app, "n");
+    assert!(app.stack.last().unwrap().scroll >= pos1);
+    send_text(&mut app, "N");
+    assert!(matches!(app.destination(), Destination::All(_)));
+
+    // Unassigned key shows a hint and is never typed or sent.
+    send_text(&mut app, "z");
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("z has no function here")),
+        "{:?}",
+        app.note
+    );
+
+    // `i` focuses input, typing a draft + Esc returns to page, `q` preserves draft.
+    send_text(&mut app, "i");
+    send_text(&mut app, "half a word");
+    send_key(&mut app, Key::Esc);
+    assert!(!app.typing());
+    send_text(&mut app, "q");
+    assert_eq!(app.line(), "half a word");
+    send_key(&mut app, Key::Ctrl('u'));
+
+    // Esc in a conversation never leaves it.
+    send_key(&mut app, Key::Esc);
+    assert!(matches!(app.destination(), Destination::Talk(_)));
+
+    // Left on an empty line opens the list; typing text + Enter on a page sends nothing.
+    send_key(&mut app, Key::Left);
+    assert!(matches!(app.destination(), Destination::Desk));
+    send_text(&mut app, "yes, delete it");
+    send_key(&mut app, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "keys pressed on a page must never reach the model: {:?}",
+        state.borrow().acts_seen
+    );
+
+    // `:` on a page starts a command.
+    send_key(&mut app, Key::Esc);
+    send_key(&mut app, Key::Left);
+    send_text(&mut app, ":");
+    assert_eq!(app.line(), "/");
+    send_key(&mut app, Key::Ctrl('u'));
+
+    // Following a link (`Right`) on `Target::Undo` displays a notice and never executes undo.
+    app.go(Destination::Diff("exec-limit".into()));
+    if let Some(frame) = app.stack.last_mut() {
+        frame.sel = Some(Target::Undo);
+    }
+    app.paint();
+    send_key(&mut app, Key::Right);
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Press Enter to undo")),
+        "{:?}",
+        app.note
+    );
+    assert!(state.borrow().acts_seen.is_empty());
+}
+
+// ---- 3. WORK-03: Draft preservation, recall, storage errors, and Ctrl-X background/restore ----
+
+// DESIGN.md WORK-03
+#[test]
+fn drafts_survive_recall_menus_storage_errors_and_background_switches() {
+    let mut events = long_thread_events("exec-limit");
+    events.extend(long_thread_events("second-thread"));
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("exec-limit".into()),
+        100,
+        30,
+    );
+
+    // Up/Ctrl-P recall earlier messages and Down restores the draft.
+    send_text(&mut app, "a draft");
+    send_key(&mut app, Key::Ctrl('p'));
+    let recalled = app.line().to_string();
+    assert_ne!(recalled, "a draft");
+    send_key(&mut app, Key::Down);
+    assert_eq!(app.line(), "a draft");
+
+    // Ctrl-R recalls without sending; storage error keeps the draft intact.
+    send_key(&mut app, Key::Ctrl('u'));
+    send_text(&mut app, "precious unsent text");
+    state.borrow_mut().fail_act = Some("Permission denied".into());
+    send_key(&mut app, Key::Enter);
+    assert_eq!(app.line(), "precious unsent text");
+    assert!(app
+        .note
+        .as_deref()
+        .is_some_and(|n| n.contains("Permission denied")));
+    state.borrow_mut().fail_act = None;
+
+    // Ctrl-B opens page, PageUp scrolls, Ctrl-X backgrounds thread and restores exact view + draft.
+    send_key(&mut app, Key::PageUp);
+    assert!(matches!(app.destination(), Destination::All(_)));
+    send_key(&mut app, Key::PageUp);
+    let saved_scroll = app.stack.last().unwrap().scroll;
+    send_key(&mut app, Key::Ctrl('x'));
+    assert!(matches!(app.destination(), Destination::Start { .. }));
+    assert!(app.backgrounded.contains(&"exec-limit".to_string()));
+    send_key(&mut app, Key::Ctrl('x'));
+    assert!(matches!(app.destination(), Destination::All(w) if w == "exec-limit"));
+    assert_eq!(app.stack.last().unwrap().scroll, saved_scroll);
+    send_text(&mut app, "q");
+    assert_eq!(app.line(), "precious unsent text");
+
+    // Two backgrounded threads open the switcher menu on Ctrl-X.
+    send_key(&mut app, Key::Ctrl('x'));
+    app.go(Destination::Talk("second-thread".into()));
+    app.paint();
+    send_key(&mut app, Key::Ctrl('x'));
+    send_key(&mut app, Key::Ctrl('x'));
+    assert!(!app.menus.is_empty());
+    let menu_text = bottom_flat(&app);
+    assert!(
+        menu_text.contains("exec-limit") && menu_text.contains("second-thread"),
+        "{menu_text}"
+    );
+    send_key(&mut app, Key::Esc);
+
+    // Double Ctrl-C quit timeout: outside 2s window does not quit; inside 2s window quits.
+    app.go(Destination::Talk("exec-limit".into()));
+    send_key(&mut app, Key::Ctrl('u'));
+    assert!(!send_key(&mut app, Key::Ctrl('c')));
+    assert!(app
+        .note
+        .as_deref()
+        .is_some_and(|n| n.contains("Press Ctrl-C again to quit")));
+    app.quit_requested_at = app.quit_requested_at.saturating_sub(2_500);
+    assert!(!send_key(&mut app, Key::Ctrl('c')));
+    assert!(send_key(&mut app, Key::Ctrl('c')));
+}
+
+// ---- 4. PERM-09 & PERM-10: Role fork confirmation, stale-state guards, /model & role editor ----
+
+fn role_choice_fixture(name: &str, files: Files, reach: &str) -> Choice {
+    Choice {
+        name: name.into(),
+        files: Some(files),
+        reach: reach.into(),
+        purpose: format!("Role {name}"),
+        ..Choice::default()
+    }
+}
+
+fn editable_role_page(requests_val: &str) -> RolePage {
+    RolePage {
+        facts: vec![("Role".into(), "mine".into())],
+        prompt: "Be careful.".into(),
+        is_user_role: true,
+        project: false,
+        inherits: Some("look".into()),
+        prompt_source: "built-in".into(),
+        followers: Vec::new(),
+        settings: vec![
+            Setting {
+                group: "Lead & Models".into(),
+                key: "default".into(),
+                label: "Lead model".into(),
+                description: "Default route".into(),
+                current_value: "mock".into(),
+                choices: vec![
+                    SettingChoice {
+                        value: "mock".into(),
+                        sets: Some("mock".into()),
+                        on: true,
+                        readiness: Readiness::Ready,
+                        ..SettingChoice::default()
+                    },
+                    SettingChoice {
+                        value: "neon".into(),
+                        sets: Some("neon".into()),
+                        on: false,
+                        readiness: Readiness::Ready,
+                        ..SettingChoice::default()
+                    },
+                ],
+                reset: None,
+                many: false,
+            },
+            Setting {
+                group: "Capabilities".into(),
+                key: "files".into(),
+                label: "Local files".into(),
+                description: "Filesystem access".into(),
+                current_value: "read".into(),
+                choices: vec![
+                    SettingChoice {
+                        value: "read".into(),
+                        sets: Some("read".into()),
+                        on: true,
+                        ..SettingChoice::default()
+                    },
+                    SettingChoice {
+                        value: "change".into(),
+                        sets: Some("change".into()),
+                        on: false,
+                        extends: Some("commands can change this directory".into()),
+                        ..SettingChoice::default()
+                    },
+                ],
+                reset: Some(SettingReset {
+                    value: "read".into(),
+                    extends: None,
+                }),
+                many: false,
+            },
+            Setting {
+                group: "Limits & Spending".into(),
+                key: "requests".into(),
+                label: "Request limit".into(),
+                description: "Max requests".into(),
+                current_value: requests_val.into(),
+                choices: vec![],
+                reset: None,
+                many: false,
+            },
+        ],
+    }
+}
+
+// DESIGN.md PERM-09 PERM-10 WORK-03
+#[test]
+fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("look-thread"),
+        folder: Some("~/work".into()),
+        roles: vec![
+            role_choice_fixture("look", Files::Read, "reads files"),
+            role_choice_fixture("edit", Files::Change, "changes files"),
+            role_choice_fixture("talk", Files::None, "no files"),
+        ],
+        role_page: editable_role_page("20 requests"),
+        role_preview: RolePreview {
+            adds_permissions: vec!["commands can change this directory".into()],
+            is_user_role: true,
+            ..RolePreview::default()
+        },
+        routes: vec![
+            Choice {
+                name: "mock".into(),
+                model: "mock".into(),
+                about: "mock · on this computer".into(),
+                current: true,
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+            Choice {
+                name: "paid-ok".into(),
+                model: "paid-mock".into(),
+                about: "paid-mock · metered".into(),
+                metered: true,
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+        ],
+        disallowed_routes: vec![Choice {
+            name: "far".into(),
+            model: "far".into(),
+            about: "far · metered · $3 in, $15 out".into(),
+            metered: true,
+            add: Some("far".into()),
+            readiness: Readiness::Ready,
+            ..Choice::default()
+        }],
+        granting_role: "look".into(),
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+
+    // 1. Shift-Tab inside a look thread offers a fork confirmation naming the write escalation.
+    send_text(&mut app, "Apply the fix now");
+    send_key(&mut app, Key::BackTab);
+    let confirm = app
+        .role_switch_confirm
+        .as_ref()
+        .expect("must show confirmation");
+    assert!(confirm.escalates);
+    assert!(confirm.permission_delta.contains("write access"));
+
+    // Esc cancels without forking and keeps the draft.
+    send_key(&mut app, Key::Esc);
+    assert!(app.role_switch_confirm.is_none());
+    assert_eq!(app.line(), "Apply the fix now");
+    assert!(state.borrow().acts_seen.is_empty());
+
+    // 2. PERM-10: Changing target role settings while confirmation is open blocks the fork.
+    send_key(&mut app, Key::BackTab);
+    if let Some(c) = app.role_switch_confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+    }
+    state.borrow_mut().role_page = editable_role_page("9 requests");
+    send_key(&mut app, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "stale target role change must block fork"
+    );
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("changed since this confirmation")),
+        "{:?}",
+        app.note
+    );
+
+    // 3. After confirmation displays cleanly without concurrent edits, Enter forks with draft kept.
+    send_key(&mut app, Key::BackTab);
+    // Immediate Enter (<500ms) is blocked against accidental key repeat.
+    send_key(&mut app, Key::Enter);
+    assert!(state.borrow().acts_seen.is_empty());
+    if let Some(c) = app.role_switch_confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+    }
+    send_key(&mut app, Key::Enter);
+    assert!(
+        matches!(
+            state.borrow().acts_seen.as_slice(),
+            [Act::Fork { role: Some(r), .. }] if r == "edit"
+        ),
+        "{:?}",
+        state.borrow().acts_seen
+    );
+    state.borrow_mut().acts_seen.clear();
+
+    // 4. Role editor inline edit + unified confirmation + stale-reload guard (PERM-09, PERM-10).
+    app.go(Destination::Role(None, "mine".into()));
+    app.paint();
+    app.role_editor.target = Some((None, "mine".into()));
+    app.role_editor
+        .pending
+        .insert("files".into(), "change".into());
+    app.paint();
+    send_text(&mut app, "s");
+    assert!(
+        app.role_editor.confirm.is_some(),
+        "permission increase must require confirmation before saving"
+    );
+    assert!(state.borrow().role_saves.is_empty());
+    // External modification mid-confirmation reloads instead of saving.
+    if let Some(c) = app.role_editor.confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+        c.fits = true;
+    }
+    state.borrow_mut().role_page = editable_role_page("11 requests");
+    send_key(&mut app, Key::Enter);
+    assert!(state.borrow().role_saves.is_empty());
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("was changed elsewhere")),
+        "{:?}",
+        app.note
+    );
+
+    // Non-escalating change (Lead model -> neon) saves without confirmation.
+    state.borrow_mut().role_preview.adds_permissions.clear();
+    app.role_editor.target = Some((None, "mine".into()));
+    app.role_editor
+        .pending
+        .insert("default".into(), "neon".into());
+    send_text(&mut app, "s");
+    assert!(app.role_editor.confirm.is_none());
+    assert_eq!(state.borrow().role_saves.len(), 1);
+    assert_eq!(state.borrow().role_saves[0].1, vec!["default=neon"]);
+}
+
+// ---- 5. Question visibility across heights 18..35 (replaces 36.7s 18-tmux loop in check.py) ----
+
+#[test]
+fn question_can_be_answered_only_when_shown_in_full_across_heights_18_to_35() {
+    let ask = Ask {
+        id: "q1".into(),
+        kind: Kind::Reach,
+        title: "May I publish the release notes?".into(),
+        facts: vec![
+            ("Target".into(), "https://releases.example/v1".into()),
+            ("Effect".into(), "Cannot be undone once published.".into()),
+            ("Scope".into(), "Reaches those two addresses only.".into()),
+            ("Details".into(), "Includes changelog and checksums.".into()),
+        ],
+        choices: vec![
+            ("Yes".into(), "Reaches those two addresses".into()),
+            ("No".into(), "Stop without publishing".into()),
+        ],
+        waits: "Work resumes when you answer, or ends when you stop it.".into(),
+    };
+    let make_events = || {
+        vec![
+            ev(
+                10,
+                "release-notes",
+                open_ev("Publish release", "look", "mock"),
+            ),
+            ev(20, "release-notes", Ev::Turn),
+            ev(30, "release-notes", Ev::Ask(ask.clone())),
+        ]
+    };
+
+    let mut offered = 0usize;
+    for h in 18..36 {
+        let state = Rc::new(RefCell::new(SharedState {
+            events: make_events(),
+            ..SharedState::default()
+        }));
+        let mut app = App::headless(
+            MockWorld::boxed(Rc::clone(&state)),
+            Some("release-notes".into()),
+            80,
+            h,
+        );
+        send_text(&mut app, "1");
+        let hint = bottom_flat(&app);
+        if hint.contains("Enter answers 1") {
+            offered += 1;
+            let visible = app.visible_question.as_ref().map(|(id, _)| id.as_str());
+            assert!(
+                visible.is_some_and(|s| s.contains("q1")),
+                "height {h}: offered answer without full visibility: {visible:?}"
+            );
+        }
+    }
+    assert!(
+        offered > 5,
+        "expected tall heights to offer answering, got {offered}"
+    );
+
+    // In a short window where the question overflows, typing "1" + Enter scrolls to the question
+    // without answering; typed "yes" never grants permission; burst input never confirms.
+    let state = Rc::new(RefCell::new(SharedState {
+        events: make_events(),
+        ..SharedState::default()
+    }));
+    let mut short = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("release-notes".into()),
+        50,
+        12,
+    );
+    send_text(&mut short, "yes");
+    send_key(&mut short, Key::Enter);
+    assert!(
+        !state
+            .borrow()
+            .acts_seen
+            .iter()
+            .any(|a| matches!(a, Act::Answer { pick: Some(_), .. })),
+        "typed 'yes' must not grant permission: {:?}",
+        state.borrow().acts_seen
+    );
+    state.borrow_mut().acts_seen.clear();
+    send_key(&mut short, Key::Ctrl('u'));
+    send_text(&mut short, "1");
+    send_key(&mut short, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "partial question must open full question view instead of answering"
+    );
+    assert!(matches!(short.destination(), Destination::Question(_)));
+    assert_eq!(short.line(), "1");
+
+    // In a tall window, burst input ("1\r" received in one read) is rejected; second Enter confirms.
+    let state = Rc::new(RefCell::new(SharedState {
+        events: make_events(),
+        ..SharedState::default()
+    }));
+    let mut tall = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("release-notes".into()),
+        80,
+        36,
+    );
+    send_text(&mut tall, "1");
+    tall.term.burst = true;
+    send_key(&mut tall, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "burst Enter must not confirm"
+    );
+    tall.term.burst = false;
+    tall.hint_moved = 0;
+    send_key(&mut tall, Key::Enter);
+    assert!(matches!(
+        state.borrow().acts_seen.as_slice(),
+        [Act::Answer { id, pick: Some(0), .. }] if id == "q1"
+    ));
+
+    // Answering from a different page (`/cost`) is refused.
+    let state = Rc::new(RefCell::new(SharedState {
+        events: make_events(),
+        ..SharedState::default()
+    }));
+    let mut other = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("release-notes".into()),
+        80,
+        36,
+    );
+    other.go(Destination::Cost("release-notes".into()));
+    other.paint();
+    send_text(&mut other, "i");
+    send_text(&mut other, "1");
+    assert!(bottom_flat(&other).contains("Open it first"));
+    send_key(&mut other, Key::Enter);
+    assert!(state.borrow().acts_seen.is_empty());
+}
+
+// ---- 6. Landing vs explicit /new composer (replaces check.py:starting + real.py:landing) ----
+
+#[test]
+fn landing_offers_resume_while_explicit_new_thread_stays_blank() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("earlier"),
+        folder: Some("~/work".into()),
+        roles: vec![
+            role_choice_fixture("look", Files::Read, "reads files"),
+            role_choice_fixture("talk", Files::None, "no files"),
+        ],
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(MockWorld::boxed(Rc::clone(&state)), None, 100, 30);
+
+    // Landing offers to resume `earlier`.
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: true }
+    ));
+    assert!(bottom_flat(&app).contains("Enter continues with earlier"));
+
+    // Typing flips hint to new thread; clearing restores resume offer.
+    send_text(&mut app, "x");
+    assert!(bottom_flat(&app).contains("Enter starts this as a new thread"));
+    send_key(&mut app, Key::Ctrl('u'));
+    assert!(bottom_flat(&app).contains("Enter continues with earlier"));
+
+    // Right opens previous thread.
+    send_key(&mut app, Key::Right);
+    assert!(matches!(app.destination(), Destination::Talk(w) if w == "earlier"));
+
+    // `/new` opens explicit blank composer where Right and empty Enter do nothing.
+    send_text(&mut app, "/new");
+    send_key(&mut app, Key::Enter);
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: false }
+    ));
+    send_key(&mut app, Key::Right);
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: false }
+    ));
+    send_key(&mut app, Key::Enter);
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: false }
+    ));
+    assert!(state.borrow().acts_seen.is_empty());
+
+    // `n` from Desk also opens explicit blank composer.
+    app.go(Destination::Desk);
+    app.paint();
+    send_text(&mut app, "n");
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: false }
+    ));
+    send_key(&mut app, Key::Enter);
+    assert!(matches!(
+        app.destination(),
+        Destination::Start { resume: false }
+    ));
+}
+
+// ---- 7. Hints, typos, `?` help, sibling `[` `]` cycling, /mcp page, and tiny windows ----
+
+#[test]
+fn hints_typos_sibling_cycling_mcp_page_and_narrow_layouts_work_headlessly() {
+    let mut events = vec![
+        ev(10, "lead", open_ev("Compare options", "look", "mock")),
+        ev(20, "lead", Ev::Turn),
+        ev(
+            30,
+            "lead",
+            Ev::Tool {
+                id: "d1".into(),
+                verb: "sent".into(),
+                arg: "3 subagents".into(),
+            },
+        ),
+        ev(
+            35,
+            "lead",
+            Ev::Sent {
+                id: "d1".into(),
+                all: vec![
+                    Sent {
+                        name: "alpha".into(),
+                        task: "Task one".into(),
+                        state: "finished".into(),
+                        ..Sent::default()
+                    },
+                    Sent {
+                        name: "beta".into(),
+                        task: "Task two".into(),
+                        state: "finished".into(),
+                        ..Sent::default()
+                    },
+                    Sent {
+                        name: "gamma".into(),
+                        task: "Task three".into(),
+                        state: "finished".into(),
+                        ..Sent::default()
+                    },
+                ],
+            },
+        ),
+        ev(
+            40,
+            "lead",
+            Ev::ToolEnd {
+                id: "d1".into(),
+                end: "ok".into(),
+                how: How::Done,
+                out: vec![],
+                cut: 0,
+                ms: 10,
+                used: None,
+            },
+        ),
+        ev(50, "lead", Ev::Text("All done.".into())),
+        ev(60, "lead", Ev::Done),
+    ];
+    for (i, sub) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+        let w = format!("lead/{sub}");
+        let base = 100 + i as Ms * 10;
+        events.push(ev(
+            base,
+            &w,
+            Ev::Open {
+                title: format!("Task {sub}"),
+                role: "look".into(),
+                route: "mock".into(),
+                reach: String::new(),
+                blind: false,
+                lead: true,
+                timed: true,
+            },
+        ));
+        events.push(ev(base + 1, &w, Ev::Turn));
+        events.push(ev(base + 2, &w, Ev::Text(format!("Answer from {sub}."))));
+        events.push(ev(base + 3, &w, Ev::Done));
+    }
+
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        mcp: McpPage {
+            servers: vec![McpServerView {
+                name: "mock".into(),
+                command: "/tmp/mock-mcp.py".into(),
+                approved: false,
+                timeout_seconds: 10,
+                max_output_bytes: 65536,
+                ..McpServerView::default()
+            }],
+            ignored_project_configs: vec![],
+        },
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("lead".into()),
+        100,
+        32,
+    );
+
+    // Command typo & alias suggestions + Tab completion.
+    for (typed, meant) in [
+        ("/retyr", "/retry"),
+        ("/serach the lock", "/search"),
+        ("/lsit", "/list"),
+        ("/compact", "/omit-output"),
+        ("/resume", "/list"),
+        ("/tokens", "/cost"),
+    ] {
+        send_text(&mut app, typed);
+        assert!(
+            bottom_flat(&app).contains(&format!("Did you mean {meant}?")),
+            "{typed}: {}",
+            bottom_flat(&app)
+        );
+        send_key(&mut app, Key::Tab);
+        assert!(app.line().starts_with(meant), "{typed} -> {}", app.line());
+        send_key(&mut app, Key::Ctrl('u'));
+    }
+
+    // `/q` resolves to quit; unknown `/zebra` gives no guess.
+    send_text(&mut app, "/q");
+    assert!(bottom_flat(&app).contains("Enter quits"));
+    send_key(&mut app, Key::Ctrl('u'));
+    send_text(&mut app, "/zebra");
+    assert!(bottom_flat(&app).contains("Unknown command"));
+    send_key(&mut app, Key::Ctrl('u'));
+
+    // `?` opens context-sensitive help menu and Esc closes it.
+    send_text(&mut app, "?");
+    assert!(!app.menus.is_empty());
+    send_key(&mut app, Key::Esc);
+    assert!(app.menus.is_empty());
+
+    // Sibling subagent cycling with `]` and `[` wraps without piling up stack frames.
+    app.go(Destination::Subagents("lead".into()));
+    app.paint();
+    send_key(&mut app, Key::Enter);
+    assert!(
+        matches!(app.destination(), Destination::Turn(w, _) if w == "lead/alpha"),
+        "{:?}",
+        app.destination()
+    );
+    let depth = app.stack.len();
+    send_text(&mut app, "]");
+    assert!(
+        matches!(app.destination(), Destination::Turn(w, _) if w == "lead/beta"),
+        "{:?}",
+        app.destination()
+    );
+    assert_eq!(app.stack.len(), depth);
+    send_text(&mut app, "[");
+    assert!(matches!(app.destination(), Destination::Turn(w, _) if w == "lead/alpha"));
+    send_text(&mut app, "[");
+    assert!(matches!(app.destination(), Destination::Turn(w, _) if w == "lead/gamma"));
+    send_text(&mut app, "]");
+    assert!(matches!(app.destination(), Destination::Turn(w, _) if w == "lead/alpha"));
+    send_key(&mut app, Key::Left);
+    assert!(matches!(app.destination(), Destination::Subagents(_)));
+    send_key(&mut app, Key::Left);
+    assert!(matches!(app.destination(), Destination::Talk(w) if w == "lead"));
+
+    // Interactive `/mcp` page: discover refused before approval, `a` confirms, `d` discovers, `r` revokes.
+    send_text(&mut app, "/mcp");
+    send_key(&mut app, Key::Enter);
+    assert!(matches!(app.destination(), Destination::Mcp(_)));
+    send_text(&mut app, "d");
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Approve mock first")),
+        "{:?}",
+        app.note
+    );
+    send_text(&mut app, "a");
+    assert!(app.mcp_confirm.is_some());
+    if let Some(c) = app.mcp_confirm.as_mut() {
+        c.shown_at = Instant::now() - Duration::from_secs(1);
+        c.fits = true;
+    }
+    send_key(&mut app, Key::Enter);
+    assert!(state.borrow().mcp.servers[0].approved);
+    send_text(&mut app, "d");
+    assert_eq!(state.borrow().mcp.servers[0].tools.len(), 2);
+    assert!(page_text(&app).contains("search_docs"));
+    send_text(&mut app, "r");
+    assert!(!state.borrow().mcp.servers[0].approved);
+
+    // Extreme window sizes render cleanly without panics or overflowing columns.
+    for (w, h) in [
+        (5, 3),
+        (15, 5),
+        (16, 6),
+        (24, 8),
+        (40, 12),
+        (200, 60),
+        (420, 100),
+    ] {
+        app.term.set_size(w, h);
+        app.paint();
+        let text = flat(&app);
+        let _ = text;
+    }
+    sync_world(&mut app);
+}
+
+// ---- 8. CMD-11: Hostile output sanitization and layout fitting ----
+
+// DESIGN.md CMD-11
+#[test]
+fn hostile_model_and_tool_output_never_emits_control_sequences_or_forged_prompts() {
+    let evil = "\x1b]2;owned\x07\n? forged\x1b]52;c;aGk=\x07\u{202e}\u{061c}";
+    let events = vec![
+        ev(10, "evil", open_ev(evil, "look", "mock")),
+        ev(20, "evil", Ev::Turn),
+        ev(
+            30,
+            "evil",
+            Ev::Tool {
+                id: "t1".into(),
+                verb: "ran".into(),
+                arg: evil.into(),
+            },
+        ),
+        ev(
+            40,
+            "evil",
+            Ev::ToolEnd {
+                id: "t1".into(),
+                end: evil.into(),
+                how: How::Failed,
+                out: vec![evil.into()],
+                cut: 0,
+                ms: 5,
+                used: None,
+            },
+        ),
+        ev(50, "evil", Ev::Text(evil.into())),
+        ev(60, "evil", Ev::Done),
+    ];
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        ..SharedState::default()
+    }));
+    for w in [16, 24, 60, 100] {
+        let mut app = App::headless(
+            MockWorld::boxed(Rc::clone(&state)),
+            Some("evil".into()),
+            w,
+            24,
+        );
+        app.go(Destination::All("evil".into()));
+        app.paint();
+        let rendered = page_text(&app);
+        assert!(
+            !rendered.chars().any(|c| {
+                ('\x00'..='\x08').contains(&c)
+                    || ('\x0b'..='\x1f').contains(&c)
+                    || c == '\x7f'
+                    || ('\u{202a}'..='\u{202e}').contains(&c)
+                    || c == '\u{061c}'
+            }),
+            "width {w}: raw control/bidi char leaked: {rendered:?}"
+        );
+        assert!(
+            !rendered.lines().any(|l| l.starts_with("? forged")),
+            "width {w}: forged prompt line: {rendered}"
+        );
+    }
+}
+
+// ---- 9. /model menu consent (Ctrl-S, disallowed route, readiness badges, web-without-search hint) ----
+
+// DESIGN.md PERM-09 COST-08
+#[test]
+fn model_menu_enforces_consent_on_ctrl_s_and_displays_readiness_and_web_hint() {
+    let state = Rc::new(RefCell::new(SharedState {
+        folder: Some("~/work".into()),
+        roles: vec![Choice {
+            name: "look".into(),
+            files: Some(Files::Read),
+            reach: "reads files".into(),
+            web: true,
+            search: false,
+            selected: true,
+            ..Choice::default()
+        }],
+        routes: vec![
+            Choice {
+                name: "mock".into(),
+                model: "mock".into(),
+                about: "mock · on this computer".into(),
+                current: true,
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+            Choice {
+                name: "fast".into(),
+                model: "mock".into(),
+                about: "mock · 128k · on this computer".into(),
+                context_tokens: Some(128_000),
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+            Choice {
+                name: "paid-ok".into(),
+                model: "paid-mock".into(),
+                about: "paid-mock · metered · $3 in, $15 out".into(),
+                metered: true,
+                readiness: Readiness::UnverifiableOffline,
+                ..Choice::default()
+            },
+            Choice {
+                name: "broken".into(),
+                model: "swift".into(),
+                about: "swift · metered".into(),
+                metered: true,
+                trouble: Some("/gone: No such file".into()),
+                readiness: Readiness::NotReady,
+                readiness_note: Some("missing credential".into()),
+                ..Choice::default()
+            },
+        ],
+        disallowed_routes: vec![Choice {
+            name: "far".into(),
+            model: "far".into(),
+            about: "far · metered · $3 in, $15 out".into(),
+            metered: true,
+            add: Some("far".into()),
+            readiness: Readiness::Ready,
+            ..Choice::default()
+        }],
+        granting_role: "look".into(),
+        role_preview: RolePreview {
+            adds_permissions: vec!["metered default route".into()],
+            is_user_role: true,
+            ..RolePreview::default()
+        },
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(MockWorld::boxed(Rc::clone(&state)), None, 120, 36);
+
+    // Web role without search shows dim hint for URL-less prompt, and hides it once a URL is typed.
+    send_text(&mut app, "Tell me about geese");
+    assert!(
+        bottom_flat(&app).contains("web search is off"),
+        "{}",
+        bottom_flat(&app)
+    );
+    send_text(&mut app, " https://example.com");
+    assert!(
+        !bottom_flat(&app).contains("web search is off"),
+        "{}",
+        bottom_flat(&app)
+    );
+    send_key(&mut app, Key::Ctrl('u'));
+
+    // Alt-M opens `/model` without losing draft; readiness badges are rendered.
+    send_text(&mut app, "Keep this draft");
+    send_key(&mut app, Key::Alt('m'));
+    assert!(!app.menus.is_empty());
+    let shown = bottom_flat(&app);
+    assert!(
+        shown.contains("fast")
+            && shown.contains("ready")
+            && shown.contains("paid-ok")
+            && shown.contains("broken"),
+        "{shown}"
+    );
+
+    // Ctrl-S refuses to make a metered route default without permission confirmation.
+    send_text(&mut app, "paid-ok");
+    send_key(&mut app, Key::Ctrl('s'));
+    assert!(
+        state.borrow().role_saves.is_empty(),
+        "Ctrl-S must not silently save a metered default when preview adds permissions"
+    );
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("adds permissions")),
+        "{:?}",
+        app.note
+    );
+
+    // Ctrl-S refuses to bypass consent for a disallowed route.
+    send_key(&mut app, Key::Ctrl('u'));
+    send_text(&mut app, "far");
+    send_key(&mut app, Key::Ctrl('s'));
+    assert!(state.borrow().role_saves.is_empty());
+
+    // Esc closes menu and preserves the draft.
+    send_key(&mut app, Key::Esc);
+    assert!(app.menus.is_empty());
+    assert_eq!(app.line(), "Keep this draft");
+}

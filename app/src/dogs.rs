@@ -405,3 +405,49 @@ pub fn scene(time: Ms, awake: Option<Ms>, width: usize, yarn: u8, day: u64) -> L
         next: (time < SETTLED).then_some(TICK),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dogs_scene_animates_settles_wakes_and_resettles_deterministically() {
+        // Frank appears immediately at t=0 across 5 half-block rows and schedules another frame.
+        let start = scene(0, None, 100, 0, 0);
+        assert_eq!(start.rows.len(), 5);
+        assert_eq!(start.next, Some(TICK));
+        assert!(start.rows.iter().any(|r| !r.is_empty()));
+
+        // Once past SETTLED, every day ending stops scheduling timers (`next == None`) so
+        // an idle terminal consumes zero CPU wakeups.
+        for day in 0..6 {
+            let at_settled = scene(SETTLED, None, 100, 0, day);
+            let settled = scene(SETTLED + 1, None, 100, 0, day);
+            let later = scene(SETTLED + 5_000, None, 100, 0, day);
+            assert_eq!(
+                at_settled.next, None,
+                "day {day} must stop scheduling ticks"
+            );
+            assert_eq!(settled.next, None, "day {day} must stop scheduling ticks");
+            assert_eq!(later.next, None);
+            assert_eq!(
+                settled.rows, later.rows,
+                "day {day} frame must stay static once settled"
+            );
+            assert!(
+                settled.rows.iter().filter(|r| !r.is_empty()).count() >= 2,
+                "day {day} must draw the sleeping scene"
+            );
+        }
+
+        // When the user returns after settling, Frank and Wayne look up, animate, and resettle.
+        let awake = scene(SETTLED, Some(0), 100, 0, 0);
+        assert!(awake.next.is_some());
+        assert_eq!(awake.rows.iter().filter(|r| !r.is_empty()).count(), 5);
+        assert_ne!(awake.rows, scene(SETTLED, None, 100, 0, 0).rows);
+
+        let resettled = scene(SETTLED, Some(3_600), 100, 0, 0);
+        assert_eq!(resettled.next, None);
+        assert_eq!(resettled.rows, scene(SETTLED, Some(10_000), 100, 0, 0).rows);
+    }
+}
