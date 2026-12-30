@@ -21,6 +21,10 @@ cobc -x -fixed -Wcolumn-overflow -o build/orchestrator \
 cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -Q "-framework Security -framework CoreFoundation" \
   -o build/provider src/provider.cob src/json.cob src/netshim.c src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
+  -Q "-framework Security -framework CoreFoundation" \
+  -o build/worker src/worker.cob src/provider.cob src/journal_write.cob \
+  src/journal.cob src/json.cob src/netshim.c src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/terminal \
   src/terminal.cob src/termshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/sandbox_probe \

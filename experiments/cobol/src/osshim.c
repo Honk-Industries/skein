@@ -472,6 +472,20 @@ int sp_read_file(const char *path, int *path_len, char *buf, int *max, int *len_
  * value on failure, and sets *is_plain to 0 when the path is not a regular
  * file (including symlinks).
  */
+/* Reads all of standard input up to max bytes. Returns errno or 0. */
+int sp_read_stdin(char *buf, int *max, int *len_out) {
+    int total = 0;
+    while (total < *max) {
+        ssize_t n = read(0, buf + total, (size_t)(*max - total));
+        if (n > 0) { total += (int)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { *len_out = total; return errno; }
+        break;
+    }
+    *len_out = total;
+    return 0;
+}
+
 int sp_read_plain_file(const char *path, int *path_len, char *buf, int *max,
                        int *len_out, int *is_plain) {
     char *p = malloc((size_t)*path_len + 1);
