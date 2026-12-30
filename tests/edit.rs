@@ -1808,8 +1808,9 @@ fn shorten_affects_only_earlier_output_and_drops_claude_reasoning() {
             json!([{"type": "reasoning.text", "text": text}]);
         reply
     };
-    let mut two = runs("seq 1 400; echo x > there; sleep 30");
-    let mut second = runs("seq 1000 1300")["choices"][0]["message"]["tool_calls"][0].clone();
+    let mut two = runs("seq 1 400 | sed 's/^/out:/'; echo x > there; sleep 30");
+    let mut second =
+        runs("seq 1000 1300 | sed 's/^/out:/'")["choices"][0]["message"]["tool_calls"][0].clone();
     second["id"] = json!("d");
     two["choices"][0]["message"]["tool_calls"]
         .as_array_mut()
@@ -1842,11 +1843,11 @@ fn shorten_affects_only_earlier_output_and_drops_claude_reasoning() {
     assert_eq!(code, 0, "{err}");
     let body = seen.lock().unwrap().last().unwrap().clone();
     assert!(
-        body.contains("from Skein: 400 lines") && !body.contains("399"),
+        body.contains("from Skein: 400 lines") && !body.contains("out:399"),
         "{body}"
     );
     assert!(
-        body.contains("1299"),
+        body.contains("out:1299"),
         "the second command must run after the first: {body}"
     );
     assert!(!body.contains("first-thought"), "{body}");
