@@ -5,7 +5,8 @@ use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
 use crate::event::{
-    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, Sent, Used, World,
+    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, ReasoningKind, Sent, Used,
+    World,
 };
 use std::collections::HashMap;
 
@@ -185,6 +186,12 @@ pub enum Entry {
     Moved(&'static str, String),
     Lost(String),
     Prose(String),
+    /// See `Ev::Reasoning`.
+    Reasoning {
+        kind: ReasoningKind,
+        text: std::sync::Arc<str>,
+        live: bool,
+    },
     Tool {
         id: String,
         verb: String,
@@ -632,6 +639,21 @@ impl Model {
                 }
             }
             Ev::Partial(t) => agent.partial = Some(t.clone()),
+            Ev::Reasoning { kind, text, live } => {
+                // Encrypted data cannot be opened, so a turn mentions it only once.
+                let is_known = *kind == ReasoningKind::Encrypted
+                    && agent.entries[agent.turn_from.min(agent.entries.len())..]
+                        .iter()
+                        .any(|(_, e)| matches!(e, Entry::Reasoning { .. }));
+                if !is_known {
+                    let entry = Entry::Reasoning {
+                        kind: *kind,
+                        text: text.clone(),
+                        live: *live,
+                    };
+                    put(agent, entry);
+                }
+            }
             Ev::Text(t) => {
                 agent.partial = None;
                 put(agent, Entry::Prose(t.clone()));

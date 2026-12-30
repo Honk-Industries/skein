@@ -86,6 +86,20 @@ fn main() {
             json!({"type": "message_start", "message": {"id": "msg", "model": model,
             "usage": {"input_tokens": 10, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 10}}}),
         );
+        if let Some(thinking) = step["thinking"].as_str() {
+            event(
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            );
+            // The reasoning is only displayed. It is empty if Claude does not disclose it.
+            for piece in thinking.split_inclusive(' ') {
+                event(
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": piece}}),
+                );
+            }
+            event(
+                json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "opaque-signature"}}),
+            );
+        }
         if let Some(file) = step["try"].as_str() {
             // Actions that a modified or manipulated Claude Code might perform on its own.
             let ran = std::process::Command::new("/bin/ls")

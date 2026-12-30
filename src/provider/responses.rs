@@ -66,9 +66,11 @@ pub fn offered_models(base_url: &str, sign_in: &str) -> Result<Vec<OfferedModel>
 
 /// The request body without its input. `tools` uses the chat completions format.
 pub fn params(route: &RouteConfig, tools: &[Value]) -> Value {
-    let mut params = json!({"model": route.model, "store": false, "stream": true});
+    // Without this setting, the reasoning is returned only in encrypted form.
+    let mut params = json!({"model": route.model, "store": false, "stream": true,
+        "reasoning": {"summary": "auto"}});
     if let Some(effort) = &route.reasoning_effort {
-        params["reasoning"] = json!({"effort": effort});
+        params["reasoning"]["effort"] = json!(effort);
     }
     if !tools.is_empty() {
         let functions: Vec<Value> = tools

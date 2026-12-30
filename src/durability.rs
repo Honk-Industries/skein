@@ -12,7 +12,7 @@ use std::io::{self, Read, Write};
 use std::ops::Deref;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// How a directory was synchronized, for platforms that offer more than one method.
@@ -144,6 +144,15 @@ static HELD_POSIX_LOCKS: Mutex<BTreeMap<(u64, u64), (libc::c_int, bool)>> =
 pub struct PosixLock {
     file: Option<File>,
     id: (u64, u64),
+    path: PathBuf,
+}
+
+impl PosixLock {
+    /// The path of another file in the directory of the locked one. `None` if the locked file is no
+    /// longer at its path, because the directory may then belong to something else.
+    pub fn sibling(&self, name: &str) -> Option<PathBuf> {
+        (path_id(&self.path) == Some(self.id)).then(|| self.path.with_file_name(name))
+    }
 }
 
 impl Deref for PosixLock {
@@ -205,6 +214,7 @@ pub fn hold_path(path: &Path, how: &mut OpenOptions, briefly: bool) -> io::Resul
     Ok(PosixLock {
         file: Some(file),
         id,
+        path: path.to_path_buf(),
     })
 }
 

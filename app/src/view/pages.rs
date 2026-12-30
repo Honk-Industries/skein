@@ -5,7 +5,36 @@ use super::*;
 
 pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
     let mut page = Page::new();
-    if let Entry::Tool {
+    let entry = agent.entries.get(idx).map(|(_, entry)| entry);
+    if let Some(Entry::Reasoning { kind, text, live }) = entry {
+        let about = match kind {
+            ReasoningKind::Text => "from the model",
+            _ => "written by the provider, which does not return the reasoning itself",
+        };
+        let state = if *live {
+            " · still being received"
+        } else {
+            ""
+        };
+        let label = reasoning_label(*kind);
+        put(
+            &mut page,
+            prose(&format!("{label} · {about}{state}"), S::Dim, 0, width),
+        );
+        gap(&mut page);
+        put(&mut page, prose(text, S::Plain, 2, width));
+        return page;
+    }
+    if !entry.is_some_and(openable) {
+        // The entry existed only while the response was being received, or its position was saved
+        // by an earlier version.
+        put(
+            &mut page,
+            vec![vec![p(S::Dim, "This output is no longer available.")]],
+        );
+        return page;
+    }
+    if let Some(Entry::Tool {
         id,
         verb,
         arg,
@@ -15,7 +44,7 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
         ms,
         used,
         ..
-    } = &agent.entries[idx].1
+    }) = entry
     {
         let end = end.as_ref().map(|(e, how)| (e.as_str(), *how));
         let back = is_change(verb) && is_undone(agent, id);

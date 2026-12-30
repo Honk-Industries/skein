@@ -1146,7 +1146,7 @@ impl Listener for OutputFollower {
                 working: Err(e), ..
             }
             | FollowUpdate::State { tail: Err(e), .. } => return Err(e),
-            FollowUpdate::State { .. } => {}
+            FollowUpdate::PartialReasoning { .. } | FollowUpdate::State { .. } => {}
         }
         Ok(())
     }

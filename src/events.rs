@@ -18,6 +18,7 @@ use crate::journal::{
 };
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::Picture;
+use crate::provider::reasoning::{self, Reasoning};
 use crate::provider::{ModelReply, ReplyStatus};
 use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
@@ -432,6 +433,9 @@ pub enum Event<'a> {
     Reply {
         id: &'a str,
         ms: u64,
+        /// The reasoning that the provider returned with the response, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<Box<Reasoning<'a>>>,
         text: &'a str,
         cost: Cost,
         tokens_in: Option<u64>,
@@ -1292,6 +1296,7 @@ impl EventBuilder {
                 out.push(Event::Reply {
                     id,
                     ms,
+                    reasoning: reasoning::of_items(&m.items).map(Box::new),
                     text: &m.text,
                     cost: cost(&m.billing),
                     tokens_in: m.prompt_tokens,

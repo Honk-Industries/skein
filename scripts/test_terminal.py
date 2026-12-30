@@ -131,7 +131,9 @@ class MockModel(http.server.BaseHTTPRequestHandler):
             }
             parts = ([{"content": first}] if split else []) + [{"tool_calls": [call]}]
         else:
-            parts = [{"content": first}, {"content": say}] if first else [{"content": say}]
+            # A dictionary is sent as it is, such as a piece of reasoning.
+            begin = first if isinstance(first, dict) else {"content": first}
+            parts = [begin, {"content": say}] if first else [{"content": say}]
         usage: dict = {"prompt_tokens": 1200, "completion_tokens": 34, "total_tokens": 1234}
         if model == "paid-mock" and MockModel.cost is not None:
             usage["cost"] = MockModel.cost
@@ -898,6 +900,49 @@ class TerminalIntegrationTests(unittest.TestCase):
         p = self.open_pane(w=110, h=30, args="cost")
         self.assertIsNotNone(p.until("EXIT 0"), p.screen())
         self.assertIn(wanted, p.screen())
+
+    def test_reasoning_is_collapsed_and_opens_live_and_later(self) -> None:
+        """Reasoning is one line. Its page grows while the model works and remains available."""
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Counting the zebras."}, "Seven zebras.")]
+        p = self.open_pane(w=100, h=30)
+        self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+        p.type("How many?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(r"reasoning · /1"), p.screen())
+        self.assertNotIn("Counting", p.screen())
+        p.type("/1")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Counting the zebras"), p.screen())
+        self.assertIn("still being received", p.flat())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("from the model *$|from the model *\n"), p.screen())
+        self.assertIn("Counting the zebras", p.screen())
+        p.key("Escape")
+        self.assertIsNotNone(p.until(r"Seven zebras\."), p.screen())
+        self.assertIsNotNone(p.until(r"● "), p.screen())
+        lines = p.history()
+        self.assertEqual(lines.count("reasoning · /1"), 1, lines)
+        self.assertLess(lines.index("reasoning · /1"), lines.index("Seven zebras."))
+        self.assertNotIn("interrupted", lines)
+        p.close()
+
+        # The line precedes an answer that is printed as it arrives.
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Hm.", "content": "First part.\n\n"}, "Second part.")]
+        p = self.open_pane(w=100, h=30)
+        self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+        p.type("And now?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("First part"), p.screen())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("Second part"), p.screen())
+        self.assertIsNotNone(p.until(r"● "), p.screen())
+        lines = p.history()
+        order = [lines.index(x) for x in ("reasoning · /1", "First part.", "Second part.")]
+        self.assertEqual(order, sorted(order), lines)
+        self.assertEqual([lines.count(x) for x in ("reasoning · /1", "First part.")], [1, 1], lines)
+        self.assertNotIn("interrupted", lines)
 
     # DESIGN.md WORK-01
     def test_detached_work_survives_quit_window_close_sigkill_and_binary_upgrade(self) -> None:

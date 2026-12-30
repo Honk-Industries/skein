@@ -566,6 +566,48 @@ fn stop_ends_claude_code_and_keeps_partial_text() {
     assert!(home.skein(&["retry", "t"]).0);
 }
 
+/// Claude discloses a summary or an empty block. The summary is displayed and never returned.
+#[test]
+fn thinking_is_recorded_as_a_summary_and_not_returned() {
+    let home = Home::new(json!([
+        {"thinking": "Weighing the options.", "text": "Yes."},
+        {"thinking": "", "text": "Still yes."}
+    ]));
+    assert!(home.skein(&["ask", "-n", "t", "?"]).0);
+    assert!(home.skein(&["reply", "t", "Sure?"]).0);
+    let (_, shown, _) = home.skein(&["show", "-j", "t"]);
+    let found: Vec<Value> = shown
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["event"] == "reply")
+        .map(|e| e["reasoning"].clone())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            json!({"kind": "summary", "text": "Weighing the options."}),
+            json!({"kind": "encrypted"})
+        ]
+    );
+    let handed = home.handed();
+    assert!(
+        !handed.iter().flatten().any(|b| b.contains("Weighing")),
+        "{handed:?}"
+    );
+    let start = home.heard()[0]["args"].clone();
+    let args: Vec<&str> = start
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--thinking-display", "summarized"]),
+        "{args:?}"
+    );
+}
+
 #[test]
 fn stop_after_the_last_word_is_not_a_failure() {
     let home = Home::new(json!([{"text": "Well.", "hang": "before the result"}, {"text": "Now."}]));

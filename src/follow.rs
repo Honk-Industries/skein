@@ -4,7 +4,9 @@
 //! Besides the journal, each thread has a file `live`. The worker holds a lock on it while it is
 //! working, and the operating system reports which process holds the lock, so no process ID is ever
 //! stored that could become stale. The file contains the response currently being received, which
-//! is not yet part of the journal. The work is stopped by sending SIGTERM to that process.
+//! is not yet part of the journal. The reasoning that some providers send before the response is in a
+//! separate file `reasoning`, so that programs that know only `live` do not mistake it for the
+//! response. The work is stopped by sending SIGTERM to that process.
 //! Followers do not poll; the operating system wakes them.
 
 use crate::credential::begun;
@@ -13,6 +15,7 @@ use crate::events::{Event, EventBuilder, Failure};
 use crate::frame::Tail;
 use crate::interrupt::is_cancelled;
 use crate::journal::{self, Reader, Thread};
+use crate::provider::reasoning::{ReasoningKind, Stream};
 use crate::provider::Api;
 pub use crate::wake::ProcessExit;
 use crate::wake::{Queue, WakeReason};
@@ -28,6 +31,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LIVE: &str = "live";
+/// The readable reasoning of the response being received. The first line contains the ID of the
+/// request and the kind of the reasoning.
+const REASONING: &str = "reasoning";
 /// Private, ephemeral diagnostic capture for an active detached worker (mode 0600).
 /// Truncated on worker start, removed on clean exit, retained only on abnormal termination.
 pub const WORKER_ERR: &str = "worker.err";
@@ -168,12 +174,37 @@ pub struct Live {
     key: Option<String>,
     written: usize,
     api: Api,
+    effect: String,
+    reasoning: Stream,
+    reasoning_file: Option<File>,
+    reasoning_written: usize,
+}
+
+/// The length of the part of `text` that can be written to a file. `None` if the text contains the
+/// key. `written`: the length of the part written before.
+fn writable(text: &str, written: usize, key: Option<&str>) -> Option<usize> {
+    let Some(key) = key else {
+        return Some(text.len());
+    };
+    // Only scan the newly appended tail plus `key.len()` overlap so streaming stays O(N).
+    let start = written.saturating_sub(key.len());
+    let has_key = text.as_bytes()[start..]
+        .windows(key.len())
+        .any(|w| w == key.as_bytes());
+    (!has_key).then(|| text.len() - begun(text, key))
 }
 
 impl Live {
     /// `file` is `None` if the work cannot be followed by other processes.
     pub fn begin(file: Option<&Arc<PosixLock>>, effect: &str, key: Option<&str>, api: Api) -> Self {
         let mut live_file = None;
+        // Created before the new request is announced in `live`, which wakes the followers.
+        let reasoning_file = file.and_then(|f| f.sibling(REASONING)).and_then(|path| {
+            let mut how = OpenOptions::new();
+            let file = own_file(&path, how.append(true).create(true).mode(0o600)).ok()?;
+            file.set_len(0).ok()?;
+            Some(file)
+        });
         if let Some(handle) = file {
             let cleared = handle.set_len(0);
             let wrote = cleared.and_then(|()| writeln!(&***handle, "{effect}"));
@@ -187,6 +218,10 @@ impl Live {
             key: key.filter(|k| !k.is_empty()).map(str::to_string),
             written: 0,
             api,
+            effect: effect.to_string(),
+            reasoning: Stream::default(),
+            reasoning_file,
+            reasoning_written: 0,
         }
     }
 
@@ -211,12 +246,17 @@ impl Live {
             }
             Api::ClaudeCode => data.contains("\"text\""),
         };
-        let Some(v) = wanted
+        let has_reasoning = Stream::may_contain(self.api, data);
+        let Some(v) = (wanted || has_reasoning)
             .then(|| serde_json::from_str::<Value>(data).ok())
             .flatten()
         else {
             return;
         };
+        if has_reasoning {
+            self.reasoning.read(self.api, &v);
+            self.write_reasoning();
+        }
         let mut text = self.text.lock().unwrap_or_else(|e| e.into_inner());
         match self.api {
             Api::Chat => text.push_str(
@@ -240,22 +280,9 @@ impl Live {
         if self.file.is_none() {
             return;
         }
-        let end = match &self.key {
-            Some(key) => {
-                // Only scan the newly appended tail plus `key.len()` overlap so streaming stays
-                // O(N).
-                let start = self.written.saturating_sub(key.len());
-                let key_bytes = key.as_bytes();
-                if text.as_bytes()[start..]
-                    .windows(key_bytes.len())
-                    .any(|w| w == key_bytes)
-                {
-                    self.file = None;
-                    return;
-                }
-                text.len() - begun(&text, key)
-            }
-            None => text.len(),
+        let Some(end) = writable(&text, self.written, self.key.as_deref()) else {
+            self.file = None;
+            return;
         };
         // After a stop request, the rest is no longer needed, and the file may already belong to
         // another response.
@@ -274,17 +301,52 @@ impl Live {
         }
     }
 
-    /// Clear the file. The response has been recorded or never will be.
+    /// Write new reasoning to its file, under the same conditions as the text.
+    fn write_reasoning(&mut self) {
+        let (Some(file), Some(kind)) = (&mut self.reasoning_file, self.reasoning.kind) else {
+            return;
+        };
+        let (text, from) = (&self.reasoning.text, self.reasoning_written);
+        let Some(end) = writable(text, from, self.key.as_deref()) else {
+            self.reasoning_file = None;
+            return;
+        };
+        if end <= from || is_cancelled() {
+            return;
+        }
+        let mut new = text.as_bytes()[from..end].to_vec();
+        if from == 0 {
+            let header = format!("{} {}\n", self.effect, kind.name());
+            new.splice(0..0, header.into_bytes());
+        }
+        self.reasoning_written = end;
+        if file.write_all(&new).is_err() {
+            self.reasoning_file = None;
+        }
+    }
+
+    /// Clear the files. The response has been recorded or never will be.
     pub fn end(file: Option<&Arc<PosixLock>>) {
-        if let Some(f) = file {
-            let _ = f.set_len(0);
+        let Some(f) = file else { return };
+        let _ = f.set_len(0);
+        if let Some(path) = f.sibling(REASONING) {
+            if let Ok(reasoning) = own_file(&path, OpenOptions::new().write(true)) {
+                let _ = reasoning.set_len(0);
+            }
         }
     }
 }
 
-/// How much of the current response has been passed on.
+/// The ID and kind in the first line of the file `reasoning`.
+fn reasoning_header(line: &str) -> Option<(&str, ReasoningKind)> {
+    let (id, kind) = line.split_once(' ')?;
+    Some((id, ReasoningKind::from_name(kind)?))
+}
+
+/// How much of the current response, or of its reasoning, has been passed on.
 #[derive(Default)]
 struct Partial {
+    /// The first line of the file, which identifies the request.
     effect: String,
     header_end: usize,
     told: usize,
@@ -351,6 +413,12 @@ pub enum FollowUpdate<'a> {
     },
     /// More text of the response to this request, which may never be recorded.
     Partial { id: &'a str, text: &'a str },
+    /// More reasoning of the response to this request.
+    PartialReasoning {
+        id: &'a str,
+        kind: ReasoningKind,
+        text: &'a str,
+    },
     /// All events so far have been reported. `working` is an error if this cannot be determined.
     State {
         working: Result<bool, String>,
@@ -373,11 +441,8 @@ pub trait Listener {
 /// Report everything after record `after`. With `on`, continue until the thread is idle.
 pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> Result<(), String> {
     let mut waiter = if on { Some(Waiter::new(dir)?) } else { None };
-    let (mut reader, mut teller, mut partial) = (
-        Reader::new(dir),
-        EventBuilder::default(),
-        Partial::default(),
-    );
+    let (mut reader, mut teller) = (Reader::new(dir), EventBuilder::default());
+    let (mut partial, mut partial_reasoning) = (Partial::default(), Partial::default());
     let (mut told, mut stated) = (0, false);
     loop {
         // The order ensures that nothing is missed: later changes wake the waiter, and if no
@@ -411,10 +476,26 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
             continue;
         }
         let is_readable = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
+        let is_live = working == Ok(true) && is_readable;
+        // Before the text, because it was received first.
+        let thought = waiter
+            .as_ref()
+            .and_then(|watcher| watcher.reasoning.as_ref())
+            .filter(|_| is_live)
+            .and_then(|file| {
+                partial_reasoning.new_text(file, |line| {
+                    reasoning_header(line).is_some_and(|(id, _)| teller.is_open(id))
+                })
+            });
+        if let Some((line, text)) = &thought {
+            if let Some((id, kind)) = reasoning_header(line) {
+                listener.receive(thread, FollowUpdate::PartialReasoning { id, kind, text })?;
+            }
+        }
         let some = match waiter
             .as_ref()
             .and_then(|watcher| watcher.live.as_ref())
-            .filter(|_| working == Ok(true) && is_readable)
+            .filter(|_| is_live)
         {
             Some(live) => partial.new_text(live, |id| teller.is_open(id)),
             None => None,
@@ -422,10 +503,7 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
         if let Some((id, text)) = &some {
             listener.receive(thread, FollowUpdate::Partial { id, text })?;
         }
-        let Some(watcher) = waiter
-            .as_mut()
-            .filter(|_| working == Ok(true) && is_readable)
-        else {
+        let Some(watcher) = waiter.as_mut().filter(|_| is_live) else {
             if working == Ok(false) {
                 if let Some(watcher) = waiter.as_mut() {
                     watcher.drain_exit();
@@ -477,7 +555,7 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
         if !watcher.wait()? {
             return Ok(());
         }
-        if some.is_some() {
+        if some.is_some() || thought.is_some() {
             std::thread::sleep(MIN_UPDATE_INTERVAL.saturating_sub(began.elapsed()));
         }
     }
@@ -574,6 +652,7 @@ struct Waiter {
     /// Watched files have to stay open.
     _journal: File,
     live: Option<File>,
+    reasoning: Option<File>,
     worker: Option<libc::pid_t>,
     last_exit: Option<ProcessExit>,
 }
@@ -597,6 +676,7 @@ impl Waiter {
             queue,
             _journal: journal,
             live: None,
+            reasoning: None,
             worker: None,
             last_exit: None,
         })
@@ -607,6 +687,12 @@ impl Waiter {
         if self.live.is_none() {
             self.live = own_file(&dir.join(LIVE), OpenOptions::new().read(true)).ok();
             if let Some(f) = &self.live {
+                self.queue.file(f)?;
+            }
+        }
+        if self.reasoning.is_none() {
+            self.reasoning = own_file(&dir.join(REASONING), OpenOptions::new().read(true)).ok();
+            if let Some(f) = &self.reasoning {
                 self.queue.file(f)?;
             }
         }

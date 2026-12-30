@@ -189,7 +189,7 @@ The event bodies are:
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
-| `reply` | `id: string`, `ms: integer`, `text: string`, `cost: Cost`, `tokens_in: integer\|null`, `tokens_cached: integer\|null`, `tokens_cache_written: integer\|null`, `tokens_out: integer\|null`, `context_measured: integer\|null`, `context_estimated: integer`, `effort_used: string\|null`, `differs: string\|null`, `[differs_kind: "mismatch"\|"info"]` when `differs` is non-null |
+| `reply` | `id: string`, `ms: integer`, `[reasoning: Reasoning]` when the provider returned any, `text: string`, `cost: Cost`, `tokens_in: integer\|null`, `tokens_cached: integer\|null`, `tokens_cache_written: integer\|null`, `tokens_out: integer\|null`, `context_measured: integer\|null`, `context_estimated: integer`, `effort_used: string\|null`, `differs: string\|null`, `[differs_kind: "mismatch"\|"info"]` when `differs` is non-null |
 | `tool` | `id: string`, `name: string`, `argument: string\|null`, `[subagents: array<Assignment>]` when non-empty |
 | `tool_end` | `id: string`, `ms: integer`, `ok: boolean`, `used: Used\|null`, `end: string`, `output: string`, `omitted_bytes: integer`, `[stopped: true]`, `[exit_code: integer]`, `[subagents: array<Returned>]` when non-empty |
 | `search` | `by: string`, `price: integer\|string` (pico-dollars) |
@@ -206,7 +206,7 @@ The event bodies are:
 | `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
 | `answered` | `id: string`, `[choice: integer]` (1-based option number), `text: string`, `[granted: string]` |
 | `withdrawn` | `id: string`, `why: string` |
-| `partial` | `id: string`, `text: string`; `seq` and `at` are omitted |
+| `partial` | `id: string`, `text: string`, `[reasoning: Reasoning]` when the line contains reasoning, in which case `text` is empty; `seq` and `at` are omitted |
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
 
 `delegation` is the delegation style in effect for the thread. The key is optional and is omitted when null.
@@ -217,6 +217,11 @@ excluded directory. It is omitted when there is no such notice.
 `differs_kind` classifies a non-null `differs` value on `reply` (omitted when `differs` is null). `"mismatch"` means that a requested
 effort or service tier differed from what the provider reported. `"info"` means that no service tier
 was requested and the provider reported a non-default service tier, such as `flex`.
+
+`Reasoning` is `object{kind: "text"|"summary"|"encrypted", [text: string]}`. `"text"` is the reasoning itself
+and `"summary"` a summary of it, both as declared by the provider. `"encrypted"` means that the provider
+returned only data that cannot be read; `text` is then omitted. On `partial`, `text` contains only the new
+part. A partial `reasoning` may never be recorded. The field was added without changing the version.
 
 Nested event objects:
 

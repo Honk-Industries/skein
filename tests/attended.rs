@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 const PIECE: &str = "piece ";
 
 /// Answers every request with `pieces` pieces of text at intervals of `gap`. The first words of a
-/// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`.
+/// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`,
+/// `THINK`.
 struct Model {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
@@ -95,6 +96,18 @@ impl Model {
                         });
                         return;
                     } else {
+                        if text.starts_with("THINK") {
+                            for piece in ["First, ", "a sk-planted-k"] {
+                                let _ = send(
+                                    json!({"model": "mock", "choices": [{"delta": {"reasoning_content": piece}}]}),
+                                );
+                                thread::sleep(gap);
+                            }
+                            let rest = if text == "THINK" { "nob." } else { "ey" };
+                            let _ = send(
+                                json!({"model": "mock", "choices": [{"delta": {"reasoning_content": rest}}]}),
+                            );
+                        }
                         for i in 0..pieces {
                             began.lock().unwrap().get_or_insert_with(Instant::now);
                             if send(
@@ -584,6 +597,55 @@ fn stdout_contains_the_complete_answer_or_nothing() {
             "{o:?}"
         );
     }
+}
+
+/// The reasoning is available while it is received and after it has been recorded, and is never
+/// mixed with the answer.
+#[test]
+fn reasoning_is_followed_live_and_recorded() {
+    let m = Model::new(2, Duration::from_millis(150));
+    let h = Home::new(&m);
+    let events = |o: &Output| -> Vec<Value> {
+        text(&o.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let name = h.leave(&["THINK"]);
+    let live = events(&h.skein("one", &["show", "-fj", &name]));
+    let partial = |key: &dyn Fn(&Value) -> Option<String>| -> String {
+        live.iter()
+            .filter(|e| e["event"] == "partial")
+            .filter_map(key)
+            .collect()
+    };
+    let thought = "First, a sk-planted-knob.";
+    assert!(
+        thought.starts_with(&partial(&|e| e["reasoning"]["text"]
+            .as_str()
+            .map(str::to_string))),
+        "{live:?}"
+    );
+    assert!(live
+        .iter()
+        .any(|e| e["reasoning"]["kind"] == "text" && e["event"] == "partial"));
+    let answer = partial(&|e| e["text"].as_str().map(str::to_string));
+    assert!(!answer.contains("First"), "{answer}");
+
+    let recorded = events(&h.skein("one", &["show", "-j", &name]));
+    let reply = recorded.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["reasoning"], json!({"kind": "text", "text": thought}));
+    assert!(!reply["text"].as_str().unwrap().contains("First"));
+    // Neither the shell output nor the file keeps the reasoning.
+    let shown = h.skein("one", &["show", "-l", &name]);
+    assert!(!text(&shown.stdout).contains("First"), "{shown:?}");
+    assert_eq!(fs::read(h.thread(&name).join("reasoning")).unwrap(), b"");
+
+    // A reply without reasoning does not claim any.
+    let name = h.leave(&["hi"]);
+    assert!(h.skein("one", &["show", "-f", &name]).status.success());
+    let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
+    assert!(!shown.contains("\"reasoning\""), "{shown}");
 }
 
 /// A key received in pieces, with the response ending in the middle of it.
@@ -1772,6 +1834,17 @@ fn key_in_a_streamed_response_is_not_displayed() {
     }
     assert!(
         worst.contains("your key is ") && !worst.contains("sk-p"),
+        "{worst}"
+    );
+    // The same applies to the reasoning.
+    let mut worst = String::new();
+    for piece in ["the key is sk-pl", "anted", "-key, is it", " not?"] {
+        let line = json!({"choices": [{"delta": {"reasoning_content": piece}}]});
+        live.process_line(format!("data: {line}\n").as_bytes());
+        worst += &fs::read_to_string(dir.join("reasoning")).unwrap_or_default();
+    }
+    assert!(
+        worst.starts_with("a text\nthe key is ") && !worst.contains("sk-p"),
         "{worst}"
     );
     fs::remove_dir_all(&dir).unwrap();

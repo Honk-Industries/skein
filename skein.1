@@ -1103,6 +1103,17 @@ If two or more backgrounded threads exist, it opens the switcher instead.
 .Ic /fg
 opens the switcher when multiple backgrounded or active threads exist.
 The switcher lists background and active threads and includes active subagents.
+If a provider returns the reasoning of a model, the conversation contains one
+line for each response, such as
+.Ql reasoning \(pc /7 .
+.Ic /7
+opens the text, also while it is being received.
+The line says
+.Ql reasoning summary
+if the provider returns only a summary, and
+.Ql reasoning not readable (encrypted)
+if it returns only data that cannot be read.
+The reasoning of a response that you stop is not stored.
 .Ic /mcp
 opens the interactive management page for external local stdio MCP servers.
 It lists each server's approval state, attached roles, configuration, and

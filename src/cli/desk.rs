@@ -787,6 +787,11 @@ impl Listener for Printer<'_> {
                 line(None, None),
                 json!({"event": "partial", "id": id, "text": text}),
             ),
+            FollowUpdate::PartialReasoning { id, kind, text } => (
+                line(None, None),
+                json!({"event": "partial", "id": id, "text": "",
+                    "reasoning": {"kind": kind, "text": text}}),
+            ),
             FollowUpdate::State {
                 working,
                 tail,
@@ -919,7 +924,7 @@ fn answer(location: &ThreadLocation, wait: bool) -> Result<i32, Fail> {
                     self.working = working?;
                     self.damage = tail_problem(&tail?).filter(|_| !self.working);
                 }
-                FollowUpdate::Partial { .. } => {}
+                FollowUpdate::Partial { .. } | FollowUpdate::PartialReasoning { .. } => {}
             }
             Ok(())
         }

@@ -341,7 +341,7 @@ fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
     );
     assert_eq!(
         body,
-        json!({"model": "luna", "store": false, "stream": true, "reasoning": {"effort": "low"},
+        json!({"model": "luna", "store": false, "stream": true, "reasoning": {"effort": "low", "summary": "auto"},
             "input": [
                 {"type": "message", "role": "developer", "content": "Be brief."},
                 {"type": "message", "role": "user", "content": "first"}]})

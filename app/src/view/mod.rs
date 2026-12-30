@@ -5,7 +5,8 @@
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
 use crate::event::{
-    Ask, CostRow, Costs, Diff, How, McpPage, McpServerView, Ms, RoleFile, Sent, Stats, Sum, Usage,
+    Ask, CostRow, Costs, Diff, How, McpPage, McpServerView, Ms, ReasoningKind, RoleFile, Sent,
+    Stats, Sum, Usage,
 };
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{

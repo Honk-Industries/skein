@@ -7,6 +7,7 @@ pub mod claude_code;
 pub mod http;
 pub mod models;
 pub mod openrouter;
+pub mod reasoning;
 pub mod responses;
 
 use self::{chat as chat_api, http as http_api};
@@ -115,7 +116,8 @@ pub struct ModelReply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
     /// Data that has to be returned to the same model unchanged: the output items of the Responses
-    /// API, or the reasoning that accompanies a chat message.
+    /// API, or the reasoning that accompanies a chat message. For Claude Code, the thinking blocks,
+    /// which are only displayed and never returned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Value>,
     /// The request ID assigned by the provider, for support requests.
