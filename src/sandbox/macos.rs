@@ -132,7 +132,7 @@ impl View {
             (
                 " (path-ancestors (param \"STARTED\"))",
                 "(allow file-read-metadata file-test-existence file-write* (literal (param \"STARTED\")))\n",
-                "(deny file-write-unlink (literal (param \"STARTED\")))\n",
+                "(deny file-write-unlink (literal (param \"STARTED\")) (regex #\"/skein-[0-9a-f]+/\\.skein-sandbox-started$\"))\n",
             )
         } else {
             ("", "", "")
@@ -326,7 +326,7 @@ impl View {
         // Separate private directory for the start sentinel so keeping `tmp` (when protected
         // files were moved there) never leaves behind an undisclosed sentinel directory.
         let sentinel_dir = crate::sandbox::PrivateFolder::new()?;
-        let started = sentinel_dir.0.join("started");
+        let started = sentinel_dir.0.join(".skein-sandbox-started");
         let started_path = plain_path(&started)?;
         // The view's limit applies even when the caller allows more time.
         let limit = limit.min(self.timeout);
@@ -343,7 +343,7 @@ impl View {
         }
         argv.extend(["--", "/bin/sh", "-c", START, "sh"].map(String::from));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
-        argv.push(started_path);
+        argv.push(started_path.clone());
         argv.push((limit.as_secs().max(1) * cores).to_string());
         argv.push(command.to_string());
         let mut env = vec![
@@ -361,6 +361,8 @@ impl View {
             "GIT_PAGER=cat".into(),
             "GIT_OPTIONAL_LOCKS=0".into(),
         ];
+        #[cfg(test)]
+        env.push(format!("SKEIN_TEST_STARTED={started_path}"));
         // The sandbox denies reading the user database, so the name is set here. A web subagent
         // does not receive it, because an untrusted page must not learn the user's name.
         if !self.pages {
@@ -493,7 +495,7 @@ mod tests {
 
         // 3. An ordinary sandboxed command exiting 71 still succeeds as `End::Exited(71)`, even
         //    when `view.write` covers an ancestor of the sentinel directory and the command tries
-        //    to unlink every `started` file there before exiting 71.
+        //    to unlink its own sentinel before exiting 71.
         let temp_ancestor = fs::canonicalize(std::env::temp_dir()).unwrap();
         let broad_cfg = ViewSettings {
             read: vec![temp_ancestor.to_string_lossy().into_owned()],
@@ -503,11 +505,16 @@ mod tests {
         let broad_view = View::open(&broad_cfg, None).unwrap();
         let done = broad_view
             .run(
-                "rm -f \"$(dirname \"$TMPDIR\")\"/skein-*/started 2>/dev/null; exit 71",
+                "rm -f \"$SKEIN_TEST_STARTED\"; exit 71",
                 Duration::from_secs(5),
                 || false,
             )
             .unwrap();
         assert_eq!(done.end, crate::sandbox::End::Exited(71));
+        assert!(
+            done.output.text().contains("Operation not permitted"),
+            "expected Seatbelt to reject unlinking sentinel, got: {}",
+            done.output.text()
+        );
     }
 }

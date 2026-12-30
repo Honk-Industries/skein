@@ -2174,11 +2174,13 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
     let thread = root.0.join("thread");
     std::fs::create_dir_all(&thread).unwrap();
     let anchors = root.0.join("anchors");
-    let (_enter_guard, entered_wait) = watch_test_retry_wait_enter();
+    let (enter_guard, entered_wait) = watch_test_retry_wait_enter();
     let canceler = std::thread::spawn(move || {
         // Wait until `execute()` has actually entered `wait_before_retry()`, eliminating any
-        // fixed-delay race with the initial HTTP request.
-        entered_wait.recv().unwrap();
+        // fixed-delay race with the initial HTTP request. Bounded so a regression never hangs.
+        entered_wait
+            .recv_timeout(Duration::from_secs(5))
+            .expect("execute() did not enter wait_before_retry within 5s");
         crate::interrupt::request_cancellation();
     });
     let live_lock = OnceCell::new();
@@ -2197,6 +2199,7 @@ fn execute_stops_during_retry_wait_without_sending_second_attempt() {
         },
     )
     .unwrap_err();
+    drop(enter_guard);
     canceler.join().unwrap();
     assert!(
         began.elapsed() < Duration::from_secs(2),
