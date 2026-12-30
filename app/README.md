@@ -22,6 +22,7 @@ The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or 
 
 ## Tests
 
+- `python3 app/tests/run.py` builds `target/release` and `target/pretend/release` in parallel and runs both `check.py` and `real.py` under `tmux` with live stderr progress and optional `--json` output.
 - `python3 app/tests/check.py` drives the pretend build (`--features pretend`) inside an isolated tmux server, covering layout, citations, resize stability, colors, keyboard navigation, `Ctrl-X` thread switching, and background/restore.
 - `python3 app/tests/real.py` drives the real `skein` and `skein-app` binaries end-to-end against a local scripted HTTP model, including subagents, forks, undo, clarification (`ask_user`), zsh completions, and every example in `skein.1`.
 - `python3 app/tests/measure.py` reads macOS process wakeups and memory usage to verify idle zero-CPU behavior.

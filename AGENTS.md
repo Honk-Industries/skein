@@ -86,39 +86,52 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 | Change | Checks |
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and the real-binary suite below |
-| `scripts/` | `python3 -m py_compile` with changed paths, then `python3 scripts/test_release.py` for release regressions |
-| Packaging, formula, or workspace manifests | Also run the release dry run below on committed changes |
+| `scripts/` | `python3 -m py_compile` with changed paths, `python3 scripts/test_check.py`, and `python3 scripts/test_release.py` |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
 | `chatgpt-login/` | `python3 chatgpt-login/test_login.py` for sign-in |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
-| `app/` | Format, lint, run app unit tests, and run the relevant terminal suites |
+| `app/` | Format, lint, run app unit tests, and run `python3 app/tests/run.py` or the relevant terminal suite |
+
+### Verification tools
+
+Each script is directly executable from the repository root and uses only the
+Python 3 standard library. Progress and diagnostics go to stderr; `--json`
+writes structured JSON to stdout.
+
+| Tool | Responsibility | Exit status |
+| --- | --- | --- |
+| `scripts/check.py [--json] [--out PATH] [--verbose] [--keep-going]` | Coordinates mandatory verification: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, all workspace Rust tests (`skein`, `skein-app`, `skein-shared`, including five required core invariant tests), Python unit tests (`test_login.py`, `test_release.py`, `test_check.py`), and `app/tests/run.py`. | `0` pass, `1` failure or timeout, `128 + signal` interrupted |
+| `scripts/check_deps.py [--json]` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), banned crates in `Cargo.lock` and the active host graph, lockfile consistency, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline license evidence. | `0` pass, `1` failure |
+| `app/tests/run.py [--json] [--verbose] [--keep-going] [--skip-build] [--timeout SEC]` | Builds `target/release` and `target/pretend/release` in parallel and runs `app/tests/check.py` and `app/tests/real.py` inside an isolated temporary directory. Requires `tmux`. | `0` pass, `1` failure, timeout, or missing `tmux`, `128 + signal` interrupted |
+| `scripts/measure.py [--json]` | Reports Rust source lines (`src/`, `app/src/`, `shared/src/`), dependency counts, and release binary sizes. Advisory; enforces no thresholds. | `0` |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
 Run from the repository root. Both terminal suites require `tmux`.
 
 ```sh
-# Check Rust formatting.
+# Run the full mandatory verification suite.
+python3 scripts/check.py
+
+# Check Rust formatting and Clippy warnings.
 cargo fmt --all --check
-# Treat Clippy warnings as errors.
 cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 
-# Build fixtures for integration tests.
+# Audit workspace dependencies and SPDX licenses independently.
+python3 scripts/check_deps.py
+
+# Build fixtures for integration tests and run one suite. Replace ask as needed.
 cargo build --offline --locked --examples
-# Run one suite. Replace ask as needed.
 cargo test --offline --locked --test ask
 
-# Run app unit tests.
+# Run application and shared crate unit tests.
 cargo test --offline --locked -p skein-app
+cargo test --offline --locked -p skein-shared
 
-# Build the release binaries.
-cargo build --offline --release --locked
-# Test both binaries with a local mock model in a temporary home.
-python3 app/tests/real.py
+# Build and run both terminal application suites.
+python3 app/tests/run.py
 
-# Build the app with the simulated engine.
-cargo build --offline --release --locked -p skein-app --features pretend --target-dir target/pretend
-# Test terminal interactions against that engine.
-python3 app/tests/check.py
-
-# Inspect wording. Findings are advisory.
+# Advisory measurements and wording notes (outside mandatory verification).
+python3 scripts/measure.py
 python3 scripts/check_language.py
 ```
 
@@ -172,8 +185,9 @@ rules.
    `Cargo.lock`. All three packages inherit `[workspace.package].version`.
    The tag is `vX.Y.Z`.
 2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`.
-   Run `python3 scripts/release.py --publish --dry-run`. The script requires
-   `mandoc -T lint skein.1` and `python3 scripts/check.py` on that commit.
+   Run `python3 scripts/release.py --publish --dry-run`. The script runs
+   `python3 scripts/check.py --json` (which includes `mandoc -T lint skein.1`)
+   in a fresh local clone of that commit and validates its structured report.
    It compares two builds and tests installation, upgrade during active
    work, and removal in isolation. Inspect the formula and record the results.
 3. **Publication requires owner approval.** Verify clean `main` and the same
