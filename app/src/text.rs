@@ -324,8 +324,46 @@ pub fn cut(text: &str, max: usize) -> String {
 
 /// Truncate at the beginning, for example for a path.
 pub fn cut_front(text: &str, max: usize) -> String {
-    if display_width(text) <= max {
+    let width = display_width(text);
+    if width <= max {
         return text.to_string();
+    }
+    if max == 0 {
+        return "…".to_string();
+    }
+    if text.is_ascii() {
+        // For ASCII, display_width is the byte length, so suffix width is len - i.
+        let at = text.len() - max + 1;
+        return if at < text.len() {
+            format!("…{}", &text[at..])
+        } else {
+            "…".to_string()
+        };
+    }
+    // When every character is its own grapheme cluster and the widths add up, suffix widths can
+    // be computed in one pass. Ligatures and emoji sequences need the exact suffix scan.
+    let mut total = 0;
+    let mut simple = true;
+    for (grapheme, grapheme_width) in clusters(text) {
+        if grapheme.chars().count() != 1 {
+            simple = false;
+            break;
+        }
+        total += grapheme_width;
+    }
+    if simple && total == width {
+        let mut suffix = total;
+        let mut graphemes = clusters(text);
+        if let Some((_, grapheme_width)) = graphemes.next() {
+            suffix -= grapheme_width;
+        }
+        for ((index, _), (_, grapheme_width)) in text.char_indices().skip(1).zip(graphemes) {
+            if suffix < max {
+                return format!("…{}", &text[index..]);
+            }
+            suffix -= grapheme_width;
+        }
+        return "…".to_string();
     }
     let mut from = text.char_indices().map(|(i, _)| i).skip(1);
     let rest = from
@@ -675,6 +713,60 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
+/// Reduce column widths to fit the available room. The widest columns are lowered first, and ties
+/// are resolved in favor of the last column, as in lowering one cell at a time.
+fn fit_columns(mut wide: Vec<usize>, least: &[usize], room: usize) -> Vec<usize> {
+    let gaps = 2 * wide.len().saturating_sub(1);
+    let total: usize = wide.iter().sum();
+    if total + gaps <= room {
+        return wide;
+    }
+    let excess = total + gaps - room;
+    let reducible: usize = wide
+        .iter()
+        .zip(least)
+        .map(|(&wide, &least)| wide.saturating_sub(least))
+        .sum();
+    let cuts = excess.min(reducible);
+    if cuts == 0 {
+        return wide;
+    }
+    if cuts == reducible {
+        return least.to_vec();
+    }
+    let max_height = wide.iter().copied().max().unwrap_or(0);
+    let above = |level: usize| -> usize {
+        wide.iter()
+            .zip(least)
+            .map(|(&wide, &least)| wide.saturating_sub(least.max(level)))
+            .sum()
+    };
+    let (mut low, mut high) = (1, max_height);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if above(middle) <= cuts {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let level = low;
+    let mut remaining = cuts - above(level);
+    for (width, &least) in wide.iter_mut().zip(least) {
+        *width = (*width).min(least.max(level));
+    }
+    for index in (0..wide.len()).rev() {
+        if remaining == 0 {
+            break;
+        }
+        if least[index] < level && wide[index] == level {
+            wide[index] -= 1;
+            remaining -= 1;
+        }
+    }
+    wide
+}
+
 /// Format a table in columns if it fits, wrapping the widest ones if necessary. Otherwise, format
 /// each row as a block, so that nothing is lost in a narrow terminal.
 fn table(mut rows: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
@@ -718,15 +810,7 @@ fn table(mut rows: Vec<Vec<String>>, base: S, room: usize) -> Vec<Row> {
     };
     let least: Vec<usize> = (0..columns).map(least).collect();
     let gaps = 2 * columns.saturating_sub(1);
-    while wide.iter().sum::<usize>() + gaps > room {
-        let Some(column) = (0..columns)
-            .filter(|&column| wide[column] > least[column])
-            .max_by_key(|&column| wide[column])
-        else {
-            break;
-        };
-        wide[column] -= 1;
-    }
+    wide = fit_columns(wide, &least, room);
     let mut out: Vec<Row> = Vec::new();
     if columns > 0 && wide.iter().sum::<usize>() + gaps <= room {
         for (row_index, row) in rows.iter().enumerate() {
@@ -946,5 +1030,102 @@ mod tests {
             painted_nc.contains("deepseek"),
             "text preserved under NO_COLOR: {painted_nc:?}"
         );
+    }
+
+    fn reference_cut_front(text: &str, max: usize) -> String {
+        if display_width(text) <= max {
+            return text.to_string();
+        }
+        let mut from = text.char_indices().map(|(i, _)| i).skip(1);
+        let rest = from
+            .find(|&i| display_width(&text[i..]) < max)
+            .map_or("", |i| &text[i..]);
+        format!("…{rest}")
+    }
+
+    // DESIGN.md CMD-11
+    #[test]
+    fn cut_front_matches_suffix_scan_for_ascii_unicode_and_boundaries() {
+        let wide = "日".repeat(40);
+        let accented = "é".repeat(40);
+        let samples = [
+            "",
+            "a",
+            "abc",
+            "abcd",
+            "a/b/c/d/e/f/g",
+            "a\r\nb\tc",
+            "café/日本語/naïve/Ελληνικά/русский",
+            "aⵏ⵿ⴾb",
+            "aلاb",
+            "x\u{2018}\u{FE01}y",
+            "a👩‍💻b",
+            "a🇺🇸b",
+            "a🙂🙂b",
+            "e\u{301}abc",
+            "a\u{200B}bc",
+            wide.as_str(),
+            accented.as_str(),
+        ];
+        for text in samples {
+            let limit = display_width(text) + 4;
+            for max in 0..=limit.min(50) {
+                assert_eq!(
+                    cut_front(text, max),
+                    reference_cut_front(text, max),
+                    "text={text:?} max={max}"
+                );
+            }
+        }
+        let long_ascii = "dir/file/".repeat(300);
+        let long_unicode = "日本語/naïve/".repeat(150);
+        for text in [long_ascii.as_str(), long_unicode.as_str()] {
+            for max in [0, 1, 2, 7, 8, 16, 40, 80, 200] {
+                assert_eq!(
+                    cut_front(text, max),
+                    reference_cut_front(text, max),
+                    "max={max}"
+                );
+            }
+        }
+    }
+
+    fn reference_fit_columns(mut wide: Vec<usize>, least: &[usize], room: usize) -> Vec<usize> {
+        let gaps = 2 * wide.len().saturating_sub(1);
+        while wide.iter().sum::<usize>() + gaps > room {
+            let Some(column) = (0..wide.len())
+                .filter(|&column| wide[column] > least[column])
+                .max_by_key(|&column| wide[column])
+            else {
+                break;
+            };
+            wide[column] -= 1;
+        }
+        wide
+    }
+
+    // DESIGN.md CMD-11
+    #[test]
+    fn fit_columns_matches_one_cell_at_a_time_for_ties_minimums_and_narrow_rooms() {
+        fn walk(wide: &mut [usize], least: &mut [usize], at: usize) {
+            if at == wide.len() {
+                for room in 0..=18 {
+                    let got = fit_columns(wide.to_vec(), least, room);
+                    let want = reference_fit_columns(wide.to_vec(), least, room);
+                    assert_eq!(got, want, "wide={wide:?} least={least:?} room={room}");
+                }
+                return;
+            }
+            for height in 0..=5 {
+                wide[at] = height;
+                for low in 0..=height {
+                    least[at] = low;
+                    walk(wide, least, at + 1);
+                }
+            }
+        }
+        for columns in 0..=3usize {
+            walk(&mut vec![0usize; columns], &mut vec![0usize; columns], 0);
+        }
     }
 }
