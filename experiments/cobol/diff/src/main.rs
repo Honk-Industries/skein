@@ -2,7 +2,165 @@ use serde_json::json;
 use skein::journal::{self, Effect, Journal, Outcome, Record, Speaker, ToolResult};
 use skein::money::BillingOutcome;
 use skein::provider::{ModelReply, ReplyStatus};
+use skein::subagents::{self, SubagentJob};
+use std::io::Read;
 use std::path::Path;
+
+
+fn worker(job: &SubagentJob) {
+    let dir = job.lead.join("helpers").join(&job.name);
+    let existed = dir.join("journal.hlog").exists();
+    let task = job.task.as_str();
+    if task.starts_with("NOJOURNAL") { return; }
+    if task.starts_with("STDERR_JSON ") {
+        let msg = task.strip_prefix("STDERR_JSON ").unwrap();
+        let line = json!({"error": msg}).to_string();
+        eprintln!("{}", line);
+        let _ = std::fs::create_dir_all(dir.parent().unwrap());
+        let _ = std::fs::write(job.lead.join("helpers").join(format!("{}.stderr", job.name)), line);
+        return;
+    }
+    if task.starts_with("STDERR_TEXT ") {
+        let msg = task.strip_prefix("STDERR_TEXT ").unwrap();
+        eprintln!("{}", msg);
+        let _ = std::fs::create_dir_all(dir.parent().unwrap());
+        let _ = std::fs::write(job.lead.join("helpers").join(format!("{}.stderr", job.name)), msg);
+        return;
+    }
+    let mut j = Journal::open_for(&dir, Some(&job.role)).unwrap();
+    let mid = format!("m{}", j.thread().records.len());
+    let plan = task.starts_with("PLAN ");
+    if !existed {
+        let billing = if plan { "subscription" } else { "local" };
+        let terms: skein::terms::Terms = serde_json::from_value(json!({
+            "folder": "/tmp/work",
+            "reads": ["/tmp/work"],
+            "route": {
+                "name": "local",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "mock",
+                "billing": billing,
+                "effort": "high"
+            }
+        })).unwrap();
+        j.append(Record::Terms(terms)).unwrap();
+    }
+    if task.starts_with("FAILED") || task.starts_with("STOPPED") || task.starts_with("NOTSENT") || task.starts_with("OPEN") || task.starts_with("TOOL") {
+        j.append(Record::Say {
+            text: task.to_string(),
+            by: Some(Speaker::Lead),
+            piped: None,
+            pictures: vec![],
+            note: None,
+            with: vec![],
+            offers: vec![],
+            after: None,
+        }).unwrap();
+    }
+    let intent = |id: &str| Record::Intent {
+        id: id.into(),
+        effect: Effect::Model(serde_json::from_value(json!({
+            "base_url": "http://127.0.0.1:9/v1",
+            "system": null,
+            "params": {"model": "mock"},
+            "request_sha256": "abc",
+            "reserved": 0
+        })).unwrap()),
+    };
+    let receipt = |id: &str, status: ReplyStatus, text: &str, billing: BillingOutcome, tool_calls: Vec<skein::provider::ToolCall>, error: Option<String>| Record::Receipt {
+        id: id.into(),
+        duration_ms: 1,
+        outcome: Outcome::Model(Box::new(ModelReply {
+            status,
+            http_status: Some(200),
+            response_provider: None,
+            response_model: None,
+            response_effort: None,
+            response_tier: None,
+            response_id: None,
+            prompt_tokens: Some(1),
+            cached_tokens: None,
+            cache_write_tokens: None,
+            completion_tokens: Some(1),
+            reasoning_tokens: None,
+            billing,
+            text: text.into(),
+            tool_calls,
+            items: vec![],
+            request_id: None,
+            again_in: None,
+            raw: "{}".into(),
+            error,
+        })),
+    };
+    let settled = |p: i128| BillingOutcome::Settled { cost_picos: skein::money::PicoUsd::from_picos(p).unwrap() };
+    if task.starts_with("ANSWER ") || task.starts_with("PLAN ") || task.starts_with("CONTINUE ") {
+        let text = task.splitn(2, ' ').nth(1).unwrap_or("done");
+        j.append(Record::Say {
+            text: task.to_string(),
+            by: Some(Speaker::Lead),
+            piped: None,
+            pictures: vec![],
+            note: None,
+            with: vec![],
+            offers: vec![],
+            after: None,
+        }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        let billing = if task.starts_with("PLAN ") { BillingOutcome::NotMetered } else { settled(1_000_000_000) };
+        j.append(receipt(&mid, ReplyStatus::Completed, text, billing, vec![], None)).unwrap();
+    } else if task.starts_with("ANSWER_FREE ") {
+        let text = task.splitn(2, ' ').nth(1).unwrap_or("done");
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, text, BillingOutcome::VerifiedZero { reason: "local".into() }, vec![], None)).unwrap();
+    } else if task.starts_with("UNKNOWN ") {
+        let text = task.splitn(2, ' ').nth(1).unwrap_or("done");
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, text, BillingOutcome::Unknown { reason: "missing".into(), reported_cost_picos: None }, vec![], None)).unwrap();
+    } else if task.starts_with("FAILED") {
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Failed, "", BillingOutcome::Unknown { reason: "missing".into(), reported_cost_picos: None }, vec![], Some("provider_error: boom".into()))).unwrap();
+    } else if task.starts_with("STOPPED") {
+        j.append(intent(&mid)).unwrap();
+        j.append(Record::End { why: skein::journal::Why::Stopped, detail: "stopped_by_owner: you stopped it".into() }).unwrap();
+    } else if task.starts_with("NOTSENT") {
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::NotSent, "", BillingOutcome::VerifiedZero { reason: "not_sent".into() }, vec![], Some("stopped_by_owner: you stopped it before anything was sent".into()))).unwrap();
+    } else if task.starts_with("OPEN") {
+        j.append(intent(&mid)).unwrap();
+    } else if task.starts_with("TOOL") {
+        let call: skein::provider::ToolCall = serde_json::from_value(json!({
+            "id": "call1", "type": "function",
+            "function": {"name": "exec", "arguments": "{\"command\":\"true\"}"}
+        })).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, "", settled(2_000_000_000), vec![call], None)).unwrap();
+        j.append(Record::Intent {
+            id: "t1".into(),
+            effect: Effect::Tool(serde_json::from_value(json!({
+                "id":"call1","type":"function",
+                "function":{"name":"exec","arguments":"{\"command\":\"true\"}"}
+            })).unwrap()),
+        }).unwrap();
+        j.append(Record::Receipt {
+            id: "t1".into(),
+            duration_ms: 1,
+            outcome: Outcome::Tool(ToolResult { ran: true, error: None, content: "{}".into(), used: None }),
+        }).unwrap();
+    } else if task.starts_with("LONG") {
+        let text = "é".repeat(20_000);
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, &text, settled(1_000_000_000), vec![], None)).unwrap();
+    } else {
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, &format!("Got {}", task), settled(1_000_000_000), vec![], None)).unwrap();
+    }
+    drop(j);
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -134,6 +292,50 @@ fn main() {
             }
             drop(j);
             println!("{}", json!({"ok": true}));
+        }
+        Some("--subagent") => {
+            let mut raw = String::new();
+            std::io::stdin().read_to_string(&mut raw).unwrap();
+            let job: SubagentJob = serde_json::from_str(&raw).unwrap();
+            worker(&job);
+            println!("{}", json!({"ok": true}));
+        }
+        Some("simulate-subagent") => {
+            let lead = std::path::PathBuf::from(&args[2]);
+            let name = args[3].clone();
+            let role = args[4].clone();
+            let task = args[5..].join(" ");
+            let job = SubagentJob {
+                lead,
+                pid: std::process::id(),
+                role: role.clone(),
+                lead_role: role,
+                name,
+                task,
+                given: None,
+                route: None,
+                effort: None,
+                changes: false,
+                web: false,
+                offers: vec![],
+                search: false,
+                searches: 0,
+                requests: 10,
+                tool_calls: None,
+                max_concurrency: Some(1),
+                seconds: 60,
+                accept_unknown_cost: false,
+                by_user: true,
+                route_explicit: false,
+            };
+            let (result, requests, searches) = subagents::send(&[job], 1);
+            println!("{}", json!({
+                "content": result.content,
+                "error": result.error,
+                "ran": result.ran,
+                "requests": requests,
+                "searches": searches,
+            }));
         }
         _ => {
             eprintln!("usage: journal-read DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");

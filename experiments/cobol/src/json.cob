@@ -348,6 +348,8 @@
              L-OUTLEN L-ERR.
            MOVE 0 TO L-OUTLEN
            MOVE SPACES TO L-ERR
+           MOVE 0 TO J-FAIL
+           MOVE SPACES TO J-ERR
            IF L-LEN < 0 OR L-LEN > 4194304
               MOVE "resource_limit" TO L-ERR
               GOBACK

@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 PROBE = BUILD / "journal_probe"
+RESULT_PROBE = BUILD / "result_probe"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 GENESIS = "0" * 64
@@ -36,6 +37,24 @@ def build():
             "-o",
             str(PROBE),
             str(ROOT / "tests/journal_probe.cob"),
+            str(ROOT / "src/journal.cob"),
+            str(ROOT / "src/json.cob"),
+            str(ROOT / "src/osshim.c"),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [
+            "cobc",
+            "-x",
+            "-fixed",
+            "-Wcolumn-overflow",
+            "-o",
+            str(RESULT_PROBE),
+            str(ROOT / "tests/result_probe.cob"),
+            str(ROOT / "src/result.cob"),
             str(ROOT / "src/journal.cob"),
             str(ROOT / "src/json.cob"),
             str(ROOT / "src/osshim.c"),
@@ -156,6 +175,27 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(c["tail"]["code"], expected_code, f"rust={r} cobol={c}")
             if kind != "clean":
                 self.assertEqual(c["tail"]["offset"], r["tail"]["offset"], f"rust={r} cobol={c}")
+            env = dict(os.environ)
+            env["RESULT_MODE"] = "ending"
+            env["RESULT_DIR"] = str(dir_path)
+            out = subprocess.run(
+                [str(RESULT_PROBE)], env=env, capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+            if out and out[0].startswith("ERR "):
+                self.fail(f"ending error: {out[0]}")
+            ending = {}
+            for line in out:
+                if line.startswith("STATE "):
+                    ending["state"] = line[6:].strip()
+                elif line.startswith("WHY "):
+                    parts = line.split(" ", 2)
+                    n = int(parts[1])
+                    ending["why"] = parts[2] if n > 0 and len(parts) > 2 else None
+                elif line.startswith("BYUSER "):
+                    ending["by_user"] = int(line.split()[1]) != 0
+            self.assertEqual(ending["state"], r["ending"]["state"], f"rust={r} cobol={ending}")
+            self.assertEqual(ending.get("why"), r["ending"]["why"], f"rust={r} cobol={ending}")
+            self.assertEqual(ending["by_user"], r["ending"]["by_user"], f"rust={r} cobol={ending}")
         return r, c
 
     def temp_dir(self):
