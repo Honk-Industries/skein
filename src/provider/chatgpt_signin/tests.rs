@@ -8,12 +8,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NOW: u64 = 1_900_000_000;
+fn fixed_clock() -> u64 {
+    NOW
+}
 const KEY_N: &str = "6ax_VDdguUkeEfrQyFv6QYznnEaDkGyq1peGugF3U45kiLvEa9xfLM7n5NY9G6Aw_kj8QMBVPFjd07kmquHhDcuUHGfcvovAYDOc8fd5gId97ZzNbS2-kx7miQfWKb5u0rZRZwGvvXKLjmzUzplQ3OFkUSkfcNlzFCMxMcZG-pg8_PF0xOhmgj1yaTPib-w2IncwhPT-xrjqGE8I1V5BptuMkE08UEUXNRoH0vsbGl7m7HvVHOReoDiWzDLjroV8HjZqn1v5435kNmUzf0fyuK4WricYGqqQgSDpQ2ejF9X_zyhClgCN6nphsov6npsjcq7oK5_jZrFLwV-t8ANKGQ";
 const OTHER_N: &str = "uyZADv3m6Ud4K6f18gsty_5qNVzhtfIlsPz2NpeB_80OJ6ysAD00NB95jxaepvM9PRVquojL82mwo3gTPCPkdBpHRN6IV53MszwLJmfdZKKIJPkUuqBPYoBTyuhy2Jo3PDFY3YwlNypXfh0g_dVm1U_wXAV8w4BCY1hyxrCAYpPy7Yr80UjicmCZGb4i0-lAodCJ3whR8SjeMvBtYbhpvsBtyDNZrB65o6XI21wBqoAuXD-WQGpTPJg30agbVJUyzqhTTzuvUjOvnxzeGV2KS9ikgib8F3rEaYegNGWN-FTXmGlDRycsqD1c17NRqbcAHv47M5Dh0mK8WDkzKZnq7Q";
 const WEAK_N: &str = "tCgmTRb91xNeudmUrMtsYJRfVmAXF0NaUHjXmt9XBENApIkWuIyqDu9g1V7Q22cIr_qBSciW7eCeitEA12Yuv-KS2bU-kwjDxan_uqdeG2cDdW3novF7LeHwvgYVXShv4x6IgkXQtvCWqTIp6T_zNvDFWRW78w_zM42G_ZylEfs";
+const N_2047: &str = "Zpq7kZ0lgDTQuYDWevGSMdNtlhoIonWCYLh3ictTiG1HPHTzv_AbTIGXbSjkLqFv6Gks9Wdb8TQ1dfBwu3jlzNiLeCO1RrPWqq5OzRwR2wx8CV2_j3IBMfWzhKWEMyXrymuiaZxqgkj6kc4tKxz_iRn6ZYjfR09PZEylwO-aCQHPEb3oEtPVdOv2sIdijM0XDqOoKq3os1H7CaS5jEcoUZvzq4y4DSWLcfeCYpRN7dY1pQtQJ9qvPRJenreh7h32H10AzyrnrSvUAk7j-gRHe8G-wNJcP_WtHGccxc9rXTgSprbd_G-DhQGeCsoY8AAURr5NiB8684s1wO4DBd3QrQ";
+const TOKEN_2047: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6ImMiLCJzdWIiOiJzIiwiZXhwIjoyMDAwMDAwMDAwLCJub25jZSI6Im4ifQ.Jo1eF9wNPFU2BrlGelwEorQZdVJqrDzOvcx4xGhrRX0TnCy4eLeagCK_fFN7NKc5T089HrKvXKQ1KqtpLJxuxFpSJwnsEelMy9QIQRLNb_s4lcevmEYgT9kGL5pUkH3STreCBvWbcfPCZadVoEEUI8G7Xpt55FMISj-WcvB9d7TPQR_eMWpjLom1HYsEieh58sWhNohHM7qlJfNKodOjOIVOaM52i1_EOEAlBgf3yd-DGSs2Fxtf22RCMNh0i5gGIGZEmYcFHUdSTsKi0FQnYDgJe_pHXZ5ppad9G71bD2RqlH31Qrs5eb4fD_5_01L6_WmhQMTvxPolDxzucziQuA";
 const TOKEN_SIGNIN_1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6Im9haWFwcF8xIiwic3ViIjoidXNlci0xIiwiZW1haWwiOiJhQGV4YW1wbGUuY29tIiwiZXhwIjoxOTAwMDAwNjAwLCJub25jZSI6Im5vbmNlLTEifQ.enuliByL1wcY-flVLUZ7c9xsPB735Xn19n9XJ_wC7Q2B5oCSI9ihdjJ3hcLo-sqh3HwdJHDCXphmFd2tq-UYXYFMh08j7-VxLjCFv_4DzgLVx9E1duMgv05EbM4EaqxQqsqHQt_tA2nSI_M6U5i04PbnQUWz1tjAnPnhPVNqFZO9qttd3ZKux1YqmZ0Kh53o-CMrtPef0U3Sdf8EXKgxsABh_03iv_yAoVCZS5mInYeMtel6kiJSYA16TYPbZkgG-v4pNYxoPOKIMINWpLqzHZw-q3nvQ-MzdKvOXNet161-aTb5fLMlRh-26rUl_69J39AmBl1NHmFe6ToTEiVM_Q";
 const TOKEN_SIGNIN_2: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6Im9haWFwcF8xIiwic3ViIjoidXNlci0xIiwiZW1haWwiOiJhQGV4YW1wbGUuY29tIiwiZXhwIjoxOTAwMDAwNjAwLCJub25jZSI6Im5vbmNlLTIifQ.ywCp3oET-kF3N8KWH7FRk4LalpR6eKYxV5FM7qRZUz4kY3jhtnwPYPn_CwdhTz4NovtpFaZuChikvBRyzLntM80HBtCtOSwSzeEhg-SzNQbNpf6CF9aEzyywcpl8I2vVUu4tp-PDBUPCt1tnBBkFo1uOVBQqLDThSVO8V3KOu0GnhLHcLifFJ0UzdQcWIUThTqNcPBI_5_MhQPWcNPaDXurmzstzocXwFGcF0Ic0GZPTLVHGExoK-xNzRgjI8nueSQWTw12Vue2-Tf5x_bK_QG066Un4-1_SY5l6gy9B8ZirO2WziU1hE4YxJsCkK-EalYMuGE62HC514CQ-kvGtTw";
 const TOKEN_USER_2: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6Im9haWFwcF8xIiwic3ViIjoidXNlci0yIiwiZW1haWwiOiJhQGV4YW1wbGUuY29tIiwiZXhwIjoxOTAwMDAwNjAwLCJub25jZSI6Im5vbmNlLTEifQ.uum9ptQoV__474k0Qh8bPVRNTRhj0q1gbmJ9ByWxxr33jUx5tZx6MKtQn3BFWvkgXMUrCU0A85i19v8siWVT3xo8Y-9vd5oO4iJtEV0yIn84XyLPDbW_PVZaHoDtaVw4_LbX2Hnb9gxMrI0sVBk8qy2J01MqTBv_V-FyqrZOFY2rK_ym1nYwnFn2xJ10c91VjYnF2EFvK-0harJJyk3oEKZhcHMXr2koGUojd-a4XqOBMiPJgXu_0GRk5lMyKQo1AWUhBi98i79UCfzWggOvDCeaT3T02rpR-ECuTaLhibBN9OD6wAMBcs4AK2MK0Pi87UsrO7Cgo8NtHwBbTVWz5A";
@@ -34,13 +39,23 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Dir(PathBuf);
 impl Dir {
     fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "skein-auth-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        for _ in 0..100 {
+            let path = std::env::temp_dir().join(format!(
+                "skein-auth-{tag}-{}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create test directory: {error}"),
+            }
+        }
+        panic!("could not create a unique test directory");
     }
     fn file(&self) -> String {
         self.0
@@ -193,6 +208,10 @@ fn ask_from(address: &str) -> HashMap<String, String> {
     parse_query(address.split_once('?').unwrap().1).unwrap()
 }
 
+fn form_fields(form: &str) -> HashMap<String, String> {
+    parse_query(form).unwrap()
+}
+
 fn callback(address: &str, extra: &[(&str, &str)]) -> u16 {
     let ask = ask_from(address);
     let redirect = ask["redirect_uri"].clone();
@@ -227,7 +246,7 @@ fn sign_in_once(
         |address| {
             assert_eq!(callback(address, extra), 200);
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &endpoints,
     )
@@ -315,7 +334,7 @@ fn first_sign_in_registers_and_saves_the_token_file() {
             assert!(response.starts_with("HTTP/1.1 404"), "{response}");
             assert_eq!(callback(address, &[("code", "code-1"), ("client_id", "oaiapp_1")]), 200);
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &endpoints,
     )
@@ -324,11 +343,23 @@ fn first_sign_in_registers_and_saves_the_token_file() {
     assert_eq!(ask["client_id"], "dynamic_agent_client");
     assert_eq!(ask["agent_name_hint"], "Skein");
     assert!(ask["redirect_uri"].starts_with("http://127.0.0.1:"));
-    let form = &openai.forms()[0];
-    assert!(form.contains("code=code-1"), "{form}");
-    assert!(form.contains("client_id=oaiapp_1"), "{form}");
-    assert!(form.contains("redirect_uri="), "{form}");
-    assert!(form.contains("resource="), "{form}");
+    assert!(ask["redirect_uri"].ends_with("/auth/callback"));
+    assert_eq!(ask["state"], secrets.state);
+    assert_eq!(ask["nonce"], secrets.nonce);
+    assert_eq!(ask["scope"], SCOPES);
+    assert_eq!(ask["resource"], RESOURCE);
+    assert_eq!(ask["code_challenge_method"], "S256");
+    assert_eq!(
+        ask["code_challenge"],
+        b64url(&sha256(secrets.verifier.as_bytes()))
+    );
+    let form = form_fields(&openai.forms()[0]);
+    assert_eq!(form["grant_type"], "authorization_code");
+    assert_eq!(form["code"], "code-1");
+    assert_eq!(form["client_id"], "oaiapp_1");
+    assert_eq!(form["code_verifier"], secrets.verifier);
+    assert_eq!(form["redirect_uri"], ask["redirect_uri"]);
+    assert_eq!(form["resource"], RESOURCE);
     let value = saved(&path);
     assert_eq!(value["access_token"], "access-1");
     assert_eq!(value["refresh_token"], "refresh-1");
@@ -358,7 +389,7 @@ fn repeated_sign_in_keeps_registration_and_clears_renewal_marker() {
                 200
             );
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &first_endpoints,
     )
@@ -377,7 +408,7 @@ fn repeated_sign_in_keeps_registration_and_clears_renewal_marker() {
             asked = address.to_string();
             assert_eq!(callback(address, &[("code", "code-1")]), 200);
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &endpoints,
     )
@@ -397,6 +428,28 @@ fn repeated_sign_in_keeps_registration_and_clears_renewal_marker() {
         ask_from(&first_asked)["code_challenge"]
     );
     assert_ne!(ask["state"], ask_from(&first_asked)["state"]);
+}
+
+#[test]
+fn failed_first_sign_in_can_be_retried_with_the_same_host() {
+    let dir = Dir::new("retry");
+    let openai = MockOpenAI::new();
+    let path = dir.file();
+    let error =
+        sign_in_once(&path, &openai, &secrets("1"), &[("error", "access_denied")]).unwrap_err();
+    assert!(error.contains("access_denied"), "{error}");
+    let host = saved(&path)["ext_agent_host_id"].clone();
+    assert!(host.is_string(), "{host}");
+    assert!(saved(&path).get("access_token").is_none());
+    let second = sign_in_once(
+        &path,
+        &openai,
+        &secrets("1"),
+        &[("code", "code-1"), ("client_id", "oaiapp_1")],
+    )
+    .unwrap();
+    assert_eq!(second["ext_agent_host_id"], host);
+    assert_eq!(saved(&path)["access_token"], "access-1");
 }
 
 #[test]
@@ -449,7 +502,7 @@ fn redirect_without_expected_state_is_rejected() {
                 404
             );
         },
-        NOW,
+        fixed_clock,
         Duration::from_millis(200),
         &endpoints,
     )
@@ -499,7 +552,7 @@ fn idle_and_slow_connections_do_not_block_answer_or_timeout() {
                 200
             );
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &endpoints,
     )
@@ -512,7 +565,7 @@ fn idle_and_slow_connections_do_not_block_answer_or_timeout() {
         &dir.file(),
         &secrets("1"),
         |_address| {},
-        NOW,
+        fixed_clock,
         Duration::from_millis(200),
         &endpoints,
     )
@@ -546,7 +599,7 @@ fn repeated_callback_parameter_is_rejected() {
             assert!(response.starts_with("HTTP/1.1 404"), "{response}");
             assert_eq!(callback(address, &[("code", "code-1"), ("client_id", "oaiapp_1")]), 200);
         },
-        NOW,
+        fixed_clock,
         Duration::from_secs(5),
         &endpoints,
     )
@@ -561,9 +614,13 @@ fn declined_sign_in_exchanges_no_code() {
     let dir = Dir::new("declined");
     let openai = MockOpenAI::new();
     let path = dir.file();
-    let error =
-        sign_in_once(&path, &openai, &secrets("1"), &[("error", "access_denied")]).unwrap_err();
-    assert!(error.contains("access_denied"), "{error}");
+    assert_refused(
+        &path,
+        &openai,
+        &secrets("1"),
+        &[("error", "access_denied")],
+        "access_denied",
+    );
     assert!(openai.forms().is_empty());
 }
 
@@ -577,8 +634,13 @@ fn incomplete_registration_is_refused() {
             Some(value) => vec![("code", "code-1"), ("client_id", value)],
             None => vec![("code", "code-1")],
         };
-        let error = sign_in_once(&path, &openai, &secrets("1"), &extra).unwrap_err();
-        assert!(error.contains("did not issue a client id"), "{error}");
+        assert_refused(
+            &path,
+            &openai,
+            &secrets("1"),
+            &extra,
+            "did not issue a client id",
+        );
         assert!(openai.forms().is_empty());
     }
 }
@@ -617,18 +679,77 @@ fn token_endpoint_errors_and_redirects_are_refused() {
         let openai = MockOpenAI::new();
         openai.set_status(status, r#"{"error":"invalid_grant"}"#);
         let path = dir.file();
-        let error = sign_in_once(
+        assert_refused(
             &path,
             &openai,
             &secrets("1"),
             &[("code", "code-1"), ("client_id", "oaiapp_1")],
-        )
-        .unwrap_err();
-        assert!(
-            error.contains(&format!("{status} (invalid_grant)")),
-            "{error}"
+            &format!("{status} (invalid_grant)"),
         );
     }
+}
+
+#[test]
+fn expiry_starts_after_the_browser_wait() {
+    let dir = Dir::new("clock-start");
+    let openai = MockOpenAI::new();
+    let path = dir.file();
+    let calls = AtomicUsize::new(0);
+    let clock = || {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            NOW + 100
+        } else {
+            NOW + 101
+        }
+    };
+    let endpoints = endpoints(&openai);
+    sign_in_with(
+        &path,
+        &secrets("1"),
+        |address| {
+            assert_eq!(
+                callback(address, &[("code", "code-1"), ("client_id", "oaiapp_1")]),
+                200
+            );
+        },
+        clock,
+        Duration::from_secs(5),
+        &endpoints,
+    )
+    .unwrap();
+    assert_eq!(saved(&path)["expires_at"], NOW + 100 + 3600);
+}
+
+#[test]
+fn identity_expiry_is_checked_at_verification_time() {
+    let dir = Dir::new("clock-verify");
+    let openai = MockOpenAI::new();
+    let path = dir.file();
+    let calls = AtomicUsize::new(0);
+    let clock = || {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            NOW
+        } else {
+            NOW + 700
+        }
+    };
+    let endpoints = endpoints(&openai);
+    let error = sign_in_with(
+        &path,
+        &secrets("1"),
+        |address| {
+            assert_eq!(
+                callback(address, &[("code", "code-1"), ("client_id", "oaiapp_1")]),
+                200
+            );
+        },
+        clock,
+        Duration::from_secs(5),
+        &endpoints,
+    )
+    .unwrap_err();
+    assert!(error.contains("expiry"), "{error}");
+    assert!(saved(&path).get("access_token").is_none());
 }
 
 #[test]
@@ -712,6 +833,12 @@ fn only_a_valid_rs256_signature_is_accepted() {
 fn weak_or_ambiguous_key_is_refused() {
     let weak = verified_identity(Some(TOKEN_WEAK), &keys(WEAK_N), "c", "n", NOW).unwrap_err();
     assert!(weak.contains("signature"), "{weak}");
+    let below_boundary =
+        verified_identity(Some(TOKEN_2047), &keys(N_2047), "c", "n", NOW).unwrap_err();
+    assert!(below_boundary.contains("signature"), "{below_boundary}");
+    assert_eq!(modulus_bits(&[0x7f; 256]), 2047);
+    assert_eq!(modulus_bits(&[0x80; 256]), 2048);
+    assert!(verified_identity(Some(TOKEN_VERIFY), &keys(KEY_N), "c", "n", NOW).is_ok());
     let ambiguous = verified_identity(
         Some(TOKEN_VERIFY),
         &json!({"keys": [

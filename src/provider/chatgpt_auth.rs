@@ -57,6 +57,12 @@ pub(super) fn load(path: &str) -> Result<Map<String, Value>, String> {
     Ok(record)
 }
 
+/// Read a sign-in record while a sign-in attempt may be incomplete. A host-only record is valid
+/// input for another attempt, but it is not usable for a request or renewal.
+pub(super) fn load_sign_in(path: &str) -> Result<Map<String, Value>, String> {
+    serde_json::from_str(&read_private(path)?).map_err(|_| bad(path, "not a saved ChatGPT sign-in"))
+}
+
 /// The access token, if it remains valid for the required time.
 fn valid_token(record: &Map<String, Value>, needed_for: Duration) -> Option<String> {
     let lasts = record["expires_at"].as_u64()? > now() + needed_for.as_secs();

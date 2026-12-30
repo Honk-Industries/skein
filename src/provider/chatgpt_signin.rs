@@ -46,7 +46,7 @@ pub fn sign_in(path: &str) -> Result<Map<String, Value>, String> {
         path,
         &secrets,
         open_in_browser,
-        chatgpt_auth::now(),
+        chatgpt_auth::now,
         Duration::from_secs(WAIT_SECONDS),
         &Endpoints::default(),
     )
@@ -108,22 +108,23 @@ impl Default for Endpoints<'static> {
     }
 }
 
-fn sign_in_with<F>(
+fn sign_in_with<F, C>(
     path: &str,
     secrets: &Secrets,
     open_browser: F,
-    now: u64,
+    mut clock: C,
     wait: Duration,
     endpoints: &Endpoints<'_>,
 ) -> Result<Map<String, Value>, String>
 where
     F: FnOnce(&str),
+    C: FnMut() -> u64,
 {
     ensure_private_parent(path)?;
     let old = {
         let _held = lock(path)?;
         let mut old = if Path::new(path).exists() {
-            chatgpt_auth::load(path)?
+            chatgpt_auth::load_sign_in(path)?
         } else {
             Map::new()
         };
@@ -201,7 +202,7 @@ where
         }
     }
 
-    let started = now;
+    let started = clock();
     let code = answer.get("code").map(String::as_str).unwrap_or("");
     let form = [
         ("grant_type", "authorization_code"),
@@ -213,12 +214,13 @@ where
     ];
     let tokens = fetch(endpoints.token, Some(&form))?;
     let keys = fetch(endpoints.jwks, None)?;
+    let verified_at = clock();
     let claims = verified_identity(
         tokens.get("id_token").and_then(Value::as_str),
         &keys,
         &client_id,
         &secrets.nonce,
-        now,
+        verified_at,
     )?;
     if let Some(_known) = &known {
         let old_subject = old.get("subject").and_then(Value::as_str);
@@ -600,7 +602,11 @@ fn verified_identity(
     let n = trim_leading_zeroes(&n);
     let e = trim_leading_zeroes(&e);
     let signature = b64url_decode(signature).map_err(|_| invalid())?;
-    if n.len() < 256 || e.is_empty() || e[e.len() - 1] & 1 == 0 || signature.len() != n.len() {
+    if modulus_bits(n) < 2048
+        || e.is_empty()
+        || e[e.len() - 1] & 1 == 0
+        || signature.len() != n.len()
+    {
         return Err(invalid());
     }
     let signed = format!("{head}.{body}");
@@ -653,7 +659,7 @@ fn verified_identity(
 
 fn expiry_is_valid(exp: &Value, now: u64) -> bool {
     if let Some(exp) = exp.as_i64() {
-        return exp > now.saturating_sub(5) as i64 && exp > 0;
+        return exp > now.saturating_sub(5) as i64;
     }
     if let Some(exp) = exp.as_u64() {
         return exp > now.saturating_sub(5);
@@ -670,6 +676,13 @@ fn trim_leading_zeroes(bytes: &[u8]) -> &[u8] {
         .position(|byte| *byte != 0)
         .unwrap_or(bytes.len());
     &bytes[first..]
+}
+
+fn modulus_bits(bytes: &[u8]) -> usize {
+    match bytes.iter().position(|byte| *byte != 0) {
+        Some(index) => (bytes.len() - index - 1) * 8 + (8 - bytes[index].leading_zeros() as usize),
+        None => 0,
+    }
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
