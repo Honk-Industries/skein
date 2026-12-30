@@ -997,8 +997,13 @@ on the start screen cycles the core workflow roles
 and
 .Cm talk
 while preserving the draft.
-Inside an idle conversation, it opens a confirmation banner showing any
-permission change before forking into another role.
+This choice is strictly session-scoped:
+quitting before starting a thread does not save it to disk.
+Inside an idle conversation, it compares the current and target role settings.
+Before forking, it opens a confirmation banner that discloses any permission or
+route change.
+The banner is bound to the current thread record count and the target role
+settings.
 Confirming carries any unsent draft into the fork without sending it.
 .Ic Alt-M ,
 .Ic Alt-E
@@ -1055,13 +1060,13 @@ or
 in a thread leaves active work running, preserves the thread's draft,
 selection, and reading position, and opens a clean new-thread composer.
 Background thread states update live without polling.
-Restoring with
+On the start screen,
 .Ic Ctrl-X
-or
+restores one explicitly backgrounded thread immediately.
+If two or more backgrounded threads exist, it opens the switcher instead.
 .Ic /fg
-opens the only backgrounded thread directly.
-If multiple backgrounded or active threads and their active subagents are
-available, it opens a switcher instead.
+opens the switcher when multiple backgrounded or active threads exist.
+The switcher lists background and active threads and includes active subagents.
 .Ic /mcp
 opens the interactive management page for external local stdio MCP servers.
 It lists each server's approval state, attached roles, configuration, and
@@ -1115,7 +1120,16 @@ On the start page, the choice applies to new threads.
 .Pp
 Explicit role, model, effort and delegation selections for new threads remain
 active for subsequent new threads within the same interactive session.
-A fresh launch resets them to the safe defaults.
+Unlike the start-screen
+.Ic Shift-Tab
+choice,
+.Ic /role
+and
+.Ic /model
+selections made before starting a thread remain stored across a restart if no
+message has been sent.
+After a thread starts, a fresh launch resets new-thread selections to the safe
+defaults.
 .Pp
 .Ic /model
 lists favorite models, recently used models, the routes of the role, and routes
@@ -1127,8 +1141,11 @@ adds a model to the favorites or removes it.
 The list can be viewed while the thread is working, but the model can be changed
 only when it is done.
 .Ic Ctrl-S
-sets the selected route as the default lead model for the active role.
-The route must already be allowed and usable.
+sets an already-allowed usable route as the default lead model for the active
+role only when doing so adds no permissions.
+For example, changing from a non-metered default to a metered default requires
+confirmation through
+.Ic /role .
 .Ic /role
 lists the roles.
 .Aq Right

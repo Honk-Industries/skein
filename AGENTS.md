@@ -73,15 +73,32 @@ Apply these principles without claiming formal compliance.
 - ASD-STE100, Issue 9. Prefer short sentences, active voice, explicit subjects and focused paragraphs. Controlled vocabulary and fixed word counts do not apply.
 - IETF BCP 14 (RFC 2119 and RFC 8174). Use MUST, MUST NOT and MAY for normative guarantees in DESIGN.md. Use ordinary English elsewhere.
 
-### FreeBSD-inspired standards
+### FreeBSD conventions
 
-Adapt [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE), the [FreeBSD Developers' Handbook Policies](https://docs.freebsd.org/en/books/developers-handbook/policies/), and the [FreeBSD Documentation Project Primer — Writing Style](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) to idiomatic Rust rather than C-specific layout; keep `rustfmt` and Clippy authoritative.
+These are adopted conventions, not merely sources of inspiration. Where language-specific rules conflict with idiomatic Rust or `rustfmt`, retain the underlying FreeBSD principle rather than mechanically transplanting C syntax conventions.
+
+Adapt [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE), the [FreeBSD Developers' Handbook Policies](https://docs.freebsd.org/en/books/developers-handbook/policies/), and the [FreeBSD Documentation Project Primer — Writing Style](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) to idiomatic Rust rather than C-specific layout. Keep `rustfmt` and Clippy authoritative.
 
 - Prefer short, clear lines, conventional names, explicit technical nouns, simple control flow, standard-library facilities, and precise diagnostics.
 - Comments explain non-obvious rationale, invariants, ownership, failure modes, safety, and tradeoffs; do not restate obvious code.
 - Write complete, grammatical technical sentences and wrap readable paragraphs. Avoid personification and ambiguous referents except in the established voices of Gossamer, Frank and Wayne.
 - Follow [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5) conventions in `skein.1`.
-- Follow the [FreeBSD Committer's Guide — Commit Log Messages](https://docs.freebsd.org/en/articles/committers-guide/): use informative component-prefixed imperative commit subjects and bodies explaining motivation, tradeoffs, limitations, and measured results. Keep style-only changes separate from behavioral changes.
+- Follow the [FreeBSD Committer's Guide — Commit Log Messages](https://docs.freebsd.org/en/articles/committers-guide/): use informative component-prefixed imperative commit subjects and bodies explaining motivation, tradeoffs, limitations, and measured results. Keep style-only commits separate from behavioral changes.
+
+The goal is readable, maintainable code—not minimizing comment count. Add or improve comments where rationale, invariants, safety, failure handling, or limitations need explanation; remove only truly redundant or misleading comments.
+
+The broader objective is consistency across the entire project:
+- Code explains its implementation.
+- Comments explain intent, constraints and non-obvious decisions.
+- Documentation explains behavior.
+- Manual pages describe the interface.
+- Commit messages explain what changed and why.
+
+Each serves a distinct purpose. None should compensate for deficiencies in another.
+
+Combined with Skein's existing ISO/IEC, ASD-STE100 and IETF BCP 14 writing conventions, this gives the project a coherent editorial and engineering identity rather than a collection of stylistic preferences.
+
+Apply these standards to human and agent contributions equally, with no exemption for generated code or documentation.
 
 ## Commands
 
