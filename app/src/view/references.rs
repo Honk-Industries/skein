@@ -1,6 +1,7 @@
 //! Source file views, cited-line matching, web-page reader, and reference linking.
 
 use super::*;
+use std::sync::Arc;
 
 // ---- references ----
 
@@ -1804,12 +1805,270 @@ pub fn start_page(
     out
 }
 
-/// All matches for a search, closest first: this file, this conversation, names, other
-/// conversations, and file names. Results are updated while the user is typing.
-pub fn jump(
+/// Lowercased searchable text and the last query's match list, built on first use for a
+/// `Model`. A new `Model` starts with an empty cache. File names and current-file lines are
+/// replaced when their cached snapshot changes.
+#[derive(Default)]
+pub(crate) struct SearchCache {
+    corpus: Option<Corpus>,
+    files: Option<FileNames>,
+    files_rev: u64,
+    file_lines: Option<FileLines>,
+    file_lines_rev: u64,
+    results: Option<CachedResults>,
+}
+
+struct Corpus {
+    agents: Vec<AgentIndex>,
+}
+
+struct AgentIndex {
+    name: String,
+    title: String,
+    combined: String,
+    turns: Vec<TurnIndex>,
+}
+
+struct TurnIndex {
+    start: usize,
+    entries: Vec<IndexedEntry>,
+}
+
+enum IndexedEntry {
+    You {
+        entry: usize,
+        lower: String,
+    },
+    Prose {
+        entry: usize,
+        lines: Vec<IndexedLine>,
+    },
+}
+
+struct IndexedLine {
+    lower: String,
+    start: usize,
+    len: usize,
+}
+
+struct FileNames {
+    source: Arc<Vec<String>>,
+    lower: Vec<String>,
+}
+
+struct FileLines {
+    source: Arc<Vec<String>>,
+    lower: Vec<String>,
+}
+
+struct ResultKey {
+    wanted: String,
+    here: Option<String>,
+    file: Option<String>,
+    file_lines_rev: Option<u64>,
+    files_rev: u64,
+}
+
+impl ResultKey {
+    fn matches(&self, other: &Self) -> bool {
+        self.wanted == other.wanted
+            && self.here == other.here
+            && self.file == other.file
+            && self.file_lines_rev == other.file_lines_rev
+            && self.files_rev == other.files_rev
+    }
+}
+
+struct CachedResults {
+    key: ResultKey,
+    matches: Vec<(u32, Match)>,
+}
+
+enum Match {
+    /// A line of the current file, by zero-based line index.
+    Line(usize),
+    /// A thread whose name or title matched.
+    Agent(usize),
+    /// A message in a turn: the agent, turn start, entry, and prose line span if it is prose.
+    Turn {
+        agent: usize,
+        turn: usize,
+        entry: usize,
+        line: Option<(usize, usize)>,
+    },
+    /// A file name, by index into the cached file list.
+    File(usize),
+}
+
+impl SearchCache {
+    fn ensure_corpus(&mut self, agents: &[Agent]) {
+        if self.corpus.is_some() {
+            return;
+        }
+        let agents = agents
+            .iter()
+            .map(|agent| {
+                let turns = agent.turns();
+                let indexed_turns = turns
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &start)| {
+                        let end = turns.get(k + 1).copied().unwrap_or(agent.entries.len());
+                        let entries = agent.entries[start..end]
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(offset, (_, entry))| match entry {
+                                Entry::You { text, .. } => Some(IndexedEntry::You {
+                                    entry: start + offset,
+                                    lower: text.to_lowercase(),
+                                }),
+                                Entry::Prose(text) => Some(IndexedEntry::Prose {
+                                    entry: start + offset,
+                                    lines: text
+                                        .lines()
+                                        .map(|line| IndexedLine {
+                                            lower: line.to_lowercase(),
+                                            start: line.as_ptr() as usize - text.as_ptr() as usize,
+                                            len: line.len(),
+                                        })
+                                        .collect(),
+                                }),
+                                _ => None,
+                            })
+                            .collect();
+                        TurnIndex { start, entries }
+                    })
+                    .collect();
+                AgentIndex {
+                    name: agent.name.to_lowercase(),
+                    title: agent.title.to_lowercase(),
+                    combined: format!("{} {}", agent.name, agent.title).to_lowercase(),
+                    turns: indexed_turns,
+                }
+            })
+            .collect();
+        self.corpus = Some(Corpus { agents });
+    }
+
+    fn ensure_files(&mut self, files: &Arc<Vec<String>>) -> u64 {
+        let same = self.files.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(&cached.source, files)
+                // The file list is empty until the background read finishes, and `all` returns a
+                // fresh empty `Arc` each time.
+                || (files.is_empty() && cached.source.is_empty())
+        });
+        if !same {
+            self.files = Some(FileNames {
+                source: Arc::clone(files),
+                lower: files.iter().map(|file| file.to_lowercase()).collect(),
+            });
+            self.files_rev += 1;
+        }
+        self.files_rev
+    }
+
+    fn ensure_file_lines(&mut self, lines: Option<&Arc<Vec<String>>>) -> Option<u64> {
+        let lines = lines?;
+        let same = self
+            .file_lines
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(&cached.source, lines));
+        if !same {
+            self.file_lines = Some(FileLines {
+                source: Arc::clone(lines),
+                lower: lines.iter().map(|line| line.to_lowercase()).collect(),
+            });
+            self.file_lines_rev += 1;
+        }
+        Some(self.file_lines_rev)
+    }
+
+    fn matches(
+        &self,
+        model: &Model,
+        here: Option<&str>,
+        file: Option<&str>,
+        wanted: &str,
+        words: &[&str],
+        file_lines_rev: Option<u64>,
+    ) -> Vec<(u32, Match)> {
+        let corpus = self.corpus.as_ref().expect("corpus built before matching");
+        let fits_words = |lower: &str| {
+            lower.contains(wanted)
+                || (words.len() > 1 && words.iter().all(|word| lower.contains(word)))
+        };
+        let mut out: Vec<(u32, Match)> = Vec::new();
+        if file.is_some() {
+            if let (Some(rev), Some(lines)) = (file_lines_rev, &self.file_lines) {
+                if rev == self.file_lines_rev {
+                    for (i, lower) in lines.lower.iter().enumerate() {
+                        if lower.contains(wanted) {
+                            out.push((0, Match::Line(i)));
+                        }
+                    }
+                }
+            }
+        }
+        let top = here.and_then(|h| h.split('/').next());
+        for (ai, agent) in model.agents.iter().enumerate() {
+            let index = &corpus.agents[ai];
+            let mine = agent.who.split('/').next() == top;
+            let near = if mine { 0 } else { 2 };
+            // The open conversation is already visible.
+            let open = file.is_none() && here == Some(agent.who.as_str());
+            let name_or_title =
+                fits_words(&index.name) || fits_words(&index.title) || fits_words(&index.combined);
+            if name_or_title && !open {
+                let rank = if index.name.contains(wanted) { 1 } else { 2 }
+                    + u32::from(agent.is_subagent());
+                out.push((rank, Match::Agent(ai)));
+            }
+            if index.turns.len() == 1 && name_or_title && !open {
+                // The preview contains the complete text, which is already displayed above.
+                continue;
+            }
+            for turn in index.turns.iter().rev() {
+                let said = turn.entries.iter().find_map(|entry| match entry {
+                    IndexedEntry::You { entry, lower } if lower.contains(wanted) => {
+                        Some((0, *entry, None))
+                    }
+                    IndexedEntry::Prose { entry, lines } => lines
+                        .iter()
+                        .find(|line| line.lower.contains(wanted))
+                        .map(|line| (1, *entry, Some((line.start, line.len)))),
+                    _ => None,
+                });
+                if let Some((rank, entry, line)) = said {
+                    out.push((
+                        3 + near + rank,
+                        Match::Turn {
+                            agent: ai,
+                            turn: turn.start,
+                            entry,
+                            line,
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some(files) = &self.files {
+            for (fi, lower) in files.lower.iter().enumerate() {
+                if lower.contains(wanted) {
+                    out.push((4, Match::File(fi)));
+                }
+            }
+        }
+        out.sort_by_key(|entry| entry.0);
+        out
+    }
+}
+
+fn jump_with(
     model: &Model,
     here: Option<&str>,
     file: Option<&str>,
+    file_lines: Option<Arc<Vec<String>>>,
+    files: Arc<Vec<String>>,
     query: &str,
     width: usize,
 ) -> Vec<(Row, Target)> {
@@ -1820,12 +2079,30 @@ pub fn jump(
         return Vec::new();
     }
     let words: Vec<&str> = wanted.split_whitespace().collect();
-    let fits = |t: &str| t.to_lowercase().contains(&wanted);
-    let fits_words = |t: &str| {
-        let lower = t.to_lowercase();
-        lower.contains(&wanted) || (words.len() > 1 && words.iter().all(|w| lower.contains(w)))
+    let mut cache = model.search.borrow_mut();
+    cache.ensure_corpus(&model.agents);
+    let files_rev = cache.ensure_files(&files);
+    let file_lines_rev = cache.ensure_file_lines(file_lines.as_ref());
+    let key = ResultKey {
+        wanted: wanted.clone(),
+        here: here.map(str::to_string),
+        file: file.map(str::to_string),
+        file_lines_rev,
+        files_rev,
     };
-    let mut out: Vec<(u32, Row, Target)> = Vec::new();
+    let stale = cache
+        .results
+        .as_ref()
+        .is_none_or(|results| !results.key.matches(&key));
+    if stale {
+        let matches = cache.matches(model, here, file, &wanted, &words, file_lines_rev);
+        cache.results = Some(CachedResults { key, matches });
+    }
+    let matches = &cache
+        .results
+        .as_ref()
+        .expect("search results computed")
+        .matches;
     let row = |a: Option<&Agent>, name: &str, text: &str| -> Row {
         let name_w = 24.min(width / 3);
         let style = a.map_or(S::Plain, |a| S::Yarn(a.color));
@@ -1839,75 +2116,607 @@ pub fn jump(
             ),
         ]
     };
-    if let Some(path) = file {
-        for (i, l) in crate::code::read(path)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| fits(l))
-        {
-            out.push((
-                0,
-                row(None, &format!("line {}", i + 1), l.trim()),
-                Target::Code(path.into(), i + 1, i + 1, None),
-            ));
-        }
-    }
-    let top = here.and_then(|h| h.split('/').next());
-    for agent in &model.agents {
-        let mine = agent.who.split('/').next() == top;
-        let near = if mine { 0 } else { 2 };
-        // The open conversation is already visible.
-        let open = file.is_none() && here == Some(agent.who.as_str());
-        let name_or_title = fits_words(&agent.name)
-            || fits_words(&agent.title)
-            || fits_words(&format!("{} {}", agent.name, agent.title));
-        if name_or_title && !open {
-            let preview = if agent.away {
-                format!("[archived] {}", one_line(&agent.title))
-            } else {
-                agent.title.clone()
-            };
-            let rank = if fits(&agent.name) { 1 } else { 2 } + u32::from(agent.is_subagent());
-            out.push((
-                rank,
-                row(Some(agent), &agent.name, &preview),
-                Target::Talk(agent.who.clone()),
-            ));
-        }
-        let turns = agent.turns();
-        if turns.len() == 1 && name_or_title && !open {
-            // The preview contains the complete text, which is already displayed above.
-            continue;
-        }
-        for (k, &t) in turns.iter().enumerate().rev() {
-            let end = turns.get(k + 1).copied().unwrap_or(agent.entries.len());
-            let said = agent.entries[t..end].iter().find_map(|(_, e)| match e {
-                Entry::You { text, .. } if fits(text) => Some((0, text.clone())),
-                Entry::Prose(text) => text.lines().find(|l| fits(l)).map(|l| (1, l.to_string())),
-                _ => None,
-            });
-            if let Some((rank, text)) = said {
+    let mut out = Vec::with_capacity(matches.len());
+    for (_, found) in matches {
+        let (row, target) = match found {
+            Match::Line(i) => {
+                let path = file.expect("line matches require a file");
+                let lines = cache
+                    .file_lines
+                    .as_ref()
+                    .expect("line matches require file lines");
+                let line = lines.source.get(*i).map_or("", String::as_str);
+                (
+                    row(None, &format!("line {}", i + 1), line.trim()),
+                    Target::Code(path.into(), i + 1, i + 1, None),
+                )
+            }
+            Match::Agent(ai) => {
+                let agent = &model.agents[*ai];
+                let preview = if agent.away {
+                    format!("[archived] {}", one_line(&agent.title))
+                } else {
+                    agent.title.clone()
+                };
+                (
+                    row(Some(agent), &agent.name, &preview),
+                    Target::Talk(agent.who.clone()),
+                )
+            }
+            Match::Turn {
+                agent,
+                turn,
+                entry,
+                line,
+            } => {
+                let agent = &model.agents[*agent];
+                let text = match (line, &agent.entries[*entry].1) {
+                    (None, Entry::You { text, .. }) => text.clone(),
+                    (Some((start, len)), Entry::Prose(text)) => {
+                        text.get(*start..*start + *len).unwrap_or("").to_string()
+                    }
+                    _ => String::new(),
+                };
                 let when = if agent.timed {
-                    format!("{} {}", agent.name, clock(agent.entries[t].0, model.now))
+                    format!(
+                        "{} {}",
+                        agent.name,
+                        clock(agent.entries[*turn].0, model.now)
+                    )
                 } else {
                     agent.name.clone()
                 };
-                out.push((
-                    3 + near + rank,
+                (
                     row(Some(agent), &when, &text),
-                    Target::At(agent.who.clone(), t, wanted.clone()),
+                    Target::At(agent.who.clone(), *turn, wanted.clone()),
+                )
+            }
+            Match::File(fi) => {
+                let files = cache
+                    .files
+                    .as_ref()
+                    .expect("file matches require the file list");
+                let path = &files.source[*fi];
+                (
+                    row(None, path.rsplit('/').next().unwrap_or(path), path),
+                    Target::Code(path.clone(), 1, 1, None),
+                )
+            }
+        };
+        out.push((row, target));
+    }
+    out
+}
+
+/// All matches for a search, closest first: this file, this conversation, names, other
+/// conversations, and file names. Results are updated while the user is typing.
+pub fn jump(
+    model: &Model,
+    here: Option<&str>,
+    file: Option<&str>,
+    query: &str,
+    width: usize,
+) -> Vec<(Row, Target)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let file_lines = file.and_then(crate::code::read);
+    let files = crate::code::all();
+    jump_with(model, here, file, file_lines, files, query, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Act, Ev, Event, PerformedAct, World};
+
+    struct EmptyWorld;
+
+    impl World for EmptyWorld {
+        fn events(&self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn act(&mut self, _: Act) -> Result<PerformedAct, String> {
+            Err("not supported here".into())
+        }
+    }
+
+    fn ev(at: Ms, who: &str, ev: Ev) -> Event {
+        Event {
+            at,
+            who: who.into(),
+            ev,
+        }
+    }
+
+    fn open(title: &str, lead: bool, timed: bool) -> Ev {
+        Ev::Open {
+            title: title.into(),
+            role: "look".into(),
+            route: "mock".into(),
+            reach: String::new(),
+            blind: false,
+            lead,
+            timed,
+        }
+    }
+
+    fn heard(id: &str, text: &str) -> Ev {
+        Ev::Heard {
+            id: id.into(),
+            text: text.into(),
+            lead: false,
+        }
+    }
+
+    fn search_model() -> Model {
+        let events = vec![
+            ev(0, "alpha", open("Fix the heating pump", false, true)),
+            ev(1, "alpha", Ev::Turn),
+            ev(
+                2,
+                "alpha",
+                Ev::Text("First prose line\r\nSecond line about CAFÉ\r\nÜber alles".into()),
+            ),
+            ev(3, "alpha", heard("m1", "please check the pump")),
+            ev(4, "alpha", Ev::Turn),
+            ev(5, "alpha", heard("m2", "Second turn message with Straße")),
+            ev(
+                6,
+                "alpha",
+                Ev::Text("More prose with zeta\nmulti word content\nneedle in alpha prose".into()),
+            ),
+            ev(7, "alpha", Ev::Done),
+            ev(
+                8,
+                "alpha/sub",
+                open("Investigate pump pressure", true, true),
+            ),
+            ev(9, "alpha/sub", Ev::Turn),
+            ev(
+                10,
+                "alpha/sub",
+                heard("s1", "Subagent question about heating"),
+            ),
+            ev(11, "alpha/sub", Ev::Text("subagent prose needle".into())),
+            ev(12, "alpha/sub", Ev::Done),
+            ev(
+                13,
+                "beta",
+                open("Beta archived pleasure trip", false, false),
+            ),
+            ev(14, "beta", Ev::Turn),
+            ev(15, "beta", heard("b1", "archived thread needle")),
+            ev(
+                16,
+                "beta",
+                Ev::Text("beta prose needle\nsecond beta line".into()),
+            ),
+            ev(17, "beta", Ev::Done),
+            ev(18, "gamma", open("Single turn needle title", false, true)),
+            ev(19, "gamma", Ev::Done),
+            ev(
+                20,
+                "delta",
+                open("Empty and unicode İSTANBUL ΣΟΦΙΑ", false, false),
+            ),
+            ev(21, "delta", Ev::Turn),
+            ev(22, "delta", heard("d1", "unicode message İstanbul café")),
+            ev(23, "delta", Ev::Text(String::new())),
+            ev(24, "delta", Ev::Done),
+        ];
+        let mut model = Model::build(&EmptyWorld, &events, 100_000);
+        for agent in &mut model.agents {
+            if agent.who == "alpha" {
+                agent.name = "renamed-alpha".into();
+            }
+            if agent.who == "beta" {
+                agent.away = true;
+            }
+        }
+        model
+    }
+
+    /// The previous implementation, kept here to verify exact equivalence of the cached search.
+    fn reference(
+        model: &Model,
+        here: Option<&str>,
+        file: Option<&str>,
+        file_lines: Option<&Arc<Vec<String>>>,
+        files: &Arc<Vec<String>>,
+        query: &str,
+        width: usize,
+    ) -> Vec<(Row, Target)> {
+        let wanted = query.trim().to_lowercase();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let words: Vec<&str> = wanted.split_whitespace().collect();
+        let fits = |t: &str| t.to_lowercase().contains(&wanted);
+        let fits_words = |t: &str| {
+            let lower = t.to_lowercase();
+            lower.contains(&wanted) || (words.len() > 1 && words.iter().all(|w| lower.contains(w)))
+        };
+        let mut out: Vec<(u32, Row, Target)> = Vec::new();
+        let row = |a: Option<&Agent>, name: &str, text: &str| -> Row {
+            let name_w = 24.min(width / 3);
+            let style = a.map_or(S::Plain, |a| S::Yarn(a.color));
+            vec![
+                p(S::Plain, "  "),
+                p(style, pad(name, name_w)),
+                p(S::Plain, "  "),
+                p(
+                    S::Dim,
+                    cut(&one_line(text), width.saturating_sub(name_w + 5)),
+                ),
+            ]
+        };
+        if let Some(path) = file {
+            if let Some(lines) = file_lines {
+                for (i, l) in lines.iter().enumerate().filter(|(_, l)| fits(l)) {
+                    out.push((
+                        0,
+                        row(None, &format!("line {}", i + 1), l.trim()),
+                        Target::Code(path.into(), i + 1, i + 1, None),
+                    ));
+                }
+            }
+        }
+        let top = here.and_then(|h| h.split('/').next());
+        for agent in &model.agents {
+            let mine = agent.who.split('/').next() == top;
+            let near = if mine { 0 } else { 2 };
+            let open = file.is_none() && here == Some(agent.who.as_str());
+            let name_or_title = fits_words(&agent.name)
+                || fits_words(&agent.title)
+                || fits_words(&format!("{} {}", agent.name, agent.title));
+            if name_or_title && !open {
+                let preview = if agent.away {
+                    format!("[archived] {}", one_line(&agent.title))
+                } else {
+                    agent.title.clone()
+                };
+                let rank = if fits(&agent.name) { 1 } else { 2 } + u32::from(agent.is_subagent());
+                out.push((
+                    rank,
+                    row(Some(agent), &agent.name, &preview),
+                    Target::Talk(agent.who.clone()),
                 ));
+            }
+            let turns = agent.turns();
+            if turns.len() == 1 && name_or_title && !open {
+                continue;
+            }
+            for (k, &t) in turns.iter().enumerate().rev() {
+                let end = turns.get(k + 1).copied().unwrap_or(agent.entries.len());
+                let said = agent.entries[t..end].iter().find_map(|(_, e)| match e {
+                    Entry::You { text, .. } if fits(text) => Some((0, text.clone())),
+                    Entry::Prose(text) => {
+                        text.lines().find(|l| fits(l)).map(|l| (1, l.to_string()))
+                    }
+                    _ => None,
+                });
+                if let Some((rank, text)) = said {
+                    let when = if agent.timed {
+                        format!("{} {}", agent.name, clock(agent.entries[t].0, model.now))
+                    } else {
+                        agent.name.clone()
+                    };
+                    out.push((
+                        3 + near + rank,
+                        row(Some(agent), &when, &text),
+                        Target::At(agent.who.clone(), t, wanted.clone()),
+                    ));
+                }
+            }
+        }
+        for file in files.iter().filter(|f| fits(f)) {
+            out.push((
+                4,
+                row(None, file.rsplit('/').next().unwrap_or(file), file),
+                Target::Code(file.clone(), 1, 1, None),
+            ));
+        }
+        out.sort_by_key(|x| x.0);
+        out.into_iter().map(|x| (x.1, x.2)).collect()
+    }
+
+    #[test]
+    fn cached_search_matches_previous_results_for_broad_queries() {
+        let model = search_model();
+        let files = Arc::new(
+            [
+                "src/alpha.rs",
+                "docs/Needle.md",
+                "src/Über.rs",
+                "src/pleasure.rs",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        );
+        let lines = Arc::new(
+            [
+                "let needle = 1;",
+                "  Pump heating  ",
+                "CAFÉ line",
+                "needle second",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        );
+        let queries = [
+            "",
+            "   ",
+            "pump",
+            "Pump",
+            "pump heating",
+            "heating pump",
+            "pump   heating",
+            "HEATING PUMP",
+            "café",
+            "CAFÉ",
+            "über",
+            "ÜBER",
+            "straße",
+            "STRASSE",
+            "İstanbul",
+            "i̇stanbul",
+            "istanbul",
+            "ΣΟΦΙΑ",
+            "σοφια",
+            "ζ",
+            "zeta",
+            "second turn",
+            "turn second",
+            "needle",
+            "NEEDLE",
+            "alpha",
+            "renamed",
+            "sub",
+            "archived",
+            "pleasure",
+            "single",
+            "empty",
+            "unicode",
+            "prose",
+            "line",
+            "first line",
+            "line first",
+            "one two",
+            "multi word",
+            "word multi",
+            "no-such-term",
+            "check the pump",
+            "pump check",
+            "please",
+            "please check",
+            "archived needle",
+            "needle archived",
+            "beta",
+            "gamma",
+            "delta",
+            "RENAMED-ALPHA",
+            "CAFÉ line",
+            "pump\nheating",
+        ];
+        type Context<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a Arc<Vec<String>>>,
+        );
+        let contexts: [Context; 6] = [
+            (None, None, None),
+            (Some("alpha"), None, None),
+            (Some("alpha/sub"), None, None),
+            (Some("beta"), Some("src/alpha.rs"), Some(&lines)),
+            (Some("gamma"), Some("missing/path.rs"), None),
+            (Some("other"), Some("src/alpha.rs"), Some(&lines)),
+        ];
+        for width in [24, 80] {
+            for &(here, file, file_lines) in &contexts {
+                for query in queries {
+                    let new = jump_with(
+                        &model,
+                        here,
+                        file,
+                        file_lines.map(Arc::clone),
+                        Arc::clone(&files),
+                        query,
+                        width,
+                    );
+                    let old = reference(&model, here, file, file_lines, &files, query, width);
+                    assert_eq!(
+                        new, old,
+                        "query {query:?}, here {here:?}, file {file:?}, width {width}"
+                    );
+                }
             }
         }
     }
-    for file in crate::code::all().iter().filter(|f| fits(f)) {
-        out.push((
-            4,
-            row(None, file.rsplit('/').next().unwrap_or(file), file),
-            Target::Code(file.clone(), 1, 1, None),
-        ));
+
+    // DESIGN.md WORK-05
+    #[test]
+    fn search_ranks_results_and_keeps_navigation_targets_stable() {
+        let model = search_model();
+        let files = Arc::new(vec!["docs/Needle.md".to_string()]);
+        let lines = Arc::new(vec![
+            "  first needle line  ".to_string(),
+            "other".to_string(),
+        ]);
+        let query = "needle";
+        let found = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::clone(&lines)),
+            Arc::clone(&files),
+            query,
+            80,
+        );
+        let targets: Vec<Target> = found.iter().map(|entry| entry.1.clone()).collect();
+        assert_eq!(targets[0], Target::Code("src/alpha.rs".into(), 1, 1, None));
+        let at = |target: &Target| targets.iter().position(|found| found == target);
+        let file = Target::Code("docs/Needle.md".into(), 1, 1, None);
+        let gamma = Target::Talk("gamma".into());
+        let beta = Target::At("beta".into(), 1, "needle".into());
+        assert!(at(&gamma) < at(&file), "{targets:?}");
+        assert!(at(&file) < at(&beta), "{targets:?}");
+        assert!(at(&Target::At("alpha".into(), 3, "needle".into())).is_some());
+        assert!(found[0]
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("first needle line")));
+
+        // Repeated calls reuse the same match list and produce identical rows and targets.
+        let again = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::clone(&lines)),
+            Arc::clone(&files),
+            query,
+            80,
+        );
+        assert_eq!(again, found);
+        // Changing the width changes row layout, not the targets used for selection.
+        let narrow = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::clone(&lines)),
+            Arc::clone(&files),
+            query,
+            24,
+        );
+        assert_eq!(
+            narrow
+                .iter()
+                .map(|entry| entry.1.clone())
+                .collect::<Vec<_>>(),
+            targets
+        );
     }
-    out.sort_by_key(|x| x.0);
-    out.into_iter().map(|x| (x.1, x.2)).collect()
+
+    #[test]
+    fn search_cache_invalidates_when_threads_change() {
+        let events = vec![
+            ev(0, "thread", open("old searchword", false, true)),
+            ev(1, "thread", Ev::Done),
+        ];
+        let first = Model::build(&EmptyWorld, &events, 1000);
+        let files = Arc::new(Vec::new());
+        let found = jump_with(
+            &first,
+            None,
+            None,
+            None,
+            Arc::clone(&files),
+            "searchword",
+            80,
+        );
+        assert!(found[0]
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("old searchword")));
+
+        let mut changed = events.clone();
+        changed[0] = ev(0, "thread", open("new searchword", false, true));
+        changed.push(ev(2, "fresh", open("another searchword", false, true)));
+        let second = Model::build(&EmptyWorld, &changed, 1000);
+        let found = jump_with(
+            &second,
+            None,
+            None,
+            None,
+            Arc::clone(&files),
+            "searchword",
+            80,
+        );
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|entry| !entry
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("old searchword"))));
+        assert!(found[0]
+            .0
+            .iter()
+            .any(|(_, text)| text.contains("new searchword")));
+    }
+
+    #[test]
+    fn search_cache_invalidates_when_files_and_current_lines_change() {
+        let model = search_model();
+        let files_a = Arc::new(vec!["src/alpha.rs".to_string()]);
+        let files_b = Arc::new(vec!["docs/alpha.md".to_string()]);
+        let files_empty = Arc::new(Vec::new());
+
+        let found = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::new(vec!["no match".to_string()])),
+            Arc::clone(&files_a),
+            "alpha",
+            80,
+        );
+        assert!(found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 1, 1, None)));
+        assert!(!found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("docs/alpha.md".into(), 1, 1, None)));
+
+        let found = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::new(vec!["no match".to_string()])),
+            Arc::clone(&files_b),
+            "alpha",
+            80,
+        );
+        assert!(!found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 1, 1, None)));
+        assert!(found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("docs/alpha.md".into(), 1, 1, None)));
+
+        let lines_a = Arc::new(vec!["first needle".to_string(), "second".to_string()]);
+        let lines_b = Arc::new(vec!["first".to_string(), "second needle".to_string()]);
+        let found = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::clone(&lines_a)),
+            Arc::clone(&files_empty),
+            "needle",
+            80,
+        );
+        assert!(found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 1, 1, None)));
+        assert!(!found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 2, 2, None)));
+
+        let found = jump_with(
+            &model,
+            None,
+            Some("src/alpha.rs"),
+            Some(Arc::clone(&lines_b)),
+            Arc::clone(&files_empty),
+            "needle",
+            80,
+        );
+        assert!(!found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 1, 1, None)));
+        assert!(found
+            .iter()
+            .any(|entry| entry.1 == Target::Code("src/alpha.rs".into(), 2, 2, None)));
+    }
 }
