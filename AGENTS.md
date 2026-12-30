@@ -86,52 +86,54 @@ failures and repeat affected checks. Ordinary Markdown edits need no code tests.
 | Change | Checks |
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and the real-binary suite below |
-| `scripts/` | `python3 -m py_compile` with changed paths, `python3 scripts/test_check.py`, and `python3 scripts/test_release.py` |
+| `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
 | Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the release dry run below on committed changes |
-| `chatgpt-login/` | `python3 chatgpt-login/test_login.py` for sign-in |
+| `chatgpt-login/` | `python3 -B -m unittest chatgpt-login/test_login.py` for sign-in |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
-| `app/` | Format, lint, run app unit tests, and run `python3 app/tests/run.py` or the relevant terminal suite |
+| `app/` | Format, lint, run app unit tests, and run the relevant terminal suites |
 
-### Verification tools
+### Verification scripts
 
-Each script is directly executable from the repository root and uses only the
-Python 3 standard library. Progress and diagnostics go to stderr; `--json`
-writes structured JSON to stdout.
+Verification relies on standard tools (`cargo`, `python3 -m unittest`,
+`mandoc`, and POSIX `sh`) with inherited standard I/O and ordinary exit
+statuses. Custom scripts exist only where standard tools do not cover the
+requirement.
 
-| Tool | Responsibility | Exit status |
+| Script | Responsibility | Exit status |
 | --- | --- | --- |
-| `scripts/check.py [--json] [--out PATH] [--verbose] [--keep-going]` | Coordinates mandatory verification: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, all workspace Rust tests (`skein`, `skein-app`, `skein-shared`, including five required core invariant tests), Python unit tests (`test_login.py`, `test_release.py`, `test_check.py`), and `app/tests/run.py`. | `0` pass, `1` failure or timeout, `128 + signal` interrupted |
-| `scripts/check_deps.py [--json]` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), banned crates in `Cargo.lock` and the active host graph, lockfile consistency, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline license evidence. | `0` pass, `1` failure |
-| `app/tests/run.py [--json] [--verbose] [--keep-going] [--skip-build] [--timeout SEC]` | Builds `target/release` and `target/pretend/release` in parallel and runs `app/tests/check.py` and `app/tests/real.py` inside an isolated temporary directory. Requires `tmux`. | `0` pass, `1` failure, timeout, or missing `tmux`, `128 + signal` interrupted |
-| `scripts/measure.py [--json]` | Reports Rust source lines (`src/`, `app/src/`, `shared/src/`), dependency counts, and release binary sizes. Advisory; enforces no thresholds. | `0` |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (forbidding `#[ignore]` tests, requiring five core invariant tests by exact name, and covering `shared/`), Python unit tests (`test_login.py`, `test_deps.py`, `test_release.py`), and both terminal application builds and suites. Requires `mandoc` and `tmux`. | `0` pass, non-zero on first failure |
+| `scripts/check_deps.py [--json]` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline license evidence. | `0` pass, `1` failure |
 | `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
 
 Run from the repository root. Both terminal suites require `tmux`.
 
 ```sh
 # Run the full mandatory verification suite.
-python3 scripts/check.py
+sh scripts/check.sh
 
 # Check Rust formatting and Clippy warnings.
 cargo fmt --all --check
 cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 
 # Audit workspace dependencies and SPDX licenses independently.
-python3 scripts/check_deps.py
+python3 -B scripts/check_deps.py
 
 # Build fixtures for integration tests and run one suite. Replace ask as needed.
 cargo build --offline --locked --examples
 cargo test --offline --locked --test ask
 
-# Run application and shared crate unit tests.
-cargo test --offline --locked -p skein-app
-cargo test --offline --locked -p skein-shared
+# Run workspace Rust unit and integration tests (including app and shared).
+cargo test --offline --locked --workspace --no-fail-fast
 
-# Build and run both terminal application suites.
-python3 app/tests/run.py
+# Build the release binaries and test both binaries with a local mock model.
+cargo build --offline --release --locked
+python3 -B app/tests/real.py
 
-# Advisory measurements and wording notes (outside mandatory verification).
-python3 scripts/measure.py
+# Build the simulated engine and test terminal interactions against it.
+cargo build --offline --release --locked -p skein-app --features pretend --target-dir target/pretend
+python3 -B app/tests/check.py
+
+# Inspect wording. Findings are advisory.
 python3 scripts/check_language.py
 ```
 
@@ -186,8 +188,8 @@ rules.
    The tag is `vX.Y.Z`.
 2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`.
    Run `python3 scripts/release.py --publish --dry-run`. The script runs
-   `python3 scripts/check.py --json` (which includes `mandoc -T lint skein.1`)
-   in a fresh local clone of that commit and validates its structured report.
+   `sh scripts/check.sh` (which includes `mandoc -T lint skein.1`) in a fresh
+   local clone of that commit.
    It compares two builds and tests installation, upgrade during active
    work, and removal in isolation. Inspect the formula and record the results.
 3. **Publication requires owner approval.** Verify clean `main` and the same

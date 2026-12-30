@@ -49,7 +49,7 @@ Each entry states the reason for the decision at that time. A reason that no lon
 ## Documentation
 
 - **Architecture decision records, requirements, handoff notes, and reviews in the repository.** Before 2026-12-24, the repository contained about 135,000 words of documentation for 15,000 lines of code. Maintaining that documentation took more work than it saved. `DESIGN.md` replaced those documents. The documents in this directory were added later to explain the reasons behind the rules. They are not needed to change the code.
-- **Hard limits on words and lines.** They led to compressed prose and omitted qualifications. Advisory measurements live in `scripts/measure.py` and do not fail verification.
+- **Hard limits on words and lines.** They led to compressed prose and omitted qualifications. Source and binary sizes are inspected directly with standard Unix tools (`wc`, `ls`, `cargo tree`) rather than enforced in verification.
 
 ## Declined review findings
 
