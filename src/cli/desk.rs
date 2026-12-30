@@ -318,12 +318,19 @@ pub fn put_away(g: &Arguments) -> Result<i32, Fail> {
     if location.path.is_some() {
         return Err("this thread is outside Skein's thread directory, so it isn't listed".into());
     }
+    let file = location.dir.join(ARCHIVED_FILE);
+    if g.has_flag("-u") {
+        match fs::remove_file(&file) {
+            Ok(()) => return Ok(0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(Fail::failed(format!("{}: {error}", file.display()))),
+        }
+    }
     let (thread, _) = journal::read(&location.dir)?;
     if journal::in_use(&location.dir)? {
         return Err(Fail::from("this thread is working")
             .hint(format!("skein show -f {}", location.command_argument())));
     }
-    let file = location.dir.join(ARCHIVED_FILE);
     fs::write(&file, thread.records.len().to_string())
         .map_err(|error| Fail::failed(format!("{}: {error}", file.display())))?;
     Ok(0)

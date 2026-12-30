@@ -141,6 +141,45 @@ impl App {
                 }
             }
             "n" | "i" if desk => self.go(Destination::Start { resume: false }),
+            "a" if desk => self.toggle_selected_archive(),
+            "A" if desk => {
+                self.show_archived = !self.show_archived;
+                let count = self
+                    .m
+                    .assignments()
+                    .filter(|a| self.m.is_earlier(a))
+                    .count();
+                if count == 0 {
+                    self.show_archived = false;
+                    self.note = Some("There are no archived threads.".into());
+                }
+            }
+            "w" if desk => {
+                self.desk_here_only = !self.desk_here_only;
+                self.note = Some(if self.desk_here_only {
+                    "Showing threads in this directory only. Press w for all directories.".into()
+                } else {
+                    "Showing threads from all directories.".into()
+                });
+            }
+            "r" if desk => {
+                if let Some(Target::Talk(who)) =
+                    self.stack.last().and_then(|frame| frame.sel.clone())
+                {
+                    if let Some(agent) = self.m.get(&who) {
+                        if agent.is_subagent() {
+                            self.note = Some(
+                                "A subagent can't be renamed, because its lead refers to it by name."
+                                    .into(),
+                            );
+                        } else {
+                            self.focus_input("/rename ");
+                        }
+                    }
+                } else {
+                    self.note = Some("Select a thread first to rename it.".into());
+                }
+            }
             "n" => self.next_hit(1),
             "N" => self.next_hit(-1),
             "i" => self.focus_input(""),
@@ -169,9 +208,55 @@ impl App {
         Ok(false)
     }
 
+    fn toggle_selected_archive(&mut self) {
+        let Some(Target::Talk(who)) = self.stack.last().and_then(|frame| frame.sel.clone()) else {
+            self.note = Some("Select a thread first.".into());
+            return;
+        };
+        let Some(agent) = self.m.get(&who).cloned() else {
+            return;
+        };
+        if agent.is_subagent() {
+            self.note = Some("A subagent can't be archived separately from its lead.".into());
+            return;
+        }
+        if agent.away {
+            if self
+                .act(Act::Unarchive {
+                    who: agent.who.clone(),
+                })
+                .is_some()
+            {
+                self.note = Some(format!("Restored {} to the thread list.", agent.name));
+            }
+            return;
+        }
+        if self.m.is_busy(&agent.who) || !self.m.asks_of(&agent.who).is_empty() {
+            self.note = Some(format!(
+                "{} is still working or needs your answer.",
+                agent.name
+            ));
+            return;
+        }
+        if self
+            .act(Act::PutAway {
+                who: agent.who.clone(),
+            })
+            .is_some()
+        {
+            self.note = Some(format!(
+                "Archived {}. Press A to show archived threads or /search to find it.",
+                agent.name
+            ));
+        }
+    }
+
     fn available_keys(&self) -> String {
         match self.destination() {
-            Destination::Desk => "n new thread · / search · : command · ? all keys".into(),
+            Destination::Desk => {
+                "n new thread · a archive · r rename · A archived · w folder · / search · ? all keys"
+                    .into()
+            }
             current if current.who().is_some() => {
                 "i write to the thread · / search · : command · ? all keys".into()
             }

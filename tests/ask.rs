@@ -1819,6 +1819,14 @@ fn renamed_and_archived_threads_can_continue() {
         ["third", "two"],
         "a message must return an archived thread to the list"
     );
+    assert!(home.skein(&["put-away", "third"]).status.success());
+    assert_eq!(list(&[]), ["two"]);
+    assert!(home.skein(&["put-away", "-u", "third"]).status.success());
+    assert_eq!(
+        list(&[]),
+        ["third", "two"],
+        "put-away -u must restore an archived thread without sending a request"
+    );
 }
 
 fn call(id: &str, api: Api, billing: Option<BillingOutcome>) -> Vec<Record> {

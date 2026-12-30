@@ -373,6 +373,7 @@ impl EnterAction {
                         | Act::Undo { .. }
                         | Act::Shorten { .. }
                         | Act::PutAway { .. }
+                        | Act::Unarchive { .. }
                         | Act::Remove { .. }
                         | Act::Fork { .. }
                         | Act::Route { .. }
@@ -394,6 +395,10 @@ pub struct App {
     forward: Vec<Frame>,
     /// The directories whose threads are all listed.
     unfolded: Vec<String>,
+    /// Whether archived threads are currently expanded on the thread list.
+    show_archived: bool,
+    /// Whether the thread list is filtered to threads from the current directory only.
+    desk_here_only: bool,
     /// Threads sent to the background via Ctrl-X or `/bg` (most recent last).
     backgrounded: Vec<String>,
     /// Saved reading position, selection, and sub-page per destination across switches and restarts.
@@ -509,6 +514,8 @@ impl App {
             stack: Vec::new(),
             forward: Vec::new(),
             unfolded: session.unfolded,
+            show_archived: false,
+            desk_here_only: false,
             backgrounded: session.backgrounded,
             saved_views: session.views,
             session_dirty: false,

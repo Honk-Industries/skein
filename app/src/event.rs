@@ -316,6 +316,9 @@ pub enum Act {
     PutAway {
         who: String,
     },
+    Unarchive {
+        who: String,
+    },
     Remove {
         who: String,
     },

@@ -870,6 +870,11 @@ impl Model {
                     agent.away = action.at >= agent.last && !agent.busy() && agent.ask.is_none();
                 }
             }
+            Act::Unarchive { who } => {
+                if let Some(&index) = self.index.get(who) {
+                    self.agents[index].away = false;
+                }
+            }
             _ => {}
         }
     }

@@ -152,7 +152,7 @@ impl World for Pretend {
     fn refuses(&self, act: &Act) -> Option<String> {
         let own = matches!(
             act,
-            Act::Seen { .. } | Act::Name { .. } | Act::PutAway { .. }
+            Act::Seen { .. } | Act::Name { .. } | Act::PutAway { .. } | Act::Unarchive { .. }
         );
         (self.recorded.is_some() && !own)
             .then(|| "This is a recording of a real thread. Nothing can be sent to it.".into())
@@ -199,6 +199,7 @@ fn encode(d: &PerformedAct) -> String {
             who, name, before, ..
         } => json!({"do": "fork", "who": who, "name": name, "before": before}),
         Act::PutAway { who } => json!({"do": "put-away", "who": who}),
+        Act::Unarchive { who } => json!({"do": "unarchive", "who": who}),
         Act::Remove { who } => json!({"do": "rm", "who": who}),
         Act::Undo { who, change } => json!({"do": "undo", "who": who, "change": change}),
         Act::Shorten { who } => json!({"do": "shorten", "who": who}),
@@ -258,6 +259,7 @@ fn decode(line: &str) -> Option<PerformedAct> {
             before: v["before"].as_u64(),
         },
         "put-away" => Act::PutAway { who: s("who")? },
+        "unarchive" => Act::Unarchive { who: s("who")? },
         "rm" => Act::Remove { who: s("who")? },
         "undo" => Act::Undo {
             who: s("who")?,

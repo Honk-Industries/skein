@@ -120,6 +120,10 @@ impl App {
                         ),
                         Target::Folder(f) if self.unfolded.contains(f) => "Enter folds them".into(),
                         Target::Folder(_) => "Enter shows them all".into(),
+                        Target::Archived if self.show_archived => {
+                            "Enter hides archived threads".into()
+                        }
+                        Target::Archived => "Enter shows archived threads".into(),
                         Target::Code(path, line, end, by) => {
                             view::describe_reference(agent, path, *line, *end, *by)
                         }
@@ -474,11 +478,24 @@ impl App {
         // The available keys differ between pages and conversations, and it isn't obvious where typed text
         // goes.
         match self.destination() {
-            Destination::Desk => toolbar.extend([
-                (OPEN, "n new".to_string()),
-                (MORE, "/ search".into()),
-                (MORE, "q quit".into()),
-            ]),
+            Destination::Desk => {
+                toolbar.extend([
+                    (OPEN, "n new".to_string()),
+                    (MORE, "a archive".into()),
+                    (MORE, "r rename".into()),
+                    (
+                        MORE,
+                        if self.desk_here_only {
+                            "w all dirs"
+                        } else {
+                            "w this dir"
+                        }
+                        .into(),
+                    ),
+                    (MORE, "/ search".into()),
+                    (MORE, "q quit".into()),
+                ]);
+            }
             Destination::Mcp(args) if args.is_empty() && !self.typing() => {
                 toolbar.push((OPEN, "a approve".into()));
                 toolbar.push((MORE, "d discover".into()));
@@ -1154,34 +1171,41 @@ impl App {
                     format!("Enter stops sending images and command output of {}. You can still see them", agent.name),
                 )
             }
-            "rename" => match here {
-                Some(agent) if agent.is_subagent() => {
-                    no("A subagent can't be renamed, because its lead refers to it by name.")
-                }
-                _ if args.is_empty() => no("Add the new name: /rename ..."),
-                Some(agent) => {
-                    let name = slug(args, 40);
-                    if self
-                        .m
-                        .agents
-                        .iter()
-                        .any(|x| x.name == name || x.who == name)
-                    {
-                        return (
-                            EnterAction::Nothing,
-                            format!("The name {name} is already in use."),
-                        );
+            "rename" => {
+                let target_agent =
+                    here.or_else(|| match self.stack.last().and_then(|s| s.sel.as_ref()) {
+                        Some(Target::Talk(w)) => self.m.get(w),
+                        _ => None,
+                    });
+                match target_agent {
+                    Some(agent) if agent.is_subagent() => {
+                        no("A subagent can't be renamed, because its lead refers to it by name.")
                     }
-                    (
-                        EnterAction::Act(Act::Name {
-                            who: agent.who.clone(),
-                            name: name.clone(),
-                        }),
-                        format!("Enter renames {} to {name}", agent.name),
-                    )
+                    _ if args.is_empty() => no("Add the new name: /rename ..."),
+                    Some(agent) => {
+                        let name = slug(args, 40);
+                        if self
+                            .m
+                            .agents
+                            .iter()
+                            .any(|x| x.name == name || x.who == name)
+                        {
+                            return (
+                                EnterAction::Nothing,
+                                format!("The name {name} is already in use."),
+                            );
+                        }
+                        (
+                            EnterAction::Act(Act::Name {
+                                who: agent.who.clone(),
+                                name: name.clone(),
+                            }),
+                            format!("Enter renames {} to {name}", agent.name),
+                        )
+                    }
+                    None => no("Select or open a thread first."),
                 }
-                None => no("Open the thread first."),
-            },
+            }
             "fork" => {
                 let agent = which!();
                 if agent.busy() {
@@ -1211,8 +1235,10 @@ impl App {
                 }
                 if agent.away {
                     return (
-                        EnterAction::Nothing,
-                        format!("{} is already archived.", agent.name),
+                        EnterAction::Act(Act::Unarchive {
+                            who: agent.who.clone(),
+                        }),
+                        format!("Enter restores {} to the thread list.", agent.name),
                     );
                 }
                 (

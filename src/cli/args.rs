@@ -143,7 +143,7 @@ pub(super) const COMMANDS: &[Command] = &[
         optional_operands: 0,
         run: super::ask::name,
     },
-    Command { name: "put-away", usage: "thread", options: &[], takes: &["a thread"], optional_operands: 0, run: super::desk::put_away },
+    Command { name: "put-away", usage: "[-u] thread", options: &["-u"], takes: &["a thread"], optional_operands: 0, run: super::desk::put_away },
     Command { name: "refresh", usage: "[--models] [route]", options: &["--models"], takes: &["a route"], optional_operands: 1, run: super::add::refresh },
     Command {
         name: "reply",

@@ -516,6 +516,9 @@ impl App {
                 self.session_dirty = true;
                 self.persist_session();
             }
+            Target::Archived => {
+                self.show_archived = !self.show_archived;
+            }
             Target::Detail(i) => {
                 if let Some(who) = self.destination().who().map(str::to_string) {
                     self.go(Destination::Detail(who, i));
@@ -761,6 +764,10 @@ impl App {
                 self.goose.here,
                 &self.unfolded,
                 self.stack.last().and_then(|frame| frame.sel.as_ref()),
+                view::DeskOptions {
+                    show_archived: self.show_archived,
+                    here_only: self.desk_here_only,
+                },
             ),
             Destination::Subagents(who) => {
                 view::subagents(&self.m, lookup_agent(who)?, width, self.term.h)

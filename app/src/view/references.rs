@@ -1762,12 +1762,18 @@ pub fn jump(
     query: &str,
     width: usize,
 ) -> Vec<(Row, Target)> {
-    // Must match the comparison used by `skein search`.
+    // Must match the comparison used by `skein search`. Multi-word queries also match thread names and
+    // titles when every word appears in any order.
     let wanted = query.trim().to_lowercase();
     if wanted.is_empty() {
         return Vec::new();
     }
+    let words: Vec<&str> = wanted.split_whitespace().collect();
     let fits = |t: &str| t.to_lowercase().contains(&wanted);
+    let fits_words = |t: &str| {
+        let lower = t.to_lowercase();
+        lower.contains(&wanted) || (words.len() > 1 && words.iter().all(|w| lower.contains(w)))
+    };
     let mut out: Vec<(u32, Row, Target)> = Vec::new();
     let row = |a: Option<&Agent>, name: &str, text: &str| -> Row {
         let name_w = 24.min(width / 3);
@@ -1802,15 +1808,24 @@ pub fn jump(
         let near = if mine { 0 } else { 2 };
         // The open conversation is already visible.
         let open = file.is_none() && here == Some(agent.who.as_str());
-        if fits(&agent.name) && !open {
+        let name_or_title = fits_words(&agent.name)
+            || fits_words(&agent.title)
+            || fits_words(&format!("{} {}", agent.name, agent.title));
+        if name_or_title && !open {
+            let preview = if agent.away {
+                format!("[archived] {}", one_line(&agent.title))
+            } else {
+                agent.title.clone()
+            };
+            let rank = if fits(&agent.name) { 1 } else { 2 } + u32::from(agent.is_subagent());
             out.push((
-                1 + u32::from(agent.is_subagent()),
-                row(Some(agent), &agent.name, &agent.title),
+                rank,
+                row(Some(agent), &agent.name, &preview),
                 Target::Talk(agent.who.clone()),
             ));
         }
         let turns = agent.turns();
-        if turns.len() == 1 && fits(&agent.name) && !open {
+        if turns.len() == 1 && name_or_title && !open {
             // The preview contains the complete text, which is already displayed above.
             continue;
         }

@@ -846,9 +846,16 @@ impl App {
         let first = page.iter().find(|l| {
             desk && matches!((&l.to, &asking), (Some(Target::Talk(w)), Some(agent)) if w == agent)
         });
-        let last = page.iter().rev().find(|l| {
-            (desk || matches!(frame.destination, Destination::Turns(_))) && l.to.is_some()
-        });
+        let last = if desk {
+            page.iter()
+                .rev()
+                .find(|l| matches!(l.to, Some(Target::Talk(_))))
+                .or_else(|| page.iter().rev().find(|l| l.to.is_some()))
+        } else {
+            page.iter()
+                .rev()
+                .find(|l| matches!(frame.destination, Destination::Turns(_)) && l.to.is_some())
+        };
         frame.sel = first.or(last).and_then(|l| l.to.clone());
         // In text, prefer the first cited line, then the first file, then command output and adjacent turns.
         let code = |line: bool| {

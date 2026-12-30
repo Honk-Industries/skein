@@ -24,6 +24,8 @@ pub enum Target {
     Talk(String),
     /// The other threads of a directory.
     Folder(String),
+    /// Toggle display of archived threads on the thread list.
+    Archived,
     Detail(usize),
     /// A file, the relevant lines, and the entry that refers to them, if any.
     Code(String, usize, usize, Option<usize>),

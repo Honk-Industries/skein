@@ -219,6 +219,17 @@ impl World for Skein {
                     act,
                 });
             }
+            Act::Unarchive { who } => {
+                self.run_with_input(&["put-away", "-u", who], "")?;
+                if let Some(a) = self.all.iter_mut().find(|a| a.name == *who) {
+                    a.fact.away = false;
+                }
+                return Ok(PerformedAct {
+                    at: now(),
+                    id: String::new(),
+                    act,
+                });
+            }
             Act::Remove { who } => {
                 self.run_with_input(&["rm", who], "")?;
                 self.leave();
@@ -522,9 +533,11 @@ impl World for Skein {
     fn refuses(&self, act: &Act) -> Option<String> {
         let who = match act {
             Act::Start { .. } | Act::Stop { .. } | Act::Seen { .. } => return None,
-            Act::PutAway { .. } | Act::Remove { .. } | Act::Role { .. } | Act::Fork { .. } => {
-                return None
-            }
+            Act::PutAway { .. }
+            | Act::Unarchive { .. }
+            | Act::Remove { .. }
+            | Act::Role { .. }
+            | Act::Fork { .. } => return None,
             Act::Undo { who, .. }
             | Act::Shorten { who }
             | Act::Route { who, .. }

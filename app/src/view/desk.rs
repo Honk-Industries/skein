@@ -297,10 +297,21 @@ pub(crate) struct FolderGroup<'a> {
     older: usize,
 }
 
+/// Display options for the thread list (`desk`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeskOptions {
+    pub show_archived: bool,
+    pub here_only: bool,
+}
+
 /// This groups threads by directory. The current directory is last, closest to the input line. For each
 /// other directory, only the most recent threads and those that are working or need attention are listed,
 /// until the user expands them.
-pub(crate) fn folder_groups<'a>(model: &'a Model, unfolded: &[String]) -> Vec<FolderGroup<'a>> {
+pub(crate) fn folder_groups<'a>(
+    model: &'a Model,
+    unfolded: &[String],
+    here_only: bool,
+) -> Vec<FolderGroup<'a>> {
     const MAX_COLLAPSED: usize = 3;
     let mut out: Vec<FolderGroup> = Vec::new();
     for assignment in model
@@ -308,10 +319,13 @@ pub(crate) fn folder_groups<'a>(model: &'a Model, unfolded: &[String]) -> Vec<Fo
         .filter(|assignment| !model.is_earlier(assignment))
     {
         let folder = assignment.folder.as_deref();
+        let here = folder.is_some_and(crate::code::starts_in);
+        if here_only && !here {
+            continue;
+        }
         match out.iter_mut().find(|x| x.folder == folder) {
             Some(x) => x.shown.push(assignment),
             None => {
-                let here = folder.is_some_and(crate::code::starts_in);
                 out.push(FolderGroup {
                     folder,
                     here,
@@ -361,8 +375,9 @@ pub fn desk(
     goose: bool,
     unfolded: &[String],
     sel: Option<&Target>,
+    opts: DeskOptions,
 ) -> Page {
-    let of = |most| desk_with(model, width, height, goose, unfolded, sel, most);
+    let of = |most| desk_with(model, width, height, goose, unfolded, sel, opts, most);
     [6, 4, 2]
         .into_iter()
         .map(of)
@@ -370,6 +385,7 @@ pub fn desk(
         .unwrap_or_else(|| of(1))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn desk_with(
     model: &Model,
     width: usize,
@@ -377,6 +393,7 @@ pub(crate) fn desk_with(
     goose: bool,
     unfolded: &[String],
     sel: Option<&Target>,
+    opts: DeskOptions,
     most: usize,
 ) -> Page {
     let mut page = Page::new();
@@ -384,13 +401,39 @@ pub(crate) fn desk_with(
     for row in list_summary(model, height) {
         put(&mut page, wrap_row(&row, width));
     }
+    if opts.here_only {
+        put(
+            &mut page,
+            vec![vec![p(
+                S::Dim,
+                "  This directory only · press w to show all directories",
+            )]],
+        );
+    }
     gap(&mut page);
-    let piles = folder_groups(model, unfolded);
+    let piles = folder_groups(model, unfolded, opts.here_only);
     let headed = piles.len() > 1 || piles.iter().any(|x| !x.here && x.folder.is_some());
-    let count: usize = piles.iter().map(|x| x.shown.len()).sum();
+    let archived_threads: Vec<&Agent> = model
+        .assignments()
+        .filter(|a| {
+            model.is_earlier(a)
+                && (!opts.here_only || a.folder.as_deref().is_some_and(crate::code::starts_in))
+        })
+        .collect();
+    let count: usize = piles.iter().map(|x| x.shown.len()).sum::<usize>()
+        + if opts.show_archived {
+            archived_threads.len()
+        } else {
+            0
+        };
     let widest = piles
         .iter()
         .flat_map(|x| &x.shown)
+        .chain(if opts.show_archived {
+            archived_threads.as_slice()
+        } else {
+            &[]
+        })
         .map(|a| display_width(&a.name))
         .max()
         .unwrap_or(0);
@@ -448,23 +491,37 @@ pub(crate) fn desk_with(
             link(&mut page, rows, to);
         }
     }
-    let earlier = model.assignments().filter(|a| model.is_earlier(a)).count();
+    let earlier = archived_threads.len();
     if earlier > 0 {
         gap(&mut page);
-        put(
-            &mut page,
-            vec![vec![p(
-                S::Dim,
-                format!(
-                    "    {} archived · /search finds them",
-                    plural(earlier, "thread")
-                ),
-            )]],
-        );
+        let label = if opts.show_archived {
+            format!(
+                "  ▾ {} archived · Enter or A hides · a restores",
+                plural(earlier, "thread")
+            )
+        } else {
+            format!(
+                "    {} archived · Enter or A shows · /search finds them",
+                plural(earlier, "thread")
+            )
+        };
+        link(&mut page, vec![vec![p(S::Dim, label)]], Target::Archived);
+        if opts.show_archived {
+            for a in &archived_threads {
+                let to = Target::Talk(a.who.clone());
+                let rows = compact_row(model, a, name_w, width, sel == Some(&to));
+                link(&mut page, rows, to);
+            }
+        }
     }
-    if piles.is_empty() {
-        put(&mut page, vec![vec![p(S::Plain, "    A clear desk.")]]);
-        if model.looked.is_some() {
+    if piles.is_empty() && (!opts.show_archived || earlier == 0) {
+        let empty_msg = if opts.here_only {
+            "    No active threads in this directory. Press w to show all."
+        } else {
+            "    A clear desk."
+        };
+        put(&mut page, vec![vec![p(S::Plain, empty_msg)]]);
+        if !opts.here_only && model.looked.is_some() {
             put(
                 &mut page,
                 prose(

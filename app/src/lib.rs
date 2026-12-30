@@ -73,7 +73,7 @@ pub const VERBS: &[Verb] = &[
     v("Files and answers", "copy", "[code | N]", "copy the last answer, its code, or an output"),
     v("Threads", "rename", "WORDS", "rename the thread"),
     v("Threads", "fork", "[NAME]", "continue in a copy, completely or up to one of your messages"),
-    v("Threads", "archive", "[NAME]", "remove finished work from the list. /search still finds it"),
+    v("Threads", "archive", "[NAME]", "archive finished work, or restore an archived thread to the list"),
     v("Threads", "rm", "NAME", "permanently delete a thread. Its cost and token counts are still included in /cost and /stats"),
     v("Skein", "goose", "", "send Gossamer away, or call her back"),
     v("Skein", "help", "", "keys and commands"),
