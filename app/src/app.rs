@@ -707,7 +707,13 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.m = Model::build(&*self.world, &self.events, now());
+        let next = Model::build(&*self.world, &self.events, now());
+        self.install_model(next);
+    }
+
+    /// Replace the model and update everything derived from it.
+    fn install_model(&mut self, next: Model) {
+        self.m = next;
         // A long-running task finished while the user was viewing it.
         let here = match self.stack.last().map(|frame| &frame.destination) {
             Some(Destination::Talk(who)) => self.m.get(who),

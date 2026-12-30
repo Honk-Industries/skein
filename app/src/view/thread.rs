@@ -214,16 +214,74 @@ pub(crate) fn bytes(number: u64) -> String {
     }
 }
 
-/// The number with which the output of a command can be opened.
-pub fn detail_no(agent: &Agent, idx: usize) -> Option<usize> {
+/// Whether the output of an entry can be opened by its number.
+pub(crate) fn openable(entry: &Entry) -> bool {
     // Commands that are too long to be displayed completely can also be opened. Files that were
     // read are opened through their names.
-    let has = |e: &Entry| matches!(e, Entry::Tool { out, arg, .. } if !quiet(e) && (!out.is_empty() || display_width(arg) > 50));
-    has(&agent.entries[idx].1).then(|| agent.entries[..=idx].iter().filter(|(_, e)| has(e)).count())
+    matches!(entry, Entry::Tool { out, arg, .. } if !quiet(entry) && (!out.is_empty() || display_width(arg) > 50))
 }
 
+/// The output numbers of a conversation's entries, computed in one pass.
+pub struct DetailIndex(Vec<Option<usize>>);
+
+impl DetailIndex {
+    pub fn of(agent: &Agent) -> Self {
+        let mut count = 0;
+        Self(
+            agent
+                .entries
+                .iter()
+                .map(|(_, entry)| {
+                    if openable(entry) {
+                        count += 1;
+                        Some(count)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The output number of the entry at `idx`, if it can be opened.
+    pub fn no(&self, idx: usize) -> Option<usize> {
+        self.0.get(idx).copied().flatten()
+    }
+
+    /// The entry with output number `no`.
+    pub fn find(&self, no: usize) -> Option<usize> {
+        self.0.iter().position(|&number| number == Some(no))
+    }
+}
+
+/// The number with which the output of a command can be opened.
+pub fn detail_no(agent: &Agent, idx: usize) -> Option<usize> {
+    let entry = &agent.entries[idx].1;
+    openable(entry).then(|| {
+        agent.entries[..=idx]
+            .iter()
+            .filter(|(_, e)| openable(e))
+            .count()
+    })
+}
+
+/// The entry with output number `no`.
 pub fn detail(agent: &Agent, no: usize) -> Option<usize> {
-    (0..agent.entries.len()).find(|&i| detail_no(agent, i) == Some(no))
+    let mut count = 0;
+    for (idx, (_, entry)) in agent.entries.iter().enumerate() {
+        if openable(entry) {
+            count += 1;
+            if count == no {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+/// The last entry whose output can be opened, as Ctrl-O opens it.
+pub fn last_detail(agent: &Agent) -> Option<usize> {
+    agent.entries.iter().rposition(|(_, entry)| openable(entry))
 }
 
 /// `lead`: the message was written by the model of the lead, so it does not have the symbol for
@@ -254,9 +312,21 @@ pub fn span(agent: &Agent, idx: usize) -> usize {
 }
 
 pub fn rows_between(agent: &Agent, from: usize, to: usize, width: usize) -> Vec<Row> {
+    let details = DetailIndex::of(agent);
+    rows_between_with(agent, from, to, width, &details)
+}
+
+/// Rows of a range of entries, using precomputed output numbers.
+pub fn rows_between_with(
+    agent: &Agent,
+    from: usize,
+    to: usize,
+    width: usize,
+    details: &DetailIndex,
+) -> Vec<Row> {
     let (mut out, mut i) = (Vec::new(), from);
     while i < to {
-        out.extend(entry_rows(agent, i, width));
+        out.extend(entry_rows_with(agent, i, width, details));
         i += span(agent, i).min(to - i);
     }
     out
@@ -269,6 +339,15 @@ pub fn written(text: &str, width: usize) -> Vec<Row> {
 
 /// An entry as written to the scrollback, with the preceding empty line.
 pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
+    entry_rows_numbered(agent, idx, width, detail_no(agent, idx))
+}
+
+/// An entry as written to the scrollback, with its output number from `details`.
+pub fn entry_rows_with(agent: &Agent, idx: usize, width: usize, details: &DetailIndex) -> Vec<Row> {
+    entry_rows_numbered(agent, idx, width, details.no(idx))
+}
+
+fn entry_rows_numbered(agent: &Agent, idx: usize, width: usize, detail: Option<usize>) -> Vec<Row> {
     let (_, entry) = &agent.entries[idx];
     let after_tool = idx > 0 && matches!(agent.entries[idx - 1].1, Entry::Tool { .. });
     let mut out: Vec<Row> = Vec::new();
@@ -368,15 +447,7 @@ pub fn entry_rows(agent: &Agent, idx: usize, width: usize) -> Vec<Row> {
                 How::Success => (came.as_str(), How::Success),
                 _ => (e.as_str(), *how),
             });
-            steps.extend(tool_rows(
-                verb,
-                arg,
-                end_ref,
-                *ms,
-                *cut,
-                detail_no(agent, idx),
-                sw,
-            ));
+            steps.extend(tool_rows(verb, arg, end_ref, *ms, *cut, detail, sw));
             if is_change(verb) {
                 steps.extend(
                     small_change(o, width.saturating_sub(11))

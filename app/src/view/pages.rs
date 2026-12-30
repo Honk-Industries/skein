@@ -126,7 +126,7 @@ pub fn has_openable_references(agent: &Agent) -> bool {
     let from = agent.turns().last().copied().unwrap_or(0);
     let names = |t: &str| !crate::code::refs_in(t, |p| agent.evidence().knows(p)).is_empty();
     (from..agent.entries.len()).any(|i| match &agent.entries[i].1 {
-        Entry::Tool { arg, .. } => names(arg) || detail_no(agent, i).is_some(),
+        Entry::Tool { arg, .. } => names(arg) || openable(&agent.entries[i].1),
         Entry::Prose(t) | Entry::You { text: t, .. } => {
             names(t) || !pages_in(t, agent, None).is_empty()
         }

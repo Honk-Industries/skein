@@ -1093,7 +1093,12 @@ impl Named {
 /// Add links to references and numbered output in the rows of a page. A link can only display
 /// something, so text written by a model can never trigger an action. `from`: the entry to which
 /// each row belongs.
-pub(crate) fn link_references(page: &mut Page, agent: &Agent, from: &[usize]) {
+pub(crate) fn link_references(
+    page: &mut Page,
+    agent: &Agent,
+    from: &[usize],
+    details: &DetailIndex,
+) {
     let mut named: Vec<Target> = Vec::new();
     let mut link = |t: Target| {
         // Number identical references, so that they remain stable when others are added.
@@ -1219,7 +1224,7 @@ pub(crate) fn link_references(page: &mut Page, agent: &Agent, from: &[usize]) {
                     rest[at + "· /".len()..].parse::<usize>().ok()?,
                 ))
             });
-            if let Some((at, i)) = output.and_then(|(at, no)| Some((at, detail(agent, no)?))) {
+            if let Some((at, i)) = output.and_then(|(at, no)| Some((at, details.find(no)?))) {
                 out.push((s, rest[..at].to_string()));
                 line.links.push((out.len(), link(Target::Detail(i))));
                 out.push((S::Link(agent.color), rest[at..].to_string()));
@@ -1559,16 +1564,17 @@ pub fn one_turn(agent: &Agent, from: usize, width: usize) -> Page {
     let turns = agent.turns();
     let at = turns.iter().position(|&t| t == from).unwrap_or(0);
     let to = turns.get(at + 1).copied().unwrap_or(agent.entries.len());
+    let details = DetailIndex::of(agent);
     let (mut page, mut belongs, mut i) = (Page::new(), Vec::new(), from);
     while i < to {
         let span_count = span(agent, i).min(to - i);
-        put(&mut page, entry_rows(agent, i, width));
+        put(&mut page, entry_rows_with(agent, i, width, &details));
         belongs.resize(page.len(), i);
         i += span_count;
     }
     page.remove(0);
     belongs.remove(0);
-    link_references(&mut page, agent, &belongs);
+    link_references(&mut page, agent, &belongs, &details);
     for (line, &i) in page.iter_mut().zip(&belongs) {
         let Entry::Tool { sent, .. } = &agent.entries[i].1 else {
             continue;

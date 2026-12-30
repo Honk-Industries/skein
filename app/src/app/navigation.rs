@@ -25,37 +25,19 @@ impl App {
 
     /// Printed entries remain valid as long as they are unchanged.
     pub(super) fn changed(&mut self) {
-        let before: HashMap<String, Vec<String>> = self
+        let printed: Vec<(String, usize)> = self
             .printed
             .iter()
-            .filter_map(|(who, &n)| {
-                Some((
-                    who.clone(),
-                    self.m
-                        .get(who)?
-                        .entries
-                        .iter()
-                        .take(n)
-                        .map(|entry| format!("{:?}", entry.1))
-                        .collect(),
-                ))
-            })
+            .map(|(who, &n)| (who.clone(), n))
             .collect();
         self.events = self.world.events();
-        self.refresh();
-        for (who, old) in before {
-            // Stop counting at the first entry that changed; that entry and every later one are
-            // printed again.
-            let same = self.m.get(&who).map_or(0, |agent| {
-                agent
-                    .entries
-                    .iter()
-                    .zip(&old)
-                    .take_while(|(new, old)| format!("{:?}", new.1) == **old)
-                    .count()
-            });
-            self.printed.insert(who, same);
+        let next = Model::build(&*self.world, &self.events, now());
+        for (who, n) in printed {
+            if let Some(same) = unchanged(self.m.get(&who), next.get(&who), n) {
+                self.printed.insert(who, same);
+            }
         }
+        self.install_model(next);
     }
 
     /// Load the pages cited by the answers of a thread that are not available yet. Pages that
@@ -1144,6 +1126,23 @@ impl App {
     }
 }
 
+/// The number of printed entries that are still unchanged. Only entries that were already printed
+/// are compared, so appended entries do not affect the count. `None` if the thread was not in the
+/// previous model.
+fn unchanged(old: Option<&Agent>, new: Option<&Agent>, printed: usize) -> Option<usize> {
+    let old = old?;
+    // Stop counting at the first entry that changed; that entry and every later one are printed
+    // again.
+    Some(new.map_or(0, |new| {
+        old.entries
+            .iter()
+            .take(printed)
+            .zip(&new.entries)
+            .take_while(|((_, old), (_, new))| old == new)
+            .count()
+    }))
+}
+
 /// Fetch all missing cited pages in one batch. If there are more than 60 pages, the rest are
 /// reported as not loaded by the page.
 fn load_missing_cited_pages(
@@ -1287,7 +1286,7 @@ fn decode_target(encoded: &str) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::PerformedAct;
+    use crate::event::{Ev, How, PerformedAct};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
@@ -1392,5 +1391,150 @@ mod tests {
         assert!(pages
             .get(&("t/w".into(), "3.txt".into()))
             .is_some_and(Option::is_some));
+    }
+
+    struct ModelWorld {
+        events: Vec<Event>,
+        actions: Vec<PerformedAct>,
+    }
+
+    impl World for ModelWorld {
+        fn events(&self) -> Vec<Event> {
+            self.events.clone()
+        }
+
+        fn act(&mut self, _: Act) -> Result<PerformedAct, String> {
+            Err("not supported here".into())
+        }
+
+        fn actions(&self) -> &[PerformedAct] {
+            &self.actions
+        }
+    }
+
+    fn open_ev() -> Ev {
+        Ev::Open {
+            title: "Talk".into(),
+            role: "look".into(),
+            route: "m".into(),
+            reach: String::new(),
+            blind: false,
+            lead: false,
+            timed: true,
+        }
+    }
+
+    fn tool(verb: &str, arg: &str, out: &str) -> Vec<Ev> {
+        let id = format!("{verb} {arg}");
+        vec![
+            Ev::Tool {
+                id: id.clone(),
+                verb: verb.into(),
+                arg: arg.into(),
+            },
+            Ev::ToolEnd {
+                id,
+                end: "ok".into(),
+                how: How::Done,
+                out: vec![out.into()],
+                cut: 0,
+                ms: 1,
+                used: None,
+            },
+        ]
+    }
+
+    fn model(events: Vec<Ev>, actions: Vec<PerformedAct>) -> Model {
+        let events = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, ev)| Event {
+                at: i as Ms,
+                who: "t".into(),
+                ev,
+            })
+            .collect();
+        let world = ModelWorld { events, actions };
+        Model::build(&world, &world.events, 1000)
+    }
+
+    fn history(first: &str, second: &str, last: &str) -> Vec<Ev> {
+        let mut events = vec![open_ev(), Ev::Turn];
+        events.extend(tool("ran", "echo a", first));
+        events.extend(tool("ran", "echo b", second));
+        events.push(Ev::Text(last.into()));
+        events
+    }
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn unchanged_compares_printed_entries_structurally() {
+        let old = model(history("one", "two", "done"), Vec::new());
+        let same = model(history("one", "two", "done"), Vec::new());
+        let agent = old.get("t").unwrap();
+        let len = agent.entries.len();
+        assert_eq!(len, 4);
+        assert_eq!(
+            unchanged(Some(agent), same.get("t"), len),
+            Some(len),
+            "rebuilt but equal entries stay printed"
+        );
+        // Appended entries are not part of the printed prefix.
+        let mut appended = history("one", "two", "done");
+        appended.push(Ev::Text("more".into()));
+        let appended = model(appended, Vec::new());
+        assert_eq!(unchanged(Some(agent), appended.get("t"), len), Some(len));
+        assert_eq!(appended.get("t").unwrap().entries.len(), len + 1);
+        // A changed entry ends the unchanged prefix.
+        let changed = model(history("one", "TWO", "done"), Vec::new());
+        assert_eq!(
+            unchanged(Some(agent), changed.get("t"), len),
+            Some(2),
+            "entries after the changed one are printed again"
+        );
+        // An entry replaced by another kind also counts as changed.
+        let mut replaced = vec![open_ev(), Ev::Turn];
+        replaced.extend(tool("ran", "echo a", "one"));
+        replaced.push(Ev::Text("replaced".into()));
+        replaced.push(Ev::Text("done".into()));
+        let replaced = model(replaced, Vec::new());
+        assert_eq!(unchanged(Some(agent), replaced.get("t"), len), Some(2));
+        // Renaming the thread does not change its entries.
+        let renamed = model(
+            history("one", "two", "done"),
+            vec![PerformedAct {
+                at: 1,
+                id: "rename".into(),
+                act: Act::Name {
+                    who: "t".into(),
+                    name: "renamed".into(),
+                },
+            }],
+        );
+        assert_eq!(renamed.get("t").unwrap().name, "renamed");
+        assert_eq!(unchanged(Some(agent), renamed.get("t"), len), Some(len));
+        // Stopping closes an open step in place, so the printed prefix ends before it.
+        let mut open = vec![open_ev(), Ev::Turn];
+        open.push(Ev::Tool {
+            id: "run".into(),
+            verb: "ran".into(),
+            arg: "sleep 10".into(),
+        });
+        let before = model(open.clone(), Vec::new());
+        open.push(Ev::Stopped {
+            by_user: true,
+            why: "stopped by the user".into(),
+        });
+        let after = model(open, Vec::new());
+        let before = before.get("t").unwrap();
+        assert_eq!(before.entries.len(), 2);
+        assert_eq!(
+            unchanged(Some(before), after.get("t"), 2),
+            Some(1),
+            "the closed step and later entries are printed again"
+        );
+        // A missing thread starts over, while a thread absent from the old model is left alone.
+        assert_eq!(unchanged(Some(agent), None, len), Some(0));
+        assert_eq!(unchanged(None, Some(agent), len), None);
     }
 }
