@@ -363,20 +363,28 @@ fn call_model(
     let request_bytes = body.len();
     let mut text = Live::begin(live, id, api_key, api);
     let session = journal.thread().id();
-    let mut reply = if let Some(program) = &cfg.route.claude_code {
-        claude_code::step(claude, program, &body, &results, timeout, &mut text)
-    } else if prompt_stop {
-        send_cancellable(cfg, api_key, session, body, sane, timeout, text)
-    } else {
-        dispatch(
-            &cfg.route,
-            api_key,
-            session,
-            &body,
-            sane,
-            timeout,
-            &mut |l| text.process_line(l),
-        )
+    let mut reply = {
+        #[cfg(test)]
+        let mocked = test_dispatch(&cfg.route, &body);
+        #[cfg(not(test))]
+        let mocked: Option<ModelReply> = None;
+        if let Some(reply) = mocked {
+            reply
+        } else if let Some(program) = &cfg.route.claude_code {
+            claude_code::step(claude, program, &body, &results, timeout, &mut text)
+        } else if prompt_stop {
+            send_cancellable(cfg, api_key, session, body, sane, timeout, text)
+        } else {
+            dispatch(
+                &cfg.route,
+                api_key,
+                session,
+                &body,
+                sane,
+                timeout,
+                &mut |l| text.process_line(l),
+            )
+        }
     };
     if crash_step == CrashStep::AfterDispatchBeforeReceipt {
         trigger_sigkill();
@@ -1623,4 +1631,263 @@ fn wait_before_retry_stops_promptly_when_cancelled() {
     );
     assert_eq!(err.why, Why::Stopped);
     assert!(err.error.contains("stopped_by_owner"), "{}", err.error);
+}
+
+#[cfg(test)]
+type TestDispatchFn = Box<dyn FnMut(&crate::config::RouteConfig, &[u8]) -> ModelReply>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DISPATCH: std::cell::RefCell<Option<TestDispatchFn>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn test_dispatch(route: &crate::config::RouteConfig, body: &[u8]) -> Option<ModelReply> {
+    TEST_DISPATCH.with(|slot| slot.borrow_mut().as_mut().map(|f| f(route, body)))
+}
+
+#[cfg(test)]
+struct TestDispatchGuard;
+
+#[cfg(test)]
+impl Drop for TestDispatchGuard {
+    fn drop(&mut self) {
+        TEST_DISPATCH.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+#[cfg(test)]
+fn install_test_dispatch(
+    f: impl FnMut(&crate::config::RouteConfig, &[u8]) -> ModelReply + 'static,
+) -> TestDispatchGuard {
+    TEST_DISPATCH.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(f));
+    });
+    TestDispatchGuard
+}
+
+// DESIGN.md REQ-07 REQ-08 REQ-09
+#[test]
+fn multi_attempt_retry_loop_rechecks_billing_records_each_attempt_and_respects_limits() {
+    use std::sync::{Arc, Mutex};
+
+    let openrouter_cfg = |tmp: &Path| {
+        let key_file = tmp.join("or.key");
+        std::fs::write(&key_file, "sk-or-test-key\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let raw = json!({
+            "route": {
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": "acme/swift",
+                "billing": "metered",
+                "provider_only": ["Acme"],
+                "expected_response_provider": "Acme",
+                "credential_file": key_file,
+                "timeout_seconds": 60
+            },
+            "limits": {
+                "max_requests": 10,
+                "max_wall_seconds": 120
+            }
+        });
+        RunConfig::parse_strict_json(&raw.to_string()).unwrap()
+    };
+
+    let refused = |route: &crate::config::RouteConfig, status: u16, retry_after: u64| {
+        let mut r = ModelReply::without_reply(
+            ReplyStatus::Refused,
+            crate::provider::refused_cost(route, status),
+            format!("overload {status}"),
+        );
+        r.http_status = Some(status);
+        r.again_in = Some(retry_after);
+        r
+    };
+    let ok_reply = |text: &str| {
+        let mut r = ModelReply::without_reply(
+            ReplyStatus::Completed,
+            BillingOutcome::Settled {
+                cost_picos: PicoUsd::parse_decimal_str("0.0005", false).unwrap(),
+            },
+            String::new(),
+        );
+        r.http_status = Some(200);
+        r.text = text.into();
+        r.response_provider = Some("Acme".into());
+        r.response_model = Some("acme/swift".into());
+        r.prompt_tokens = Some(10);
+        r.completion_tokens = Some(5);
+        r.error = None;
+        r
+    };
+
+    // 1. Two verified-zero 503 retries followed by a 200 completion: all 3 attempts are recorded
+    //    separately in the on-disk journal with distinct IDs and exact settled cost.
+    {
+        let root = std::env::temp_dir().join(format!("skein-retry-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = openrouter_cfg(&root);
+        let thread = root.join("thread");
+        let anchors = root.join("anchors");
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+        let _guard = install_test_dispatch(move |route, _body| {
+            let mut n = calls_ref.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 | 2 => refused(route, 503, 1),
+                _ => ok_reply("succeeded on attempt 3"),
+            }
+        });
+        let outcome = execute(
+            &cfg,
+            "op",
+            RunAction::Say("hello"),
+            Some(&thread),
+            CrashStep::None,
+            CancelBoundary::None,
+            RunOptions {
+                anchors: Some(&anchors),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert_eq!(outcome.assistant_text, "succeeded on attempt 3");
+        let (loaded, _) = crate::journal::read(&thread).unwrap();
+        let model_intents: Vec<&str> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Intent {
+                    id,
+                    effect: Effect::Model(_),
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let model_receipts: Vec<(&str, &ReplyStatus)> = loaded
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Receipt {
+                    id,
+                    outcome: Outcome::Model(m),
+                    ..
+                } => Some((id.as_str(), &m.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(model_intents, vec!["op", "op-r2", "op-r3"]);
+        assert_eq!(
+            model_receipts,
+            vec![
+                ("op", &ReplyStatus::Refused),
+                ("op-r2", &ReplyStatus::Refused),
+                ("op-r3", &ReplyStatus::Completed),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 2. Re-check after each attempt (REQ-08, REQ-09): attempt 1 is 503 (VerifiedZero) so attempt
+    //    2 runs; attempt 2 is 429 (Unknown cost) so attempt 3 MUST NOT be sent.
+    {
+        let root = std::env::temp_dir().join(format!("skein-retry-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = openrouter_cfg(&root);
+        let thread = root.join("thread");
+        let anchors = root.join("anchors");
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+        let _guard = install_test_dispatch(move |route, _body| {
+            let mut n = calls_ref.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => refused(route, 503, 1),
+                _ => refused(route, 429, 1),
+            }
+        });
+        let err = execute(
+            &cfg,
+            "op",
+            RunAction::Say("hello"),
+            Some(&thread),
+            CrashStep::None,
+            CancelBoundary::None,
+            RunOptions {
+                anchors: Some(&anchors),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("429"), "{err}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            2,
+            "must not retry after unknown-cost 429"
+        );
+        let (loaded, _) = crate::journal::read(&thread).unwrap();
+        let receipt_count = loaded
+            .records
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Record::Receipt {
+                        outcome: Outcome::Model(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(receipt_count, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 3. Retry limit exhaustion (REQ-07): at most 3 retries (4 total attempts) on consecutive 503s.
+    {
+        let root = std::env::temp_dir().join(format!("skein-retry-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = openrouter_cfg(&root);
+        let thread = root.join("thread");
+        let anchors = root.join("anchors");
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+        let _guard = install_test_dispatch(move |route, _body| {
+            let mut n = calls_ref.lock().unwrap();
+            *n += 1;
+            refused(route, 503, 1)
+        });
+        let err = execute(
+            &cfg,
+            "op",
+            RunAction::Say("hello"),
+            Some(&thread),
+            CrashStep::None,
+            CancelBoundary::None,
+            RunOptions {
+                anchors: Some(&anchors),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("503"), "{err}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            4,
+            "1 initial + 3 retries = 4 attempts"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
