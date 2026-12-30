@@ -2,6 +2,7 @@
 # Verify, build reproducibly, tag, publish a GitHub release, and update the public Homebrew tap.
 #
 # Usage: scripts/publish.sh [--dry-run] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]
+# Publication requires --notes. A dry run does not.
 # Exit status: 0 on success; 2 on invalid arguments; non-zero on any failed check or safety refusal.
 
 set -eu
@@ -51,6 +52,11 @@ while [ "$#" -gt 0 ]; do
 			;;
 	esac
 done
+
+# Check the notes here, because verification and the builds take minutes.
+if [ "$dry_run" -eq 0 ] && [ -z "$notes" ]; then
+	usage_err "publication requires --notes"
+fi
 
 # Derive Homebrew tap name and formula ref from `<owner>/homebrew-<name>`.
 case "$tap_repo" in
@@ -169,9 +175,6 @@ ensure_release() {
 	if ! printf '%s' "$detail" | grep -iqE 'release not found|404'; then
 		die "could not inspect GitHub release $tag_name: ${detail:-gh exited $probe_rc}"
 	fi
-	if [ -z "$rel_notes" ]; then
-		die "publication requires release notes"
-	fi
 	gh release create "$tag_name" "$arch_path" "$sums_path" --title "Skein $ver" --notes "$rel_notes"
 }
 
@@ -254,10 +257,6 @@ if [ "$dry_run" -eq 1 ]; then
 	printf '\n--- dry-run: would tag %s, publish release, and update %s ---\n\n' "$tag" "$tap_repo"
 	printf '%s\n' "$rb"
 	exit 0
-fi
-
-if [ -z "$notes" ]; then
-	die "publication requires --notes"
 fi
 
 # 3. Verify the tap is public before mutating remote branch, tags, or GitHub releases.

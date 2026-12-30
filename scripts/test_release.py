@@ -274,6 +274,35 @@ class PublishShellTests(unittest.TestCase):
                 self.assertIn("unrecognized argument", r.stderr)
                 self.assertIn(option, r.stderr)
 
+    def test_publish_sh_requires_release_notes_before_verification_and_builds(self):
+        for case, args in (("missing", []), ("empty", ["--notes", ""])):
+            with self.subTest(notes=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                checked = root / "checked"
+                repo, origin, build_log, _commit, _sha = _make_publish_repo(
+                    root, check_sh_body=f"#!/bin/sh\ntouch '{checked}'\n"
+                )
+                fake_bin = _make_fake_bin(root, gh_script="#!/bin/sh\nexit 99\n")
+                env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+                r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), *args], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+                self.assertIn("publication requires --notes", r.stderr)
+                self.assertFalse(checked.exists(), "check.sh ran before the notes were rejected")
+                self.assertFalse(build_log.exists(), "release.py ran before the notes were rejected")
+                self.assertEqual(_git(origin, "branch", "--list").strip(), "")
+
+    def test_publish_sh_dry_run_does_not_require_release_notes(self):
+        for case, args in (("missing", []), ("empty", ["--notes", ""])):
+            with self.subTest(notes=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                repo, _origin, build_log, _commit, _sha = _make_publish_repo(root)
+                fake_bin = _make_fake_bin(root)
+                env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+                r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), *args, "--dry-run"], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                self.assertIn("dry-run: would tag v0.2.0", r.stdout)
+                self.assertIn("--twice", build_log.read_text())
+
     def test_publish_sh_requires_mandoc(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
