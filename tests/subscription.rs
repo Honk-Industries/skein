@@ -764,19 +764,19 @@ fn token_expiring_during_a_turn_is_renewed() {
         let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 3});
         (200, new.to_string())
     };
+    // Start with an expired token so setup latency cannot decide whether the first request renews.
+    // Each short token lasts three seconds; a 1.5-second command leaves less than the two seconds
+    // required for the next request, so every subsequent request renews.
     let replies = vec![
-        asks("a", "sleep 1.5"),
         short(1),
-        asks("b", "sleep 1.5"),
+        asks("a", "sleep 1.5"),
         short(2),
+        asks("b", "sleep 1.5"),
+        short(3),
         answer("done"),
     ];
     let (url, seen) = serve(replies);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let v = json!({"access_token": "access-0", "expires_at": now + 3, "refresh_token": "refresh-0", "client_id": "app_1"});
+    let v = json!({"access_token": "access-0", "expires_at": 1, "refresh_token": "refresh-0", "client_id": "app_1"});
     let mut cfg = config(&url, &dir.private("a.json", &v.to_string()));
     cfg["route"]["timeout_seconds"] = json!(2);
     cfg["view"] = json!({"read": [dir.0]});
@@ -794,11 +794,12 @@ fn token_expiring_during_a_turn_is_renewed() {
     assert_eq!(
         used,
         [
-            "Bearer access-0",
             "none",
             "Bearer access-1",
             "none",
-            "Bearer access-2"
+            "Bearer access-2",
+            "none",
+            "Bearer access-3"
         ]
     );
     assert!(journal::read(&thread).unwrap().0.open_effects().is_empty());
