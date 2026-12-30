@@ -147,7 +147,15 @@ impl View {
     /// `resolved` is set, a directory that no longer resolves to the recorded path rejects the
     /// view, so that nothing runs against a different directory than the user approved.
     pub fn open(cfg: &ViewSettings, credential_file: Option<&str>) -> Result<Self, String> {
-        if !SANDBOX_AVAILABLE {
+        Self::open_with_availability(cfg, credential_file, SANDBOX_AVAILABLE)
+    }
+
+    fn open_with_availability(
+        cfg: &ViewSettings,
+        credential_file: Option<&str>,
+        sandbox_available: bool,
+    ) -> Result<Self, String> {
+        if !sandbox_available {
             return Err(UNSUPPORTED.to_string());
         }
         let homes = homes(std::env::var_os("HOME").as_deref())?;
@@ -425,5 +433,25 @@ impl View {
         _: &str,
     ) -> Result<(String, Vec<String>), String> {
         Ok((String::new(), Vec::new()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // DESIGN.md REQ-04
+    #[test]
+    fn unavailable_sandbox_rejects_view_before_sending() {
+        let dir = std::env::temp_dir().join(format!("skein-view-unavail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = ViewSettings {
+            read: vec![dir.to_string_lossy().into_owned()],
+            ..ViewSettings::default()
+        };
+        let err = View::open_with_availability(&cfg, None, false).unwrap_err();
+        assert_eq!(err, UNSUPPORTED);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

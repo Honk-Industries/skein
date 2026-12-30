@@ -587,7 +587,32 @@ pub(crate) fn spawn_confined_stdio(
     cwd: Option<&Path>,
     credential_files: &[String],
 ) -> Result<ProcessGroupGuard, String> {
-    if !SANDBOX_AVAILABLE {
+    spawn_confined_stdio_with(
+        command,
+        args,
+        env_allow,
+        temp_dir,
+        view,
+        cwd,
+        credential_files,
+        SANDBOX_AVAILABLE,
+        "/usr/bin/sandbox-exec",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_confined_stdio_with(
+    command: &str,
+    args: &[String],
+    env_allow: &[String],
+    temp_dir: &Path,
+    view: Option<&View>,
+    cwd: Option<&Path>,
+    credential_files: &[String],
+    sandbox_available: bool,
+    sandbox_exec: &str,
+) -> Result<ProcessGroupGuard, String> {
+    if !sandbox_available {
         return Err(
             "sandbox_unavailable: external MCP servers and custom tools require macOS sandboxing"
                 .into(),
@@ -604,8 +629,12 @@ pub(crate) fn spawn_confined_stdio(
             view,
             cwd,
             credential_files,
+            sandbox_exec,
         );
-        unreachable!("SANDBOX_AVAILABLE is false off macOS");
+        return Err(
+            "sandbox_unavailable: external MCP servers and custom tools require macOS sandboxing"
+                .into(),
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -642,11 +671,7 @@ pub(crate) fn spawn_confined_stdio(
                 View::minimal_mcp_sandbox_args(temp_dir, &extra_files, credential_files, mark_str)?
             }
         };
-        let mut argv = vec![
-            "/usr/bin/sandbox-exec".to_string(),
-            "-p".to_string(),
-            profile,
-        ];
+        let mut argv = vec![sandbox_exec.to_string(), "-p".to_string(), profile];
         for param in params {
             argv.push("-D".to_string());
             argv.push(param);
@@ -1288,5 +1313,73 @@ mod tests {
         assert!(bounded.starts_with("aaaa"));
         assert!(bounded.ends_with("bbbb"));
         assert!(bounded.contains("bytes omitted"));
+    }
+
+    // DESIGN.md TOOL-03
+    #[test]
+    fn unavailable_confinement_or_failing_sandbox_probe_refuses_to_launch_child() {
+        let root = std::env::temp_dir().join(format!("skein-mcp-unavail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let marker = root.join("ran-unsandboxed");
+        let child = root.join("child.sh");
+        fs::write(
+            &child,
+            format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // 1. Platform confinement unavailable fails closed immediately with sandbox_unavailable.
+        let err = match spawn_confined_stdio_with(
+            child.to_str().unwrap(),
+            &[],
+            &[],
+            &root,
+            None,
+            None,
+            &[],
+            false,
+            "/usr/bin/sandbox-exec",
+        ) {
+            Ok(_) => panic!("expected sandbox_unavailable error"),
+            Err(err) => err,
+        };
+        assert!(err.starts_with("sandbox_unavailable:"), "{err}");
+        assert!(
+            !marker.exists(),
+            "child must not run when confinement is unavailable"
+        );
+
+        // 2. Missing sandbox-exec binary fails closed without launching child unsandboxed.
+        #[cfg(target_os = "macos")]
+        {
+            let missing = root.join("missing-sandbox-exec");
+            let err = match spawn_confined_stdio_with(
+                child.to_str().unwrap(),
+                &[],
+                &[],
+                &root,
+                None,
+                None,
+                &[],
+                true,
+                missing.to_str().unwrap(),
+            ) {
+                Ok(_) => panic!("expected missing sandbox-exec error"),
+                Err(err) => err,
+            };
+            assert!(!err.is_empty());
+            assert!(
+                !marker.exists(),
+                "child must not run when sandbox-exec is missing"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
