@@ -993,10 +993,19 @@ impl Thread {
                     if reach(then) != reach(self.terms()) {
                         return Next::CallModel;
                     }
+                    let started: HashSet<&str> = answers(&self.records[i + 1..])
+                        .filter_map(|r| match r {
+                            Record::Intent {
+                                effect: Effect::Tool(c),
+                                ..
+                            } => Some(c.id.as_str()),
+                            _ => None,
+                        })
+                        .collect();
                     let pending: Vec<ToolCall> = reply
                         .tool_calls
                         .iter()
-                        .filter(|c| tool_intent(&self.records[i + 1..], &c.id).is_none())
+                        .filter(|c| !started.contains(c.id.as_str()))
                         .cloned()
                         .collect();
                     return if pending.is_empty() {
@@ -1025,89 +1034,124 @@ fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     })
 }
 
-/// The intent of the tool call with this ID, if it was recorded after the response.
-fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
-    answers(after).find_map(|r| match r {
-        Record::Intent {
-            id,
-            effect: Effect::Tool(c),
-        } if c.id == call_id => Some(id.as_str()),
-        _ => None,
-    })
-}
-
-/// The result of a tool call, and its position in `after`.
+/// The answers to the tool calls of one completed model response, indexed over the bounded answer
+/// region in a single pass.
 ///
 /// If the process was killed between `Record::Answer`/`Record::Withdraw` and the corresponding
 /// `ask_user` `Record::Receipt`, the structured answer is recovered deterministically from the
 /// journal so user input is never lost.
-fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
-    let Some(intent) = tool_intent(after, call_id) else {
-        return (
-            None,
-            json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string(),
-        );
-    };
-    let result = answers(after).enumerate().find_map(|(at, r)| match r {
-        Record::Receipt {
-            id,
-            outcome: Outcome::Tool(t),
-            ..
-        } if id == intent => Some((Some(at), t.content.clone())),
-        _ => None,
-    });
-    if let Some(found) = result {
-        return found;
-    }
-    // Crash-recovery fallback for `ask_user` when killed between Answer/Withdraw and Receipt.
-    let mut matched_ask: Option<OpenAsk> = None;
-    for (at, record) in answers(after).enumerate() {
-        match record {
-            Record::Ask {
-                id,
-                ask_kind,
-                title,
-                facts,
-                choices,
-                waits,
-                tool_intent_id,
-            } if tool_intent_id.as_deref() == Some(intent) => {
-                matched_ask = Some(OpenAsk {
-                    id: id.clone(),
-                    kind: *ask_kind,
-                    title: title.clone(),
-                    facts: facts.clone(),
-                    choices: choices.clone(),
-                    waits: waits.clone(),
-                    tool_intent_id: tool_intent_id.clone(),
-                });
-            }
-            Record::Answer {
-                id, choice, text, ..
-            } => {
-                if let Some(open) = &matched_ask {
-                    if open.id == *id {
-                        return (
-                            Some(at),
-                            crate::clarify::format_answer_for_model(open, *choice, text),
-                        );
+struct ToolAnswers<'a> {
+    /// First tool intent ID for each tool call ID.
+    intent: HashMap<&'a str, &'a str>,
+    /// First tool result and its position in the region for each intent ID.
+    result: HashMap<&'a str, (usize, &'a str)>,
+    /// First recovered `ask_user` answer and its position for each intent ID.
+    fallback: HashMap<&'a str, (usize, String)>,
+}
+
+impl<'a> ToolAnswers<'a> {
+    fn of(after: &'a [Record]) -> Self {
+        let mut intent = HashMap::new();
+        let mut result = HashMap::new();
+        let mut fallback = HashMap::new();
+        let mut open: HashMap<&'a str, &'a str> = HashMap::new();
+        let mut latest_ask: HashMap<&'a str, OpenAsk> = HashMap::new();
+        for (at, record) in answers(after).enumerate() {
+            match record {
+                Record::Intent {
+                    id,
+                    effect: Effect::Tool(call),
+                } => {
+                    intent.entry(call.id.as_str()).or_insert(id.as_str());
+                }
+                Record::Receipt {
+                    id,
+                    outcome: Outcome::Tool(t),
+                    ..
+                } => {
+                    result
+                        .entry(id.as_str())
+                        .or_insert((at, t.content.as_str()));
+                }
+                Record::Ask {
+                    id,
+                    ask_kind,
+                    title,
+                    facts,
+                    choices,
+                    waits,
+                    tool_intent_id: Some(tid),
+                } => {
+                    open.insert(id.as_str(), tid.as_str());
+                    latest_ask.insert(
+                        tid.as_str(),
+                        OpenAsk {
+                            id: id.clone(),
+                            kind: *ask_kind,
+                            title: title.clone(),
+                            facts: facts.clone(),
+                            choices: choices.clone(),
+                            waits: waits.clone(),
+                            tool_intent_id: Some(tid.clone()),
+                        },
+                    );
+                }
+                Record::Answer {
+                    id, choice, text, ..
+                } => {
+                    if let Some(&tid) = open.get(id.as_str()) {
+                        if let Some(ask) = latest_ask.get(tid) {
+                            if ask.id == *id {
+                                fallback.entry(tid).or_insert_with(|| {
+                                    (
+                                        at,
+                                        crate::clarify::format_answer_for_model(ask, *choice, text),
+                                    )
+                                });
+                            }
+                        }
                     }
                 }
-            }
-            Record::Withdraw { id, why } => {
-                if let Some(open) = &matched_ask {
-                    if open.id == *id {
-                        return (
-                            Some(at),
-                            json!({"error": format!("stopped_by_owner: {why}")}).to_string(),
-                        );
+                Record::Withdraw { id, why } => {
+                    if let Some(&tid) = open.get(id.as_str()) {
+                        if let Some(ask) = latest_ask.get(tid) {
+                            if ask.id == *id {
+                                fallback.entry(tid).or_insert_with(|| {
+                                    (
+                                        at,
+                                        json!({"error": format!("stopped_by_owner: {why}")})
+                                            .to_string(),
+                                    )
+                                });
+                            }
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
+        }
+        Self {
+            intent,
+            result,
+            fallback,
         }
     }
-    (None, unknown())
+
+    fn answer(&self, call_id: &str) -> (Option<usize>, String) {
+        let Some(&intent) = self.intent.get(call_id) else {
+            return (
+                None,
+                json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string(),
+            );
+        };
+        if let Some(&(at, content)) = self.result.get(intent) {
+            return (Some(at), content.to_string());
+        }
+        if let Some((at, text)) = self.fallback.get(intent) {
+            return (Some(*at), text.clone());
+        }
+        (None, unknown())
+    }
 }
 
 /// The tool result for an action whose outcome was not recorded.
@@ -1318,9 +1362,10 @@ pub(crate) fn turns_for(
                 // would invalidate the provider's cache and Claude's reasoning.
                 tell_last(&mut out, asked.and_then(|a| a.params[LAST].as_str()));
                 out.push(Turn::Reply(m, asked));
-                let answers = m.tool_calls.iter();
-                out.extend(answers.map(|c| {
-                    let (at, whole) = tool_answer(&records[i + 1..], &c.id);
+                let tool_answers = ToolAnswers::of(&records[i + 1..]);
+                let calls = m.tool_calls.iter();
+                out.extend(calls.map(|c| {
+                    let (at, whole) = tool_answers.answer(&c.id);
                     let is_out = at.is_some_and(|at| i + 1 + at < short);
                     Turn::Answer(
                         c,
@@ -1981,5 +2026,163 @@ mod tests {
         assert!(deserialize_stamped(br#"{"at":0123,"kind":"say","text":"hello"}"#).is_err());
         assert!(deserialize_stamped(br#"{"kind":"say","text":"a","text":"b"}"#).is_err());
         assert!(deserialize_stamped(br#"{"at":"bad","at":1,"kind":"say","text":"hi"}"#).is_err());
+    }
+
+    fn tool_call(id: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "exec".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }
+    }
+
+    fn tool_intent_record(intent_id: &str, call_id: &str) -> Record {
+        Record::Intent {
+            id: intent_id.to_string(),
+            effect: Effect::Tool(tool_call(call_id)),
+        }
+    }
+
+    fn tool_receipt_record(intent_id: &str, content: &str) -> Record {
+        Record::Receipt {
+            id: intent_id.to_string(),
+            duration_ms: 1,
+            outcome: Outcome::Tool(ToolResult {
+                ran: true,
+                error: None,
+                content: content.to_string(),
+                used: None,
+            }),
+        }
+    }
+
+    fn ask(id: &str, tool_intent_id: &str) -> Record {
+        Record::Ask {
+            id: id.to_string(),
+            ask_kind: AskKind::Choice,
+            title: "Pick".to_string(),
+            facts: Vec::new(),
+            choices: vec![("A".to_string(), "a".to_string())],
+            waits: String::new(),
+            tool_intent_id: Some(tool_intent_id.to_string()),
+        }
+    }
+
+    // DESIGN.md JRN-01, JRN-02
+    #[test]
+    fn tool_answers_index_results_and_respect_answer_boundaries() {
+        let region = vec![
+            tool_intent_record("i1", "c1"),
+            tool_intent_record("i2", "c2"),
+            tool_intent_record("i3", "c3"),
+            tool_intent_record("i4", "c4"),
+            ask("q1", "i4"),
+            tool_receipt_record("i1", "one"),
+            tool_receipt_record("i2", "two"),
+        ];
+        let indexed = ToolAnswers::of(&region);
+        assert_eq!(indexed.answer("c1"), (Some(5), "one".to_string()));
+        assert_eq!(indexed.answer("c2"), (Some(6), "two".to_string()));
+        assert_eq!(indexed.answer("c3"), (None, unknown()));
+        assert_eq!(indexed.answer("c4"), (None, unknown()));
+        assert_eq!(
+            indexed.answer("missing"),
+            (
+                None,
+                json!({"error": crate::prompts::runtime::TOOL_NOT_RUN}).to_string()
+            )
+        );
+
+        // A message ends the answer region, so a receipt after it is not part of this response.
+        let bounded = vec![
+            tool_intent_record("i1", "c1"),
+            Record::say("next"),
+            tool_receipt_record("i1", "after"),
+        ];
+        assert_eq!(ToolAnswers::of(&bounded).answer("c1"), (None, unknown()));
+    }
+
+    // DESIGN.md JRN-02
+    #[test]
+    fn tool_answers_recover_ask_answers_and_withdrawals() {
+        let region = vec![
+            tool_intent_record("i1", "c1"),
+            ask("q1", "i1"),
+            Record::Answer {
+                id: "q1".to_string(),
+                choice: Some(0),
+                text: "A".to_string(),
+                granted: None,
+            },
+            tool_intent_record("i2", "c2"),
+            ask("q2", "i2"),
+            Record::Withdraw {
+                id: "q2".to_string(),
+                why: "stopped".to_string(),
+            },
+        ];
+        let indexed = ToolAnswers::of(&region);
+        let open = OpenAsk {
+            id: "q1".to_string(),
+            kind: AskKind::Choice,
+            title: "Pick".to_string(),
+            facts: Vec::new(),
+            choices: vec![("A".to_string(), "a".to_string())],
+            waits: String::new(),
+            tool_intent_id: Some("i1".to_string()),
+        };
+        assert_eq!(
+            indexed.answer("c1"),
+            (
+                Some(2),
+                crate::clarify::format_answer_for_model(&open, Some(0), "A")
+            )
+        );
+        assert_eq!(
+            indexed.answer("c2"),
+            (
+                Some(5),
+                json!({"error": "stopped_by_owner: stopped"}).to_string()
+            )
+        );
+
+        // A later Ask for the same intent replaces the earlier one, so an answer to the earlier
+        // question is ignored.
+        let replaced = vec![
+            tool_intent_record("i1", "c1"),
+            ask("q1", "i1"),
+            ask("q2", "i1"),
+            Record::Answer {
+                id: "q1".to_string(),
+                choice: None,
+                text: "old".to_string(),
+                granted: None,
+            },
+            Record::Answer {
+                id: "q2".to_string(),
+                choice: None,
+                text: "new".to_string(),
+                granted: None,
+            },
+        ];
+        let open = OpenAsk {
+            id: "q2".to_string(),
+            kind: AskKind::Choice,
+            title: "Pick".to_string(),
+            facts: Vec::new(),
+            choices: vec![("A".to_string(), "a".to_string())],
+            waits: String::new(),
+            tool_intent_id: Some("i1".to_string()),
+        };
+        assert_eq!(
+            ToolAnswers::of(&replaced).answer("c1"),
+            (
+                Some(4),
+                crate::clarify::format_answer_for_model(&open, None, "new")
+            )
+        );
     }
 }
