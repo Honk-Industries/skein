@@ -1565,33 +1565,52 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     {
         out.push(format!("{n}, which is metered, becomes the default model"));
     }
-    let mut paid_subagent_routes: Vec<String> = Vec::new();
-    for own in new.routes.iter().filter(|n| old.routes.contains(n)) {
-        let before = old.paid_subagents(config, own);
-        paid_subagent_routes.extend(
-            new.paid_subagents(config, own)
-                .into_iter()
-                .filter(|n| !before.contains(n)),
-        );
+    // Which models subagents can use depends on the model of the thread. A model that only the new
+    // role allows is compared with everything that the old role allowed.
+    let (mut starts, mut subagent_routes) = (false, Vec::new());
+    for own in &new.routes {
+        let before: Vec<String> = if old.routes.contains(own) {
+            old.subagent_routes(config, own)
+        } else {
+            let all = old.routes.iter();
+            all.flat_map(|own| old.subagent_routes(config, own))
+                .collect()
+        };
+        let after = new.subagent_routes(config, own);
+        starts |= before.is_empty() && !after.is_empty();
+        subagent_routes.extend(after.into_iter().filter(|n| !before.contains(n)));
     }
-    paid_subagent_routes.sort();
-    paid_subagent_routes.dedup();
-    if !paid_subagent_routes.is_empty() {
+    subagent_routes.sort();
+    subagent_routes.dedup();
+    if starts {
+        out.push("the model can start subagents".into());
+    }
+    let (metered, others): (Vec<String>, Vec<String>) = subagent_routes.into_iter().partition(paid);
+    if !metered.is_empty() {
         out.push(format!(
             "subagents can use {}, which is metered",
-            paid_subagent_routes.join(", ")
+            metered.join(", ")
         ));
+    }
+    // The routes that the new role adds are already listed above.
+    let others: Vec<String> = others
+        .into_iter()
+        .filter(|n| old.routes.contains(n))
+        .collect();
+    if !others.is_empty() {
+        out.push(format!("subagents can use {}", others.join(", ")));
     }
     let mut longer = |now: u64, then: u64, unit: &str| {
         if then > now {
             out.push(format!("a turn can take {then} {unit} instead of {now}"));
         }
     };
-    longer(
-        was.max_wall_seconds.div_ceil(60),
-        limits.max_wall_seconds.div_ceil(60),
-        "minutes",
-    );
+    let (now, then) = (was.max_wall_seconds, limits.max_wall_seconds);
+    if now % 60 == 0 && then % 60 == 0 {
+        longer(now / 60, then / 60, "minutes");
+    } else {
+        longer(now, then, "seconds");
+    }
     longer(
         was.max_requests.into(),
         limits.max_requests.into(),

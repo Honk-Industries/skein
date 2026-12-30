@@ -896,9 +896,10 @@ fn role_details_mark_settings_that_extend_permissions() {
         gains(&pays, "subagents", "auto").contains("subagents can use dear, which is metered"),
         "{pays}"
     );
-    assert!(
-        gains(&pays, "subagents", "dear").contains("metered")
-            && gains(&pays, "subagents", "plain").is_empty()
+    assert!(gains(&pays, "subagents", "dear").contains("metered"));
+    assert_eq!(
+        gains(&pays, "subagents", "plain"),
+        "the model can start subagents; subagents can use plain"
     );
     // The directory was not readable before. Web access is a separate permission, with and without
     // files.
@@ -2473,6 +2474,40 @@ fn preview_from_another_role_lists_only_increases() {
     // Models that only subagents can use are included.
     let led = adds("alone", "led");
     assert!(led.contains("subagents can use paid"), "{led}");
+    // So are subagents on routes that do not cost money, and a turn that is a few seconds longer.
+    let with = |routes: Value, subagents: Value, seconds: u32| {
+        json!({"routes": routes, "subagents": subagents, "system_prompt": "A.", "view": {"read": ["."]},
+            "limits": {"max_wall_seconds": seconds, "max_requests": 9, "max_tool_calls": 40}})
+        .to_string()
+    };
+    let both = json!(["plain", "deep"]);
+    home.user_config("roles/none.json", &with(both.clone(), json!([]), 601));
+    home.user_config("roles/one.json", &with(both.clone(), json!(["plain"]), 601));
+    home.user_config("roles/two.json", &with(both.clone(), both, 601));
+    home.user_config(
+        "roles/long.json",
+        &with(json!(["plain", "deep"]), json!([]), 660),
+    );
+    assert_eq!(
+        adds("none", "one"),
+        "the model can start subagents; subagents can use plain"
+    );
+    assert_eq!(adds("one", "two"), "subagents can use deep");
+    assert_eq!(adds("two", "none"), "");
+    assert_eq!(
+        adds("none", "long"),
+        "a turn can take 660 seconds instead of 601"
+    );
+    // Also if the roles have no model in common.
+    home.user_config(
+        "roles/other.json",
+        &with(json!(["paid"]), json!(["paid"]), 601),
+    );
+    let other = adds("one", "other");
+    assert!(
+        other.contains("subagents can use paid, which is metered"),
+        "{other}"
+    );
 
     for args in [
         &["role", "--preview", "--from", "missing", "wide"][..],
