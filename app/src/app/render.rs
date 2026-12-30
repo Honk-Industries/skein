@@ -618,6 +618,9 @@ impl App {
             ),
         );
         say(head_style, &confirm.permission_delta);
+        if let Some(route_notice) = &confirm.route_notice {
+            say(S::Need, route_notice);
+        }
         if !confirm.to_about.is_empty() {
             say(S::Dim, &confirm.to_about);
         }

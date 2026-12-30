@@ -183,7 +183,7 @@ fn encode(d: &PerformedAct) -> String {
         Act::Untell { id } => json!({"do": "untell", "of": id}),
         Act::Hurry { who } => json!({"do": "hurry", "who": who}),
         Act::Route { who, route, .. } => json!({"do": "route", "who": who, "text": route}),
-        Act::Role { role } => json!({"do": "role", "text": role}),
+        Act::Role { role, .. } => json!({"do": "role", "text": role}),
         Act::Effort { who, level } => json!({"do": "effort", "who": who, "text": level}),
         Act::Delegate { who, style } => {
             json!({"do": "delegate", "who": who, "text": style})
@@ -231,7 +231,10 @@ fn decode(line: &str) -> Option<PerformedAct> {
             route: s("text")?,
             effort: None,
         },
-        "role" => Act::Role { role: s("text")? },
+        "role" => Act::Role {
+            role: s("text")?,
+            persist: true,
+        },
         "effort" => Act::Effort {
             who: s("who")?,
             level: s("text")?,

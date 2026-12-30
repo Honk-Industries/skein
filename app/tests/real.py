@@ -3693,7 +3693,7 @@ def daily_driver(url):
               open(conf + "routes/fast.json", "w"))
     json.dump({"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True,
                "credential_file": "/nonexistent", "context_tokens": 200000,
-               "price": {"input_usd": 3.0, "output_usd": 15.0, "checked_on": "2026-12-01"}},
+               "price": {"input_usd": "3", "output_usd": "15", "checked_on": "2026-12-01"}},
               open(conf + "routes/paid-unready.json", "w"))
     json.dump({"routes": ["mock", "fast"], "system_prompt": "Be brief.", "view": {"read": ["."]}},
               open(conf + "roles/look.json", "w"))
@@ -3722,14 +3722,38 @@ def daily_driver(url):
     ok("the highlighted entry is the unready model", re.search(r"(?m)^› +paid-unready", t.screen()), t.screen())
     t.key("C-s", wait=0.4)
     ok("Ctrl-S refuses to bypass consent for a model the role doesn't allow",
-       "Allow paid-unready for role look with Enter first" in t.flat(), t.screen())
+       "Allow paid-unready for role look with Enter first" in t.flat() or "paid-unready is not usable yet" in t.flat(), t.screen())
+    # Ctrl-S also refuses to make an allowed metered route the default without permission confirmation.
+    json.dump(
+        {"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True, "provider_only": ["acme"],
+         "price": {"input_usd": "3", "output_usd": "15", "checked_on": "2026-12-01"}},
+        open(conf + "routes/paid-ok.json", "w"),
+    )
+    look_now = json.load(open(conf + "roles/look.json"))
+    look_now["routes"].append("paid-ok")
+    json.dump(look_now, open(conf + "roles/look.json", "w"))
+    t.key("Escape", wait=0.3)
+    t.key("M-m", wait=0.5)
+    t.type("paid-ok", wait=0.3)
+    t.key("C-s", wait=0.5)
+    ok("Ctrl-S refuses to make a metered route default without permission confirmation",
+       "adds permissions" in t.flat() and json.load(open(conf + "roles/look.json"))["routes"][0] == "fast", t.screen())
     t.key("Escape", wait=0.4)
     ok("closing the model menu keeps the draft", re.search(r"(?m)^% Keep this draft$", t.screen()), t.screen())
 
-    # 2. Role transitions: Shift-Tab on Start, a session-sticky role, and a confirmed fork.
+    # 2. Role transitions: Shift-Tab on Start (session-only, never leaks across restart),
+    # session-sticky role across new threads, and confirmed fork-escalation with stale-state guard.
     t.key("C-u", wait=0.2)
     t.key("BTab", wait=0.6)
     ok("Shift-Tab on Start selects the edit role and reports the change",
+       "role edit (changes files)" in t.flat(), t.screen())
+    t.close()
+    t = Window(h, desk=False)
+    t.until("What shall we do")
+    ok("fresh launch after Shift-Tab without starting returns to safe default role",
+       "role edit" not in t.flat(), t.screen())
+    t.key("BTab", wait=0.6)
+    ok("Shift-Tab re-selects edit for the active session",
        "role edit (changes files)" in t.flat(), t.screen())
     Model.replies[:] = ["Edited."]
     t.type("First edit work")
@@ -3758,6 +3782,17 @@ def daily_driver(url):
        "Role unchanged." in t.flat() and re.search(r"(?m)^% Apply the fix now$", t.screen())
        and listed() == before, t.screen())
     n = Model.asked
+    t.key("BTab", wait=0.6)
+    # Modifying target role on disk while the confirmation is open must block the fork.
+    edit_cfg = json.load(open(conf + "roles/edit.json"))
+    edit_cfg["web"] = True
+    json.dump(edit_cfg, open(conf + "roles/edit.json", "w"))
+    time.sleep(0.5)
+    t.key("Enter", wait=0.5)
+    ok("stale role change during Shift-Tab confirmation blocks the fork",
+       "Role edit changed since this confirmation was shown" in t.flat() and listed() == before, t.screen())
+    del edit_cfg["web"]
+    json.dump(edit_cfg, open(conf + "roles/edit.json", "w"))
     t.key("BTab", wait=0.6)
     time.sleep(0.5)
     t.key("Enter", wait=0.8)

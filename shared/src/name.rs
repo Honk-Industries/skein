@@ -102,15 +102,54 @@ pub const SKIP: &[&str] = &[
     "everything",
 ];
 
-/// Contraction tails and common source-file extensions skipped when substantive words exist.
+/// Common source-file extensions and path prefixes skipped when substantive words exist.
 const NOISE: &[&str] = &[
-    "s", "t", "rs", "ts", "tsx", "js", "jsx", "py", "md", "json", "toml", "txt", "sh", "go", "rb",
-    "yaml", "yml", "src",
+    "rs", "ts", "tsx", "js", "jsx", "py", "md", "json", "toml", "txt", "sh", "go", "rb", "yaml",
+    "yml", "src",
 ];
+
+/// Strip English apostrophe contractions (`let's` → `let`, `don't` → `don`) before tokenizing so
+/// standalone single-letter names such as `t/one` are preserved verbatim.
+fn strip_contractions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' || c == '\u{2019}' {
+            let rest: String = chars.clone().take(3).collect();
+            let drop_len = ["re", "ve", "ll"]
+                .iter()
+                .find(|s| {
+                    rest.starts_with(*s)
+                        && rest
+                            .chars()
+                            .nth(s.len())
+                            .is_none_or(|n| !n.is_alphanumeric())
+                })
+                .map(|s| s.len())
+                .or_else(|| {
+                    ["s", "t", "d", "m"]
+                        .iter()
+                        .find(|s| {
+                            rest.starts_with(*s)
+                                && rest.chars().nth(1).is_none_or(|n| !n.is_alphanumeric())
+                        })
+                        .map(|s| s.len())
+                });
+            if let Some(n) = drop_len {
+                for _ in 0..n {
+                    chars.next();
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// Convert to lowercase letters, digits and hyphens, because the result is used as a directory name.
 pub fn slug(text: &str, max: usize) -> String {
-    let text = text.to_lowercase();
+    let text = strip_contractions(&text.to_lowercase());
     let words: Vec<&str> = text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty() && w.is_ascii())
@@ -168,6 +207,7 @@ mod tests {
             "trace-background"
         );
         assert_eq!(slug("re-stored", 24), "re-stored");
+        assert_eq!(slug("t/one", 24), "t-one");
     }
 
     #[test]

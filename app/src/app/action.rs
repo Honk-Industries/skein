@@ -1244,18 +1244,18 @@ impl App {
                         "A subagent can't be archived separately from its lead.".into(),
                     );
                 }
-                if self.m.is_busy(&agent.who) || !self.m.asks_of(&agent.who).is_empty() {
-                    return (
-                        EnterAction::Nothing,
-                        format!("{} is still working or needs your answer.", agent.name),
-                    );
-                }
                 if agent.away {
                     return (
                         EnterAction::Act(Act::Unarchive {
                             who: agent.who.clone(),
                         }),
                         format!("Enter restores {} to the thread list.", agent.name),
+                    );
+                }
+                if self.m.is_busy(&agent.who) || !self.m.asks_of(&agent.who).is_empty() {
+                    return (
+                        EnterAction::Nothing,
+                        format!("{} is still working or needs your answer.", agent.name),
                     );
                 }
                 (

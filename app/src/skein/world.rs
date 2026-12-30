@@ -117,11 +117,13 @@ impl World for Skein {
                     act,
                 });
             }
-            Act::Role { role } => {
+            Act::Role { role, persist } => {
                 self.role = (role != self.default_role_name()).then(|| role.clone());
                 // A project role may be different or missing in the directory of the next thread, so it isn't
-                // saved.
-                let stays = |r: &&str| !self.roles.iter().any(|c| c.name == **r && c.project);
+                // saved. Session-only cycling (`persist == false`) clears `new.role` on disk so quitting
+                // before starting a thread never carries elevated roles into a fresh launch.
+                let stays =
+                    |r: &&str| *persist && !self.roles.iter().any(|c| c.name == **r && c.project);
                 keep(NEW_ROLE, self.role.as_deref().filter(stays).unwrap_or(""))?;
                 self.reload_new_thread_defaults(None);
                 return Ok(PerformedAct {

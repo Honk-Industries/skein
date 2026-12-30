@@ -26,6 +26,8 @@ fn item(name: &str) -> Item {
 fn describe_role_transition(
     from: Option<&Choice>,
     to: &Choice,
+    from_page: Option<&RolePage>,
+    to_page: Option<&RolePage>,
     folder: Option<&str>,
 ) -> (bool, String) {
     let from_files = from.and_then(|r| r.files);
@@ -34,16 +36,51 @@ fn describe_role_transition(
     let from_search = from.is_some_and(|r| r.search);
     let where_text = folder.map_or(String::new(), |f| format!(" in {f}"));
     let mut gained = Vec::new();
-    if to_files.is_some_and(Files::can_change) && !from_files.is_some_and(Files::can_change) {
-        gained.push(format!("grants write access to files{where_text}"));
-    } else if to_files == Some(Files::Read) && from_files == Some(Files::None) {
-        gained.push(format!("grants read access to files{where_text}"));
+    match (from_files, to_files) {
+        (Some(Files::Change), Some(Files::Change)) => {}
+        (Some(Files::ChangeElsewhere), Some(Files::Change)) => {
+            gained.push(format!("grants write access to files{where_text}"));
+        }
+        (_, Some(Files::Change | Files::ChangeElsewhere)) => {
+            gained.push(format!("grants write access to files{where_text}"));
+        }
+        (None | Some(Files::None), Some(Files::Read)) => {
+            gained.push(format!("grants read access to files{where_text}"));
+        }
+        _ => {}
     }
     if to.web && !from_web {
         gained.push("grants web page access".into());
     }
     if to.search && !from_search {
         gained.push("grants web search access".into());
+    }
+    if let (Some(fp), Some(tp)) = (from_page, to_page) {
+        fn setting_val<'a>(page: &'a RolePage, key: &str) -> &'a str {
+            page.settings
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.current_value.as_str())
+                .unwrap_or("")
+        }
+        for (key, label) in [
+            ("mcp", "MCP servers"),
+            ("tools", "custom tools"),
+            ("clarify", "clarification prompts"),
+            ("delegate_roles", "specialist delegation"),
+            ("routes", "allowed routes"),
+            ("minutes", "time limit"),
+            ("requests", "request limit"),
+            ("commands", "command limit"),
+            ("warn", "warning threshold"),
+            ("stop", "stopping threshold"),
+        ] {
+            let old_v = setting_val(fp, key);
+            let new_v = setting_val(tp, key);
+            if old_v != new_v && !new_v.is_empty() && new_v != "none" && new_v != "off" {
+                gained.push(format!("{label}: {new_v}"));
+            }
+        }
     }
     if !gained.is_empty() {
         return (true, format!("Permission increase: {}.", gained.join("; ")));
@@ -834,17 +871,12 @@ impl App {
     }
 
     /// Make an already-allowed route the default lead model of the active role (`Ctrl-S` in `/model`).
-    /// Never bypasses permission confirmation for routes the role does not allow yet.
+    /// Re-verifies current role routes and runs `preview_role` so stale menus or metered-default
+    /// permission increases never bypass confirmation.
     fn set_default_model_for_role(&mut self, route: &str, has_trouble: bool) {
         let role = self.granting_role.clone();
         if role.is_empty() {
             self.note = Some("Default model cannot be changed here.".into());
-            return;
-        }
-        if self.disallowed_models.iter().any(|c| c.name == route) {
-            self.note = Some(format!(
-                "Allow {route} for role {role} with Enter first, then Ctrl-S to set it as default."
-            ));
             return;
         }
         if has_trouble {
@@ -853,7 +885,62 @@ impl App {
         }
         let who = self.model_of().map_or(String::new(), |a| a.who.clone());
         let folder = self.folder_of(self.destination().who());
+        // Refresh current routes so a route removed after the menu opened cannot be re-authorized.
+        match self.world.load_model_menu(&who) {
+            Ok((disallowed, granting)) => {
+                self.disallowed_models = disallowed;
+                self.granting_role = granting;
+            }
+            Err(error) => {
+                self.note = Some(error);
+                return;
+            }
+        }
+        let allowed_routes = self.world.routes(&who);
+        let target_route = allowed_routes
+            .iter()
+            .find(|c| c.name == route && c.trouble.is_none())
+            .cloned();
+        if target_route.is_none() || self.disallowed_models.iter().any(|c| c.name == route) {
+            let items = self.models();
+            if let Some(menu) = self.menus.last_mut() {
+                menu.items = items;
+                menu.go_to(route);
+            }
+            self.note = Some(format!(
+                "Allow {route} for role {} with Enter first, then Ctrl-S to set it as default.",
+                self.granting_role
+            ));
+            return;
+        }
+        let role = self.granting_role.clone();
+        let current_default_metered = allowed_routes.first().is_some_and(|c| c.metered);
+        if target_route.as_ref().is_some_and(|c| c.metered) && !current_default_metered {
+            self.note = Some(format!(
+                "Setting metered route {route} as default adds permissions (new threads spend money by default). Use /role {role} → Lead model to confirm."
+            ));
+            return;
+        }
         let change = format!("default={route}");
+        match self.world.preview_role(
+            &role,
+            folder.as_deref(),
+            std::slice::from_ref(&change),
+            false,
+        ) {
+            Ok(preview) if !preview.adds_permissions.is_empty() => {
+                let added = preview.adds_permissions.join("; ");
+                self.note = Some(format!(
+                    "Setting {route} as default adds permissions ({added}). Use /role {role} → Lead model to confirm."
+                ));
+                return;
+            }
+            Err(error) => {
+                self.note = Some(error);
+                return;
+            }
+            Ok(_) => {}
+        }
         if let Err(error) = self
             .world
             .set_role(&role, folder.as_deref(), None, &[change])
@@ -1188,7 +1275,10 @@ impl App {
                 role: Some(role.into()),
                 before: None,
             },
-            None => Act::Role { role: role.into() },
+            None => Act::Role {
+                role: role.into(),
+                persist: true,
+            },
         };
         match self.act(act) {
             Some(Act::Fork { name, .. }) => {
@@ -1264,6 +1354,7 @@ impl App {
                 if self
                     .act(Act::Role {
                         role: next.name.clone(),
+                        persist: false,
                     })
                     .is_some()
                 {
@@ -1352,16 +1443,71 @@ impl App {
             None => candidates[0].clone(),
         };
         let from_choice = all.iter().find(|r| r.name == from_role);
-        let (escalates, permission_delta) =
-            describe_role_transition(from_choice, &target, self.world.folder().as_deref());
+        let thread_folder = self.folder_of(Some(who));
+        let display_folder = thread_folder.clone().or_else(|| self.world.folder());
+        let from_page = self
+            .world
+            .role_page(&from_role, thread_folder.as_deref())
+            .ok();
+        let to_page = self
+            .world
+            .role_page(&target.name, thread_folder.as_deref())
+            .ok();
+        let (mut escalates, permission_delta) = describe_role_transition(
+            from_choice,
+            &target,
+            from_page.as_ref(),
+            to_page.as_ref(),
+            display_folder.as_deref(),
+        );
+        // Explicitly disclose if the thread's current route is not allowed by the target role so the
+        // user never consents without seeing a route change.
+        let current_route = agent
+            .route
+            .split([',', '·'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let route_notice = to_page.as_ref().and_then(|tp| {
+            let routes_setting = tp.settings.iter().find(|s| s.key == "routes")?;
+            let allowed: Vec<&str> = routes_setting
+                .choices
+                .iter()
+                .filter(|c| c.on)
+                .map(|c| c.value.as_str())
+                .collect();
+            if current_route.is_empty()
+                || allowed.is_empty()
+                || allowed.contains(&current_route.as_str())
+            {
+                return None;
+            }
+            escalates = true;
+            let fallback = tp
+                .settings
+                .iter()
+                .find(|s| s.key == "default")
+                .map(|s| s.current_value.as_str())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(allowed[0]);
+            Some(format!(
+                "Route change: {current_route} is not allowed by role {}; fork will use {fallback}.",
+                target.name
+            ))
+        });
+        let thread_records = self.world.fact(who).map(|f| f.records);
         self.role_switch_confirm = Some(RoleSwitchConfirm {
             who: who.to_string(),
             from_role,
             to_role: target.name,
             to_about: target.about,
             permission_delta,
+            route_notice,
             escalates,
             thread_entries: agent.entries.len(),
+            thread_records,
+            to_role_snapshot: to_page.map(|p| p.settings),
             shown_at: Instant::now(),
             fits: false,
         });
@@ -1395,13 +1541,37 @@ impl App {
                     self.role_switch_confirm = Some(confirm);
                     return;
                 }
+                // Re-read current thread state and target role settings from disk so consent applies
+                // strictly to the displayed thread state and role settings.
+                if self.world.refreshed_at().is_some() {
+                    self.update_state(Some(&confirm.who));
+                }
+                let thread_folder = self.folder_of(Some(&confirm.who));
+                if let Some(expected_settings) = &confirm.to_role_snapshot {
+                    match self
+                        .world
+                        .role_page(&confirm.to_role, thread_folder.as_deref())
+                    {
+                        Ok(current_page) if current_page.settings == *expected_settings => {}
+                        _ => {
+                            self.note = Some(format!(
+                                "Role {} changed since this confirmation was shown. Press Shift-Tab to review again.",
+                                confirm.to_role
+                            ));
+                            return;
+                        }
+                    }
+                }
                 let Some(agent) = self.m.get(&confirm.who) else {
                     self.note = Some(format!("{} no longer exists.", confirm.who));
                     return;
                 };
+                let records_changed = confirm.thread_records.is_some()
+                    && self.world.fact(&confirm.who).map(|f| f.records) != confirm.thread_records;
                 if agent.busy()
                     || agent.ask.is_some()
                     || agent.entries.len() != confirm.thread_entries
+                    || records_changed
                 {
                     self.note = Some(format!(
                         "{} changed since this confirmation was shown. Press Shift-Tab to review again.",
@@ -2017,22 +2187,22 @@ mod tests {
             reach: "no files".into(),
             ..Choice::default()
         };
-        let (esc, msg) = describe_role_transition(Some(&look), &edit, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&look), &edit, None, None, Some("~/work"));
         assert!(esc, "look -> edit must flag escalation: {msg}");
         assert!(
             msg.contains("write access") && msg.contains("~/work"),
             "{msg}"
         );
 
-        let (esc, msg) = describe_role_transition(Some(&talk), &look, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&talk), &look, None, None, Some("~/work"));
         assert!(esc, "talk -> look must flag escalation: {msg}");
         assert!(msg.contains("read access"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&edit), &look, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&edit), &look, None, None, Some("~/work"));
         assert!(!esc, "edit -> look narrows permissions: {msg}");
         assert!(msg.contains("read-only"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&look), &talk, Some("~/work"));
+        let (esc, msg) = describe_role_transition(Some(&look), &talk, None, None, Some("~/work"));
         assert!(!esc, "look -> talk narrows permissions: {msg}");
         assert!(msg.contains("Removes file access"), "{msg}");
     }

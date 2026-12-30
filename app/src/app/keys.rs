@@ -806,7 +806,10 @@ impl App {
                     Some(idx) => Some((&fits[idx][..], true)),
                     None if fits.len() == 1 => Some((&first[..], true)),
                     None if same > start.len() => Some((&first[..same], false)),
-                    None => Some((&first[..], true)),
+                    None => {
+                        self.selected_index = Some(0);
+                        None
+                    }
                 };
                 if let Some((replacement, whole)) = pick {
                     let editor = self.editor();

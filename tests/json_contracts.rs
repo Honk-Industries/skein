@@ -282,6 +282,7 @@ fn route_choice(value: &Value, what: &str) {
             ("model", "string|null"),
             ("payer", "string|null"),
             ("metered", "boolean"),
+            ("context_tokens", "integer|null"),
             ("add", "string|null"),
             ("only_effort", "boolean"),
             ("source", "string"),

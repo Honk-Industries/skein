@@ -2514,8 +2514,12 @@ fn fill_route_metadata(out: &mut Value, raw: &Value) {
         Some("subscription") => Some("ChatGPT plan".to_string()),
         Some("local") => Some("this computer".to_string()),
         Some("metered") => {
-            let input = raw["price"]["input_usd"].as_f64();
-            let output = raw["price"]["output_usd"].as_f64();
+            let input = raw["price"]["input_usd"]
+                .as_str()
+                .filter(|s| skein::price::picos(s).is_some());
+            let output = raw["price"]["output_usd"]
+                .as_str()
+                .filter(|s| skein::price::picos(s).is_some());
             match (input, output) {
                 (Some(i), Some(o)) => Some(format!("${i} in, ${o} out")),
                 _ => Some("metered, price unknown".to_string()),
@@ -3083,7 +3087,7 @@ mod tests {
             "model": "anthropic/claude-sonnet",
             "billing": "metered",
             "context_tokens": 200_000,
-            "price": {"input_usd": 3.0, "output_usd": 15.0}
+            "price": {"input_usd": "3", "output_usd": "15"}
         });
         fill_route_metadata(&mut out, &raw);
         assert_eq!(out["model"], "anthropic/claude-sonnet");

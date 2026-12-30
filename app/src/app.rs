@@ -315,8 +315,11 @@ pub(super) struct RoleSwitchConfirm {
     pub to_role: String,
     pub to_about: String,
     pub permission_delta: String,
+    pub route_notice: Option<String>,
     pub escalates: bool,
     pub thread_entries: usize,
+    pub thread_records: Option<u64>,
+    pub to_role_snapshot: Option<Vec<Setting>>,
     pub shown_at: Instant,
     pub fits: bool,
 }

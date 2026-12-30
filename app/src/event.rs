@@ -262,9 +262,11 @@ pub enum Act {
         route: String,
         effort: Option<String>,
     },
-    /// Set the role of the next new thread.
+    /// Set the role of the next new thread. `persist`: store in `new.role` across restarts before
+    /// the thread starts (`false` keeps quick Shift-Tab cycling strictly session-scoped).
     Role {
         role: String,
+        persist: bool,
     },
     /// Pin an effort for the thread, or remove the pin with `default`.
     Effort {
