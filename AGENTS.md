@@ -57,22 +57,11 @@ areas.
 - `art/` contains documentation screenshots and their source art.
 - `skein.1`, `_skein`, and `skein.bash` are the manual and shell completions.
 
-Use Rust for shipped programs, libraries, and native tests. Use POSIX `sh` for
-process orchestration and system utilities, not for parsing JSON, checksums,
-TOML, or archive metadata. Use Python for development tools only where its
-standard library provides a material advantage; installed products must not
-require Python. Use another language only where the operating system interface
-justifies it, such as the test-only Mach probe in `tests/fixtures/`.
-
+Directory placement, language selection, naming, fixture rules, generated
+artifacts, and commit atomicity are defined in [docs/style.md](docs/style.md).
 Each responsibility has one authoritative implementation. Do not add
 miscellaneous utility directories, duplicated helpers, compatibility wrappers,
-or speculative abstractions. A new directory or file needs a clear purpose and
-an owner. Prefer established Cargo and Unix conventions.
-
-Experiments stay outside tracked source or in an ignored scratch area. Generated
-build output, release archives, logs, and temporary files are never committed.
-A fixture or generated document is committed only when it is an input to the
-repository, such as a compatibility fixture or documentation screenshot.
+or speculative abstractions.
 
 ## Engineering
 
@@ -130,26 +119,14 @@ the user interface, `docs/json.md` defines machine contracts, `docs/style.md`
 defines writing and code conventions, and `docs/design/` records history. Link
 to an authoritative rule instead of copying it.
 
-## Tests and fixtures
-
-Use unit tests beside the code they test, integration tests in `tests/`, and
-acceptance tests in `scripts/` when a real PTY, archive, or release boundary is
-required. Use `scripts/measure.sh` for advisory performance measurements.
-
-Tests use loopback mocks only and must not contact real providers or spend
-money. The simulated web hook is compiled only into debug builds; release
-acceptance tests must not depend on it. Add regression tests for fixes and
-preserve tests of guarantees. Cite the relevant ID above each guarantee test,
-for example `// DESIGN.md WEB-04`. Use `#` for Python tests.
-
-Keep generic temporary-directory, process, and loopback HTTP helpers in
-`tests/support/`. Keep protocol-specific mocks local. Put shared fixture data
-and probes in `tests/fixtures/`. Do not add ignored tests. Test scaling when
-work depends on input size or collection cardinality; prefer deterministic
-operation counts over wall-clock assertions. Measure performance changes
-against a representative baseline.
-
 ## Verification
+
+Follow the test, fixture, and mock conventions in [docs/style.md](docs/style.md).
+Add regression tests for fixes and preserve tests of guarantees. Cite the
+relevant ID above each guarantee test, for example `// DESIGN.md WEB-04`. Use
+`#` for Python tests. Tests use loopback mocks only and must not contact real
+providers or spend money. The simulated web hook is compiled only into debug
+builds; release acceptance tests must not depend on it.
 
 Before a push or milestone, run the checks for each affected area. For ordinary
 pushes, choose equivalent checks if needed and reuse results only for unchanged
@@ -215,14 +192,7 @@ restrictions, process termination, session isolation, and subscription billing.
 
 ## Commits and review
 
-Keep each commit focused on one behavior. Include the tests for a behavior in
-the same commit. Separate editorial, formatting, and pure-move changes from
-behavior changes. A commit must build and pass its affected checks so that the
-history is bisectable. Inspect `git diff --cached` before every commit.
-
-Add or change a dependency and `Cargo.lock` in the same commit with the
-required approval. Never commit credentials, personal information, private
-paths, raw reviews, transcripts, handoff notes, or generated scratch output.
+Follow the commit rules in [docs/style.md](docs/style.md).
 
 Before pushing changes to security boundaries, permissions, credentials,
 accounting, or persistent storage, obtain independent review. Also require
