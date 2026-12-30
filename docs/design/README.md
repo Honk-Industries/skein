@@ -15,5 +15,6 @@ These documents explain why Skein is built the way it is: the problems, the alte
 | [Distribution](distribution.md) | Archives, platforms, and signing |
 | [Rejected alternatives](alternatives.md) | What was left out and why |
 | [Lessons](lessons.md) | Defects found during development and their common causes |
+| [Performance](performance.md) | Complexity review, landed optimizations, and remaining opportunities |
 
 Most of the core design work was recorded between 2026-12-23 and 2026-12-28. Measurements were taken on one Apple Silicon MacBook Pro (M5 Pro, macOS 27) unless stated otherwise. Each statement about an external tool or service reflects that tool's or service's documentation or behavior when it was checked.
