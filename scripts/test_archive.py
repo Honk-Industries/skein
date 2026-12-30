@@ -80,6 +80,24 @@ def check(archive):
         )
         version = re.match(r"skein-([\d.]+)-", archive.name)[1]
         ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
+        ok(
+            "the archive contains no Python helper or script",
+            not any(p.suffix == ".py" for p in local.rglob("*")) and not (local / "bin/skein-login").exists(),
+        )
+        empty_bin = home / "empty-bin"
+        empty_bin.mkdir()
+        no_python = subprocess.run(
+            [local / "bin/skein", "-V"],
+            cwd=home,
+            env={"HOME": str(home), "PATH": str(empty_bin), "TERM": "xterm"},
+            capture_output=True,
+            text=True,
+        )
+        ok(
+            "the installed CLI runs without Python on PATH",
+            no_python.returncode == 0 and no_python.stdout == f"skein {version}\n",
+            no_python.stderr,
+        )
         ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
         ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
         code, out, err = skein("ask", "Hello?")

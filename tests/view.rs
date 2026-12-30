@@ -441,7 +441,7 @@ fn probe() -> &'static Path {
     BUILT.get_or_init(|| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("view-probe");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("p.c"), include_str!("view_probe.c")).unwrap();
+        fs::write(dir.join("p.c"), include_str!("fixtures/view_probe.c")).unwrap();
         let built = Command::new("cc")
             .args(["-w", "-o"])
             .args([dir.join("p"), dir.join("p.c")])
