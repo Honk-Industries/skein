@@ -187,7 +187,7 @@ pub struct PlanModel {
     pub source: Source,
 }
 
-/// The built-in models, followed by the others that were reported for the user's account, the current ones
+/// The built-in models, followed by the models reported for the user's account, the current models
 /// first.
 pub fn plan_models(saved: &SavedModels) -> Vec<PlanModel> {
     let of = |model: &str| saved.get(&SubscriptionService::of(model));

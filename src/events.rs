@@ -1,7 +1,7 @@
 //! The events that user interfaces receive about a thread.
 //!
-//! Records contain what was stored. Events describe what it means: who pays, what a response cost, whether
-//! something was lost, whether the work has ended and why. This is determined only here.
+//! Records contain what was stored. Events describe the meaning of each record: who pays, the cost of a
+//! response, whether something was lost, whether the work has ended and why. The meaning is determined only here.
 //!
 //! Each line contains the protocol version, the thread and the number of the record from which the event was
 //! derived. A client that specifies the last number it received gets all later events. Lines without a number

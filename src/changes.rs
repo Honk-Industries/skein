@@ -1168,7 +1168,7 @@ fn first_words(text: &str) -> String {
     out
 }
 
-/// The last turn that changed anything and wasn't undone or, if there is none, the one that was undone last.
+/// The last turn that changed anything and was not undone. If there is none, the turn that was undone last.
 /// `folder`: the thread's directory.
 pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
     #[derive(Default)]
@@ -1335,7 +1335,7 @@ impl Work {
         })
     }
 
-    /// Identifies the change, so that undo can be limited to the one that the user has seen.
+    /// Identifies the change, so that undo can be limited to the change that the user has seen.
     pub fn id(&self) -> &str {
         self.commands.last().map_or("", String::as_str)
     }

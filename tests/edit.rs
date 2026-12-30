@@ -1458,7 +1458,7 @@ fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
     );
 }
 
-/// A role that can read the directory, in addition to the one that can change it.
+/// A role that can read the directory, in addition to the role that can change it.
 fn only_reads(home: &Home, routes: &[&str]) {
     let role = json!({"routes": routes, "view": {"read": ["."]}}).to_string();
     fs::write(home.0.join(".config/skein/roles/look.json"), role).unwrap();

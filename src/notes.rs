@@ -2,9 +2,9 @@
 //! stored in a separate file until the worker reads it between two steps.
 //!
 //! No lock is needed. After storing a message, the sender checks whether there still is a worker, and the
-//! worker checks for messages once more after releasing the thread, so at least one of them notices the
-//! other. A message is claimed by renaming its file, which only one process can do, so it is either read or
-//! withdrawn.
+//! worker checks for messages once more after releasing the thread. Either the sender finds that no worker
+//! remains, or the worker finds the message. A message is claimed by renaming its file, which only one
+//! process can do, so it is either read or withdrawn.
 
 use crate::durability::{plain_file, random_hex};
 use crate::journal::{Speaker, Thread};

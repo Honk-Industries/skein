@@ -499,7 +499,7 @@ fn launchd_is_inaccessible() {
         "{inside}"
     );
     // `launchctl` uses only one of the ports that a process inherits. A process that forks loses some of the
-    // others, so the program replaces the shell.
+    // inherited ports, so the program replaces the shell.
     let ports = format!("exec {}/p ports", probe().display());
     assert_ne!(
         outside(&ports),

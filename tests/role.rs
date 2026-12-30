@@ -1432,7 +1432,7 @@ fn json_settings_can_be_edited_directly() {
     );
     assert_eq!(read("review.json").unwrap(), before);
     assert!(fs::read_to_string(&kept).unwrap().contains("web"));
-    // The same applies if the editor fails after saving.
+    // An edit that adds the web permission is also rejected if the editor fails after saving.
     fs::remove_file(&kept).unwrap();
     let o = edit(&format!("f() {{ {web} \"$1\"; false; }}; f"), &["review"]);
     assert!(!o.status.success() && read("review.json").unwrap() == before);

@@ -395,7 +395,7 @@ fn thread_name_comes_from_the_question_or_the_user() {
         "skein: thread mine already exists; try: skein show mine\n"
     );
     let sent = seen.lock().unwrap().len();
-    // The same question with the same name is an error by the user, not a retry by the application.
+    // Asking the same question with the same thread name is a user error, not a retry by the application.
     assert_eq!(
         home.skein(&["ask", "-n", "mine", "q"]).status.code(),
         Some(2)

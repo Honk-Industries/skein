@@ -957,7 +957,8 @@ fn sigkill_at_every_step_is_recoverable() {
         .concat();
         run_skein(&all)
     };
-    // The step, whether commands are used, what had been sent, what is uncertain, and what is recorded.
+    // Each case gives the step name, whether the step uses commands, the number of requests sent, the
+    // uncertain operation, and the recorded event kinds.
     let one = ["open", "say", "model_intent"];
     let two = [&one[..], &["model_receipt", "tool_intent"]].concat();
     for (step, commands, sent, doubt, known) in [

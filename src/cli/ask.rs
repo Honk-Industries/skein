@@ -95,7 +95,7 @@ struct Plan {
     seen: Option<Terms>,
     /// The number of records when the plan was made.
     after: u64,
-    /// The same request was already recorded, so there is nothing to do.
+    /// Set when this request has already been recorded, so there is nothing to do.
     taken: bool,
     /// The provider, if it hasn't received this thread before but others have.
     new_provider: Option<String>,
