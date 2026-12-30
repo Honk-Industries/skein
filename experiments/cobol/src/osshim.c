@@ -560,6 +560,155 @@ int sp_file_size(const char *path, int *len, long long *size_out) {
     return rc;
 }
 
+/* Whether lstat(2) succeeds for path, including dangling symlinks. */
+int sp_lstat_exists(const char *path, int *path_len, int *exists) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    struct stat st;
+    *exists = lstat(p, &st) == 0 ? 1 : 0;
+    free(p);
+    return 0;
+}
+
+/*
+ * Role text reader. kind: 0 = user/built-in path (follows symlinks, opens
+ * with O_NONBLOCK), 1 = project role (openat chain rejecting symlinks at
+ * .skein, roles and the file). status: 0 ok, 1 missing, 2 symlink,
+ * 3 not regular, 4 too large, 5 I/O error (errno_out set).
+ */
+static int role_open_error(const char *full, int err, int *status_out,
+                           int *errno_out) {
+    if (err == ELOOP || err == ENOTDIR || err == EMLINK) {
+        *status_out = 2;
+        return 0;
+    }
+    if (err == ENOENT) {
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            *status_out = 1;
+            return 0;
+        }
+    }
+    *status_out = 5;
+    *errno_out = err;
+    return 0;
+}
+
+static int role_finish_fd(int fd, char *buf, int max, int *len_out,
+                          int *status_out, int *errno_out) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        *status_out = 5; *errno_out = errno; close(fd); return 0;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        *status_out = 3; close(fd); return 0;
+    }
+    int total = 0;
+    while (total < max) {
+        ssize_t n = read(fd, buf + total, (size_t)(max - total));
+        if (n > 0) { total += (int)n; continue; }
+        if (n == 0) break;
+        if (errno == EINTR) continue;
+        *status_out = 5; *errno_out = errno; close(fd); return 0;
+    }
+    if (total == max) {
+        char extra;
+        for (;;) {
+            ssize_t n = read(fd, &extra, 1);
+            if (n > 0) { *status_out = 4; close(fd); return 0; }
+            if (n == 0) break;
+            if (errno == EINTR) continue;
+            *status_out = 5; *errno_out = errno; close(fd); return 0;
+        }
+    }
+    close(fd);
+    *len_out = total;
+    *status_out = 0;
+    return 0;
+}
+
+static int role_open_project(const char *full, int *status_out,
+                             int *errno_out, int *fd_out) {
+    size_t len = strlen(full);
+    char *p = malloc(len + 1);
+    char *fullz = malloc(len + 1);
+    if (!p || !fullz) { free(p); free(fullz); *status_out = 5; *errno_out = ENOMEM; return 0; }
+    memcpy(p, full, len + 1);
+    memcpy(fullz, full, len + 1);
+    ssize_t s0 = -1, s1 = -1, s2 = -1;
+    int comps = 0;
+    for (ssize_t i = (ssize_t)len - 1; i >= 0; i--) {
+        if (p[i] != '/') continue;
+        if (i == (ssize_t)len - 1) continue;
+        if (comps == 0) { s2 = i; comps = 1; }
+        else if (comps == 1) { s1 = i; comps = 2; }
+        else if (comps == 2) { s0 = i; comps = 3; break; }
+    }
+    if (comps < 3 || s0 < 0 || s1 < 0 || s2 < 0) {
+        *status_out = 5; *errno_out = EINVAL;
+        free(p); free(fullz); return 0;
+    }
+    char *c3 = p + s2 + 1;
+    p[s2] = 0;
+    char *c2 = p + s1 + 1;
+    p[s1] = 0;
+    char *c1 = p + s0 + 1;
+    p[s0] = 0;
+    const char *above = (s0 == 0) ? "/" : p;
+    int at = open(above, O_RDONLY | O_CLOEXEC);
+    if (at < 0) {
+        int e = errno;
+        role_open_error(fullz, e, status_out, errno_out);
+        free(p); free(fullz); return 0;
+    }
+    const char *steps[3] = { c1, c2, c3 };
+    for (int i = 0; i < 3; i++) {
+        int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+        if (i < 2) flags |= O_DIRECTORY;
+        int fd = openat(at, steps[i], flags);
+        if (fd < 0) {
+            int e = errno;
+            close(at);
+            role_open_error(fullz, e, status_out, errno_out);
+            free(p); free(fullz); return 0;
+        }
+        close(at);
+        at = fd;
+    }
+    free(p); free(fullz);
+    *status_out = 0;
+    *fd_out = at;
+    return 0;
+}
+
+int sp_read_role_text(const char *path, int *path_len, char *buf, int *max,
+                      int *len_out, int *status_out, int *errno_out, int *kind) {
+    *len_out = 0;
+    *status_out = 0;
+    *errno_out = 0;
+    char *full = malloc((size_t)*path_len + 1);
+    if (!full) { *status_out = 5; *errno_out = ENOMEM; return 0; }
+    memcpy(full, path, (size_t)*path_len); full[*path_len] = 0;
+    int fd = -1;
+    if (*kind == 1) {
+        role_open_project(full, status_out, errno_out, &fd);
+        free(full);
+        if (*status_out != 0) return 0;
+    } else {
+        fd = open(full, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            int e = errno;
+            role_open_error(full, e, status_out, errno_out);
+            free(full);
+            return 0;
+        }
+        free(full);
+    }
+    if (*max < 0) { close(fd); *status_out = 5; *errno_out = EINVAL; return 0; }
+    return role_finish_fd(fd, buf, *max, len_out, status_out, errno_out);
+}
+
 /* Verified library SHA-256 (CommonCrypto) for journal integrity checks. */
 int sp_sha256(const char *prefix, int *prefix_len,
               const char *data, int *data_len, char *out_hex) {

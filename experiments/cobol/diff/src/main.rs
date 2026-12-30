@@ -441,6 +441,119 @@ fn main() {
             let (result, requests, searches) = subagents::send(&jobs, maxc);
             println!("{}", json!({"content": result.content, "error": result.error, "ran": result.ran, "requests": requests, "searches": searches}));
         }
+        Some("check-name") => {
+            let what = &args[2];
+            let name = &args[3];
+            let out = match skein::role::check_name(what, name) {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            println!("{}", out);
+        }
+        Some("role-open") => {
+            let config = Path::new(&args[2]);
+            let name = &args[3];
+            let here = Path::new(&args[4]);
+            let out = match skein::role::open(config, name, here) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok(r) => {
+                    let (view, limits, stop, subagents) = r.parts();
+                    let view_json = view.map(|v| json!({
+                        "read": v.read,
+                        "write": v.write,
+                        "timeout_seconds": v.timeout_seconds,
+                        "max_output_bytes": v.max_output_bytes,
+                    }));
+                    let limits_json = json!({
+                        "max_requests": limits.max_requests,
+                        "max_tool_calls": limits.max_tool_calls,
+                        "max_wall_seconds": limits.max_wall_seconds,
+                        "max_subagent_requests": limits.max_subagent_requests,
+                        "max_searches": limits.max_searches,
+                        "max_subagent_concurrency": limits.max_subagent_concurrency,
+                    });
+                    let stop_json = json!({
+                        "warn_usd": stop.warn_usd,
+                        "stop_usd": stop.stop_usd,
+                    });
+                    let files: Vec<String> = r.files.iter()
+                        .map(|p| p.to_string_lossy().into_owned()).collect();
+                    let origin = r.origin();
+                    let from = serde_json::to_value(r.from).unwrap();
+                    json!({
+                        "ok": true,
+                        "role": {
+                            "from": from,
+                            "like": r.like,
+                            "files": files,
+                            "about": r.about,
+                            "routes": r.routes,
+                            "preferred_model": r.preferred_model,
+                            "effort": r.effort,
+                            "delegate_roles": r.delegate_roles,
+                            "auto_delegate": r.auto_delegate,
+                            "delegation": r.delegation,
+                            "allow_project_roles": r.allow_project_roles,
+                            "web": r.web,
+                            "search": r.search,
+                            "clarify": r.clarify,
+                            "mcp": r.mcp,
+                            "tools": r.tools,
+                            "tool_guidance": r.tool_guidance,
+                            "system_prompt": r.system_prompt,
+                            "own_prompt": r.own_prompt,
+                            "view": view_json,
+                            "limits": limits_json,
+                            "stop": stop_json,
+                            "subagents": subagents,
+                            "can_start_subagents": r.can_start_subagents(),
+                            "origin": origin,
+                        }
+                    })
+                }
+            };
+            println!("{}", out);
+        }
+        Some("role-list") => {
+            let config = Path::new(&args[2]);
+            let here = Path::new(&args[3]);
+            let user = skein::role::user_roles(config);
+            let all = skein::role::all(config, here);
+            let mut names: Vec<String> = Vec::new();
+            for n in user.iter().chain(all.iter()) {
+                if !names.contains(n) { names.push(n.clone()); }
+            }
+            for n in ["look", "talk"] {
+                if !names.iter().any(|x| x == n) { names.push(n.to_string()); }
+            }
+            names.sort();
+            names.dedup();
+            let mut layers_map = serde_json::Map::new();
+            for name in names {
+                let layers: Vec<serde_json::Value> = skein::role::precedence_layers(config, &name, here)
+                    .into_iter().map(|l| {
+                        let files: Vec<String> = l.files.iter()
+                            .map(|p| p.to_string_lossy().into_owned()).collect();
+                        json!({
+                            "from": serde_json::to_value(l.from).unwrap(),
+                            "active": l.active,
+                            "files": files,
+                            "note": l.note,
+                        })
+                    }).collect();
+                layers_map.insert(name, serde_json::Value::Array(layers));
+            }
+            let out = json!({
+                "ok": true,
+                "list": {
+                    "user_roles": user,
+                    "all": all,
+                    "precedence_layers": layers_map,
+                    "default_role": skein::role::default_role(config, here),
+                }
+            });
+            println!("{}", out);
+        }
         Some("config-parse") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
             match SkeinConfig::parse_strict_json(&raw) {
