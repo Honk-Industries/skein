@@ -1,0 +1,26 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SHA-BASELINE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 ARG PIC X(1024).
+       01 ARGLEN PIC S9(9) COMP-5.
+       01 IN-BUF PIC X(4194304).
+       01 BLEN PIC S9(9) COMP-5.
+       01 MAXBUF PIC S9(9) COMP-5 VALUE 4194304.
+       01 RC PIC S9(9) COMP-5.
+       01 I PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT ARG FROM COMMAND-LINE
+           PERFORM VARYING I FROM 1024 BY -1 UNTIL I < 1 OR
+              ARG(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO ARGLEN
+           CALL "sp_read_file" USING ARG ARGLEN IN-BUF MAXBUF BLEN
+             RETURNING RC
+           IF RC NOT = 0
+              DISPLAY "READERR"
+              STOP RUN
+           END-IF
+           DISPLAY "BASELINE"
+           STOP RUN.
