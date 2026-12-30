@@ -1117,6 +1117,189 @@ fn cannot_fork_a_working_thread() {
     assert!(h.skein(&["fork", "t"]).status.success());
 }
 
+// DESIGN.md COST-06 COST-08
+#[test]
+fn stats_and_cost_count_duplicate_ids_once_deterministically() {
+    let h = Home::new();
+    // The same request appears in several threads, with different completeness.
+    drop(h.thread("look", "a-incomplete", vec![say("q"), request("shared")]));
+    drop(h.thread(
+        "look",
+        "b-complete",
+        vec![
+            say("q"),
+            request("shared"),
+            paid("shared"),
+            say("q2"),
+            request("unique"),
+            counted("unique", [Some(100), Some(50), Some(10)]),
+        ],
+    ));
+    drop(h.thread("look", "c-copy", vec![say("q"), request("shared")]));
+    let stats = || {
+        let o = h.skein(&["stats", "-j"]);
+        assert!(o.status.success(), "{o:?}");
+        o.stdout
+    };
+    let cost = || {
+        let o = h.skein(&["cost", "-j"]);
+        assert!(o.status.success(), "{o:?}");
+        o.stdout
+    };
+    let (first_stats, first_cost) = (stats(), cost());
+    let stats_json: Value = serde_json::from_slice(&first_stats).unwrap();
+    let total = &stats_json["periods"][3]["usage"];
+    assert_eq!(total["requests"], 2, "{total}");
+    assert_eq!(total["settled"], "$0.12", "{total}");
+    assert_eq!(total["unknown"], 1, "{total}");
+    assert_eq!(total["tokens_in"], 100, "{total}");
+    assert_eq!(total["tokens_out"], 10, "{total}");
+    assert_eq!(total["cache_percent"], 50.0, "{total}");
+    assert_eq!(total["incomplete"], 1, "{total}");
+    let cost_json: Value = serde_json::from_slice(&first_cost).unwrap();
+    assert_eq!(cost_json["total"]["settled"], "$0.12", "{cost_json}");
+    assert_eq!(cost_json["total"]["unknown"], 1, "{cost_json}");
+    assert_eq!(cost_json["missing"], json!([]), "{cost_json}");
+    for _ in 0..3 {
+        assert_eq!(stats(), first_stats);
+        assert_eq!(cost(), first_cost);
+    }
+}
+
+// DESIGN.md COST-05 COST-06 COST-08 JRN-06
+#[test]
+fn stats_records_choose_unique_maxima_deterministically() {
+    let h = Home::new();
+    let done =
+        |id: &str, tokens_out: u64, duration_ms: u64, cost_picos: u64| match answer(id, "Done.") {
+            Record::Receipt {
+                id,
+                outcome: Outcome::Model(mut m),
+                ..
+            } => {
+                m.prompt_tokens = Some(100);
+                m.cached_tokens = Some(50);
+                m.completion_tokens = Some(tokens_out);
+                m.billing = BillingOutcome::Settled {
+                    cost_picos: PicoUsd::from_picos(cost_picos as i128).unwrap(),
+                };
+                Record::Receipt {
+                    id,
+                    duration_ms,
+                    outcome: Outcome::Model(m),
+                }
+            }
+            _ => unreachable!(),
+        };
+    for i in 0..32u64 {
+        let id = format!("r{i}");
+        let records = vec![
+            say("q"),
+            request(&id),
+            done(&id, 100 + i, 10 + i * 3, 120_000_000_000 * (i + 1)),
+        ];
+        drop(h.thread("look", &format!("t{i:02}"), records));
+    }
+    let before = h.everything();
+    let stats = || {
+        let o = h.skein(&["stats", "-j"]);
+        assert!(o.status.success(), "{o:?}");
+        o.stdout
+    };
+    let cost = || {
+        let o = h.skein(&["cost", "-j"]);
+        assert!(o.status.success(), "{o:?}");
+        o.stdout
+    };
+    let (first_stats, first_cost) = (stats(), cost());
+    let value: Value = serde_json::from_slice(&first_stats).unwrap();
+    assert_eq!(value["missing"], json!([]), "{value}");
+    let records = &value["records"];
+    assert_eq!(
+        records["longest_working_thread"],
+        json!({"thread": "t31", "ms": 103})
+    );
+    assert_eq!(records["longest_response"]["tokens"], 131);
+    assert_eq!(records["longest_response"]["model"], "mock");
+    assert_eq!(
+        records["most_expensive_thread"],
+        json!({"thread": "t31", "settled": "$3.84"})
+    );
+    assert_eq!(records["busiest_day"]["requests"], 32);
+    let cost_value: Value = serde_json::from_slice(&first_cost).unwrap();
+    assert_eq!(cost_value["missing"], json!([]), "{cost_value}");
+    assert_eq!(cost_value["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(cost_value["total"]["settled"], "$63.36");
+    for _ in 0..3 {
+        assert_eq!(stats(), first_stats);
+        assert_eq!(cost(), first_cost);
+    }
+    assert_eq!(h.everything(), before);
+}
+
+// DESIGN.md JRN-04 JRN-06
+#[test]
+fn stats_and_cost_include_torn_prefixes_and_ignore_active_tails() {
+    let h = Home::new();
+    for name in ["torn", "torn2"] {
+        drop(h.thread(
+            "look",
+            name,
+            vec![
+                say("q"),
+                request(&format!("{name}-id")),
+                paid(&format!("{name}-id")),
+            ],
+        ));
+        let file = h.dir("look", name).join(journal::FILE);
+        let whole = fs::read(&file).unwrap();
+        fs::write(&file, &whole[..whole.len() - 9]).unwrap();
+    }
+    // A thread that is still locked may end with an incomplete record, which is not reported.
+    let active = h.thread(
+        "look",
+        "active",
+        vec![say("q"), request("active-id"), paid("active-id")],
+    );
+    let active_file = h.dir("look", "active").join(journal::FILE);
+    let whole = fs::read(&active_file).unwrap();
+    fs::write(&active_file, &whole[..whole.len() - 9]).unwrap();
+    let before = h.everything();
+    let run = |args: &[&str]| {
+        let o = h.skein(args);
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        let value: Value = serde_json::from_slice(&o.stdout).unwrap();
+        (o.stdout, value)
+    };
+    let (first_stats, stats) = run(&["stats", "-j"]);
+    let (first_cost, cost) = run(&["cost", "-j"]);
+    let missing: Vec<&str> = stats["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing
+        .iter()
+        .any(|m| m.starts_with("torn is not completely included:")));
+    assert!(missing
+        .iter()
+        .any(|m| m.starts_with("torn2 is not completely included:")));
+    assert!(!missing.iter().any(|m| m.contains("active")));
+    let total = &stats["periods"][3]["usage"];
+    assert_eq!(total["requests"], 3, "{total}");
+    assert_eq!(total["unknown"], 3, "{total}");
+    assert_eq!(cost["total"]["unknown"], 3, "{cost}");
+    assert_eq!(cost["missing"], stats["missing"]);
+    for _ in 0..2 {
+        assert_eq!(run(&["stats", "-j"]).0, first_stats);
+        assert_eq!(run(&["cost", "-j"]).0, first_cost);
+    }
+    assert_eq!(h.everything(), before);
+    drop(active);
+}
+
 /// A subagent's working time and cost belong to its lead, and equal figures are resolved by name.
 #[test]
 fn stats_include_subagent_working_time_and_resolve_ties_by_name() {
