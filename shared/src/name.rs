@@ -1,5 +1,5 @@
-//! Default thread names, derived from the first significant words of the question. The application uses
-//! this shared crate to display the name before the question is sent.
+//! Default thread names, derived from the first significant words of the question. The application
+//! uses this shared crate to display the name before the question is sent.
 
 /// Common words and conversational fillers skipped when deriving default thread names.
 pub const SKIP: &[&str] = &[
@@ -110,9 +110,9 @@ const NOISE: &[&str] = &[
 
 /// Strip English apostrophe contractions (`let's` → `let`, `don't` → `don`) before tokenizing.
 ///
-/// Without this step the `s` and `t` tails would look like separate single-letter words and would have to
-/// be listed among the noise tokens, which would also discard genuine single-letter names such as the `t`
-/// in `t/one`.
+/// Without this step the `s` and `t` tails would look like separate single-letter words and would
+/// have to be listed among the noise tokens, which would also discard genuine single-letter names
+/// such as the `t` in `t/one`.
 fn strip_contractions(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -120,8 +120,8 @@ fn strip_contractions(text: &str) -> String {
         if c == '\'' || c == '\u{2019}' {
             let rest: String = chars.clone().take(3).collect();
             // Drop a suffix only at a word boundary: the character after it must be absent or
-            // non-alphanumeric, so `let's` loses its `s` while a word that merely starts with the same
-            // letters keeps them.
+            // non-alphanumeric, so `let's` loses its `s` while a word that merely starts with the
+            // same letters keeps them.
             let drop_len = ["re", "ve", "ll"]
                 .iter()
                 .find(|s| {
@@ -153,7 +153,10 @@ fn strip_contractions(text: &str) -> String {
     out
 }
 
-/// Convert to lowercase letters, digits and hyphens, because the result is used as a directory name.
+/// Convert to lowercase letters, digits and hyphens, for use as a directory name.
+///
+/// The result is never empty, because a thread directory needs a name even when the question holds
+/// no usable words.
 pub fn slug(text: &str, max: usize) -> String {
     let text = strip_contractions(&text.to_lowercase());
     let words: Vec<&str> = text
@@ -169,6 +172,7 @@ pub fn slug(text: &str, max: usize) -> String {
     good.dedup();
     let pick = if good.is_empty() { words } else { good };
     let mut out = String::new();
+    // Words are ASCII, so cutting at `max` bytes cannot split a character.
     for word in pick.into_iter().take(3) {
         if out.len() + 1 + word.len() > max && !out.is_empty() {
             break;

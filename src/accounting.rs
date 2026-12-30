@@ -33,10 +33,12 @@ pub struct Call {
     /// `None` if no result was recorded.
     pub billing: Option<BillingOutcome>,
     pub on_a_plan: bool,
-    /// `None` if there was no result, or if the thread was deleted by a version that kept only the cost.
+    /// `None` if there was no result, or if the thread was deleted by a version that kept only the
+    /// cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Whether a subagent sent it. `None` if the thread was deleted by a version that didn't keep this.
+    /// Whether a subagent sent it. `None` if the thread was deleted by a version that did not keep
+    /// this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_subagent: Option<bool>,
     /// Whether it is a web search and not a request to a model.
@@ -54,14 +56,21 @@ pub struct Usage {
     pub ms: u64,
 }
 
+/// Totals that keep settled costs, unknown costs and subscription usage separate, as the accounting
+/// guarantees require.
 #[derive(Default)]
 pub struct Sum {
+    /// The sum of the costs that the provider reported. `None` until one is added.
     pub settled: Option<PicoUsd>,
+    /// The number of requests whose cost is unknown.
     pub unknown: u64,
+    /// The number of requests that used a subscription rather than metered billing.
     pub plan: u64,
 }
 
 impl Sum {
+    /// Add one request. A cost that is not settled increments `unknown` or `plan` instead, so that
+    /// the three totals never mix.
     pub fn add(&mut self, call: &Call) -> Result<(), String> {
         let known = match &call.billing {
             Some(BillingOutcome::Settled { cost_picos }) => *cost_picos,
@@ -104,19 +113,25 @@ impl Sum {
     }
 }
 
+/// The recorded requests of one or more threads, by ID. `None` records a request that was never
+/// sent.
 pub type Calls = HashMap<String, Option<Call>>;
 
 /// One stored thread location as seen by the accounting scan.
 #[derive(Clone)]
 pub struct ThreadSite {
+    /// The thread's directory.
     pub dir: PathBuf,
+    /// How the thread is named in messages: a path, or a name that is unique among duplicates.
     pub command_name: String,
+    /// Whether the thread is a subagent.
     pub subagent: bool,
+    /// The directory of the lead of a subagent.
     pub lead_dir: Option<PathBuf>,
 }
 
-/// Collect the requests of a thread. A fork contains copies of the original's requests, which are identified
-/// by their ID. If only one copy has a recorded result, that one is used.
+/// Collect the requests of a thread into `all`. A fork contains copies of the original's requests,
+/// which share their IDs, so `count` keeps one copy of each.
 fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
     let records = &thread.records;
     let times = &thread.times;
@@ -131,7 +146,6 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
                 id,
                 effect: Effect::Model(request),
             } => {
-                // Older records have no time.
                 let by_subagent = is_subagent || speaker == Some(Speaker::Lead);
                 open.insert(id, (request, day_of(at), by_subagent));
             }
@@ -143,6 +157,7 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
                 let Some((request, day, by_subagent)) = open.remove(id.as_str()) else {
                     continue;
                 };
+                // A request that failed local preflight was never sent, so it contributes nothing.
                 let sent = reply.status != ReplyStatus::NotSent;
                 let usage = Usage {
                     tokens_in: reply.prompt_tokens,
@@ -212,6 +227,7 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
 fn day_of(at: Option<u64>) -> String {
     match at {
         Some(time) => crate::time::format_time(time)[..10].to_string(),
+        // Older records have no time.
         None => UNDATED.to_string(),
     }
 }
@@ -223,8 +239,8 @@ fn call_of_request(request: &ModelRequest, day: String, billing: Option<BillingO
         .split('/')
         .nth(2)
         .unwrap_or(&request.base_url);
-    // Only the providers named in the request can answer it, so they also identify the recipient if the
-    // response was lost.
+    // Only the providers named in the request can answer it, so they also identify the recipient if
+    // the response was lost.
     let mut named = Vec::new();
     if let Some(only) = request.params["provider"]["only"].as_array() {
         for provider in only {
@@ -253,8 +269,8 @@ fn call_of_request(request: &ModelRequest, day: String, billing: Option<BillingO
     }
 }
 
-/// The directory with the requests of deleted threads: the date, model, cost, token counts and duration of
-/// each, but no text and no name of a thread or file.
+/// The directory with the requests of deleted threads: the date, model, cost, token counts and
+/// duration of each, but no text and no name of a thread or file.
 fn spent() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("spent"))
 }
@@ -288,7 +304,8 @@ fn read_spent(file: &Path) -> Result<Calls, String> {
     Ok(all)
 }
 
-/// Save the usage of a thread before it is deleted. A copy with the same ID may contain other requests.
+/// Save the usage of a thread before it is deleted. A copy with the same ID may contain other
+/// requests.
 pub fn keep(thread: &Thread, is_subagent: bool) -> Result<(), String> {
     let dir = spent()?;
     let file = dir.join(format!("{}.json", thread.id()));
@@ -319,8 +336,8 @@ pub fn keep(thread: &Thread, is_subagent: bool) -> Result<(), String> {
     durable_sync_dir(&dir).map(|_| ()).map_err(error)
 }
 
-/// The files with the requests of deleted threads. `ends` are file name extensions: `part` is a file whose
-/// writing was interrupted.
+/// The files with the requests of deleted threads. `ends` are file name extensions: `part` is a
+/// file whose writing was interrupted.
 fn retained(ends: &[&str]) -> Result<Vec<PathBuf>, String> {
     let dir = spent()?;
     let entries = match fs::read_dir(&dir) {
@@ -363,7 +380,7 @@ pub fn delete_retained_files(files: &[PathBuf]) -> Result<(), String> {
         .map_err(|e| format!("usage records: {e}"))
 }
 
-/// Add the requests of deleted threads. Returns a description of anything that couldn't be read.
+/// Add the requests of deleted threads. Returns a description of anything that could not be read.
 fn deleted(all: &mut Calls) -> Vec<String> {
     let files = match retained(&["json"]) {
         Ok(files) => files,
@@ -383,8 +400,8 @@ fn deleted(all: &mut Calls) -> Vec<String> {
     missing
 }
 
-/// The requests of all stored and deleted threads, and a description of what could not be included. `visit`
-/// is called for each stored thread.
+/// The requests of all stored and deleted threads, and a description of what could not be included.
+/// `visit` is called for each stored thread.
 pub fn all_calls(
     sites: &[ThreadSite],
     mut visit: impl FnMut(&ThreadSite, &Thread),
@@ -396,6 +413,7 @@ pub fn all_calls(
             Ok((thread, tail)) => {
                 calls(&thread, site.subagent, &mut all);
                 visit(site, &thread);
+                // A thread that is being written may end with a record that is not complete yet.
                 if journal::in_use(&site.dir) == Ok(true) {
                     None
                 } else {

@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// Both ends of a pipe used to interrupt waiting for a response. It is created once and never closed, so that
-/// a late signal can't write to a different file.
+/// Both ends of a pipe used to interrupt waiting for a response. The pipe is created once and never
+/// closed, so that a late signal cannot write to a different file.
 static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 /// Dedicated pipe written only on SIGINT/SIGTERM cancellation so callers (such as DNS-SD `poll`)
 /// never wake spuriously on normal thread-completion `wake()` events.
 #[cfg(target_os = "macos")]
 static CANCEL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
+/// Wake anyone waiting for events.
 pub(crate) fn wake() {
     let fd = WAKE[1].load(Ordering::SeqCst);
     if fd >= 0 {
@@ -32,9 +33,10 @@ pub(crate) fn cancel_fd() -> libc::c_int {
     CANCEL_PIPE[0].load(Ordering::SeqCst)
 }
 
-/// The first signal requests cancellation at the next safe point. A second Ctrl-C terminates the process
-/// immediately, and the result of the interrupted step is then recorded as unknown. Repeated SIGTERM has no
-/// additional effect, because it can be sent by two windows that stop the same thread.
+/// The first signal requests cancellation at the next safe point. A second Ctrl-C terminates the
+/// process immediately, and the result of the interrupted step is then recorded as unknown.
+/// Repeated SIGTERM has no additional effect, because it can be sent by two windows that stop the
+/// same thread.
 extern "C" fn handle_cancel_signal(sig: libc::c_int) {
     if CANCEL_REQUESTED.swap(true, Ordering::SeqCst) && sig == libc::SIGINT {
         unsafe { libc::_exit(128 + sig) };
@@ -61,11 +63,12 @@ pub fn install_signal_handlers() {
     }
 }
 
+/// Whether a signal asked for cancellation.
 pub fn is_cancelled() -> bool {
     CANCEL_REQUESTED.load(Ordering::SeqCst)
 }
 
-/// Create a non-blocking `FD_CLOEXEC` self-pipe once if it doesn't exist yet.
+/// Create a non-blocking `FD_CLOEXEC` self-pipe once if it does not exist yet.
 fn init_pipe(pair: &[AtomicI32; 2]) -> Result<(), String> {
     if pair[0].load(Ordering::SeqCst) >= 0 {
         return Ok(());
@@ -97,11 +100,12 @@ fn init_pipe(pair: &[AtomicI32; 2]) -> Result<(), String> {
     Ok(())
 }
 
-/// Create the pipe if it doesn't exist yet.
+/// Create the pipe if it does not exist yet.
 fn prepare() -> Result<(), String> {
     init_pipe(&WAKE)
 }
 
+/// Wait up to `ms` milliseconds for a wake-up, then clear the pipe.
 fn wait(ms: libc::c_int) {
     let fd = WAKE[0].load(Ordering::SeqCst);
     let mut poll = libc::pollfd {
@@ -116,8 +120,8 @@ fn wait(ms: libc::c_int) {
     }
 }
 
-/// Sleep until woken, including by a signal, or until the time has elapsed. Callers have to check their
-/// condition first, because events before the pipe was created don't wake the process.
+/// Sleep until woken, including by a signal, or until the time has elapsed. Callers have to check
+/// their condition first, because events before the pipe was created do not wake the process.
 pub(crate) fn sleep(longest: Duration) -> Result<(), String> {
     if WAKE[0].load(Ordering::SeqCst) < 0 {
         return prepare();
@@ -126,8 +130,8 @@ pub(crate) fn sleep(longest: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Run a function in a separate thread, and wait for it until the time limit is reached or the user cancels.
-/// In that case, it continues to run and its result is discarded.
+/// Run a function in a separate thread, and wait for it until the time limit is reached or the user
+/// cancels. In that case, it continues to run and its result is discarded.
 pub(crate) fn run_cancellable<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     longest: Duration,
@@ -156,8 +160,8 @@ pub(crate) fn run_cancellable<T: Send + 'static>(
     }
 }
 
-/// Send a request and wait for the response. If the user cancels, the rest of the response isn't awaited: the
-/// part received so far is kept, and the request counts as sent.
+/// Send a request and wait for the response. If the user cancels, the rest of the response is not
+/// awaited: the part received so far is kept, and the request counts as sent.
 pub(crate) fn send_cancellable(
     cfg: &RunConfig,
     api_key: Option<&str>,

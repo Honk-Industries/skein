@@ -8,11 +8,14 @@ pub(super) struct Command {
     pub(super) name: &'static str,
     /// The synopsis, as in the manual.
     pub(super) usage: &'static str,
-    /// The accepted options. A trailing colon means that the option takes a value; a plus means that it can
-    /// be repeated. `--after`, `--told` and `--typed` are used by the application: they prevent duplicate
-    /// requests, identify notices already shown to the user, and mark piped input as typed by the user.
+    /// The accepted options. A trailing colon means the option takes a value; a plus means that it
+    /// can be repeated. `--after`, `--told` and `--typed` are used by the application: `--after`
+    /// prevents duplicate requests, `--told` identifies notices already shown to the user and
+    /// `--typed` marks piped input as typed by the user.
     pub(super) options: &'static [&'static str],
+    /// The operands, described as in the manual. A trailing `...` accepts any number.
     pub(super) takes: &'static [&'static str],
+    /// How many of the trailing operands that `takes` names may be omitted.
     pub(super) optional_operands: usize,
     pub(super) run: fn(&Arguments) -> Result<i32, Fail>,
 }
@@ -236,9 +239,9 @@ impl Arguments {
         self.values.get(option).map_or(&[], Vec::as_slice)
     }
 
-    /// Parse arguments like getopt(3), except that options can follow operands. Arguments that begin with a
-    /// dash are options, except for a single `-` and anything after `--`. This prevents a mistyped option
-    /// from being sent to a model as part of a question.
+    /// Parse arguments like getopt(3), except that options can follow operands. Arguments that
+    /// begin with a dash are options, except for a single `-` and anything after `--`. This
+    /// prevents a mistyped option from being sent to a model as part of a question.
     fn read(args: &[String], known: &[&str]) -> Result<Self, String> {
         let mut out = Self::default();
         let mut args = args.iter();
@@ -248,8 +251,8 @@ impl Arguments {
             } else if arg.len() < 2 || !arg.starts_with('-') {
                 out.operands.push(arg.clone());
             } else {
-                // Either one long option, or a group of short ones, the last of which can have its value
-                // attached.
+                // Either one long option, or a group of short ones, the last of which can have its
+                // value attached.
                 let mut rest = if arg.starts_with("--") { "" } else { &arg[1..] };
                 loop {
                     let letter = rest.chars().next();
@@ -295,6 +298,7 @@ pub(super) fn usage() -> String {
     format!("usage: skein [-hV]\n{all}See skein(1).\n")
 }
 
+/// Check the operands against the synopsis of the command, then run it.
 pub(super) fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
     let help = |error: String| Fail::from(error).hint(format!("skein {} -h", c.name));
     let arguments = Arguments::read(args, c.options).map_err(help)?;
@@ -328,7 +332,9 @@ pub(super) fn command(c: &Command, args: &[String]) -> Result<i32, Fail> {
     (c.run)(&arguments)
 }
 
-/// Suggest a command for a typing error or for a name used by other programs or the shell.
+/// Suggest a command for a typing error or for a name used by other programs or the shell. A typed
+/// word is corrected only when exactly one command is near it, so a suggestion is never a guess
+/// between alternatives.
 pub(super) fn suggested_command(word: &str) -> Option<&'static str> {
     let name = match word {
         "agents" | "subagents" | "ls" | "ps" | "resume" | "sessions" | "status" | "threads" => {

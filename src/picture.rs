@@ -1,5 +1,5 @@
-//! Images attached to a message. They are stored in the message's record, so they are copied and deleted with
-//! the thread.
+//! Images attached to a message. They are stored in the message's record, so they are copied and
+//! deleted with the thread.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7,13 +7,14 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-/// The maximum file size. Base64 encoding increases it by a third, which Anthropic accepts. Other providers
-/// may reject it.
+/// The maximum file size. Base64 encoding increases it by a third, which Anthropic accepts. Other
+/// providers may reject it.
 const LARGEST: u64 = 5_000_000;
-/// The estimated number of tokens per image, until the provider has counted it. The actual number depends on
-/// the size and the model.
+/// The estimated number of tokens per image, until the provider has counted it. The actual number
+/// depends on the size and the model.
 pub const TOKENS: u64 = 2000;
 
+/// An image attached to a message, encoded in the form that providers accept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
     pub name: String,
@@ -24,6 +25,7 @@ pub struct Picture {
 }
 
 fn kind(raw: &[u8]) -> Option<&'static str> {
+    // A WebP file starts with `RIFF`, a four-byte length, then `WEBP`.
     match raw {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
@@ -42,6 +44,7 @@ impl Picture {
             return Err(format!("image {shown} is not a regular file"));
         }
         let mut raw = Vec::new();
+        // One byte beyond the limit is enough to reject an oversized file without reading it whole.
         File::open(path)
             .and_then(|f| f.take(LARGEST + 1).read_to_end(&mut raw))
             .map_err(bad)?;
@@ -66,6 +69,7 @@ impl Picture {
         self.data.trim_end_matches('=').len() * 3 / 4
     }
 
+    /// The image as a data URL, which every supported provider accepts.
     pub fn url(&self) -> String {
         format!("data:{};base64,{}", self.kind, self.data)
     }
@@ -81,11 +85,14 @@ impl Picture {
     }
 }
 
+/// Standard Base64 with padding, as the data URL format requires. The dependency allowlist has no
+/// encoding crate.
 fn base64(raw: &[u8]) -> String {
     const BASE64_ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
     for three in raw.chunks(3) {
+        // A group shorter than three bytes is shifted as if the missing bytes were zero.
         let value = three
             .iter()
             .fold(0u32, |value, byte| value << 8 | u32::from(*byte))

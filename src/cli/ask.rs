@@ -1,7 +1,7 @@
 //! `skein ask`, `reply`, `retry` and `fork`: the commands that start work on a thread.
 //!
-//! Detached work runs in a fresh `skein --worker` process in its own session, and the caller only follows its
-//! output, so closing the terminal ends the output but not the work.
+//! Detached work runs in a fresh `skein --worker` process in its own session, and the caller only
+//! follows its output, so closing the terminal ends the output but not the work.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -63,7 +63,8 @@ struct Order {
     thread: Option<String>,
     /// The name for a new thread.
     name: Option<String>,
-    /// The number of records in the thread when the request was made, used to detect duplicate requests.
+    /// The number of records in the thread when the request was made, used to detect duplicate
+    /// requests.
     after: Option<u64>,
     /// The current directory, or the directory in which the thread is to continue.
     folder: PathBuf,
@@ -97,7 +98,7 @@ struct Plan {
     after: u64,
     /// Set when this request has already been recorded, so there is nothing to do.
     taken: bool,
-    /// The provider, if it hasn't received this thread before but others have.
+    /// The provider, if it has not received this thread before but others have.
     new_provider: Option<String>,
     /// A description of the price change since the last request in this thread, if any.
     price_change: Option<String>,
@@ -126,8 +127,8 @@ fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail
     .hint(hint))
 }
 
-/// Prepare a request. This changes nothing, except that it creates the directory of a new thread and removes
-/// an incomplete record left by a crash.
+/// Prepare a request. This changes nothing, except that it creates the directory of a new thread
+/// and removes an incomplete record left by a crash.
 fn plan(order: &Order) -> Result<Plan, Fail> {
     let job = order.job.as_ref();
     let subagent = job.map(|e| match (e.web || e.search, e.changes) {
@@ -188,8 +189,8 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             (Some(name), after) => named_thread(role, name, after.is_some())?,
             (None, _) => fresh_thread(role, &slug(order.say.as_deref().unwrap_or(""), 24))?,
         };
-        // If the directory already existed, this is either a repeated request or a different thread. The
-        // decision is made again by the process that holds the lock.
+        // If the directory already existed, this is either a repeated request or a different
+        // thread. The decision is made again by the process that holds the lock.
         let (t, _) = journal::read(&location.dir).unwrap_or((Thread::default(), Tail::Clean));
         let taken = t
             .has_taken(0, say)
@@ -251,9 +252,10 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         Some(after) => t.has_taken(after, say).map_err(refused)?,
         None => false,
     };
-    // A subagent keeps its access, even when the user writes to it. A copy of a web subagent also continues
-    // without file access. Intersect against the lead's recorded reads/writes so continuation and `-C` never
-    // fail on a broader specialist view or escalate beyond the lead's permissions.
+    // A subagent keeps its access, even when the user writes to it. A copy of a web subagent also
+    // continues without file access. Intersect against the lead's recorded reads and writes, so
+    // that continuation and `-C` never fail on a broader specialist view or exceed the lead's
+    // permissions.
     let lead_dir = subagents::lead(&location.dir);
     let lead_terms = lead_dir
         .and_then(|dir| journal::read(dir).ok())
@@ -269,8 +271,8 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     };
     let mut settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
         .map_err(|e| {
-            // A project role can disappear when the branch changes. A copy can continue in the user role it
-            // inherited from.
+            // A project role can disappear when the branch changes. A copy can continue in the user
+            // role it inherited from.
             match t
                 .terms()
                 .and_then(|t| Some((t.origin.as_ref()?, Path::new(&t.folder))))
@@ -289,8 +291,8 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     may_send(&config, &location.role, order, &settled)?;
     let new_provider = new_provider(&t, &settled.terms.route);
     let price_change = new_price(&t, &settled.cfg.route);
-    // The application must have shown new providers and changed prices before anything is sent. The command
-    // line prints them instead.
+    // The application must have shown new providers and changed prices before anything is sent.
+    // The command line prints them instead.
     let not_shown = |what: &&String| order.after.is_some() && !taken && !order.told.contains(what);
     if let Some(what) = price_change.as_ref().filter(not_shown) {
         return Err(format!("{what}; nothing was sent").into());
@@ -313,8 +315,8 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     })
 }
 
-/// Check the subagents named with `-w` before anything is recorded, instead of having each of them fail
-/// separately.
+/// Check the subagents named with `-w` before anything is recorded, instead of having each of them
+/// fail separately.
 fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> Result<(), Fail> {
     if order.with.is_empty() {
         return Ok(());
@@ -347,9 +349,9 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         );
     }
     for spec in specs {
-        // Explicit route naming (`-w paid` or `-w @role/paid`) authorizes any route of the lead role;
-        // implicit route selection (`-w @role` without `/route`) must stay within the lead's subagent
-        // route policy so metered routes are never picked implicitly.
+        // Explicit route naming (`-w paid` or `-w @role/paid`) authorizes any route of the lead
+        // role; implicit route selection (`-w @role` without `/route`) must stay within the
+        // lead's subagent route policy, so metered routes are never picked implicitly.
         let mut eligible_routes: Vec<String> = if spec.route.is_some() {
             all.clone()
         } else {
@@ -470,8 +472,8 @@ pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
             _ => {}
         }
     }
-    // If a route names no provider, only earlier routes to the same host that named none count as the same
-    // recipient.
+    // If a route names no provider, only earlier routes to the same host that named none count as
+    // the same recipient.
     let known = match new_route.providers.as_slice() {
         [] => knows.iter().any(|k| k.is_empty()),
         named => named.iter().all(|p| knows.iter().any(|k| k.contains(p))),
@@ -479,8 +481,8 @@ pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
     (sent && !known).then(|| new_route.provider())
 }
 
-/// Describe a price change since this model was last used in the thread. Prices of earlier requests remain as
-/// recorded.
+/// Describe a price change since this model was last used in the thread. Prices of earlier requests
+/// remain as recorded.
 pub fn new_price(t: &Thread, new: &RouteConfig) -> Option<String> {
     let now = new.price.as_ref()?;
     let was = t.records.iter().rev().find_map(|r| match r {
@@ -565,8 +567,8 @@ fn subagent_location(job: Option<&SubagentJob>) -> Result<ThreadLocation, Fail> 
     })
 }
 
-/// Create a thread with a name chosen by the user. With `again`, the application may be repeating a request,
-/// so the thread can already exist.
+/// Create a thread with a name chosen by the user. With `again`, the application may be repeating a
+/// request, so the thread can already exist.
 fn named_thread(role: &str, name: &str, again: bool) -> Result<ThreadLocation, Fail> {
     if !again && thread_locations()?.iter().any(|p| p.name == name) {
         return Err(taken_name(name));
@@ -595,8 +597,8 @@ fn fresh_thread(role: &str, base: &str) -> Result<ThreadLocation, Fail> {
 
 // ---- working ----
 
-/// Do the work in this process, including messages that arrive in the meantime. `ready` is called once, when
-/// the message has been recorded or work has resumed.
+/// Do the work in this process, including messages that arrive in the meantime. `ready` is called
+/// once, when the message has been recorded or work has resumed.
 fn run_turns(
     p: Plan,
     order: &Order,
@@ -609,7 +611,8 @@ fn run_turns(
     let mut more = run_turn(p, order, live, capture_stderr, on_record, ready)?;
     while more && !is_cancelled() {
         if notes::waiting(&location.dir, None).is_empty() {
-            // Check for messages again after releasing the lock: a sender that saw a worker relies on it.
+            // Check for messages again after releasing the lock: a sender that saw a worker relies
+            // on it.
             if capture_stderr && live.get().is_some() {
                 follow::clear_worker_stderr(&location.dir);
             }
@@ -622,8 +625,8 @@ fn run_turns(
             // The pending work was already recorded. A new message can still have arrived.
             Err(f) if f.error == skein::engine::NOTHING => true,
             Err(f) if !notes::waiting(&location.dir, None).is_empty() => {
-                // No process is following the output here, so record in the thread why the message was not
-                // sent.
+                // No process is following the output here, so record in the thread why the message
+                // was not sent.
                 let detail = f.error;
                 let _ = Journal::open_existing(&location.dir, Some(&location.role)).and_then(
                     |mut j| {
@@ -683,7 +686,8 @@ fn run_turn(
 ) -> Result<bool, Fail> {
     reject_private_input(p.settled.cfg.pages.is_some(), order)?;
     if let Some(e) = &order.job {
-        // A subagent is limited to the intersection of its role limits and what remains of its lead's limits.
+        // A subagent is limited to the intersection of its role limits and what remains of its
+        // lead's limits.
         let limits = p.settled.cfg.limits.get_or_insert_default();
         limits.max_requests = limits.max_requests.min(e.requests);
         if let Some(tool_calls) = e.tool_calls {
@@ -774,7 +778,8 @@ fn run_turn(
     }
 }
 
-/// Payload passed to `skein --worker` on standard input to execute a detached turn in a fresh process.
+/// Payload passed to `skein --worker` on standard input to execute a detached turn in a fresh
+/// process.
 #[derive(Serialize, Deserialize)]
 struct WorkerJob {
     thread: Option<String>,
@@ -796,13 +801,14 @@ struct WorkerJob {
     clarify: bool,
     /// Terms validated by the parent before detaching; the worker fails closed if they drift.
     expected_terms: Terms,
-    /// Thread terms observed by the parent before detaching (`None` for a new thread or one without terms).
+    /// Thread terms observed by the parent before detaching (`None` for a new thread or one without
+    /// terms).
     expected_seen: Option<Terms>,
 }
 
-/// Hand the work over to a fresh `skein --worker` process in its own session, so closing the terminal
-/// doesn't end the work and any threads started before this point cannot poison the child across `fork`.
-/// Returns once the message has been recorded or work has resumed.
+/// Hand the work over to a fresh `skein --worker` process in its own session, so closing the
+/// terminal does not end the work, and Rust threads started earlier cannot make the child unsafe
+/// after `fork`. Returns once the message has been recorded or work has resumed.
 fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
     let os_error = |what: &str, error: std::io::Error| Fail::from(format!("{what}: {error}"));
     let cleanup_new_dir = || {
@@ -831,7 +837,8 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
         order.folder.clone()
     };
     let (thread, role, name, after) = if order.thread.is_some() {
-        // Prefer the canonical thread directory path so specialist/lead role collisions are impossible.
+        // Prefer the canonical thread directory path so that specialist and lead role collisions
+        // are impossible.
         let target = p
             .location
             .dir
@@ -890,8 +897,8 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // SAFETY: `setsid` is async-signal-safe per POSIX and places the worker in its own session before
-    // `exec`, so closing the terminal or signaling the caller does not stop active work.
+    // SAFETY: `setsid` is async-signal-safe per POSIX and places the worker in its own session
+    // before `exec`, so closing the terminal or signaling the caller does not stop active work.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -984,9 +991,9 @@ fn install_worker_panic_hook() {
 
 /// Entry point for `skein --worker`: run a detached turn in a fresh process.
 ///
-/// Moves the readiness pipe from standard output to a private `FD_CLOEXEC` descriptor, reads the JSON
-/// `WorkerJob` from standard input, closes all inherited descriptors, verifies that the planned terms still
-/// match, and executes the turn(s).
+/// Moves the readiness pipe from standard output to a private `FD_CLOEXEC` descriptor, reads the
+/// JSON `WorkerJob` from standard input, closes all inherited descriptors, verifies that the
+/// planned terms still match, and executes the turns.
 pub fn run_worker() -> Result<i32, Fail> {
     let tells_fd = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3) };
     if tells_fd < 0 {
@@ -995,8 +1002,8 @@ pub fn run_worker() -> Result<i32, Fail> {
     let tells = Rc::new(RefCell::new(Some(unsafe { File::from_raw_fd(tells_fd) })));
     let keep_fd = tells_fd;
     let thread_dir: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-    // Hold `live` across post-turn `worker.err` cleanup or unrecorded-error flush so `worker.err` is
-    // never modified or unlinked without owning the thread's `live` lock.
+    // Hold `live` across post-turn `worker.err` cleanup or unrecorded-error flush, so that
+    // `worker.err` is never modified or unlinked without owning the thread's `live` lock.
     let mut live = OnceCell::new();
     let done = (|| -> Result<(), Fail> {
         let null = File::options()
@@ -1018,7 +1025,8 @@ pub fn run_worker() -> Result<i32, Fail> {
         if null.as_raw_fd() > 2 {
             drop(null);
         } else {
-            // If `--worker` was invoked manually with fd 0..=2 closed, keep the reopened stdio fd alive.
+            // If `--worker` was invoked manually with fd 0..=2 closed, keep the reopened stdio
+            // descriptor alive.
             std::mem::forget(null);
         }
         close_inherited_fds(keep_fd)?;
@@ -1072,7 +1080,8 @@ pub fn run_worker() -> Result<i32, Fail> {
     })();
     if let Err(f) = &done {
         if let Some(mut pipe) = tells.borrow_mut().take() {
-            // Error occurred before `ready`; only clean `worker.err` if this worker acquired `live`.
+            // Error occurred before `ready`; only clean `worker.err` if this worker acquired
+            // `live`.
             if live.get().is_some() {
                 if let Some(dir) = thread_dir.borrow().as_ref() {
                     follow::clear_worker_stderr(dir);
@@ -1089,9 +1098,9 @@ pub fn run_worker() -> Result<i32, Fail> {
             );
         } else if live.get().is_some() {
             if let Some(dir) = thread_dir.borrow().as_ref() {
-                // Error occurred after `ready` while still holding `live`. If the journal recorded a
-                // clean `Record::End`, remove `worker.err`; otherwise record the error to `worker.err`
-                // before releasing `live`.
+                // Error occurred after `ready` while still holding `live`. If the journal recorded
+                // a clean `Record::End`, remove `worker.err`; otherwise record the error to
+                // `worker.err` before releasing `live`.
                 let recorded_cleanly = journal::read(dir)
                     .ok()
                     .is_some_and(|(t, tail)| tail == Tail::Clean && !events::ending(&t).broke_off);
@@ -1107,8 +1116,8 @@ pub fn run_worker() -> Result<i32, Fail> {
     Ok(done.map_or_else(|f| f.code, |()| 0))
 }
 
-/// Close all inherited file descriptors above 2 except `keep_fd`, so that a program reading the command's
-/// output sees end-of-file when the caller exits.
+/// Close all inherited file descriptors above 2 except `keep_fd`, so that a program reading the
+/// command's output sees end-of-file when the caller exits.
 fn close_inherited_fds(keep_fd: i32) -> Result<(), Fail> {
     let open: Vec<i32> = std::fs::read_dir("/dev/fd")
         .map_err(|e| format!("/dev/fd: {e}"))?
@@ -1158,7 +1167,8 @@ impl Listener for OutputFollower {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resume {
     Retry {
-        /// The engine refuses to continue until the user accepts unknown costs (`Spend::may_send_request`).
+        /// The engine refuses to continue until the user accepts unknown costs
+        /// (`Spend::may_send_request`).
         accept_unknown_cost: bool,
     },
     /// The context is full. Retrying would fail for the same reason.
@@ -1186,8 +1196,9 @@ impl Resume {
     }
 }
 
-/// Whether the estimated cost has reached the stop line of the role, so that no request can be sent until it is
-/// raised. As in the engine, this applies only while the thread uses a metered route, for which `spent` is known.
+/// Whether the estimated cost has reached the stop line of the role, so that no request can be sent
+/// until it is raised. As in the engine, this applies only while the thread uses a metered route,
+/// for which `spent` is known.
 fn is_at_stop_line(location: &ThreadLocation, t: &Thread, spent: &Spend) -> bool {
     let stop = || {
         let (config, terms) = (home().ok()?.join(".config/skein"), t.terms()?);
@@ -1248,7 +1259,8 @@ pub fn resume(
     if too_much && t.next() != Next::Wait && skein::context_usage::can_be_shortened(&context) {
         return Some(Resume::Shorten);
     }
-    // Threads from older versions may contain no terms. They need a directory first.
+    // Threads recorded by older versions may have no terms, so no command can resume them; they
+    // need the user's next message.
     t.terms()?;
     let accept_unknown_cost = spent().is_some_and(|spent| spent.estimate() == Ok(None));
     Some(Resume::Retry {
@@ -1256,12 +1268,12 @@ pub fn resume(
     })
 }
 
-/// Add a suggested command to a failure. `begun`: the turn was recorded, so the suggestion is based on the
-/// thread and not on the error, which can contain text from a provider.
+/// Add a suggested command to a failure. `begun`: the turn was recorded, so the suggestion is
+/// based on the thread and not on the error, which can contain text from a provider.
 pub fn with_hint(location: &ThreadLocation, f: Fail, begun: bool) -> Fail {
     let name = location.command_argument();
     if !begun && (f.error == journal::COPY || events::code(&f.error) == Some("live_not_writable")) {
-        // Files that are shared with a copy can't be written, but the thread can be copied.
+        // Files that are shared with a copy cannot be written, but the thread can be copied.
         return f.hint(format!("skein fork {name}"));
     }
     if journal::in_use(&location.dir) == Ok(true) {
@@ -1414,6 +1426,8 @@ fn order(g: &Arguments) -> Result<Order, Fail> {
     })
 }
 
+/// Put the question or piped input into the order. `-` reads the message from standard input, and
+/// `--typed` records it as typed by the user rather than piped.
 fn add_message(g: &Arguments, question: &str, order: &mut Order) -> Result<(), Fail> {
     if question == "-" {
         order.say = Some(piped()?.ok_or("standard input doesn't contain a question")?);
@@ -1433,6 +1447,7 @@ fn add_message(g: &Arguments, question: &str, order: &mut Order) -> Result<(), F
     Ok(())
 }
 
+/// `skein ask`: start a new thread with the given question.
 pub fn ask(g: &Arguments) -> Result<i32, Fail> {
     let mut order = order(g)?;
     if order.after.is_some_and(|n| n > 0) || (order.after.is_some() && order.name.is_none()) {
@@ -1442,6 +1457,7 @@ pub fn ask(g: &Arguments) -> Result<i32, Fail> {
     begin(&order)
 }
 
+/// `skein reply`: add a message to an existing thread, or queue it while the thread is working.
 pub fn reply(g: &Arguments) -> Result<i32, Fail> {
     let mut order = Order {
         thread: Some(g.operands[0].clone()),
@@ -1454,8 +1470,8 @@ pub fn reply(g: &Arguments) -> Result<i32, Fail> {
             return Ok(code);
         }
         match begin(&order) {
-            // A worker holds its lock slightly longer than it reads messages. Nothing has been recorded or
-            // sent at that point, so trying again is safe.
+            // A worker holds its lock slightly longer than it reads messages. Nothing has been
+            // recorded or sent at that point, so trying again is safe.
             Err(f) if f.error == journal::OTHER_WRITER && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(20))
             }
@@ -1464,7 +1480,8 @@ pub fn reply(g: &Arguments) -> Result<i32, Fail> {
     }
 }
 
-/// Subagents with web access receive the user's message, but nothing that comes from files or programs.
+/// Subagents with web access receive the user's message, but nothing that comes from files or
+/// programs.
 fn reject_private_input(outside: bool, order: &Order) -> Result<(), Fail> {
     if outside && order.job.is_none() && (order.piped.is_some() || !order.pictures.is_empty()) {
         return Err("this subagent has web access, so it accepts only text messages, not images or piped input".into());
@@ -1472,14 +1489,14 @@ fn reject_private_input(outside: bool, order: &Order) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Queue a message for a thread that is working. Returns `None` if it isn't, so that the message is handled
-/// as an ordinary reply.
+/// Queue a message for a thread that is working. Returns `None` if it is not working, so that the
+/// message is handled as an ordinary reply.
 fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
     let (Some(name), Some(text)) = (&order.thread, &order.say) else {
         return Ok(None);
     };
     let location = threads::find_thread(name)?;
-    // If this can't be determined, the ordinary reply reports the reason.
+    // If this cannot be determined, the ordinary reply reports the reason.
     if location.path.is_some() || !follow::reads_notes(&location.dir) {
         return Ok(None);
     }
@@ -1549,7 +1566,7 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
         .ending
         .as_ref()
         .map_or(Ok(0), |e| report_result(&location, e))?;
-    // A subagent ends after answering its lead and doesn't start another turn.
+    // A subagent ends after answering its lead and does not start another turn.
     if notes::waiting(&location.dir, None)
         .iter()
         .any(|w| Some(&w.id) == left.as_ref())
@@ -1590,8 +1607,8 @@ pub fn unsend(g: &Arguments) -> Result<i32, Fail> {
     }
 }
 
-/// The main function of a subagent process. The lead reads the result from the subagent's journal; only a failure
-/// to start is reported here. The subagent ends when its lead does.
+/// The main function of a subagent process. The lead reads the result from the subagent's journal;
+/// only a failure to start is reported here. The subagent ends when its lead does.
 pub fn run_subagent() -> Result<i32, Fail> {
     install_signal_handlers();
     let mut raw = Vec::new();
@@ -1616,7 +1633,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
     };
     let config = home()?.join(".config/skein");
     let sender_folder = Path::new(&sender.folder);
-    // Re-verify delegation policy inside the child process (defense-in-depth against config drift).
+    // Re-verify delegation policy inside the child process, as defense in depth against
+    // configuration drift.
     if job.role != lead_role {
         let lead_cfg = role::open(&config, &lead_role, sender_folder)?;
         let spec_cfg = role::open(&config, &job.role, sender_folder)?;
@@ -1662,7 +1680,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
         ..Order::default()
     };
     let mut turn_plan = plan(&order)?;
-    // Enforce the intersection of parent permissions and specialist restrictions (fail closed if lead role is unreadable).
+    // Intersect parent permissions with specialist restrictions and fail closed if the lead role
+    // cannot be read.
     let lead_role_cfg = role::open(&config, &lead_role, sender_folder)?;
     let (lead_view, lead_limits, lead_stop, _) = lead_role_cfg.parts();
     if !lead_role_cfg
@@ -1729,8 +1748,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
     limits.max_tool_calls = limits.max_tool_calls.min(lead_limits.max_tool_calls);
     limits.max_wall_seconds = limits.max_wall_seconds.min(lead_limits.max_wall_seconds);
     limits.max_searches = limits.max_searches.min(lead_limits.max_searches);
-    // Tighter spending threshold wins so a specialist can never raise the shared stop line
-    // (materialize default stop first when the specialist has no explicit `stop` field).
+    // Tighter spending threshold wins, so a specialist can never raise the shared stop line. The
+    // default stop is materialized first when the specialist has no explicit `stop` field.
     if turn_plan.settled.cfg.spends_money() || turn_plan.settled.cfg.search.is_some() {
         let spec_stop = turn_plan.settled.cfg.stop.get_or_insert_default();
         if let (Ok((lw, ls)), Ok((sw, ss))) = (lead_stop.amounts(), spec_stop.amounts()) {
@@ -1747,7 +1766,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
             }
         }
     }
-    // Final invariant check: a subagent never gets more access than its lead, even if settings changed.
+    // Final invariant check: a subagent never gets more access than its lead, even if settings
+    // changed.
     let own = &turn_plan.settled.terms;
     let covered = |allowed: &[String], path: &str| {
         allowed
@@ -1771,8 +1791,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
         )
         .into());
     }
-    // Messages queued for later remain queued. Handling them here would delay the lead and replace the answer
-    // it is waiting for.
+    // Messages queued for later remain queued. Handling them here would delay the lead and replace
+    // the answer it is waiting for.
     run_turn(turn_plan, &order, &OnceCell::new(), false, |_| {}, || {}).map(|_| 0)
 }
 
@@ -1918,6 +1938,7 @@ pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
     begin(&resume_order)
 }
 
+/// `skein retry`: continue a thread in its current state, without a new message.
 pub fn retry(g: &Arguments) -> Result<i32, Fail> {
     begin(&Order {
         thread: Some(g.operands[0].clone()),
@@ -1925,6 +1946,7 @@ pub fn retry(g: &Arguments) -> Result<i32, Fail> {
     })
 }
 
+/// Start or continue a thread, following its output while it works.
 fn begin(order: &Order) -> Result<i32, Fail> {
     let turn_plan = plan(order)?;
     let (settled, location, new_provider) = (
@@ -2001,7 +2023,7 @@ fn begin(order: &Order) -> Result<i32, Fail> {
         install_signal_handlers();
     }
     let after = turn_plan.after;
-    // Otherwise the name is printed once the thread exists.
+    // The header is printed before the work starts only when it warns about a provider or price.
     if warned {
         say_header();
     }
@@ -2035,8 +2057,8 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     // If nothing was started, there is no cost to report.
     if let Ok((t, _)) = journal::read(&location.dir) {
         let spend = Spend::of_all(&t, &location.dir).ok();
-        // The cost shown is that of the thread and its subagents. The spending threshold also includes the
-        // lead.
+        // The cost shown is that of the thread and its subagents. The spending threshold also
+        // includes the lead.
         let own = if subagents::lead(&location.dir).is_some() {
             Spend::of(&t).ok()
         } else {
@@ -2142,7 +2164,8 @@ struct SubagentCopy {
     part: Option<Part>,
 }
 
-/// Read a thread completely. If part of it can't be read, its cost is unknown, so it must not be copied.
+/// Read a thread completely. If part of it cannot be read, its cost is unknown, so it must not be
+/// copied.
 fn read_undamaged(dir: &Path) -> Result<Thread, String> {
     match journal::read(dir)? {
         (_, skein::frame::Tail::Corrupt { detail, .. }) => Err(format!("it is damaged: {detail}")),
@@ -2150,8 +2173,8 @@ fn read_undamaged(dir: &Path) -> Result<Thread, String> {
     }
 }
 
-/// `skein fork -l`: the messages before which a copy can end. The first one is not included, because nothing
-/// would remain.
+/// `skein fork -l`: the messages before which a copy can end. The first one is not included,
+/// because nothing would remain.
 fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
     let starts = t.turn_starts();
     let changed = |from: usize| {
@@ -2202,10 +2225,12 @@ fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// The part of a thread before message `number`, counted from 1, and the part of each subagent that existed
-/// at that time. `None`: the subagent did not exist yet or was still working on its first message.
+/// For each subagent, its directory and the part of it before message `number`, counted from 1.
+/// `None`: the subagent did not exist yet or was still working on its first message.
 type SubagentParts = Vec<(PathBuf, Option<Part>)>;
 
+/// The part of a thread before message `number`, and the part of each subagent that had ended by
+/// then. Working threads and subagents cannot be copied in part.
 fn part_before(dir: &Path, t: &Thread, number: &str) -> Result<(Part, SubagentParts), Fail> {
     let number: usize = number
         .parse()
@@ -2314,8 +2339,8 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
         None => None,
     };
     let mut moved = None;
-    // With another role, the copy is treated as if it had been started in that role in the same directory.
-    // The original keeps its role.
+    // With another role, the copy is treated as if it had been started in that role in the same
+    // directory. The original keeps its role.
     let other = match g.value("-r").filter(|r| *r != role) {
         Some(other) => {
             let config = home()?.join(".config/skein");
@@ -2323,18 +2348,19 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
                 .terms()
                 .ok_or("this thread predates recorded permissions, so its role can't be changed")?;
             let folder = Path::new(&old.folder);
-            // Anything that prevents the original from continuing, such as a moved directory, also prevents
-            // this copy.
+            // Anything that prevents the original from continuing, such as a moved directory, also
+            // prevents this copy.
             let permission_role = old.origin.as_ref().map_or(role, |o| o.like.as_str());
             let can_continue = match &old.origin {
                 None => Terms::next(Some(old), &config, role, TermChanges::default(), folder)
                     .map(|_| ()),
-                // A project role or built-in role can have been removed or replaced. The user role it
-                // inherits from determines the permissions.
+                // A project role or built-in role can have been removed or replaced. The user role
+                // it inherits from determines the permissions.
                 Some(_) => old.check_unchanged(&config, permission_role),
             };
             can_continue.map_err(|e| format!("{} can't continue at the moment: {e}", from.name))?;
-            // A thread without file access isn't tied to a directory, so the copy uses the current one.
+            // A thread without file access is not tied to a directory, so the copy uses the current
+            // one.
             let blind = old.reads.is_empty() && !old.outside();
             if blind {
                 moved =
@@ -2346,14 +2372,15 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
                 role::routes(&config, other, folder)?,
                 role::routes(&config, permission_role, old_folder)?,
             );
-            // Data read in one role must not be sent to providers that this role doesn't allow.
+            // Data read in one role must not be sent to providers that this role does not allow.
             if let Some(r) = routes.iter().find(|r| !allowed.contains(r)) {
                 return Err(format!(
                     "role {other} allows route {r}, which role {permission_role} does not"
                 )
                 .into());
             }
-            // Keep the model, if the new role allows it.
+            // The copy keeps the thread's route if the new role allows it, and otherwise takes the
+            // first route that the role allows.
             let route = routes.first().filter(|_| !routes.contains(&old.route.name));
             // Name the route explicitly, so that the preferred effort of the new role applies.
             let on = route.unwrap_or(&old.route.name);
@@ -2387,8 +2414,8 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
         None => None,
     };
     let new_role = other.as_ref().map(|o| o.0);
-    // Copy the subagents too: the thread refers to them. Their cost counts towards its spending threshold,
-    // also if they can't be copied.
+    // Copy the subagents too, because the thread refers to them. Their cost counts towards its
+    // spending threshold, also if they cannot be copied.
     let (mut part, parts) = match part {
         Some((part, parts)) => (Some(part), Some(parts)),
         None => (None, None),
@@ -2471,8 +2498,9 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
 
 // ---- models and names ----
 
-/// The efforts available on a route, with a description of each and the current one marked. `recorded` is the
-/// effort of a thread without a pinned effort, regardless of the current route file.
+/// The efforts available on a route, with a description of each and the current one marked.
+/// `recorded` is the effort of a thread without a pinned effort, regardless of the current route
+/// file.
 fn effort_choices(
     takes: Vec<String>,
     own: Option<String>,
@@ -2498,7 +2526,8 @@ fn effort_choices(
 }
 
 /// Extract display metadata (`model`, `payer`, `metered`, `context_tokens`) from raw route JSON
-/// even when full validation or credential checks fail, so `/model` can still show pricing and billing.
+/// even when full validation or credential checks fail, so that `/model` can still show pricing and
+/// billing.
 fn fill_route_metadata(out: &mut Value, raw: &Value) {
     if let Some(model) = raw["model"].as_str().filter(|m| !m.trim().is_empty()) {
         out["model"] = json!(single_line(model));
@@ -2514,8 +2543,8 @@ fn fill_route_metadata(out: &mut Value, raw: &Value) {
         Some("subscription") => Some("ChatGPT plan".to_string()),
         Some("local") => Some("this computer".to_string()),
         Some("metered") => {
-            // Prices are strings in the route file, and only values that parse as picos are trusted, so an
-            // unknown price is reported rather than a wrong one.
+            // Prices are strings in the route file, and only values that parse as picos are
+            // trusted, so an unknown price is reported rather than a wrong one.
             let input = raw["price"]["input_usd"]
                 .as_str()
                 .filter(|s| skein::price::picos(s).is_some());
@@ -2534,9 +2563,9 @@ fn fill_route_metadata(out: &mut Value, raw: &Value) {
     }
 }
 
-/// The routes a thread can use, with their effective efforts, or those for a new thread in the given role.
-/// `effort` applies as if the user had pinned it. `others` adds routes the role doesn't allow yet, with the
-/// arguments needed for `skein add -r`.
+/// The routes a thread can use, with their effective efforts, or those for a new thread in the
+/// given role. `effort` applies as if the user had pinned it. `others` adds routes that the role
+/// does not allow yet, with the arguments needed for `skein add -r`.
 fn choices(
     thread: Option<&ThreadLocation>,
     role: Option<&str>,
@@ -2604,8 +2633,8 @@ fn choices(
             out["payer"] = json!(billing_summary(&cfg.route));
             out["metered"] = json!(cfg.route.billing == Billing::Metered);
             out["context_tokens"] = json!(cfg.route.context_tokens);
-            // In this case, choosing another effort is sufficient. No sign-in or configuration change is
-            // needed.
+            // In this case, choosing another effort is sufficient. No sign-in or configuration
+            // change is needed.
             out["only_effort"] =
                 json!(effort.is_some_and(|e| !cfg.route.levels().iter().any(|l| l == e)));
         } else {
@@ -2658,7 +2687,8 @@ fn choices(
     Ok(all)
 }
 
-/// Add the reason to a row of `skein model -j`. `trouble_kind` is the code of the error, if it has one.
+/// Add the reason to a row of `skein model -j`. `trouble_kind` is the code of the error, if it has
+/// one.
 fn cannot_be_used(row: &mut Value, error: &str) {
     row["trouble"] = json!(single_line(plain(error)));
     row["trouble_kind"] = json!(events::code(error));
@@ -2687,8 +2717,8 @@ fn missing_from_account(r: &RouteConfig, saved: &SavedModels) -> Option<String> 
     })
 }
 
-/// Routes that exist but aren't allowed by the role, and subscription models without a route. Listing them
-/// doesn't allow their use.
+/// Routes that exist but are not allowed by the role, and subscription models without a route.
+/// Listing them does not allow their use.
 fn other_routes(config: &Path, names: &[String], t: Option<&Thread>) -> Vec<Value> {
     let (folder, saved) = (config.join("routes"), super::add::saved_lists());
     let row = |name: &str, add: &str, raw: Option<&Value>, r: Result<RouteConfig, String>| {
@@ -3015,8 +3045,8 @@ pub fn delegate(g: &Arguments) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// Lock a thread, as a worker does, so that no work can start on it, even under a name that is about to
-/// change.
+/// Lock a thread, as a worker does, so that no work can start on it, even under a name that is
+/// about to change.
 pub fn lock_thread(location: &ThreadLocation) -> Result<(Arc<PosixLock>, Journal), Fail> {
     let open = || {
         let held = follow::attend_briefly(&location.dir)?;
@@ -3027,6 +3057,7 @@ pub fn lock_thread(location: &ThreadLocation) -> Result<(Arc<PosixLock>, Journal
     open().map_err(|e: String| with_hint(location, e.into(), false))
 }
 
+/// `skein name`: rename a thread, moving its directory and its subagents.
 pub fn name(g: &Arguments) -> Result<i32, Fail> {
     let (location, new) = (threads::find_thread(&g.operands[0])?, &g.operands[1]);
     check_name("name", new)?;
@@ -3047,8 +3078,8 @@ pub fn name(g: &Arguments) -> Result<i32, Fail> {
     }
     let (_held, j) = lock_thread(&location)?;
     let to = location.dir.with_file_name(new);
-    // Subagents are stored inside the thread's directory and move with it. Lock each one to make sure that none
-    // is working.
+    // Subagents are stored inside the thread's directory and move with it. Lock each one to make
+    // sure that none is working.
     let mut subagent_locks = Vec::new();
     for directory in subagents::subagent_dirs(&location.dir) {
         let subagent_name = subagents::qualified_name(&directory);

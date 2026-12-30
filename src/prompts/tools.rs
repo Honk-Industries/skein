@@ -9,6 +9,8 @@ pub(crate) const LOCAL_MODEL_OFFER_LABEL: &str = "local";
 /// Billing label for metered models without a configured price table inside subagent offers.
 pub(crate) const METERED_MODEL_OFFER_LABEL: &str = "metered";
 
+/// The location clause of the `exec` description for a role with file access: the primary
+/// directory, the readable directories and the permission summary.
 pub(crate) fn exec_local_location(
     primary_dir: &str,
     readable_dirs: &str,
@@ -17,6 +19,7 @@ pub(crate) fn exec_local_location(
     format!("in {primary_dir}. Readable directories: {readable_dirs}. {permissions}")
 }
 
+/// The permission clause for a role whose commands cannot change files or reach the network.
 pub(crate) fn exec_read_only_permissions() -> String {
     "All files are read-only and network access is disabled. If the user asks for file changes, \
      describe the proposed changes and note that they can continue in a writable role (/role lists \
@@ -24,6 +27,7 @@ pub(crate) fn exec_read_only_permissions() -> String {
         .to_string()
 }
 
+/// The permission clause for a role whose commands can change files in the named directories.
 pub(crate) fn exec_writable_permissions(writable_dirs: &str) -> String {
     format!(
         "Writable directories: {writable_dirs}. You can edit files with standard tools such as \
@@ -33,6 +37,7 @@ pub(crate) fn exec_writable_permissions(writable_dirs: &str) -> String {
     )
 }
 
+/// The files that an online subagent's commands can read: opened pages and search results.
 pub(crate) fn exec_online_scope(web: bool, has_search: bool) -> &'static str {
     match (web, has_search) {
         (_, false) => "opened web pages (N.txt)",
@@ -41,6 +46,8 @@ pub(crate) fn exec_online_scope(web: bool, has_search: bool) -> &'static str {
     }
 }
 
+/// The location clause of the `exec` description for an online subagent, with the programs that it
+/// may run.
 pub(crate) fn exec_pages_location(scope: &str, programs: &str) -> String {
     format!(
         "in the read-only directory containing {scope}. No other files are accessible, no files can \
@@ -48,6 +55,7 @@ pub(crate) fn exec_pages_location(scope: &str, programs: &str) -> String {
     )
 }
 
+/// The `exec` description, including the output limit and the request budget of the turn.
 pub(crate) fn exec_tool_description(
     location: &str,
     max_output_bytes: usize,
@@ -69,6 +77,7 @@ pub(crate) const DELEGATE_NAME_DESCRIPTION: &str =
 pub(crate) const DELEGATE_TASK_DESCRIPTION: &str =
     "Complete instructions: the goal, where to look, what you already know, and the result to return, including its format.";
 
+/// The `model` argument description, with the models that the lead may choose.
 pub(crate) fn delegate_model_description(models_list: &str) -> String {
     format!(
         "The smallest model that can do the task: small for searching, reading and checking, large for judgment. \
@@ -76,6 +85,8 @@ pub(crate) fn delegate_model_description(models_list: &str) -> String {
     )
 }
 
+/// The `role` argument description. The permissions of a subagent are always the intersection of
+/// the lead and the specialist.
 pub(crate) fn delegate_role_description(specialists_list: &str) -> String {
     format!(
         "Optional specialist role explicitly allowed by the user. Omit to inherit the lead's role. \
@@ -93,6 +104,8 @@ pub(crate) const DELEGATE_GIVE_DESCRIPTION: &str =
 pub(crate) const DELEGATE_CHANGES_DESCRIPTION: &str =
     "Allow the subagent to change files, as you can. It must be the only subagent in the call.";
 
+/// The `web` argument description. `has_files` and `has_search` decide what the lead must do to
+/// keep private material out of the task.
 pub(crate) fn delegate_web_description(has_files: bool, has_search: bool) -> String {
     let (search_pages, none_available) = if has_search {
         (
@@ -123,6 +136,7 @@ pub(crate) fn delegate_web_description(has_files: bool, has_search: bool) -> Str
     )
 }
 
+/// The `search` argument description, including the searches shared by all subagents in the turn.
 pub(crate) fn delegate_search_description(
     has_files: bool,
     recipient: &str,
@@ -146,6 +160,7 @@ pub(crate) fn delegate_search_description(
     )
 }
 
+/// The instruction that turns the configured delegation style into guidance for the lead.
 pub fn delegation_style_guidance(style: crate::config::DelegationStyle) -> &'static str {
     use crate::config::DelegationStyle;
     match style {
@@ -164,6 +179,7 @@ pub fn delegation_style_guidance(style: crate::config::DelegationStyle) -> &'sta
     }
 }
 
+/// The `delegate` tool description: the access of a subagent and the requests shared by the turn.
 pub(crate) fn delegate_tool_description(
     max_subagents: usize,
     has_files: bool,
@@ -191,6 +207,8 @@ pub(crate) fn delegate_tool_description(
     )
 }
 
+/// The numbering accepted by `open`. It must match what the `open` tool and the subagent
+/// instructions say that `open` accepts.
 pub(crate) fn allowed_open_url_sources(has_search: bool) -> &'static str {
     if has_search {
         "the number of a user-provided URL, a ⟦n⟧ URL returned by `search`, or a ⟦n⟧ link from a previously opened page"
@@ -199,6 +217,7 @@ pub(crate) fn allowed_open_url_sources(has_search: bool) -> &'static str {
     }
 }
 
+/// Build the `open` tool description, naming the saved page filename pattern and excerpt output.
 pub(crate) fn open_tool_description(has_search: bool) -> String {
     let allowed_sources = allowed_open_url_sources(has_search);
     format!(
@@ -213,6 +232,8 @@ pub(crate) const OPEN_LOOK_FOR_DESCRIPTION: &str =
     "Optional keywords for selecting relevant excerpts from the page (literal word matching, not \
      semantic search). Used locally only and never sent over the network.";
 
+/// The `search` tool description. `can_open_pages` selects the instruction that follows a search
+/// with the pages that it returned.
 pub(crate) fn search_tool_description(recipient: &str, can_open_pages: bool) -> String {
     let page_access_instruction = if can_open_pages {
         "open the most authoritative source page by its ⟦n⟧ number"
@@ -228,6 +249,8 @@ pub(crate) fn search_tool_description(recipient: &str, can_open_pages: bool) -> 
     )
 }
 
+/// The `queries` argument description. Several wordings are billed as one search, so they are
+/// described only when the service accepts more than one.
 pub(crate) fn search_queries_description(max_query_variants: usize) -> String {
     let variant_limit_note = if max_query_variants > 1 {
         format!(

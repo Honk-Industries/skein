@@ -21,6 +21,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// Run `skein role`: list the roles, show one role in detail, or change one.
 pub fn roles(g: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
@@ -58,7 +59,8 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             let prompt = role.system_prompt.as_deref().unwrap_or("");
             let facts: Vec<Value> = rows.iter().map(|(what, is)| json!([what, is])).collect();
             let first = role.files.first().filter(|_| role.from != From::Skein);
-            // The version of this document. The list of roles below is a separate document with its own version.
+            // The version of this document. The list of roles below is a separate document with its
+            // own version.
             let page = json!({"skein_role": 3, "name": name, "facts": facts, "prompt": prompt, "file": first,
                 "inherits": role.like, "prompt_source": prompt_source(&role),
                 "settings": settings(&config, name, &role, &here), "followers": role::followers(&config, name, &here), "user": role.from == From::User, "project": role.from == From::Project});
@@ -272,8 +274,8 @@ fn leads_allowing(
     leads
 }
 
-/// The effective properties of a new thread in this role and directory, which can differ from the role's
-/// file.
+/// The effective properties of a new thread in this role and directory, which can differ from the
+/// role's file.
 fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -381,7 +383,8 @@ fn facts(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<(&'static s
             Ok(cfg) => {
                 spends |= cfg.spends_money();
                 let words = output::route(&Route::of(route.clone(), &cfg.route));
-                // The spending threshold is relevant only if a route is metered.
+                // Prefer a route that carries the spending thresholds, which only a metered route
+                // has.
                 if known.as_ref().is_none_or(|k| k.stop.is_none()) {
                     known = Some(cfg);
                 }
@@ -615,7 +618,8 @@ fn prompt_source(role: &Role) -> &'static str {
     }
 }
 
-/// Quote a project's description of its own role, so that it can't be mistaken for information from Skein.
+/// Quote a project's description of its own role, so that it cannot be mistaken for information
+/// from Skein.
 fn quoted(words: &str) -> String {
     format!("“{}”", words.replace(['“', '”'], "'"))
 }
@@ -686,9 +690,10 @@ fn services(config: &Path) -> Vec<String> {
     super::files::names(&config.join("search"))
 }
 
-/// The settings that can be changed without an editor, in display order, with their current values and the
-/// available choices. `many` marks settings that accept several values, which are toggled individually. In each
-/// choice, `sets` is the value for `skein role -s KEY=VALUE`, or null if the choice can't be made.
+/// The settings that can be changed without an editor, in display order, with their current values
+/// and the available choices. `many` marks settings that accept several values, which are toggled
+/// individually. In each choice, `sets` is the value for `skein role -s KEY=VALUE`, or null if the
+/// choice cannot be made.
 fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value> {
     let (view, limits, stop, subagents) = role.parts();
     let mut out = Vec::new();
@@ -1295,8 +1300,8 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
 /// The settings of a role for its page, including the effect of each choice and of a reset.
 fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
     let mut out = setting_rows(config, name, role, here);
-    // Mark the choices that would extend the role's permissions. This is determined by comparing the
-    // resulting roles, not inferred from the setting.
+    // Mark the choices that would extend the role's permissions. This is determined by comparing
+    // the resulting roles, not inferred from the setting.
     let own = fs::read_to_string(config.join(format!("roles/{name}.json")));
     let own = own.unwrap_or_else(|_| initial_settings(name));
     for row in &mut out {
@@ -1309,7 +1314,7 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
             .filter_map(|choice| choice["value"].as_str().map(str::to_string))
             .collect();
         let many = row["many"] == true;
-        // If the effect can't be determined here, it is reported when the change is applied.
+        // If the effect cannot be determined here, it is reported when the change is applied.
         let then = |value: &str| {
             let changed = if key == "routes" {
                 let change = [(key.clone(), value.to_string())];
@@ -1378,8 +1383,8 @@ fn settings(config: &Path, name: &str, role: &Role, here: &Path) -> Vec<Value> {
     out
 }
 
-/// The complete value of a setting after one of its values was turned on or off. `None` if that would leave a
-/// role without models.
+/// The complete value of a setting after one of its values was turned on or off. `None` if that
+/// would leave a role without models.
 fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
     let alone = |v: &str| {
         (key == "subagents" && ["auto", "none"].contains(&v))
@@ -1407,7 +1412,7 @@ fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
     }
 }
 
-/// Describe what `new` allows that `old` doesn't: file access, recipients of data, and spending.
+/// Describe what `new` allows that `old` does not: file access, recipients of data and spending.
 fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> {
     let mut out = Vec::new();
     let ((had, was, stop, _), (view, limits, stops, _)) = (old.parts(), new.parts());
@@ -1603,7 +1608,7 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
             limits.max_subagent_concurrency, was.max_subagent_concurrency
         ));
     }
-    // An amount that can't be read allows nothing.
+    // An amount that cannot be read allows nothing.
     let picos = |s: &str| skein::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
     let more = |a: &str, b: &str| picos(b) > picos(a);
     if more(&stop.warn_usd, &stops.warn_usd) {
@@ -1621,8 +1626,9 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     out
 }
 
-/// Change settings of a user role. A built-in role is first copied to the user's roles, and a missing one is
-/// created from the role named by `like`. Everything is validated before anything is written.
+/// Change settings of a user role. A built-in role is first copied to the user's roles, and a
+/// missing one is created from the role named by `like`. Everything is validated before anything is
+/// written.
 fn set(
     config: &Path,
     name: &str,
@@ -1668,8 +1674,8 @@ fn set(
                     Fail::from(format!("{like:?} is not one of your roles")).hint("skein role")
                 );
             }
-            // If the source role itself inherits, copy its settings, because they can be more restrictive
-            // than those of its parent.
+            // If the source role itself inherits, copy its settings, because they can be more
+            // restrictive than those of its parent.
             let text = fs::read_to_string(folder.join(format!("{like}.json"))).unwrap_or_default();
             if serde_json::from_str::<Value>(&text).is_ok_and(|v| v["like"].is_string()) {
                 words = role::prompt_of(config, like, here);
@@ -1736,9 +1742,10 @@ fn set(
     check(config, name, here)
 }
 
-/// Apply a batch of `-s` changes to a role's settings text before cross-field validation. Routes are
-/// applied first so that dependent settings see the new route list. When `prune` is true, settings that
-/// still reference removed routes are cleaned up; otherwise this returns an actionable error.
+/// Apply a batch of `-s` changes to a role's settings text before cross-field validation. Routes
+/// are applied first so that dependent settings see the new route list. When `prune` is true,
+/// settings that still reference removed routes are cleaned up; otherwise this returns an
+/// actionable error.
 fn apply_batch(
     config: &Path,
     name: &str,
@@ -2145,8 +2152,8 @@ fn with_setting(
     ))
 }
 
-/// The contents of the role's file with one setting reset: to the value of the built-in role with this name, or
-/// removed, so that the inherited or default value applies.
+/// The contents of the role's file with one setting reset to the value of the built-in role with
+/// this name, or removed, so that the inherited or default value applies.
 fn without_setting(
     config: &Path,
     name: &str,
@@ -2294,6 +2301,8 @@ fn inheriting_settings(like: &str) -> String {
     format!("{{\n  \"like\": {}\n}}\n", json!(like))
 }
 
+/// The settings text of a role before any change: its built-in definition, or a settings file that
+/// only inherits.
 fn initial_settings(name: &str) -> String {
     role::base(name).map_or_else(|| inheriting_settings(PLAIN), str::to_string)
 }
@@ -2301,8 +2310,8 @@ fn initial_settings(name: &str) -> String {
 /// The template for a new role.
 const BLANK: &str = "# A short description of the role\n\nThe prompt for the model.\n";
 
-/// Open a user role in the editor. A role that isn't the user's own yet is first created, from the role with
-/// that name if there is one, or from the template.
+/// Open a user role in the editor. A role that is not the user's own yet is first created, from the
+/// role with that name if there is one, or from the template.
 fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i32, Fail> {
     check_name("role", name)?;
     let folder = config.join("roles");
@@ -2355,8 +2364,8 @@ fn edit(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i3
     check(config, name, here)
 }
 
-/// Edit the settings file of a user role. It is created if there is none, with the settings that the role
-/// already has.
+/// Edit the settings file of a user role. It is created if there is none, with the settings that
+/// the role already has.
 fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Result<i32, Fail> {
     check_name("role", name)?;
     let folder = config.join("roles");
@@ -2380,9 +2389,9 @@ fn edit_json(config: &Path, name: &str, like: Option<&str>, here: &Path) -> Resu
     edit_settings(config, name, &json, Some(&begin), here)
 }
 
-/// Edit a copy of a settings file. The file itself is replaced only if the copy is valid and the user has
-/// confirmed any additional permissions. Otherwise, the copy is kept and opened again the next time.
-/// `template`: the initial text, if the file doesn't exist yet.
+/// Edit a copy of a settings file. The file itself is replaced only if the copy is valid and the
+/// user has confirmed any additional permissions. Otherwise, the copy is kept and opened again the
+/// next time. `template`: the initial text, if the file does not exist yet.
 fn edit_settings(
     config: &Path,
     name: &str,
@@ -2436,7 +2445,7 @@ fn edit_settings(
         true => role::preview(config, name, &inheriting_settings(PLAIN), None),
         false => role::open(config, name, here),
     };
-    // If the previous permissions can't be determined, list all new ones.
+    // If the previous permissions cannot be determined, list all new ones.
     let old = old.unwrap_or_else(|_| Role::without_permissions());
     let gains = additional_permissions(config, &old, &new);
     if !gains.is_empty() {
@@ -2465,6 +2474,7 @@ fn edit_settings(
     check(config, name, here)
 }
 
+/// The error for a project role, which can only be changed in the project's own files.
 fn project_role(name: &str) -> Fail {
     Fail::from(format!(
         "role {name} is defined by this project and can only be changed in its files"
@@ -2472,7 +2482,8 @@ fn project_role(name: &str) -> Fail {
     .hint(format!("skein role -r {PLAIN} NAME"))
 }
 
-/// `-r` selects the role that a new role inherits from. For an existing one, this is defined in its file.
+/// `-r` selects the role that a new role inherits from. For an existing one, the inherited role is
+/// defined in its file.
 fn reject_other_source(name: &str, like: Option<&str>, json: &Path) -> Result<(), Fail> {
     match like {
         None => Ok(()),
@@ -2496,8 +2507,9 @@ fn existing_source<'a>(folder: &Path, like: Option<&'a str>) -> Result<&'a str, 
     }
 }
 
-/// Find the editor in the same way as Git. The variable can contain options, so it is run by a shell.
-/// For GUI editors such as `bbedit` or `code`, wait flags are appended automatically unless already set.
+/// Open a file in the user's editor, found in the same way as Git. The editor command can contain
+/// options, so a shell runs it. For GUI editors such as `bbedit` or `code`, wait flags are appended
+/// automatically unless already set.
 fn open(file: &Path) -> Result<(), Fail> {
     let editor = skein_shared::editor::configured_editor();
     let file_str = file.to_str().ok_or("the file path is not valid UTF-8")?;

@@ -1,12 +1,14 @@
 //! The events that user interfaces receive about a thread.
 //!
-//! Records contain what was stored. Events describe the meaning of each record: who pays, the cost of a
-//! response, whether something was lost, whether the work has ended and why. The meaning is determined only here.
+//! Records contain what was stored. Events describe the meaning of each record: who pays, the cost
+//! of a response, whether something was lost, whether the work has ended and why. The meaning is
+//! determined only here.
 //!
-//! Each line contains the protocol version, the thread and the number of the record from which the event was
-//! derived. A client that specifies the last number it received gets all later events. Lines without a number
-//! describe the current state and are not part of the journal, such as text that is still being received.
-//! Fields may be added. A client must reject protocol versions and events that it doesn't know.
+//! Each line contains the protocol version, the thread and the number of the record from which the
+//! event was derived. A client that specifies the last number it received gets all later events.
+//! Lines without a number describe the current state and are not part of the journal, such as text
+//! that is still being received. Fields may be added. A client must reject protocol versions and
+//! events that it does not know.
 
 use crate::changes::Change;
 use crate::config::{is_loopback_base_url, Billing, DelegationStyle};
@@ -25,16 +27,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 
+/// The version of the event protocol.
 pub const VERSION: u32 = 2;
 
 /// How the requests of a route are billed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Payer {
+    /// Covered by a subscription.
     Plan,
+    /// Billed by usage.
     Metered,
     /// Not billed, because the model runs on this computer.
     Local,
+    /// An older record that did not store the billing mode.
     NotRecorded,
 }
 
@@ -42,16 +48,21 @@ pub enum Payer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cost {
+    /// The amount that the provider reported.
     Settled {
+        /// The amount, in pico-dollars.
         picos: PicoUsd,
     },
     /// No cost, for a known reason.
     Zero,
+    /// Unmetered subscription usage.
     NotMetered,
+    /// The cost is unknown.
     Unknown,
 }
 
-/// Whether a provider deviation is a mismatch with the request or information about an unrequested default.
+/// Whether a provider deviation is a mismatch with the request or information about an unrequested
+/// default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviationKind {
@@ -61,10 +72,13 @@ pub enum DeviationKind {
     Info,
 }
 
+/// Why a thread stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
+    /// The user stopped the thread.
     Owner,
+    /// A limit was reached.
     Limit,
     /// The process ended without recording a reason.
     BrokeOff,
@@ -170,8 +184,8 @@ fn url_host(base_url: &str) -> Option<String> {
 }
 
 impl Failure {
-    /// Build a process failure from kernel exit status and/or captured worker stderr.
-    /// Returns `None` when no abnormal evidence exists so unattended unknown terminations stay honest.
+    /// Build a process failure from kernel exit status and/or captured worker stderr. Returns
+    /// `None` when no abnormal evidence exists so unattended unknown terminations stay honest.
     pub fn from_process(exit: Option<ProcessExit>, stderr: Option<String>) -> Option<Self> {
         let stderr = stderr.filter(|s| !s.trim().is_empty());
         let exit = exit.filter(|e| !matches!(e, ProcessExit::Exited(0)));
@@ -263,7 +277,8 @@ impl Failure {
             ReplyStatus::NotSent => {
                 let raw = reply.error.as_deref().unwrap_or(&detail);
                 // Inspect the transport reason after the URL (`can't reach https://host: <reason>`)
-                // so a hostname containing "dns" or "tls" cannot misclassify a TCP connection refusal.
+                // so a hostname containing "dns" or "tls" cannot misclassify a TCP connection
+                // refusal.
                 let reason = raw
                     .split_once("://")
                     .and_then(|(_, after_scheme)| after_scheme.split_once(": "))
@@ -355,6 +370,8 @@ impl Failure {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event<'a> {
+    /// The thread was opened, with the role it started with and the version of Skein that created
+    /// it.
     Began {
         role: Option<&'a str>,
         version: Option<&'a str>,
@@ -394,6 +411,7 @@ pub enum Event<'a> {
         model: &'a str,
         base_url: &'a str,
     },
+    /// A message in the conversation.
     Said {
         text: &'a str,
         by: Option<Speaker>,
@@ -406,6 +424,7 @@ pub enum Event<'a> {
         /// The message was read between two steps, and the turn continues with it.
         midway: bool,
     },
+    /// A model request, recorded before it was sent.
     Request {
         id: &'a str,
         payer: Payer,
@@ -458,13 +477,14 @@ pub enum Event<'a> {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         subagents: Vec<Returned>,
     },
-    /// A query was sent to a search service. The service doesn't report a cost.
+    /// A query was sent to a search service. The service does not report a cost.
     Search {
         by: String,
         /// The price according to the settings, used only for the spending threshold.
         price: PicoUsd,
     },
-    /// Files that undo can't restore if the next command changes them, because there was no space for copies.
+    /// Files that undo cannot restore if the next command changes them, because there was no space
+    /// for copies.
     NotCopied {
         files: u64,
         bytes: u64,
@@ -489,8 +509,8 @@ pub enum Event<'a> {
     },
     /// The output of earlier commands is no longer sent.
     Shortened {
-        /// Set if Skein did this automatically: the approximate number of tokens of recent output that is
-        /// still sent.
+        /// Set if Skein did this automatically: the approximate number of tokens of recent output
+        /// that is still sent.
         #[serde(skip_serializing_if = "Option::is_none")]
         kept_tokens: Option<u64>,
     },
@@ -505,7 +525,8 @@ pub enum Event<'a> {
     Lost {
         id: String,
         cost: Option<Cost>,
-        /// Accurate, route-appropriate description of the interrupted step (single source of truth for CLI and TUI).
+        /// Accurate, route-appropriate description of the interrupted step (single source of truth
+        /// for CLI and TUI).
         why: &'static str,
     },
     Failed {
@@ -519,13 +540,15 @@ pub enum Event<'a> {
         /// Set when a model attempt failed local preflight before anything was sent.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         not_sent: bool,
-        /// Structured failure classification, kept separate from delivery and billing classification.
+        /// Structured failure classification, kept separate from delivery and billing
+        /// classification.
         #[serde(skip_serializing_if = "Option::is_none")]
         failure: Option<Failure>,
     },
     Stopped {
         reason: Reason,
-        /// The user stopped it. If a lead ends without waiting for its subagent, `reason` is `owner` as well.
+        /// The user stopped it. If a lead ends without waiting for its subagent, `reason` is
+        /// `owner` as well.
         by_user: bool,
         why: Cow<'a, str>,
         /// Structured failure classification (for example, kernel exit status or captured stderr).
@@ -563,8 +586,9 @@ pub struct ChangedFile<'a> {
     pub path: &'a str,
     /// `new`, `gone` or `changed`.
     pub how: &'static str,
-    /// The number of lines.
+    /// Lines added.
     pub added: u64,
+    /// Lines removed.
     pub removed: u64,
     pub patch: &'a str,
 }
@@ -591,6 +615,7 @@ impl<'a> ChangedFile<'a> {
 pub struct Returned {
     #[serde(flatten)]
     pub back: SubagentResult,
+    /// The pages that the answer cites.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cited: Vec<web::Cited>,
 }
@@ -610,6 +635,7 @@ impl Returned {
 }
 
 impl Event<'_> {
+    /// Whether this event ends the work of the thread.
     pub fn is_ending(&self) -> bool {
         matches!(
             self,
@@ -642,9 +668,9 @@ fn cost(b: &BillingOutcome) -> Cost {
     }
 }
 
-/// Split an error into its code and its text. An error on whose kind a program depends begins with a code, as in
-/// `timed_out: stopped at its time limit`. Codes are stored and exchanged, so they never change. The text is for
-/// people, can change at any time, and must not be interpreted.
+/// Split an error into its code and its text. An error on whose kind a program depends begins with
+/// a code, as in `timed_out: stopped at its time limit`. Codes are stored and exchanged, so they
+/// never change. The text is for people, can change at any time, and must not be interpreted.
 fn parts(error: &str) -> (Option<&str>, &str) {
     let is_code =
         |c: &str| c.contains('_') && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
@@ -654,6 +680,7 @@ fn parts(error: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// The code at the start of an error, if it has one.
 pub fn code(error: &str) -> Option<&str> {
     parts(error).0
 }
@@ -673,11 +700,12 @@ pub fn reworded(error: &str, words: impl FnOnce(&str) -> String) -> String {
 
 /// Whether an error means that the user stopped the work.
 pub fn stopped_by_user(error: &str) -> bool {
-    // Older versions stored most of these errors without a code. All of them began with these words.
+    // Older versions stored most of these errors without a code. All of them began with these
+    // words.
     code(error) == Some("stopped_by_owner") || error.starts_with("you stopped it")
 }
 
-/// Why a response isn't a usable answer. A provider can reject a request without a message.
+/// Why a response is not a usable answer. A provider can reject a request without a message.
 fn reply_problem(m: &ModelReply) -> Option<Cow<'_, str>> {
     let said = m.error.as_deref().filter(|e| !e.is_empty()).map(plain);
     match (
@@ -781,8 +809,10 @@ pub struct EventBuilder {
     pub brief: bool,
     /// Steps whose intent was recorded without a matching receipt yet.
     open: Vec<OpenStep>,
-    /// The billing mode of the most recent `Record::Terms`, used as fallback when an older intent omits `billing`.
+    /// The billing mode of the most recent `Record::Terms`, used as fallback when an older intent
+    /// omits `billing`.
     terms_payer: Option<Payer>,
+    /// The model and base URL of the last request, to detect a change.
     model: Option<(String, String)>,
     /// Whether a question was asked, and whether its turn has ended.
     asked: bool,
@@ -807,8 +837,8 @@ pub struct EventBuilder {
     last_failure: Option<Failure>,
 }
 
-/// Compare the effort and tier reported by the provider with the request. The report itself may be wrong, so
-/// differences are attributed to the provider.
+/// Compare the effort and tier reported by the provider with the request. The report itself may be
+/// wrong, so differences are attributed to the provider.
 fn deviations(
     wanted: &(Option<String>, Option<String>),
     m: &ModelReply,
@@ -863,10 +893,13 @@ fn deviations(
 }
 
 impl EventBuilder {
+    /// Whether a step with this ID has no recorded receipt yet.
     pub fn is_open(&self, id: &str) -> bool {
         self.open.iter().any(|o| o.id() == id)
     }
 
+    /// Emit a `Lost` event for each open step and a `Search` event for a query that was sent, and
+    /// return the reason of the last open step.
     fn lost<'a>(&mut self, out: &mut Vec<Event<'a>>) -> Option<&'static str> {
         let last = self.open.last().map(OpenStep::lost_why);
         // The query was sent, regardless of its result.
@@ -886,7 +919,8 @@ impl EventBuilder {
         last
     }
 
-    /// Whether finishing the thread right now would emit `Reason::BrokeOff` (an abrupt interruption).
+    /// Whether finishing the thread right now would emit `Reason::BrokeOff` (an abrupt
+    /// interruption).
     pub fn would_break_off(&self) -> bool {
         if self.open_ask.is_some() {
             return false;
@@ -926,6 +960,7 @@ impl EventBuilder {
         out
     }
 
+    /// Record the model of a request, open the step and emit the request event.
     fn request<'a>(&mut self, id: &'a str, m: &'a ModelRequest, out: &mut Vec<Event<'a>>) {
         let model = m.params["model"].as_str().unwrap_or("an unknown model");
         let some = |v: &Value| v.as_str().map(str::to_string);
@@ -944,8 +979,8 @@ impl EventBuilder {
                 base_url: &m.base_url,
             });
         }
-        // This format is used only for subscriptions, so the type of billing is known for older records as
-        // well.
+        // Only subscription routes use these APIs, so the billing mode is known for older records
+        // that did not store it.
         let payer = m.billing.map_or(
             if m.may_cost() {
                 Payer::NotRecorded
@@ -970,6 +1005,7 @@ impl EventBuilder {
         out.push(Event::Request { id, payer });
     }
 
+    /// The events for one record, in order.
     pub fn events_of<'a>(&mut self, r: &'a Record) -> Vec<Event<'a>> {
         let mut out = Vec::new();
         crate::context_usage::take(&mut self.context, r);
@@ -1040,7 +1076,8 @@ impl EventBuilder {
                 id,
                 effect: Effect::Model(m),
             } => {
-                // Work continued without a recorded result for the previous step, so that result is lost.
+                // Work continued without a recorded result for the previous step, so that result is
+                // lost.
                 self.lost(&mut out);
                 (self.over, self.noted) = (false, false);
                 self.last_failure = None;
@@ -1207,7 +1244,8 @@ impl EventBuilder {
                 self.open_ask = None;
                 out.push(Event::Answered {
                     id,
-                    // Expose 1-based option number to match CLI `--choice` and model-facing `choice_number`.
+                    // Expose 1-based option number to match CLI `--choice` and model-facing
+                    // `choice_number`.
                     choice: choice.map(|index| index + 1),
                     text,
                     granted: granted.as_deref(),
@@ -1221,6 +1259,7 @@ impl EventBuilder {
         out
     }
 
+    /// The events for the receipt of a request, a tool call or a renewal.
     fn receipt<'a>(
         &mut self,
         id: &'a str,
@@ -1280,7 +1319,8 @@ impl EventBuilder {
                 }
                 match reply_problem(m) {
                     Some(why) => {
-                        // Otherwise, the error can contain text from the provider, which could imitate a code.
+                        // A provider's error text could imitate a stop code, so only an error that
+                        // Skein produced itself can mark the step as stopped.
                         let is_own = matches!(
                             m.status,
                             ReplyStatus::Incomplete | ReplyStatus::NoReply | ReplyStatus::NotSent
@@ -1399,7 +1439,7 @@ pub fn effort_used(t: &Thread) -> Option<String> {
     teller.effort_used
 }
 
-/// The result of a thread that isn't working.
+/// The result of a thread that is not working.
 pub struct Ending {
     /// `finished`, `failed` or `stopped`.
     pub state: &'static str,
@@ -1412,6 +1452,7 @@ pub struct Ending {
     pub broke_off: bool,
 }
 
+/// Determine how a thread ended, from its records and its current state.
 pub fn ending(t: &Thread) -> Ending {
     if let Some(open) = t.open_ask() {
         return Ending {

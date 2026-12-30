@@ -1,22 +1,23 @@
 //! Exact arithmetic for amounts in US dollars.
 //!
-//! Amounts are stored as an integer number of pico-dollars (10^-12 USD). All calculations use checked `i128`
-//! arithmetic. Where rounding is necessary, amounts are rounded up.
+//! Amounts are stored as an integer number of pico-dollars (10^-12 USD). All calculations use
+//! checked `i128` arithmetic. Where rounding is necessary, amounts are rounded up.
 //!
-//! `BillingOutcome` distinguishes a verified cost of zero, requests that aren't metered, a settled cost
-//! reported by the provider, and an unknown cost. A missing, malformed, negative or ambiguous cost is never
-//! treated as zero.
+//! `BillingOutcome` distinguishes a verified cost of zero, requests that are not metered, a settled
+//! cost reported by the provider, and an unknown cost. A missing, malformed, negative or ambiguous
+//! cost is never treated as zero.
 
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
 
 pub const PICO_PER_USD: i128 = 1_000_000_000_000;
+/// The number of decimal places that pico-dollars represent.
 const DECIMALS: usize = 12;
 
-/// A non-negative amount in pico-dollars.
-/// Serialized as an integer up to `u64::MAX` (about $18.44 million) and as a decimal string above that,
-/// because `serde` doesn't support `i128` in internally tagged enums such as `BillingOutcome`.
+/// A non-negative amount in pico-dollars. Serialized as an integer up to `u64::MAX` (about $18.44
+/// million) and as a decimal string above that, because `serde` does not support `i128` in
+/// internally tagged enums such as `BillingOutcome`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PicoUsd(i128);
 
@@ -59,6 +60,7 @@ impl<'de> Deserialize<'de> for PicoUsd {
 impl PicoUsd {
     pub const ZERO: Self = Self(0);
 
+    /// An amount from a count of pico-dollars. Negative amounts are rejected.
     pub fn from_picos(picos: i128) -> Result<Self, String> {
         if picos < 0 {
             return Err(format!("negative USD amount rejected: {picos} picos"));
@@ -74,6 +76,7 @@ impl PicoUsd {
         self.0 == 0
     }
 
+    /// The sum, or an error if it does not fit.
     pub fn checked_add(self, rhs: Self) -> Result<Self, String> {
         self.0
             .checked_add(rhs.0)
@@ -81,9 +84,9 @@ impl PicoUsd {
             .map(Self)
     }
 
-    /// Parse a decimal amount in US dollars, such as `"0.000007725"`, `"1.50"` or `"7.725e-6"`. Negative and
-    /// non-numeric values are rejected. Amounts with more than 12 decimal places are rejected as well, or
-    /// rounded up if `ceil_round` is set.
+    /// Parse a decimal amount in US dollars, such as `"0.000007725"`, `"1.50"` or `"7.725e-6"`.
+    /// Negative and non-numeric values are rejected. Amounts with more than 12 decimal places are
+    /// rejected as well, or rounded up if `ceil_round` is set.
     pub fn parse_decimal_str(raw: &str, ceil_round: bool) -> Result<Self, String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -98,7 +101,7 @@ impl PicoUsd {
             return Err(format!("non-finite USD rejected: {unsigned:?}"));
         }
 
-        // Split optional scientific exponent (e.g. "7.725e-6")
+        // Split an optional scientific exponent, for example "7.725e-6".
         let (mantissa, exponent): (&str, i32) = if let Some(index) = lower.find('e') {
             let mantissa = &unsigned[..index];
             let exponent_text = &unsigned[(index + 1)..];
@@ -191,8 +194,8 @@ impl PicoUsd {
         }
     }
 
-    /// The exact decimal representation, without unnecessary trailing zeros but with at least two decimal
-    /// places.
+    /// The exact decimal representation, without unnecessary trailing zeros but with at least two
+    /// decimal places.
     pub fn to_decimal_string(self) -> String {
         let whole = self.0 / PICO_PER_USD;
         let frac = self.0 % PICO_PER_USD;
@@ -221,12 +224,12 @@ impl fmt::Display for PicoUsd {
 pub enum BillingOutcome {
     /// A verified cost of zero, for example from a local model.
     VerifiedZero { reason: String },
-    /// The route isn't billed per request. This is different from a cost of zero.
+    /// The route is not billed per request. This is different from a cost of zero.
     NotMetered,
     /// The cost reported by the provider.
     Settled { cost_picos: PicoUsd },
-    /// The cost is missing, malformed, negative or ambiguous. If the provider reported a number that was
-    /// rejected, it is preserved here, so that the accounting can include it.
+    /// The cost is missing, malformed, negative or ambiguous. If the provider reported a number
+    /// that was rejected, it is preserved here, so that the accounting can include it.
     Unknown {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

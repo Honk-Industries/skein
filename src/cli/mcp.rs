@@ -1,6 +1,6 @@
-//! `skein mcp` and `skein tools`: configure external local stdio MCP servers, discover tools on demand,
-//! approve or revoke access, inspect schemas and permissions, register custom executable tools, and
-//! inspect discovered optional CLI tools.
+//! `skein mcp` and `skein tools`: configure external local stdio MCP servers, discover tools on
+//! demand, approve or revoke access, inspect schemas and permissions, register custom executable
+//! tools and inspect discovered optional CLI tools.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -16,7 +16,8 @@ use skein::tools::{self, CustomToolConfig};
 use skein_shared::text::{display_width, pad_right};
 use std::path::Path;
 
-/// `skein mcp [-j] [list | show NAME | add [--approve] [--timeout S] NAME COMMAND [ARG...] | discover NAME | approve NAME | revoke NAME | rm NAME]`
+/// Run `skein mcp`: list, show, add, discover, approve, revoke or remove an external local MCP
+/// server. Approval is separate from authorization in a role.
 pub fn mcp_command(g: &Arguments) -> Result<i32, Fail> {
     let config_dir = home()?.join(".config/skein");
     let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
@@ -145,6 +146,8 @@ pub fn mcp_command(g: &Arguments) -> Result<i32, Fail> {
     }
 }
 
+/// Approve or revoke one MCP server. An approved server is still called only by a role that names
+/// it.
 fn set_mcp_approval(
     config_dir: &Path,
     name: Option<&String>,
@@ -172,6 +175,7 @@ fn set_mcp_approval(
     Ok(0)
 }
 
+/// One MCP server as the fields of `skein mcp -j`.
 fn server_json(name: &str, cfg: &McpServerConfig) -> Value {
     json!({
         "name": name,
@@ -186,6 +190,7 @@ fn server_json(name: &str, cfg: &McpServerConfig) -> Value {
     })
 }
 
+/// One MCP server for a terminal, with its command, limits and discovered tools.
 fn format_server_detail(name: &str, cfg: &McpServerConfig) -> String {
     let mut out = format!(
         "MCP server: {name}\nstatus:     {}\ncommand:    {} {}\ntimeout:    {} s\nmax output: {} bytes\n",
@@ -214,8 +219,10 @@ fn format_server_detail(name: &str, cfg: &McpServerConfig) -> String {
     out
 }
 
+/// List the configured MCP servers and report project configuration files that Skein ignores.
 fn list_mcp(config_dir: &Path, here: &Path, as_json: bool) -> Result<i32, Fail> {
     let names = mcp::list_servers(config_dir)?;
+    // A project file is never read or run; report it so that the user knows why it has no effect.
     let ignored = detect_ignored_project_configs(here);
     let mut servers = Vec::new();
     for name in &names {
@@ -277,7 +284,8 @@ fn list_mcp(config_dir: &Path, here: &Path, as_json: bool) -> Result<i32, Fail> 
     Ok(0)
 }
 
-/// `skein tools [-j] [list | show NAME | add [--approve] [--description TEXT] [--schema JSON] [--timeout S] NAME COMMAND [ARG...] | approve NAME | revoke NAME | rm NAME]`
+/// Run `skein tools`: list optional, custom and discovered MCP tools, and manage custom executable
+/// tools. The synopsis is in the manual and in `skein tools -h`.
 pub fn tools_command(g: &Arguments) -> Result<i32, Fail> {
     let config_dir = home()?.join(".config/skein");
     let as_json = g.has_flag("-j");
@@ -393,6 +401,7 @@ pub fn tools_command(g: &Arguments) -> Result<i32, Fail> {
     }
 }
 
+/// Approve or revoke one custom executable tool. Approval does not authorize its use in a role.
 fn set_tool_approval(
     config_dir: &Path,
     name: Option<&String>,
@@ -416,6 +425,7 @@ fn set_tool_approval(
     Ok(0)
 }
 
+/// One custom executable tool as the fields of `skein tools -j`.
 fn custom_tool_json(name: &str, cfg: &CustomToolConfig) -> Value {
     json!({
         "name": name,
@@ -430,6 +440,8 @@ fn custom_tool_json(name: &str, cfg: &CustomToolConfig) -> Value {
     })
 }
 
+/// List the optional local programs, the registered custom tools and the tools discovered on MCP
+/// servers that the user configured.
 fn list_tools(config_dir: &Path, as_json: bool) -> Result<i32, Fail> {
     let optional = tools::discover_optional_tools();
     let custom_names = tools::list_custom_tools(config_dir)?;

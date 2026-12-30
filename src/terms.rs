@@ -1,8 +1,8 @@
 //! The terms of a thread: its directory, prompt, permissions and route.
 //!
 //! Terms are recorded when a thread starts and whenever the user changes them. They are never
-//! re-derived from the current settings or the current directory. If the recorded terms can't be
-//! verified or no longer match the settings, the thread can't continue until the user decides.
+//! re-derived from the current settings or the current directory. If the recorded terms cannot be
+//! verified or no longer match the settings, the thread cannot continue until the user decides.
 
 use crate::config::{Billing, DelegationStyle, RouteConfig};
 use crate::provider::claude_code;
@@ -15,18 +15,21 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// The terms that a thread keeps: where it works, what it may do and who answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Terms {
-    /// The canonical path, so that a symlink changed later can't redirect the thread.
+    /// The canonical path, so that a symlink changed later cannot redirect the thread.
     pub folder: String,
     /// The role's prompt when the thread started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
-    /// Deterministic snapshot of local CLI tool guidance persisted when the thread started (or adopted via `-C`).
+    /// Deterministic snapshot of local CLI tool guidance persisted when the thread started (or
+    /// adopted via `-C`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_guidance: Option<String>,
-    /// Canonical paths of the directories that commands can read. If empty, commands are not available.
+    /// Canonical paths of the directories that commands can read. If empty, commands are not
+    /// available.
     #[serde(default)]
     pub reads: Vec<String>,
     /// The subset of directories in which commands can change files.
@@ -41,7 +44,8 @@ pub struct Terms {
     /// The delegation aggressiveness style in effect for this thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<DelegationStyle>,
-    /// The user pinned this delegation style to the thread. It persists across turns and role changes.
+    /// The user pinned this delegation style to the thread. It persists across turns and role
+    /// changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegation_pinned: bool,
     /// External local stdio MCP servers authorized when the thread started.
@@ -63,20 +67,25 @@ pub struct Terms {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
+    /// The name of the route file.
     pub name: String,
     pub base_url: String,
+    /// The full model name that a request contains.
     pub model: String,
     pub billing: Billing,
+    /// The providers that the route pins, if any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The user pinned this effort to the thread. It overrides the route and persists across route changes.
+    /// The user pinned this effort to the thread. It overrides the route and persists across route
+    /// changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub effort_pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    /// The path of the credential file, which identifies the account that is billed. Never the key itself.
+    /// The path of the credential file, which identifies the account that is billed. Never the key
+    /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
     /// The provider name required in a response, if the route specifies one.
@@ -84,9 +93,9 @@ pub struct Route {
     pub only_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_as: Option<String>,
-    /// Other settings that affect requests, such as caching, `max_tokens` and additional request fields.
-    /// Prices and context sizes are excluded because they only describe the model. `None` if the
-    /// thread predates this field.
+    /// Other settings that affect requests, such as caching, `max_tokens` and additional request
+    /// fields. Prices and context sizes are excluded because they only describe the model. `None`
+    /// if the thread predates this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Map<String, Value>>,
 }
@@ -94,6 +103,7 @@ pub struct Route {
 /// The changes requested for the current run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TermChanges<'a> {
+    /// The route to use, if the user asked for another.
     pub route: Option<&'a str>,
     /// Pin the thread to this effort, or use `UNPINNED` to restore the route's effort.
     pub effort: Option<&'a str>,
@@ -108,7 +118,7 @@ pub struct TermChanges<'a> {
     pub lead_bounds: Option<(&'a [String], &'a [String])>,
 }
 
-/// A subagent's access, relative to that of its lead.
+/// A subagent's access, relative to that of its lead (`Reads` grants read-only view access).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subagent {
     Reads,
@@ -140,9 +150,11 @@ impl Subagent {
 pub struct RunSettings {
     pub cfg: RunConfig,
     pub terms: Terms,
-    /// The role's prompt has changed since the thread started. The thread keeps its original prompt.
+    /// The role's prompt has changed since the thread started. The thread keeps its original
+    /// prompt.
     pub prompt_changed: bool,
-    /// The host's local CLI tool guidance has changed since the thread started. The thread keeps its original guidance.
+    /// The host's local CLI tool guidance has changed since the thread started. The thread keeps
+    /// its original guidance.
     pub tool_guidance_changed: bool,
 }
 
@@ -163,6 +175,7 @@ pub fn pin(cfg: &mut RunConfig, route: &str, effort: Option<&str>) -> Result<(),
     })
 }
 
+/// The canonical path of the directory, which must exist.
 fn resolved(folder: &Path) -> Result<String, String> {
     let real = folder
         .canonicalize()
@@ -184,7 +197,7 @@ fn resolve_settings(
 ) -> Result<(RunConfig, String), String> {
     let (mut cfg, route) = settings(config, role, route, Path::new(here))?;
     if let Some(may) = subagent {
-        // Subagents can't start subagents or delegate to other roles.
+        // Subagents cannot start subagents or delegate to other roles.
         cfg.subagent = true;
         cfg.subagents.clear();
         cfg.specialists.clear();
@@ -212,7 +225,8 @@ fn resolve_settings(
                         "role {role:?} doesn't allow search; set \"search\" in its file"
                     ));
                 }
-                // Commands on downloaded pages use the timeout and output limit of the role's view, if it has one.
+                // Commands on downloaded pages use the timeout and output limit of the role's view,
+                // if it has one.
                 cfg.pages = Some(match cfg.view.take() {
                     Some(v) => ViewSettings {
                         read: Vec::new(),
@@ -223,7 +237,8 @@ fn resolve_settings(
                         ..ViewSettings::default()
                     },
                 });
-                // The role's prompt is withheld as well, because it was written for models with file access.
+                // The role's prompt is withheld as well, because it was written for models with
+                // file access.
                 cfg.system_prompt = None;
                 let recipient = cfg
                     .search
@@ -241,7 +256,7 @@ fn resolve_settings(
         cfg.web = web;
         cfg.search = cfg.search.filter(|_| search);
         if cfg.search.is_none() && !cfg.spends_money() {
-            // The spending threshold was needed only for searches, which this subagent can't make.
+            // The spending threshold was needed only for searches, which this subagent cannot make.
             cfg.stop = None;
         }
         cfg.system_prompt = Some(crate::prompts::subagents::assemble_subagent_system_prompt(
@@ -299,7 +314,8 @@ fn resolve_settings(
     Ok((cfg, route))
 }
 
-/// Apply a requested delegation style or a previously pinned style. Returns whether the result is pinned.
+/// Apply a requested delegation style or a previously pinned style. Returns whether the result is
+/// pinned.
 fn apply_delegation(
     cfg: &mut RunConfig,
     requested: Option<&str>,
@@ -331,13 +347,14 @@ fn apply_delegation(
 }
 
 impl Terms {
-    /// Whether the thread can access the web or a search service, and therefore has no access to files.
+    /// Whether the thread can access the web or a search service, and therefore has no access to
+    /// files.
     pub fn outside(&self) -> bool {
         self.web || self.search.is_some()
     }
 
-    /// Whether the thread can continue after its directory was moved or deleted. This requires that it has no file
-    /// access and that its role isn't defined in that directory.
+    /// Whether the thread can continue after its directory was moved or deleted. This requires that
+    /// it has no file access and that its role is not defined in that directory.
     fn is_independent_of_directory(&self) -> bool {
         self.reads.is_empty()
             && !self
@@ -346,6 +363,7 @@ impl Terms {
                 .is_some_and(|o| o.from == From::Project)
     }
 
+    /// The terms of this configuration for this directory and route.
     fn of(cfg: &RunConfig, folder: String, route: String) -> Self {
         Self {
             folder,
@@ -401,7 +419,8 @@ impl Terms {
         )
     }
 
-    /// Like [`Terms::first`], but uses a caller-supplied tool-guidance generator (for deterministic tests).
+    /// Like [`Terms::first`], but uses a caller-supplied tool-guidance generator (for deterministic
+    /// tests).
     pub fn first_with_guidance(
         config: &Path,
         role: &str,
@@ -410,14 +429,15 @@ impl Terms {
         guidance_for: impl Fn(bool) -> String,
     ) -> Result<RunSettings, String> {
         let folder = match requested.subagent {
-            // Web subagents don't use the lead's directory, so it doesn't have to exist.
+            // Web subagents do not use the lead's directory, so it does not have to exist.
             Some(Subagent::Outside { .. }) => resolved(here).or_else(|_| plain_path(here))?,
             _ => resolved(here)?,
         };
         let (mut cfg, route) =
             resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
         clamp_subagent_view(&mut cfg, requested)?;
-        // Persist deterministic local CLI tool guidance only for local command views when enabled by the role.
+        // Persist deterministic local CLI tool guidance only for local command views when enabled
+        // by the role.
         if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
             let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
             cfg.tool_guidance = Some(guidance_for(writable));
@@ -436,8 +456,8 @@ impl Terms {
         })
     }
 
-    /// Check that the directory and the route are unchanged, regardless of the thread's own role. `like` is
-    /// one of the user's roles that allows the route.
+    /// Check that the directory and the route are unchanged, regardless of the thread's own role.
+    /// `like` is one of the user's roles that allows the route.
     pub fn check_unchanged(&self, config: &Path, like: &str) -> Result<(), String> {
         let folder = if self.is_independent_of_directory() {
             self.folder.clone()
@@ -490,7 +510,8 @@ impl Terms {
         )
     }
 
-    /// Like [`Terms::next`], but uses a caller-supplied tool-guidance generator (for deterministic tests).
+    /// Like [`Terms::next`], but uses a caller-supplied tool-guidance generator (for deterministic
+    /// tests).
     pub fn next_with_guidance(
         old: Option<&Self>,
         config: &Path,
@@ -508,7 +529,7 @@ impl Terms {
                 .and_then(|terms| terms.delegation)
                 .map(|style| style.as_str()),
         };
-        // Choosing another directory doesn't imply consent to a changed route.
+        // Choosing another directory does not imply consent to a changed route.
         let same = |new: &Route, old: &Route| {
             let asked = requested.effort.is_some();
             let effort = if asked {
@@ -581,8 +602,9 @@ impl Terms {
         let (mut cfg, route) =
             resolve_settings(config, role, Some(route), &old.folder, requested.subagent)?;
         clamp_subagent_view(&mut cfg, requested)?;
-        // Customizing a built-in role creates a role of the user's own with the same name. That isn't a different
-        // role, so the thread can continue. Changes to its permissions are still checked below.
+        // Customizing a built-in role creates a role of the user's own with the same name. That
+        // is not a different role, so the thread can continue. Changes to its permissions are still
+        // checked below.
         let customized =
             cfg.origin.is_none() && old.origin.as_ref().is_some_and(|o| o.from == From::Skein);
         if cfg.origin != old.origin && !customized {
@@ -655,8 +677,9 @@ impl Terms {
             }
         }
         let prompt_changed = new.system != old.system;
-        // Keep the thread's original persisted tool guidance (including `None` for pre-guidance threads)
-        // so host inventory changes never mutate existing prompts, replay hashes, or provider reasoning continuity.
+        // Keep the thread's original persisted tool guidance (including `None` for pre-guidance
+        // threads) so host inventory changes never mutate existing prompts, replay hashes, or
+        // provider reasoning continuity.
         let tool_guidance_changed =
             old.tool_guidance.is_some() && new.tool_guidance != old.tool_guidance;
         cfg.system_prompt.clone_from(&old.system);
@@ -672,6 +695,7 @@ impl Terms {
     }
 }
 
+/// Restrict a specialist's view to the directories that its lead can also reach.
 fn clamp_subagent_view(cfg: &mut RunConfig, requested: TermChanges<'_>) -> Result<(), String> {
     let Some((lead_reads, lead_writes)) = requested.lead_bounds else {
         return Ok(());
@@ -697,6 +721,7 @@ fn clamp_subagent_view(cfg: &mut RunConfig, requested: TermChanges<'_>) -> Resul
     Ok(())
 }
 
+/// The directories as words, or `nothing`.
 fn list(folders: &[String]) -> String {
     if folders.is_empty() {
         "nothing".to_string()
@@ -725,7 +750,7 @@ fn other_settings(r: &RouteConfig) -> Map<String, Value> {
 }
 
 impl Route {
-    /// Whether the routes are equivalent, so that the user doesn't have to accept a change.
+    /// Whether the routes are equivalent, so that the user does not have to accept a change.
     pub fn is(&self, old: &Self) -> bool {
         let settings = old.settings.clone().or(self.settings.clone());
         *self
@@ -735,6 +760,7 @@ impl Route {
             }
     }
 
+    /// The terms of a route, recorded under this name.
     pub fn of(name: String, r: &RouteConfig) -> Self {
         Self {
             name,
@@ -812,7 +838,7 @@ impl Route {
                 .unwrap_or_default();
             let settings = fields.remove("settings");
             fields.remove("effort_pinned");
-            // Threads that predate this field can't be compared by it.
+            // Threads that predate this field cannot be compared by it.
             if old.settings.is_some() {
                 if let Some(Value::Object(extra)) = settings {
                     fields.extend(extra);

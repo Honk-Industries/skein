@@ -1,5 +1,5 @@
-//! `skein stats`: requests, tokens, cache use and cost by period and by model. Figures that a provider didn't
-//! report are shown as unavailable, never as zero, and nothing is estimated.
+//! `skein stats`: requests, tokens, cache use and cost by period and by model. Figures that a
+//! provider did not report are shown as unavailable, never as zero, and nothing is estimated.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 struct Total {
     requests: u64,
     by_subagents: u64,
-    /// Requests for which Skein doesn't know whether a subagent sent them.
+    /// Requests for which Skein does not know whether a subagent sent them.
     of_unknown_origin: u64,
     tokens_in: Option<u64>,
     tokens_cached: Option<u64>,
@@ -38,7 +38,8 @@ struct Total {
 
 impl Total {
     fn add(&mut self, c: &Call) -> Result<(), String> {
-        // Search services report no price, so searches are counted, but not among the unknown costs.
+        // Search services report no price, so searches are counted, but not among the unknown
+        // costs.
         if c.search {
             self.searches += 1;
             return Ok(());
@@ -75,6 +76,7 @@ impl Total {
         Some((cached as f64 / self.cacheable as f64 * 1000.0).round() / 10.0)
     }
 
+    /// The totals as the fields of `skein stats -j`.
     fn fields(&self) -> Value {
         json!({
             "requests": self.requests, "by_subagents": self.by_subagents, "of_unknown_origin": self.of_unknown_origin,
@@ -123,7 +125,8 @@ struct Worked {
     settled: Option<PicoUsd>,
 }
 
-/// The time spent on requests and tool calls. Searches run within a tool call, so they are already included.
+/// The time spent on requests and tool calls. Searches run within a tool call, so they are already
+/// included.
 fn working_time(t: &Thread) -> u64 {
     let ms = |r: &Record| match r {
         Record::Receipt {
@@ -389,7 +392,8 @@ fn aligned<const N: usize>(table: &[[String; N]], left: usize) -> String {
     aligned_with_model_column(table, left, None, ColorMode::None, Background::Unknown)
 }
 
-/// Format a table, optionally accenting data cells in `model_col` using the authoritative model palette.
+/// Format a table, optionally accenting data cells in `model_col` using the authoritative model
+/// palette.
 fn aligned_with_model_column<const N: usize>(
     table: &[[String; N]],
     left: usize,

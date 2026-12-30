@@ -1,11 +1,11 @@
-//! Threads that keep working after their window is closed: following a thread that another process works on,
-//! reading the response while it is being received, and stopping the work.
+//! Threads that keep working after their window is closed: following a thread that another process
+//! works on, reading the response while it is being received, and stopping the work.
 //!
-//! Besides the journal, each thread has a file `live`. The worker holds a lock on it while it is working, and
-//! the operating system reports which process holds the lock, so no process ID is ever stored that could
-//! become stale. The file contains the response currently being received, which is not yet part of the
-//! journal. The work is stopped by sending SIGTERM to that process. Followers don't poll; the operating
-//! system wakes them.
+//! Besides the journal, each thread has a file `live`. The worker holds a lock on it while it is
+//! working, and the operating system reports which process holds the lock, so no process ID is ever
+//! stored that could become stale. The file contains the response currently being received, which
+//! is not yet part of the journal. The work is stopped by sending SIGTERM to that process.
+//! Followers do not poll; the operating system wakes them.
 
 use crate::credential::begun;
 use crate::durability::{held_here, hold_path, holder, own_file, plain_file, PosixLock};
@@ -37,10 +37,10 @@ const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(40);
 
 // ---- the response being received ----
 
-/// Acquire the lock that identifies the worker. It is acquired before the journal is opened for writing and
-/// released afterwards, so that a writer that can be stopped can always be identified. Closing *any*
-/// descriptor of this file in the process releases the lock, so the file is opened only here, shared, and
-/// never opened or duplicated again.
+/// Acquire the lock that identifies the worker. It is acquired before the journal is opened for
+/// writing and released afterwards, so that a writer that can be stopped can always be identified.
+/// Closing *any* descriptor of this file in the process releases the lock, so the file is opened
+/// only here, shared, and never opened or duplicated again.
 fn attend_mode(dir: &Path, briefly: bool) -> Result<Arc<PosixLock>, String> {
     let open = || {
         let lock = hold_path(
@@ -66,6 +66,7 @@ fn attend_mode(dir: &Path, briefly: bool) -> Result<Arc<PosixLock>, String> {
         })
 }
 
+/// Acquire the lock that identifies this process as the worker.
 pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
     attend_mode(dir, false)
 }
@@ -75,6 +76,7 @@ pub fn attend_briefly(dir: &Path) -> Result<Arc<PosixLock>, String> {
     attend_mode(dir, true)
 }
 
+/// The content of the `live` file while that lock is held only briefly.
 const BRIEFLY: &[u8] = b"-";
 
 /// Whether there is a worker that will still check for messages.
@@ -88,8 +90,8 @@ pub fn reads_notes(dir: &Path) -> bool {
     matches!(worker(dir), Ok(Some(_))) && !briefly()
 }
 
-/// Whether a process is working on a thread. The lock is held between turns, even while nothing is written to
-/// the journal.
+/// Whether a process is working on a thread. The lock is held between turns, even while nothing is
+/// written to the journal.
 pub fn at_work(dir: &Path) -> Result<bool, String> {
     Ok(journal::in_use(dir)? || matches!(worker(dir), Ok(Some(_))))
 }
@@ -100,8 +102,8 @@ pub fn worker(dir: &Path) -> Result<Option<libc::pid_t>, String> {
         .map_err(|e| format!("can't determine which process is working on the thread: {LIVE}: {e}"))
 }
 
-/// Redirect the active worker's standard error to a private `0o600` file inside the thread directory.
-/// Must only be called while the worker holds the thread's `live` lock.
+/// Redirect the active worker's standard error to a private `0o600` file inside the thread
+/// directory. Must only be called while the worker holds the thread's `live` lock.
 pub fn open_worker_stderr(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let file = own_file(
@@ -155,20 +157,21 @@ pub fn read_worker_stderr(dir: &Path) -> Option<String> {
     }
 }
 
-/// Receives a response while it is streamed. Failing to write it to the file doesn't affect the work.
+/// Receives a response while it is streamed. Failing to write it to the file does not affect the
+/// work.
 pub struct Live {
     file: Option<Arc<PosixLock>>,
     /// The text received so far. Also used if the rest is abandoned.
     text: Arc<Mutex<String>>,
-    /// The provider's API key must never be written to a file. Text that could be the beginning of the key is
-    /// held back.
+    /// The provider's API key must never be written to a file. Text that could be the beginning of
+    /// the key is held back.
     key: Option<String>,
     written: usize,
     api: Api,
 }
 
 impl Live {
-    /// `file` is `None` if the work can't be followed by other processes.
+    /// `file` is `None` if the work cannot be followed by other processes.
     pub fn begin(file: Option<&Arc<PosixLock>>, effect: &str, key: Option<&str>, api: Api) -> Self {
         let mut live_file = None;
         if let Some(handle) = file {
@@ -187,10 +190,12 @@ impl Live {
         }
     }
 
+    /// The text received so far, for the caller to read.
     pub fn text(&self) -> Arc<Mutex<String>> {
         Arc::clone(&self.text)
     }
 
+    /// Add the text of one streamed line.
     pub fn process_line(&mut self, line: &[u8]) {
         let Some(data) = std::str::from_utf8(line)
             .ok()
@@ -237,7 +242,8 @@ impl Live {
         }
         let end = match &self.key {
             Some(key) => {
-                // Only scan the newly appended tail plus `key.len()` overlap so streaming stays O(N).
+                // Only scan the newly appended tail plus `key.len()` overlap so streaming stays
+                // O(N).
                 let start = self.written.saturating_sub(key.len());
                 let key_bytes = key.as_bytes();
                 if text.as_bytes()[start..]
@@ -251,8 +257,8 @@ impl Live {
             }
             None => text.len(),
         };
-        // After a stop request, the rest is no longer needed, and the file may already belong to another
-        // response.
+        // After a stop request, the rest is no longer needed, and the file may already belong to
+        // another response.
         if let Some(f) = self
             .file
             .as_ref()
@@ -285,14 +291,16 @@ struct Partial {
 }
 
 impl Partial {
-    /// New text, if it belongs to a request that is still open. Verifies the effect header and reads only
-    /// newly appended bytes when the response continues, avoiding O(N^2) re-reads during long streams.
+    /// New text, if it belongs to a request that is still open. Verifies the effect header and
+    /// reads only newly appended bytes when the response continues, avoiding O(N^2) re-reads during
+    /// long streams.
     fn new_text(&mut self, live: &File, open: impl Fn(&str) -> bool) -> Option<(&str, String)> {
         let len = live.metadata().ok()?.len() as usize;
         if len == 0 {
             return None;
         }
-        // Check the effect header first (at most 256 bytes); a new request replaces the file from offset 0.
+        // Check the effect header first (at most 256 bytes); a new request replaces the file from
+        // offset 0.
         let mut head = [0u8; 256];
         let head_n = live.read_at(&mut head, 0).ok()?;
         let end = head[..head_n].iter().position(|&b| b == b'\n')?;
@@ -312,8 +320,8 @@ impl Partial {
         let mut delta = vec![0u8; len - read_from];
         let count = live.read_at(&mut delta, read_from as u64).ok()?;
         delta.truncate(count);
-        // Re-check the effect header after reading the delta so a concurrent request switch cannot pair
-        // an earlier effect ID with bytes from a newer response.
+        // Re-check the effect header after reading the delta so a concurrent request switch cannot
+        // pair an earlier effect ID with bytes from a newer response.
         let mut head2 = [0u8; 256];
         let head2_n = live.read_at(&mut head2, 0).ok()?;
         if head2_n < body_start || head2[..body_start] != head[..body_start] {
@@ -334,8 +342,8 @@ impl Partial {
 
 /// What a follower receives.
 pub enum FollowUpdate<'a> {
-    /// `seq` is the record from which the event was derived. `None` if the event describes the current state
-    /// and isn't recorded.
+    /// `seq` is the record from which the event was derived. `None` if the event describes the
+    /// current state and is not recorded.
     Event {
         seq: Option<u64>,
         at: Option<u64>,
@@ -343,7 +351,7 @@ pub enum FollowUpdate<'a> {
     },
     /// More text of the response to this request, which may never be recorded.
     Partial { id: &'a str, text: &'a str },
-    /// All events so far have been reported. `working` is an error if this can't be determined.
+    /// All events so far have been reported. `working` is an error if this cannot be determined.
     State {
         working: Result<bool, String>,
         tail: Result<Tail, String>,
@@ -352,7 +360,9 @@ pub enum FollowUpdate<'a> {
     },
 }
 
+/// Receives what a follower reports.
 pub trait Listener {
+    /// Receive one update.
     fn receive(&mut self, thread: &Thread, news: FollowUpdate) -> Result<(), String>;
     /// Called before each wait. Return `false` to stop following.
     fn before_wait(&mut self) -> bool {
@@ -370,8 +380,8 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
     );
     let (mut told, mut stated) = (0, false);
     loop {
-        // The order ensures that nothing is missed: later changes wake the waiter, and if no process holds
-        // the thread now, everything it wrote is read below.
+        // The order ensures that nothing is missed: later changes wake the waiter, and if no
+        // process holds the thread now, everything it wrote is read below.
         if let Some(watcher) = &mut waiter {
             watcher.update_watches(dir)?;
         }
@@ -396,7 +406,8 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
         let new = thread.records.len() > told;
         told = thread.records.len();
         if new && working == Ok(false) && tail == Ok(Tail::Clean) {
-            // Reporting can take a long time if the reader is slow, so work may have started in the meantime.
+            // Reporting can take a long time if the reader is slow, so work may have started in the
+            // meantime.
             continue;
         }
         let is_readable = matches!(tail, Ok(Tail::Clean | Tail::Torn { .. }));
@@ -498,11 +509,11 @@ impl Ending {
     }
 }
 
-/// Ask the process working on a thread to stop. Returns `None` if the thread is idle. Only the process found
-/// first is stopped, never one that starts later.
+/// Ask the process working on a thread to stop. Returns `None` if the thread is idle. Only the
+/// process found first is stopped, never one that starts later.
 pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     let Some(pid) = worker(dir)? else {
-        // The writer can't be identified, unless it has just started.
+        // The writer cannot be identified, unless it has just started.
         return match journal::in_use(dir)? && worker(dir)?.is_none() {
             true => {
                 Err("the thread is in use by a process that can't be stopped from here".to_string())
@@ -510,8 +521,8 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
             false => Ok(None),
         };
     };
-    // Watch the process, then verify that it is still the worker. From then on, its ID can't be reused
-    // without being noticed.
+    // Watch the process, then verify that it is still the worker. From then on, its ID cannot be
+    // reused without being noticed.
     let mut queue = Queue::new()?;
     let there = queue.process(pid)?;
     if !there || worker(dir)? != Some(pid) {
@@ -526,6 +537,8 @@ pub fn ask_to_stop(dir: &Path) -> Result<Option<Ending>, String> {
     }
 }
 
+/// Whether a lead exited, so that its subagent stops for that reason rather than because the user
+/// asked.
 static LEAD_EXITED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the subagent was stopped because its lead exited, and not by the user.
@@ -554,8 +567,8 @@ pub fn end_with(parent: u32) -> Result<(), String> {
 
 // ---- waiting for changes ----
 
-/// Sleeps until the thread's journal or live text changes, its worker exits, Ctrl-C is pressed or standard
-/// output is closed.
+/// Sleeps until the thread's journal or live text changes, its worker exits, Ctrl-C is pressed or
+/// standard output is closed.
 struct Waiter {
     queue: Queue,
     /// Watched files have to stay open.
@@ -566,6 +579,7 @@ struct Waiter {
 }
 
 impl Waiter {
+    /// Prepare the watcher for a thread's journal.
     fn new(dir: &Path) -> Result<Self, String> {
         let mut queue = Queue::new()?;
         let journal = plain_file(&dir.join(journal::FILE), OpenOptions::new().read(true))
@@ -596,7 +610,7 @@ impl Waiter {
                 self.queue.file(f)?;
             }
         }
-        // Following doesn't require the process ID. Without it, `wait` uses a timeout.
+        // Following does not require the process ID. Without it, `wait` uses a timeout.
         let worker = worker(dir).unwrap_or(None);
         if worker != self.worker {
             if self.worker.is_some() && worker.is_none() {
@@ -607,8 +621,8 @@ impl Waiter {
                 // A new worker started; never carry an earlier worker's exit status forward.
                 self.last_exit = None;
             }
-            // If the process has already exited, no event will be reported, so clear `self.worker` and
-            // let the fallback timeout re-check.
+            // If the process has already exited, no event will be reported, so clear `self.worker`
+            // and let the fallback timeout re-check.
             self.worker = match worker {
                 Some(pid) if self.queue.process(pid) == Ok(true) => Some(pid),
                 _ => None,
@@ -617,6 +631,7 @@ impl Waiter {
         Ok(())
     }
 
+    /// Remember the exit status of a watched process.
     fn record_reasons(&mut self, reasons: &[WakeReason]) {
         for reason in reasons {
             if let WakeReason::ProcessExited(Some(exit)) = reason {
@@ -625,7 +640,8 @@ impl Waiter {
         }
     }
 
-    /// Perform one non-blocking poll to collect any `NOTE_EXITSTATUS` event already queued in `kqueue`.
+    /// Perform one non-blocking poll to collect any `NOTE_EXITSTATUS` event already queued in
+    /// `kqueue`.
     fn drain_exit(&mut self) {
         if self.last_exit.is_none() {
             if let Ok(reasons) = self.queue.wait(Some(Duration::ZERO)) {

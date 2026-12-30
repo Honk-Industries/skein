@@ -8,6 +8,8 @@ use std::io::{Error, ErrorKind, Read};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::time::{Duration, Instant};
 
+/// A descriptor that is closed when the value is dropped. A negative value is ignored, which lets
+/// the owner move the descriptor out without closing it.
 pub(crate) struct RawFdGuard(pub(crate) libc::c_int);
 
 impl Drop for RawFdGuard {
@@ -20,6 +22,7 @@ impl Drop for RawFdGuard {
     }
 }
 
+/// File actions for `posix_spawn`, destroyed when the value is dropped.
 pub(crate) struct SpawnFileActions {
     pub(crate) raw: libc::posix_spawn_file_actions_t,
 }
@@ -46,6 +49,7 @@ impl Drop for SpawnFileActions {
     }
 }
 
+/// Attributes for `posix_spawn`, destroyed when the value is dropped.
 pub(crate) struct SpawnAttr {
     pub(crate) raw: libc::posix_spawnattr_t,
 }
@@ -72,8 +76,8 @@ impl Drop for SpawnAttr {
     }
 }
 
-/// Create a pipe whose descriptors are close-on-exec and at least 3, so that duplicating them onto standard
-/// output or standard error never uses the same number for source and target.
+/// Create a pipe whose descriptors are close-on-exec and at least 3, so that duplicating them onto
+/// standard output or standard error never uses the same number for source and target.
 pub(crate) fn create_cloexec_pipe_above_stdio() -> Result<(File, RawFdGuard), String> {
     let mut fds = [-1 as libc::c_int; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -116,6 +120,7 @@ fn check(what: &str, rc: libc::c_int) -> Result<(), String> {
     }
 }
 
+/// The arguments as C strings. A NUL byte is rejected, because it would truncate the argument.
 fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
     all.iter()
         .map(|s| CString::new(s.as_str()).map_err(|_| "a NUL byte in a command".to_string()))
@@ -123,8 +128,8 @@ fn c_strings(all: &[String]) -> Result<Vec<CString>, String> {
 }
 
 /// Spawn a confined child via `posix_spawn` with `stdin_fd`/`stdout_fd`/`stderr_fd` duplicated onto
-/// descriptors 0/1/2, `POSIX_SPAWN_CLOEXEC_DEFAULT`, its own process group, default `SIGPIPE`,
-/// and stripped Mach bootstrap, registered, and exception ports (no launchd connection).
+/// descriptors 0/1/2, `POSIX_SPAWN_CLOEXEC_DEFAULT`, its own process group, default `SIGPIPE`, and
+/// stripped Mach bootstrap, registered and exception ports, so that it has no launchd connection.
 fn spawn_confined(
     what: &str,
     argv: &[String],
@@ -159,7 +164,8 @@ fn spawn_confined(
             "change the directory",
             libc::posix_spawn_file_actions_addchdir_np(raw, folder[0].as_ptr()),
         )?;
-        // Rust ignores SIGPIPE, and a child process would inherit this, so that `yes | head` would fail.
+        // Rust ignores SIGPIPE and a child would inherit that disposition, which would make `yes |
+        // head` fail.
         let mut signals: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut signals);
         check(
@@ -227,15 +233,16 @@ fn spawn_confined(
     Ok(pid)
 }
 
-/// Run a program in its own process group. Only three descriptors are open. Standard output and standard
-/// error share one pipe. Standard input never provides data, but is closed if Skein exits. Returns after all
-/// processes started by the command have ended.
+/// Run a program in its own process group. Only three descriptors are open. Standard output and
+/// standard error share one pipe. Standard input never provides data, but is closed if Skein exits.
+/// Returns after all processes started by the command have ended.
 ///
-/// The program has no connection to launchd. The sandbox can restrict which services launchd looks up, but not
-/// other queries, and launchd discloses the environment of the user's jobs. A process inherits the connection
-/// twice: as the bootstrap port and as one of the registered ports, which `mach_ports_lookup` returns. The
-/// shell in `exec::START` also loses the registered ports when it forks, but this is not documented. A process
-/// also inherits exception ports, which lead to the crash reporter or a debugger, so they are removed too.
+/// The program has no connection to launchd. The sandbox can restrict which services launchd looks
+/// up, but not other queries, and launchd discloses the environment of the user's jobs. A process
+/// inherits the connection twice: as the bootstrap port and as one of the registered ports, which
+/// `mach_ports_lookup` returns. The shell in `exec::START` also loses the registered ports when it
+/// forks, but this is not documented. A process also inherits exception ports, which lead to the
+/// crash reporter or a debugger, so they are removed too.
 pub(crate) fn run_group(
     argv: &[String],
     env: &[String],
@@ -266,9 +273,12 @@ pub(crate) fn run_group(
     let mut output = Output::default();
     let watched = watch(&mut out, pid, limit, &mut output, max_output, cancelled);
     // Teardown order is load-bearing:
-    // 1. `end_leader` stops the leader without reaping so its PID cannot be recycled while inspecting peers.
-    // 2. `mark.others` collects CPU/RSS from detached children before `group.kill` terminates them.
-    // 3. `group.kill` kills the process group, then `group.reap` collects the leader's status and `rusage`.
+    // 1. `end_leader` stops the leader without reaping, so its PID cannot be recycled while peers
+    //    are inspected.
+    // 2. `mark.others` collects CPU and RSS from detached children before `group.kill` terminates
+    //    them.
+    // 3. `group.kill` kills the process group, then `group.reap` collects the leader's status and
+    //    usage.
     // 4. `mark.end_all` kills any remaining processes carrying the session Mach mark.
     group.end_leader();
     let others = mark.others(pid);
@@ -301,8 +311,9 @@ pub(crate) fn run_group(
     })
 }
 
-/// A child spawned via `posix_spawn` with its own process group, stripped Mach bootstrap/registered/exception
-/// ports, `POSIX_SPAWN_CLOEXEC_DEFAULT`, and separate stdin/stdout/stderr pipes.
+/// A child spawned via `posix_spawn` with its own process group, stripped Mach bootstrap,
+/// registered and exception ports, `POSIX_SPAWN_CLOEXEC_DEFAULT`, and separate standard input,
+/// output and error pipes.
 pub(crate) struct ConfinedPipesChild {
     pub(crate) pid: libc::pid_t,
     pub(crate) stdin: Option<File>,
@@ -310,8 +321,8 @@ pub(crate) struct ConfinedPipesChild {
     pub(crate) stderr: Option<File>,
 }
 
-/// Spawn a confined program with separate stdin, stdout, and stderr pipes, stripped Mach ports (no launchd
-/// access), close-on-exec default, and its own process group.
+/// Spawn a confined program with separate standard input, output and error pipes, stripped Mach
+/// ports (no launchd access), close-on-exec default, and its own process group.
 pub(crate) fn spawn_confined_pipes(
     argv: &[String],
     env: &[String],
@@ -346,12 +357,15 @@ pub(crate) fn spawn_confined_pipes(
 }
 
 extern "C" {
+    /// Set a special port of the new process, such as the bootstrap port, to the given value. The
+    /// value 0 leaves the process without that port.
     fn posix_spawnattr_setspecialport_np(
         attr: *mut libc::posix_spawnattr_t,
         port: u32,
         which: libc::c_int,
     ) -> libc::c_int;
 
+    /// Set the port and behavior for the exceptions selected by `mask`.
     fn posix_spawnattr_setexceptionports_np(
         attr: *mut libc::posix_spawnattr_t,
         mask: u32,
@@ -360,15 +374,17 @@ extern "C" {
         flavor: libc::c_int,
     ) -> libc::c_int;
 
-    /// Set the ports that `mach_ports_lookup` returns in the new process. Apple doesn't document this function.
+    /// Set the ports that `mach_ports_lookup` returns in the new process. Apple does not document
+    /// this function.
     fn posix_spawnattr_set_registered_ports_np(
         attr: *mut libc::posix_spawnattr_t,
         ports: *mut u32,
         count: u32,
     ) -> libc::c_int;
 
-    /// Whether the sandbox of a process allows an operation: 0 if allowed, 1 if denied. Like the rest of the
-    /// sandbox API, this isn't documented by Apple, but all major browsers use it.
+    /// Whether the sandbox of a process allows an operation: 0 if allowed, 1 if denied. Like the
+    /// rest of the sandbox API, Apple does not document this function, but all major browsers use
+    /// it.
     fn sandbox_check(
         pid: libc::pid_t,
         operation: *const libc::c_char,
@@ -377,8 +393,8 @@ extern "C" {
     ) -> libc::c_int;
 }
 
-/// A unique service name that only the sandbox of one command is allowed to look up. A process can leave its
-/// process group and session and change its environment, but it can't leave its sandbox.
+/// A unique service name that only the sandbox of one command is allowed to look up. A process can
+/// leave its process group and session and change its environment, but it cannot leave its sandbox.
 pub(crate) struct Mark {
     pub(crate) name: CString,
     /// A second name, which no sandbox allows.
@@ -397,10 +413,10 @@ impl Mark {
         })
     }
 
-    /// Whether a process runs in this sandbox. The order of the two checks is important. If the second name
-    /// is denied, the process is permanently sandboxed, and if the first name is then allowed, the sandbox is
-    /// this one. In the reverse order, an unrelated process that enters its own sandbox between the two
-    /// checks would give the same result.
+    /// Whether a process runs in this sandbox. The order of the two checks is important. If the
+    /// second name is denied, the process is permanently sandboxed, and if the first name is then
+    /// allowed, the sandbox is this one. In the reverse order, an unrelated process that enters its
+    /// own sandbox between the two checks would give the same result.
     fn is_on(&self, pid: libc::pid_t) -> bool {
         const GLOBAL_NAME: libc::c_int = 2;
         const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
@@ -415,14 +431,14 @@ impl Mark {
         asked(&self.other) == 1 && asked(&self.name) == 0
     }
 
-    /// The resource usage of processes that the leader didn't wait for and that are therefore not included in
-    /// its own usage. It has to be read before they are terminated. Also returns the number of these
-    /// processes, including those that exited before their usage could be read.
+    /// The resource usage of processes that the leader did not wait for and that are therefore not
+    /// included in its own usage. It has to be read before they are terminated. Also returns the
+    /// number of these processes, including those that exited before their usage could be read.
     fn others(&self, leader: libc::pid_t) -> Result<(Vec<libc::rusage_info_v2>, usize), String> {
         let mut pids = own_processes()?;
         pids.retain(|&pid| pid != leader && self.is_on(pid));
-        // Parents first, except after process IDs have wrapped around. A process that exits in the meantime
-        // is then missed rather than counted twice.
+        // Parents first, except after process IDs have wrapped around. A process that exits in the
+        // meantime is then missed rather than counted twice.
         pids.sort_unstable();
         let read = |&pid: &libc::pid_t| unsafe {
             let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
@@ -459,11 +475,12 @@ impl Mark {
     }
 }
 
-/// Add the resource usage of the leader, including processes it waited for, and that of all others. One of
-/// these is the watchdog subshell of `macos::START`. If there are more, peak memory usage is unknown.
+/// Add the resource usage of the leader, including processes it waited for, and that of all others.
+/// One of the extra processes is normally the watchdog subshell of `macos::START`. If there are
+/// more, peak memory usage is unknown.
 fn add(own: &libc::rusage, others: &[libc::rusage_info_v2], all: usize) -> Used {
     let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
-    #[allow(deprecated)] // The other way is one more dependency.
+    #[allow(deprecated)] // The replacement would need another dependency.
     let (n, d) = unsafe {
         let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
         libc::mach_timebase_info(&mut base);
@@ -502,15 +519,16 @@ fn own_processes() -> Result<Vec<libc::pid_t>, String> {
     Ok(all)
 }
 
-/// A running process group. The leader isn't reaped until `reap`, so its process ID can't be reused.
+/// A running process group. The leader is not reaped until `reap`, so its process ID cannot be
+/// reused.
 struct Group {
     pid: libc::pid_t,
 }
 
 impl Group {
-    /// Terminate the leader by process ID, because it may have left the group. From then on it can't wait for
-    /// other processes, so its resource usage is final. When a command is stopped, the rest of its group
-    /// exits 2 to 3 ms later.
+    /// Terminate the leader by process ID, because it may have left the group. From then on it
+    /// cannot wait for other processes, so its resource usage is final. When a command is stopped,
+    /// the rest of its group exits 2 to 3 ms later.
     fn end_leader(&self) {
         unsafe {
             libc::kill(self.pid, libc::SIGKILL);
@@ -522,11 +540,13 @@ impl Group {
         }
     }
 
+    /// Terminate every process in the group.
     fn kill(&self) {
         unsafe { libc::kill(-self.pid, libc::SIGKILL) };
     }
 
-    /// The exit status, and the resource usage of the leader and all processes it waited for, if available.
+    /// The exit status, and the resource usage of the leader and all processes it waited for, if
+    /// available.
     fn reap(&self) -> (libc::c_int, Option<libc::rusage>) {
         let mut status = 0;
         let mut used: libc::rusage = unsafe { std::mem::zeroed() };
@@ -540,8 +560,8 @@ impl Group {
     }
 }
 
-/// Collect output until the leader exits (`None`), the time limit is reached or the user stops the command.
-/// Events are delivered by the kernel, without polling.
+/// Collect output until the leader exits (`None`), the time limit is reached or the user stops the
+/// command. Events are delivered by the kernel, without polling.
 fn watch(
     out: &mut File,
     pid: libc::pid_t,

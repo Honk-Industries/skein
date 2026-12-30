@@ -24,8 +24,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-/// Ask the user to confirm that a subscription can't incur additional charges, which only they can verify.
-/// Asked once per subscription. The date is added to all routes of that subscription that don't have one.
+/// Ask the user to confirm that a subscription cannot incur additional charges, which only they can
+/// verify. Asked once per subscription. The date is added to all routes of that subscription that
+/// do not have one.
 fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     let mut asked: Vec<(String, Vec<String>)> = Vec::new();
     let mut route_names = names(routes);
@@ -95,8 +96,9 @@ fn confirm_no_extra_cost(routes: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Runs before the application is opened for the first time. The user can decline, and errors don't prevent
-/// the application from opening. Returns `true` if interactive setup wrote output to the terminal.
+/// Runs before the application is opened for the first time. The user can decline, and errors do
+/// not prevent the application from opening. Returns `true` if interactive setup wrote output to
+/// the terminal.
 pub fn begin(arguments: &Arguments) -> Result<bool, Fail> {
     if !names(&home()?.join(".config/skein/roles")).is_empty() {
         return Ok(false);
@@ -138,6 +140,7 @@ fn is_claude_subscription_route(route: &Value) -> bool {
     route["claude_code"].is_string()
 }
 
+/// Whether `route` belongs to the ChatGPT subscription that signs in with `credential_file`.
 fn is_chatgpt_subscription_route(route: &Value, credential_file: &Path) -> bool {
     if route["billing"] != "subscription" || !route["claude_code"].is_null() {
         return false;
@@ -147,6 +150,7 @@ fn is_chatgpt_subscription_route(route: &Value, credential_file: &Path) -> bool 
         .is_some_and(|file| Path::new(file) == credential_file)
 }
 
+/// The first metered route that points at OpenRouter, if any.
 fn openrouter_route(routes: &Path) -> Option<String> {
     for name in names(routes) {
         let route = read_route(routes, &name);
@@ -163,6 +167,8 @@ fn openrouter_route(routes: &Path) -> Option<String> {
     None
 }
 
+/// The signed-in subscription routes of one service whose extra cost the user has confirmed, in
+/// display order.
 fn subscription_routes(routes: &Path, claude: bool) -> Vec<String> {
     let mut found = Vec::new();
     for name in names(routes) {
@@ -181,8 +187,8 @@ fn subscription_routes(routes: &Path, claude: bool) -> Vec<String> {
     found
 }
 
-/// `skein config`: create missing settings, ask for the necessary confirmations, and print for each route
-/// whether it can be used.
+/// `skein config`: create missing settings, ask for the necessary confirmations and print, for each
+/// route, whether it can be used.
 pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     if let Some(name) = arguments.value("--test-search") {
@@ -204,7 +210,7 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     let interactive = is_interactive();
     let claude_installed = installed_claude().is_some() && sandbox::SANDBOX_AVAILABLE;
 
-    // All subscription models that don't have a route yet.
+    // All subscription models that do not have a route yet.
     for (is_claude, wanted) in [
         (true, claude_installed && interactive),
         (false, chatgpt.is_file()),
@@ -252,8 +258,8 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     }
 
     if first {
-        // Subscriptions come first. A metered route becomes the default only if there is no sign-in for a
-        // subscription.
+        // Subscriptions come first. A metered route becomes the default only if there is no sign-in
+        // for a subscription.
         let claude_routes = subscription_routes(&routes, true);
         let chatgpt_routes = subscription_routes(&routes, false);
         let paid = openrouter_route(&routes).filter(|_| key.is_file());
@@ -446,7 +452,8 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     Ok(if usable { 0 } else { 1 })
 }
 
-/// `skein login`: store a key, or run the sign-in program. Skein doesn't see what is entered there.
+/// `skein login`: store a key, or run the sign-in program. Skein does not see what is entered
+/// there.
 pub fn login(arguments: &Arguments) -> Result<i32, Fail> {
     let mut program = match arguments.operands[0].as_str() {
         "claude" => {
@@ -505,6 +512,7 @@ pub fn login(arguments: &Arguments) -> Result<i32, Fail> {
     Ok(0)
 }
 
+/// Read one line from the user, or an empty string at end of input.
 fn prompt_line(prompt: &str) -> Result<String, Fail> {
     write_stdout(prompt)?;
     let mut line = String::new();
@@ -585,6 +593,7 @@ fn login_parallel() -> Result<i32, Fail> {
     service.check().map_err(Fail::from)?;
     service.name = "parallel".to_string();
     save_key(&service.credential_file, &key)?;
+    // The folder may already have existed with wider permissions, so tightening it is best effort.
     let _ = fs::set_permissions(&search_folder, fs::Permissions::from_mode(0o700));
 
     let service_path = search_folder.join("parallel.json");

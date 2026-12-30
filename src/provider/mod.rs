@@ -74,7 +74,7 @@ impl Api {
 pub enum ReplyStatus {
     /// A usable response. Only responses with this status are included in later requests.
     Completed,
-    /// The provider responded, but the response can't be used.
+    /// The provider responded, but the response cannot be used.
     Failed,
     /// The provider rejected the request.
     Refused,
@@ -92,7 +92,11 @@ pub enum ReplyStatus {
 pub struct ModelReply {
     pub status: ReplyStatus,
     pub http_status: Option<u16>,
+    /// The provider named in the response, if any. A value that differs from the route rejects the
+    /// response.
     pub response_provider: Option<String>,
+    /// The model named in the response, if any. A value that differs from the route rejects the
+    /// response.
     pub response_model: Option<String>,
     /// The effort and tier used, if reported by the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,8 +113,8 @@ pub struct ModelReply {
     pub billing: BillingOutcome,
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
-    /// Data that has to be returned to the same model unchanged: the output items of the Responses API, or
-    /// the reasoning that accompanies a chat message.
+    /// Data that has to be returned to the same model unchanged: the output items of the Responses
+    /// API, or the reasoning that accompanies a chat message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Value>,
     /// The request ID assigned by the provider, for support requests.
@@ -125,6 +129,7 @@ pub struct ModelReply {
 }
 
 impl ModelReply {
+    /// A reply with no usable response, such as one that was never sent or one that was refused.
     pub fn without_reply(status: ReplyStatus, billing: BillingOutcome, error: String) -> Self {
         Self {
             status,
@@ -161,17 +166,20 @@ impl ModelReply {
         )
     }
 
+    /// Whether the HTTP status was a success. A response without a status is not.
     pub fn is_2xx(&self) -> bool {
         self.http_status.is_some_and(|s| (200..300).contains(&s))
     }
 }
 
+/// The request body for these parameters and this history.
 pub fn request_body(params: &Value, key: &str, history: Value) -> Result<Vec<u8>, String> {
     request_body_with(params, key, &history)
 }
 
 /// Serialize `params` (a JSON object with sorted keys) with `key => value` inserted at its sorted
-/// position, producing byte-identical JSON to `Map::insert` without materializing `value` as a `Value`.
+/// position, producing byte-identical JSON to `Map::insert` without materializing `value` as a
+/// `Value`.
 fn request_body_with<T: Serialize>(
     params: &Value,
     key: &str,
@@ -211,7 +219,8 @@ fn request_body_with<T: Serialize>(
         .map_err(|e| format!("encode request: {e}"))
 }
 
-/// Build the exact request body for a history. All provider-specific serialization is selected here.
+/// Build the exact request body for a history. All provider-specific serialization is selected
+/// here.
 pub fn request(
     api: Api,
     base_url: &str,
@@ -251,17 +260,20 @@ pub fn request(
 /// Apply provider-specific adjustments before a model request is recorded.
 pub fn prepare_params(api: Api, params: &mut Value, subagent: bool, ignored_instruction: bool) {
     if subagent && api == Api::ClaudeCode {
-        // Subagents are short-lived, and the one-hour cache uses more of the subscription's allowance.
+        // Subagents are short-lived, and the one-hour cache uses more of the subscription's
+        // allowance.
         params["cache"] = json!("5m");
     }
-    // Only on the second attempt, because it is expensive: some providers then omit the tool definitions,
-    // which invalidates the prompt cache. DeepSeek's template also drops the model's earlier reasoning.
+    // Only on the second attempt, because it is expensive: some providers then omit the tool
+    // definitions, which invalidates the prompt cache. DeepSeek's template also drops the model's
+    // earlier reasoning.
     if ignored_instruction && api == Api::Chat {
         params["tool_choice"] = json!("none");
     }
 }
 
-/// The cost of a request for which none was reported.
+/// The cost of a request for which none was reported. A subscription is unmetered, so only a
+/// metered request can have an unknown cost.
 pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
     match api {
         Api::Chat => BillingOutcome::Unknown {
@@ -272,9 +284,9 @@ pub fn unknown_cost(api: Api, reason: &str) -> BillingOutcome {
     }
 }
 
-/// Send one request and wait for the response, without retries, redirects or proxies. Every failure is also
-/// returned as a reply, so that the caller always has something to record. `line` receives each line of a
-/// stream as it arrives, before it has been validated.
+/// Send one request and wait for the response, without retries, redirects or proxies. Every failure
+/// is also returned as a reply, so that the caller always has something to record. `line` receives
+/// each line of a stream as it arrives, before it has been validated.
 pub fn dispatch(
     route: &RouteConfig,
     api_key: Option<&str>,
@@ -320,8 +332,8 @@ pub fn dispatch(
     }
 
     let request_id = |resp: &ureq::Response| resp.header("x-oai-request-id").map(str::to_string);
-    // The client reports a redirect that it didn't follow as success. Only a 2xx response can contain an
-    // answer.
+    // The client reports a redirect that it did not follow as a success. Only a 2xx response can
+    // contain an answer.
     let sent = match req.send_bytes(body) {
         Ok(r) if !(200..300).contains(&r.status()) => Err(ureq::Error::Status(r.status(), r)),
         sent => sent,
@@ -335,8 +347,8 @@ pub fn dispatch(
                     .content_type()
                     .to_ascii_lowercase()
                     .contains("text/event-stream");
-            // Only chat streams end with [DONE]. A Responses API stream is read until the connection is
-            // closed.
+            // Only chat streams end with [DONE]. A Responses API stream is read until the
+            // connection is closed.
             let mut ignore = |_: &[u8]| {};
             let (raw, cut) = http_api::read_reply(
                 resp.into_reader(),
@@ -385,8 +397,9 @@ pub fn dispatch(
             reply
         }
         Err(ureq::Error::Transport(t)) => match t.kind() {
-            // If name resolution, the connection or the TLS handshake failed, the request had not been sent.
-            // All other failures, including timeouts, may have occurred after it was sent.
+            // If name resolution, the connection or the TLS handshake failed, the request had not
+            // been sent. All other failures, including timeouts, may have occurred after it was
+            // sent.
             ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed => {
                 ModelReply::not_sent(format!(
                     "nothing was sent: {}",
@@ -441,7 +454,8 @@ mod tests {
         );
         assistant.reasoning_content = Some("thinking".into());
         assistant.reasoning_details = vec![json!({"type": "reasoning.text", "text": "step"})];
-        // Populate all 7 fields on a single message to lock in every adjacent key's alphabetical order.
+        // Populate all 7 fields on a single message to lock in every adjacent key's alphabetical
+        // order.
         let mut all_fields = assistant.clone();
         all_fields.name = Some("exec".into());
         all_fields.tool_call_id = Some("call_0".into());

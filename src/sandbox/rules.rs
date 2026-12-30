@@ -7,9 +7,9 @@ use std::path::Path;
 pub(super) const SKEIN_FOLDERS: [&str; 2] = [".config/skein", ".local/state/skein"];
 
 /// Names of files and directories that programs outside the sandbox execute or trust automatically.
-/// Writing to them would allow a command to escape the sandbox. `.docker` and `.cargo` contain secrets
-/// that would become readable if the directory were renamed. The rules also apply to the temporary
-/// directory, because files could be created there and moved.
+/// Writing to them would allow a command to escape the sandbox. `.docker` and `.cargo` contain
+/// secrets that would become readable if the directory were renamed. The rules also apply to the
+/// temporary directory, because files could be created there and moved.
 const PROTECTED_NAMES: [&str; 16] = [
     "head",
     ".cargo",
@@ -29,8 +29,13 @@ const PROTECTED_NAMES: [&str; 16] = [
     ".mcp.json",
 ];
 
-/// The sandbox rule for protected files. Generated from `PROTECTED_NAMES` so that the sandbox and Skein's
-/// own checks cannot diverge.
+/// The sandbox rule for protected files. Generated from `PROTECTED_NAMES` so that the sandbox and
+/// Skein's own checks cannot diverge.
+///
+/// The rule denies writes in three shapes: any `.git` directory, a path that ends in `head` or
+/// `.cargo`, and a directory whose name appears in `PROTECTED_NAMES`. `.cargo` is matched only as a
+/// name of its own, because a command must be able to build inside the directory while the
+/// directory itself must not be renamed.
 pub(super) fn protected_files_rule() -> String {
     let mut rules = String::from("(deny file-write*\n");
     rules.push_str(&format!("  (regex #\"\\.{}(/|$)\")\n", any_case(&["git"])));
@@ -52,7 +57,8 @@ pub(super) fn protected_files_rule() -> String {
     rules
 }
 
-/// Whether a file or directory with this name is protected. Uses the same names as `protected_files_rule`.
+/// Whether a file or directory with this name is protected. Uses the same names as
+/// `protected_files_rule`.
 pub(super) fn is_protected(name: &str) -> bool {
     let name = name.to_lowercase();
     if is_secret(&name) || name.ends_with(".git") {
@@ -61,11 +67,12 @@ pub(super) fn is_protected(name: &str) -> bool {
     PROTECTED_NAMES.contains(&name.as_str())
 }
 
-/// Files that conventionally contain secrets, in any directory, without the period at the beginning. Every other
-/// file whose name begins with one of these names, followed by anything but a letter, is also hidden, because it
-/// is probably a copy or a variant, such as `.env.local`, `.env~` or `id_rsa_work`. These lists determine both
-/// the rules for the sandbox and `is_hidden`. They are described in the README. Shared beginnings are not
-/// repeated, because this makes the sandbox noticeably faster.
+/// Files that conventionally contain secrets, in any directory, without the period at the
+/// beginning. Every other file whose name begins with one of these names, followed by anything but
+/// a letter, is also hidden, because it is probably a copy or a variant, such as `.env.local`,
+/// `.env~` or `id_rsa_work`. These lists determine both the rules for the sandbox and `is_hidden`.
+/// They are described in the README. Shared beginnings are not repeated, because this makes the
+/// sandbox noticeably faster.
 pub(super) const SECRET_FILES: [&str; 8] = [
     "env",
     "envrc",
@@ -78,19 +85,20 @@ pub(super) const SECRET_FILES: [&str; 8] = [
 ];
 /// Private SSH keys are listed without `id_`. The public keys, which end in `.pub`, can be read.
 const SECRET_KEYS: [&str; 4] = ["rsa", "dsa", "ecdsa", "ed25519"];
-/// Directories and extensions that indicate secrets, without the period. Many harmless names begin with these,
-/// such as `.aws-sam` or `api.key.ts`, so further names are hidden only if they are marked as a copy
-/// (`COPY_MARKS`). `Keychains` is treated like these directories.
+/// Directories and extensions that indicate secrets, without the period. Many harmless names begin
+/// with these, such as `.aws-sam` or `api.key.ts`, so further names are hidden only if they are
+/// marked as a copy (`COPY_MARKS`). `Keychains` is treated like these directories.
 const SECRET_FOLDERS: [&str; 5] = ["ssh", "aws", "gnupg", "hermes", "kube"];
 const SECRET_EXTENSIONS: [&str; 4] = ["pem", "key", "p12", "pfx"];
-/// How people and programs mark a copy, after a separator: `server.key.bak`, `.ssh-old`, `server.pem copy`.
-/// A digit, `~` and `#` count as well.
+/// How people and programs mark a copy, after a separator: `server.key.bak`, `.ssh-old`,
+/// `server.pem copy`. A digit, `~` and `#` count as well.
 const COPY_MARKS: [&str; 15] = [
     "bak", "backup", "old", "orig", "original", "copy", "save", "saved", "prev", "previous", "tmp",
     "temp", "swp", "swo", "swn",
 ];
 
-/// A regular expression that matches these texts in upper and lower case. The sandbox has no option for this.
+/// A regular expression that matches these texts in upper and lower case. The sandbox has no option
+/// for this.
 fn any_case(texts: &[&str]) -> String {
     let one = |text: &&str| -> String {
         text.chars()
@@ -126,6 +134,8 @@ fn is_copy(rest: &str) -> bool {
     rest.is_empty() || after.is_some_and(begins_no_word)
 }
 
+/// Whether the text does not continue with a letter, which ends a name that indicates a secret. A
+/// continuation would make the name a different one: `envoy` is not `.env`.
 fn begins_no_word(rest: &str) -> bool {
     !rest.starts_with(|c: char| c.is_ascii_alphabetic())
 }
@@ -133,6 +143,7 @@ fn begins_no_word(rest: &str) -> bool {
 /// Editors put these characters before the name of a temporary copy: `.id_rsa.swp`, `#.env#`.
 const EDITOR_PREFIXES: [char; 2] = ['.', '#'];
 
+/// Whether the name is that of a private SSH key, with any editor prefix.
 fn is_secret_key(name: &str) -> bool {
     let name = name.to_lowercase();
     let key = name.trim_start_matches(EDITOR_PREFIXES).strip_prefix("id_");
@@ -143,12 +154,14 @@ fn is_secret_key(name: &str) -> bool {
     })
 }
 
+/// Whether the name is that of the public half of an SSH key pair, which reveals nothing and can be
+/// read.
 fn is_public_key(name: &str) -> bool {
     is_secret_key(name) && name.to_lowercase().ends_with(".pub")
 }
 
-/// Whether a file or directory with this name is assumed to contain a secret. It also includes all of
-/// `.docker`, of which the sandbox hides only `config.json`.
+/// Whether a file or directory with this name is assumed to contain a secret. It also includes all
+/// of `.docker`, of which the sandbox hides only `config.json`.
 pub(super) fn is_secret(name: &str) -> bool {
     let name = name.to_lowercase();
     let begins_with = |names: &[&str], ends: fn(&str) -> bool, text: &str| {
@@ -169,14 +182,16 @@ pub(super) fn is_secret(name: &str) -> bool {
         || (is_secret_key(&name) && !is_public_key(&name))
 }
 
-/// Whether Skein must not copy, store or name this file, because its name or that of a parent directory
-/// indicates a secret. This includes every file that `secret_rules` hides from commands.
+/// Whether Skein must not copy, store or name this file, because its name or that of a parent
+/// directory indicates a secret. This includes every file that `secret_rules` hides from commands.
 pub fn is_hidden(path: &Path) -> bool {
     let names: Vec<String> = path
         .iter()
         .map(|n| n.to_string_lossy().to_lowercase())
         .collect();
     let of_cargo = |pair: &[String]| {
+        // The sandbox hides only the credential files in `.cargo`, so the rest of the directory
+        // stays usable. Skein must not store them either.
         let is_credentials = |file: &str| pair[1].strip_prefix(file).is_some_and(is_copy);
         pair[0] == ".cargo"
             && ["credentials", "credentials.toml"]
@@ -189,7 +204,8 @@ pub fn is_hidden(path: &Path) -> bool {
         || names.windows(2).any(of_cargo)
 }
 
-/// Whether a directory contains a protected file, which a command can only have moved there, not created.
+/// Whether a directory contains a protected file, which a command can only have moved there, not
+/// created.
 pub(super) fn contains_protected(folder: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let open = fs::read_dir(folder).or_else(|_| {
@@ -204,8 +220,9 @@ pub(super) fn contains_protected(folder: &Path) -> bool {
     })
 }
 
-/// The names of branches in a Git repository, which are also file names: `.git/refs/heads/fix/id_rsa-support`. If
-/// one were hidden, Git would report a wrong state. Commands can't write to `.git`, and so can't move files there.
+/// The names of branches in a Git repository, which are also file names:
+/// `.git/refs/heads/fix/id_rsa-support`. If one were hidden, Git would report a wrong state.
+/// Commands cannot write to `.git`, so they cannot move files there.
 pub(super) fn git_refs() -> String {
     let (git, modules, refs) = (
         any_case(&["git"]),
@@ -215,8 +232,8 @@ pub(super) fn git_refs() -> String {
     format!(r##"(regex #"/\.{git}/({modules}/.*/)?{refs}/")"##)
 }
 
-/// Deny access to files with secrets. The exemption for public keys doesn't apply to directories, or the content
-/// of one could be read after renaming it.
+/// Deny access to files with secrets. The exemption for public keys does not apply to directories,
+/// because the content of one could otherwise be read after renaming it.
 pub(super) fn secret_rules() -> String {
     let (files, keys, copy, refs) = (
         any_case(&SECRET_FILES),
@@ -249,9 +266,9 @@ pub(super) fn secret_rules() -> String {
     )
 }
 
-/// Git configuration can contain an access token in a URL. If access were denied with a permission error,
-/// every Git command would fail. With ENOENT, Git continues without the file. The temporary directory is
-/// exempt.
+/// Git configuration can contain an access token in a URL. If access were denied with a permission
+/// error, every Git command would fail. With ENOENT, Git continues without the file. The temporary
+/// directory is exempt.
 pub(super) fn git_config_rule() -> String {
     let (git, modules, config) = (
         any_case(&["git"]),

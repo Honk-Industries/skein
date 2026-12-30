@@ -27,12 +27,12 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Write a settings file atomically, by creating a temporary file and renaming it. `before` is the previous
-/// content on which the change is based. If it is `None`, the file must not exist yet.
+/// Write a settings file atomically, by creating a temporary file and renaming it. `before` is the
+/// previous content on which the change is based. If it is `None`, the file must not exist yet.
 pub fn save(file: &Path, text: &str, before: Option<&str>) -> Result<(), Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("{}: {e}", short(file)));
-    // Preserve symlinks: the target is replaced and keeps its permissions. If the user can't write to the
-    // target, the change fails.
+    // Preserve symlinks: the target is replaced and keeps its permissions. If the user cannot write
+    // to the target, the change fails.
     let to = if before.is_some() {
         file.canonicalize().map_err(bad)?
     } else {
@@ -102,8 +102,10 @@ pub fn private_folder(folder: &Path) -> Result<(), Fail> {
 
 /// Replace or add one value in the text of a settings file, leaving everything else unchanged.
 ///
-/// Uses zero-copy `&RawValue` borrowing to compute the exact byte offset of the existing value in `text`,
-/// then verifies the edited text parses back to the exact expected JSON object before returning.
+/// The existing value is borrowed as `&RawValue`, so that its byte offset in `text` can be computed
+/// without re-serializing the file. The edited text must parse back to the exact expected JSON
+/// object before it is returned. The offsets are valid only because the borrowed values point into
+/// `text` itself.
 pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     let words = serde_json::to_string_pretty(new)
@@ -123,7 +125,8 @@ pub fn with_value(text: &str, name: &str, new: &Value) -> Option<String> {
 
 /// Remove one value from the text of a settings file, leaving everything else unchanged.
 ///
-/// Relies on zero-copy `&RawValue` byte offsets within `text` and verifies the result by JSON round-trip.
+/// Uses the byte offsets of the borrowed values within `text` and verifies the result by a JSON
+/// round-trip, in the same way as `with_value`.
 pub fn without_value(text: &str, name: &str) -> Option<String> {
     let all: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
     let Some(old) = all.get(name) else {

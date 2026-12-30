@@ -1,7 +1,8 @@
-//! `skein add` and `skein refresh`. A route is a pinned configuration for one model, stored in its own file.
+//! `skein add` and `skein refresh`. A route is a pinned configuration for one model, stored in its
+//! own file.
 //!
-//! Model information comes from OpenRouter's public list. The API key isn't sent, no model is contacted, and
-//! a role can use a new route only if the user allows it.
+//! Model information comes from OpenRouter's public list. The API key is not sent, no model is
+//! contacted, and a role can use a new route only if the user allows it.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -30,8 +31,8 @@ fn load(text: &str) -> Result<RouteConfig, String> {
     serde_json::from_str(text).map_err(|e| plain(&e))
 }
 
-/// An existing route that is equivalent to the one to be created: same model, provider, address, tier,
-/// request fields and, if specified, effort.
+/// An existing route that is equivalent to the one to be created: same model, provider, address,
+/// tier, request fields and, if specified, effort.
 fn equivalent_route(
     routes: &Path,
     base: &str,
@@ -64,8 +65,8 @@ fn equivalent_route(
     None
 }
 
-/// Allow a role to use a route. It is added at the end, so the default route doesn't change. If the role
-/// inherits its routes, it gets its own list.
+/// Allow a role to use a route. The route is added at the end, so the default does not change. A
+/// role that inherits its routes gets its own list.
 fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
     check_name("role", role)?;
     let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
@@ -308,7 +309,7 @@ fn create(config: &Path, name: &str, route: &Value) -> Result<String, Fail> {
     Ok(name.to_string())
 }
 
-/// Print the model, billing and limits of a route.
+/// Describe a route on one line: its model, billing, tier, effort and price.
 fn describe_route(routes: &Path, name: &str) -> String {
     let route = read_route(routes, name);
     let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
@@ -341,7 +342,7 @@ fn describe_route(routes: &Path, name: &str) -> String {
     format!("{} · {who}{tier}{effort}{price}", word(&route["model"]))
 }
 
-/// List all providers of a model. Nothing is written.
+/// List all providers of a model. No route or role file is written.
 fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     let tag = |e: &Value| single_line(e["tag"].as_str().unwrap_or("?")).to_string();
     let wide = listed
@@ -365,7 +366,7 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
             .map(|()| 0)
             .map_err(Fail::from);
     }
-    // State the most common context size once instead of repeating it for each provider.
+    // State the largest context size once instead of repeating it for each provider.
     let mut common_tokens = None;
     for entry in &listed.all {
         if let Some(tokens) = context_size(entry) {
@@ -401,7 +402,8 @@ fn providers(model: &str, listed: &Listed, json: bool) -> Result<i32, Fail> {
     if !listed.efforts.is_empty() {
         write_stdout(&format!("efforts: {}\n", listed.efforts.join(", ")))?;
     }
-    // The first entry is the cheapest, which is a poor example, because it is often an unfamiliar provider.
+    // The first entry is the cheapest, which is a poor example, because it is often an unfamiliar
+    // provider.
     let maker = model.split('/').next().filter(|m| listed.by(m).is_some());
     let (who, such) = maker.map_or((tag(&listed.all[0]), ""), |m| {
         (m.to_string(), ", such as its maker")
@@ -421,8 +423,8 @@ fn lists_file() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("models.json"))
 }
 
-/// Request the models offered with the user's subscriptions and save the lists. This happens only when the
-/// user asks for it. No message is sent to a model, and no route or role is changed.
+/// Request the models offered with the user's subscriptions and save the lists. This happens only
+/// when the user asks for it. No message is sent to a model, and no route or role is changed.
 fn refresh_models(config: &Path) -> Result<i32, Fail> {
     let routes = config.join("routes");
     let mut existing: Vec<RouteConfig> = Vec::new();
@@ -433,7 +435,8 @@ fn refresh_models(config: &Path) -> Result<i32, Fail> {
         if serde_json::from_str(&text).is_ok_and(|r| is_other(&r)) {
             continue;
         }
-        // A route receives the sign-in only if it could also be used for a message.
+        // Only a route that would also accept a message can request models, so validate it strictly
+        // and report a route that fails instead of skipping it.
         match SkeinConfig::parse_strict_json(&format!("{{\"route\": {text}}}")) {
             Ok(c) => existing.push(c.route),
             Err(e) => unusable.push(format!("route {name}: {}", single_line(&e))),
@@ -508,6 +511,7 @@ fn refresh_models(config: &Path) -> Result<i32, Fail> {
     Ok(code)
 }
 
+/// Ask the service of one subscription route for the models that it offers.
 fn request_models(route: &RouteConfig) -> Result<Vec<OfferedModel>, String> {
     match (&route.claude_code, &route.credential_file) {
         (Some(program), _) => claude_code::offered_models(program, Duration::from_secs(30)),
@@ -516,9 +520,9 @@ fn request_models(route: &RouteConfig) -> Result<Vec<OfferedModel>, String> {
     }
 }
 
-/// `skein refresh`: update the prices and context sizes of OpenRouter routes, or with `--models` the lists of
-/// subscription models. Nothing else is changed, even if the selected provider or effort is no longer
-/// available.
+/// `skein refresh`: update the prices and context sizes of OpenRouter routes, or with `--models`
+/// the lists of subscription models. Nothing else is changed, even if the selected provider or
+/// effort is no longer available.
 pub fn refresh(g: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     if g.has_flag("--models") {
@@ -531,7 +535,7 @@ pub fn refresh(g: &Arguments) -> Result<i32, Fail> {
         return refresh_models(&config);
     }
     let (routes, (base, _)) = (config.join("routes"), openrouter::account(&config));
-    // Report routes that can't be read instead of skipping them.
+    // Report routes that cannot be read instead of skipping them.
     let through = |n: &String| {
         let text = fs::read_to_string(routes.join(format!("{n}.json"))).unwrap_or_default();
         load(&text).map_or(text.contains("openrouter.ai"), |r| {
@@ -570,6 +574,8 @@ pub fn refresh(g: &Arguments) -> Result<i32, Fail> {
     Ok(code)
 }
 
+/// Update the price and context size of one route, and describe what changed. A legacy price is
+/// always rewritten in the current form.
 fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
     let file = routes.join(format!("{name}.json"));
     let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;

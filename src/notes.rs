@@ -1,10 +1,10 @@
-//! Messages sent to a thread while it is working. Only the worker writes to the journal, so each message is
-//! stored in a separate file until the worker reads it between two steps.
+//! Messages sent to a thread while it is working. Only the worker writes to the journal, so each
+//! message is stored in a separate file until the worker reads it between two steps.
 //!
-//! No lock is needed. After storing a message, the sender checks whether there still is a worker, and the
-//! worker checks for messages once more after releasing the thread. Either the sender finds that no worker
-//! remains, or the worker finds the message. A message is claimed by renaming its file, which only one
-//! process can do, so it is either read or withdrawn.
+//! No lock is needed. After storing a message, the sender checks whether a worker still exists, and
+//! the worker checks for messages once more after releasing the thread. Either the sender finds
+//! that no worker remains, or the worker finds the message. A message is claimed by renaming its
+//! file, which only one process can do, so it is either read or withdrawn.
 
 use crate::durability::{plain_file, random_hex};
 use crate::journal::{Speaker, Thread};
@@ -35,6 +35,7 @@ pub struct Note {
     pub after: Option<u64>,
 }
 
+/// The extension of a message that a worker has claimed.
 const TAKEN: &str = "taken";
 
 fn folder(dir: &Path) -> PathBuf {
@@ -59,6 +60,8 @@ pub fn leave(dir: &Path, note: &Note) -> Result<String, String> {
         random_hex()?
     );
     let part = to.join(format!("{id}.part"));
+    // The message becomes visible only when the complete file is renamed, so a reader never sees a
+    // partial message.
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -84,8 +87,8 @@ fn names(dir: &Path) -> Vec<String> {
     all
 }
 
-/// The unread messages, oldest first. `idle`: the thread, if nothing is working on it. In that case, this
-/// includes messages that a crashed worker had claimed but not recorded.
+/// The unread messages, oldest first. `idle` is the thread when no process is working on it. In
+/// that case the result also includes messages that a crashed worker claimed but did not record.
 pub fn waiting(dir: &Path, idle: Option<&Thread>) -> Vec<Note> {
     let read = |name: String| {
         let id = match (name.strip_suffix(".taken"), idle) {
@@ -100,7 +103,7 @@ pub fn waiting(dir: &Path, idle: Option<&Thread>) -> Vec<Note> {
     names(dir).into_iter().filter_map(read).collect()
 }
 
-/// Withdraw a message. Returns `false` if it was already read.
+/// Withdraw a message. Returns `false` if a worker has already claimed it.
 pub fn take_back(dir: &Path, id: &str) -> Result<bool, String> {
     match fs::remove_file(folder(dir).join(id)) {
         Ok(()) => Ok(true),
@@ -109,8 +112,8 @@ pub fn take_back(dir: &Path, id: &str) -> Result<bool, String> {
     }
 }
 
-/// Claim the next message for the worker. `done` includes messages to be delivered after the turn. After it
-/// has been recorded, call `forget`.
+/// Claim the next message for the worker. When `done` is true, messages to be delivered after the
+/// turn are included as well. Call `forget` once the claimed message has been recorded.
 pub fn take(dir: &Path, done: bool, t: &Thread) -> Result<Option<Note>, String> {
     recover(dir, t)?;
     let at = folder(dir);
@@ -127,8 +130,8 @@ pub fn take(dir: &Path, done: bool, t: &Thread) -> Result<Option<Note>, String> 
     Ok(None)
 }
 
-/// After a crash, make messages available again that were claimed but not recorded. The caller must hold the
-/// thread's lock.
+/// After a crash, make claimed messages that were not recorded available again. The caller must
+/// hold the thread's lock.
 pub fn recover(dir: &Path, t: &Thread) -> Result<(), String> {
     let at = folder(dir);
     for name in names(dir) {

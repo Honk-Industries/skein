@@ -4,8 +4,8 @@
 //! `/usr/local/bin`, `/Library/Developer/CommandLineTools/usr/bin`, `/usr/bin`, `/bin`) on demand.
 //! Custom executable tools are registered strictly in `~/.config/skein/tools/<name>.json`, require
 //! explicit approval (`approved: true`) and role authorization, receive JSON arguments on stdin,
-//! run inside the same process-group and Seatbelt sandbox boundary as MCP servers, and return bounded
-//! sanitized output.
+//! run inside the same process-group and Seatbelt sandbox boundary as MCP servers, and return
+//! bounded sanitized output.
 
 use crate::config::validate_no_duplicate_json_keys;
 use crate::durability::{durable_sync_dir, durable_sync_file};
@@ -31,19 +31,28 @@ use std::time::{Duration, Instant};
 /// Metadata for one optional local CLI tool discovered on demand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiscoveredTool {
+    /// The name in the catalog, which does not change when an alias is installed.
     pub name: &'static str,
+    /// The binary that was found, which may be an alias.
     pub binary: &'static str,
     pub available: bool,
+    /// The trusted path of the binary, if it was found.
     pub path: Option<String>,
     pub category: &'static str,
+    /// The standard Unix program to use instead when the tool is missing.
     pub fallback: &'static str,
+    /// An example invocation that keeps the output small.
     pub bounded_usage: &'static str,
+    /// Whether the tool works inside the command sandbox.
     pub sandbox_usable: bool,
+    /// What the model must observe when it uses the tool.
     pub limitation: &'static str,
 }
 
+/// The catalog entry for one optional tool.
 struct OptionalToolSpec {
     name: &'static str,
+    /// The names under which the tool may be installed, in order of preference.
     binaries: &'static [&'static str],
     category: &'static str,
     fallback: &'static str,
@@ -52,6 +61,7 @@ struct OptionalToolSpec {
     limitation: &'static str,
 }
 
+/// The tools that Skein recognizes, with the guidance it gives for each.
 const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
     OptionalToolSpec {
         name: "rg",
@@ -181,7 +191,7 @@ const OPTIONAL_TOOLS: &[OptionalToolSpec] = &[
     },
 ];
 
-/// Discover optional CLI tools strictly inside trusted system/Homebrew directories.
+/// Discover optional CLI tools strictly inside trusted system and Homebrew directories.
 pub fn discover_optional_tools() -> Vec<DiscoveredTool> {
     let mut found = Vec::with_capacity(OPTIONAL_TOOLS.len());
     for spec in OPTIONAL_TOOLS {
@@ -246,7 +256,7 @@ pub fn discover_optional_tools_in(dirs: &[&Path]) -> Vec<DiscoveredTool> {
 
 /// Render a deterministic, compact guidance block teaching models when and how to use authorized
 /// local CLI utilities inside `exec`, including bounded examples, aliases, limitations, Unix
-/// fallbacks, and network/GUI restrictions. Does not add per-command model tools.
+/// fallbacks, and network and GUI restrictions. Does not add per-command model tools.
 pub fn render_tool_guidance(discovered: &[DiscoveredTool], writable: bool) -> String {
     let mut usable = Vec::new();
     let mut missing = Vec::new();
@@ -260,7 +270,8 @@ pub fn render_tool_guidance(discovered: &[DiscoveredTool], writable: bool) -> St
             continue;
         }
         if tool.available {
-            // Adjust command example if an alias binary (e.g., `sg` or `fdfind`) was matched.
+            // Adjust the command example when an alias binary, such as `sg` or `fdfind`, was
+            // matched.
             let example = if tool.name == "ast-grep" && tool.binary == "sg" {
                 "sg --json=compact --pattern PATTERN".to_string()
             } else if tool.name == "fd" && tool.binary == "fdfind" {
@@ -361,12 +372,15 @@ fn default_schema() -> Value {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomToolConfig {
+    /// The program to start. It is never run through a shell.
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     pub description: String,
+    /// The JSON schema of the arguments, which the model receives.
     #[serde(default = "default_schema")]
     pub input_schema: Value,
+    /// The variables of Skein's environment that the tool receives.
     #[serde(default)]
     pub env_allow: Vec<String>,
     /// Must be true before a role can execute this tool.
@@ -379,6 +393,7 @@ pub struct CustomToolConfig {
 }
 
 impl CustomToolConfig {
+    /// Check the settings against the limits that both Skein and the sandbox require.
     pub fn validate(&self) -> Result<(), String> {
         if self.command.trim().is_empty() {
             return Err("command must not be empty".into());
@@ -413,15 +428,18 @@ impl CustomToolConfig {
     }
 }
 
+/// The directory that holds the definitions of custom tools.
 pub fn tools_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("tools")
 }
 
+/// The file of one custom tool. The name is checked first, so that it cannot leave the directory.
 pub fn custom_tool_path(config_dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name("tool", name)?;
     Ok(tools_dir(config_dir).join(format!("{name}.json")))
 }
 
+/// The names of the custom tools that are defined, in sorted order.
 pub fn list_custom_tools(config_dir: &Path) -> Result<Vec<String>, String> {
     let dir = tools_dir(config_dir);
     let entries = match fs::read_dir(&dir) {
@@ -444,6 +462,7 @@ pub fn list_custom_tools(config_dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// Read and validate the definition of one custom tool.
 pub fn load_custom_tool(config_dir: &Path, name: &str) -> Result<CustomToolConfig, String> {
     let path = custom_tool_path(config_dir, name)?;
     let raw = fs::read_to_string(&path).map_err(|e| match e.kind() {
@@ -461,6 +480,7 @@ pub fn load_custom_tool(config_dir: &Path, name: &str) -> Result<CustomToolConfi
     Ok(cfg)
 }
 
+/// Save a custom tool definition, replacing an existing one atomically.
 pub fn save_custom_tool(
     config_dir: &Path,
     name: &str,
@@ -475,6 +495,8 @@ pub fn save_custom_tool(
         .create(&dir)
         .map_err(|e| format!("create {}: {e}", short(&dir)))?;
     let part = path.with_extension(format!("part.{}", std::process::id()));
+    // The definition becomes visible only when the complete file is renamed, so a reader never sees
+    // a partial one.
     let encoded =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("encode tool config: {e}"))? + "\n";
     let mut file = OpenOptions::new()
@@ -493,6 +515,7 @@ pub fn save_custom_tool(
     Ok(path)
 }
 
+/// Delete the definition of one custom tool.
 pub fn remove_custom_tool(config_dir: &Path, name: &str) -> Result<(), String> {
     let path = custom_tool_path(config_dir, name)?;
     fs::remove_file(&path).map_err(|e| match e.kind() {
@@ -505,10 +528,12 @@ pub fn remove_custom_tool(config_dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name of a custom tool as a model sees it. The prefix keeps it apart from Skein's own tools.
 pub fn model_custom_tool_name(name: &str) -> String {
     format!("tool__{name}")
 }
 
+/// The custom tool name behind a model-facing name, if this is one.
 pub fn parse_model_custom_tool_name(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("tool__")?;
     (!rest.is_empty()).then_some(rest)
@@ -549,7 +574,9 @@ pub fn authorized_custom_tool_schemas(
 #[derive(Debug, Clone)]
 pub struct CustomToolOutput {
     pub exit_code: i32,
+    /// The combined output, after sanitizing and bounding.
     pub output: String,
+    /// The number of bytes dropped from the output by the size limit.
     pub omitted_bytes: u64,
 }
 
@@ -594,7 +621,8 @@ pub fn run_custom_tool(
     let mut stdout = guard.take_stdout().ok_or("custom tool has no stdout")?;
     let mut stderr = guard.take_stderr().ok_or("custom tool has no stderr")?;
 
-    // Start readers before writing stdin so a tool that writes output before draining stdin cannot deadlock.
+    // Start readers before writing stdin so a tool that writes output before draining stdin cannot
+    // deadlock.
     let cap = cfg.max_output_bytes.saturating_mul(2).max(65_536) as u64;
     let (tx_out, rx_out) = mpsc::channel();
     thread::spawn(move || {
@@ -615,6 +643,7 @@ pub fn run_custom_tool(
         });
     }
 
+    // The tool's own limit applies, unless the turn has less time left.
     let timeout = Duration::from_secs(cfg.timeout_seconds).min(wall_limit);
     let deadline = Instant::now() + timeout;
     let exit_code = loop {
@@ -640,6 +669,8 @@ pub fn run_custom_tool(
     };
     guard.shutdown_and_reap();
 
+    // The readers may still be draining the pipes. The process has exited, so the data that remains
+    // is already in the pipe.
     let out_bytes = rx_out
         .recv_timeout(Duration::from_millis(200))
         .unwrap_or_default();

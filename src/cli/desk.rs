@@ -1,9 +1,10 @@
-//! `skein list`, `show`, `search`, `stop` and related commands, which operate on stored threads. Viewing a
-//! thread never modifies it.
+//! `skein list`, `show`, `search`, `stop` and related commands, which operate on stored threads.
+//! Viewing a thread never modifies it.
 //!
-//! With `-j`, they print the data on which user interfaces are based: the state of threads and the events of
-//! a thread (`skein::events`). Formatted output is produced by the application, `skein-app`, a separate
-//! program. This keeps the interface code out of the process that has access to the API keys.
+//! With `-j`, they print the data on which user interfaces are based: the state of threads and the
+//! events of a thread (`skein::events`). Formatted output is produced by the application,
+//! `skein-app`, a separate program. This keeps the interface code out of the process that has
+//! access to the API keys.
 
 use super::args::Arguments;
 use super::ask::{lock_thread, new_price, new_provider, report_result, resume, with_hint, Resume};
@@ -65,8 +66,8 @@ fn changed(dir: &Path) -> u64 {
         .map_or(0, |duration| duration.as_millis() as u64)
 }
 
-/// Read a thread and determine whether it is working. If it changed in the meantime, it is read again, so
-/// that work that has just ended isn't reported as interrupted.
+/// Read a thread and determine whether it is working. If it changed in the meantime, it is read
+/// again, so that work that has just ended is not reported as interrupted.
 fn look(
     location: &ThreadLocation,
     name: &str,
@@ -101,7 +102,8 @@ fn look(
     }
 }
 
-/// The state of a thread, as provided to user interfaces. All values come from the journal.
+/// The state of a thread, as provided to user interfaces. Recorded values come from the journal;
+/// files and settings supply only the comparisons.
 #[allow(clippy::too_many_arguments)]
 fn row(
     location: &ThreadLocation,
@@ -163,7 +165,7 @@ fn row(
         Record::Open { unix_ms, .. } => Some(*unix_ms),
         _ => None,
     });
-    // Don't suggest a command that sends a request while a response may still be pending.
+    // Do not suggest a command that sends a request while a response may still be pending.
     let idle = *working == Ok(false);
     let brief = |all: &[Picture]| all.iter().map(Picture::brief).collect::<Value>();
     let asked = thread.records.iter().find_map(|record| match record {
@@ -247,7 +249,7 @@ fn row(
         None
     };
     let mut record = json!({
-        // Unaffected by renaming.
+        // The thread ID, which renaming does not change.
         "id": thread.id(),
         "name": name,
         "role": location.role,
@@ -265,9 +267,10 @@ fn row(
         "changed_unix_ms": changed_ms.unwrap_or_else(|| changed(&location.dir)),
         // The number of records that this state is based on. Not every record produces an event.
         "records": thread.records.len(),
-        // Continuing without a new message would repeat a request that may already have been billed.
+        // Continuing without a new message would repeat a request that may already be billed.
         "resend": thread.last_call_unanswered(),
-        // The provider that will receive the next message, if it hasn't received this thread before.
+        // The provider that will receive the next message, if it has not received this thread
+        // before.
         "new_provider": thread.terms().and_then(|terms| new_provider(thread, &terms.route)),
         "new_price": configured_route.as_ref().and_then(|route| new_price(thread, route)),
         // Changes to the route file that the user has to accept.
@@ -307,7 +310,8 @@ fn row(
 
 const ARCHIVED_FILE: &str = "away";
 
-/// The file contains the number of records at the time. The thread reappears when a record is added.
+/// The file contains the number of records at the time. The thread reappears when a record is
+/// added.
 fn is_archived(dir: &Path, thread: &Thread) -> bool {
     fs::read_to_string(dir.join(ARCHIVED_FILE))
         .is_ok_and(|count| count == thread.records.len().to_string())
@@ -338,8 +342,8 @@ pub fn put_away(g: &Arguments) -> Result<i32, Fail> {
 
 // ---- skein rm ----
 
-/// Permanently delete a thread, including its output and unsent draft. Its cost was still incurred, so it
-/// continues to be counted. A request without a recorded result is counted as unknown.
+/// Permanently delete a thread, including its output and unsent draft. Its cost was still incurred,
+/// so it continues to be counted. A request without a recorded result is counted as unknown.
 pub fn rm(g: &Arguments) -> Result<i32, Fail> {
     let location = find_thread(&g.operands[0])?;
     let by_hand = |why: &str| {
@@ -381,6 +385,7 @@ pub fn rm(g: &Arguments) -> Result<i32, Fail> {
     delete(&location).map(|()| 0)
 }
 
+/// Delete a thread and its subagents, after recording their costs.
 fn delete(location: &ThreadLocation) -> Result<(), Fail> {
     let mut all = vec![location.clone()];
     for directory in subagents::subagent_dirs(&location.dir) {
@@ -397,7 +402,8 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
             subagent: true,
         });
     }
-    // Before deleting anything, make sure that everything can be deleted and that the cost has been recorded.
+    // Before deleting anything, make sure that everything can be deleted and that the cost has been
+    // recorded.
     let (mut held, mut threads) = (Vec::new(), Vec::new());
     for location in &all {
         let by_hand = |why: &str| {
@@ -423,9 +429,10 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
         skein::accounting::keep(thread, location.subagent).map_err(Fail::failed)?;
     }
     let state = state_folder()?;
-    // A copy of a thread has the same ID. These files belong to the thread named in the anchor. Remove the
-    // anchors first, while the thread directory still exists, and the drafts after renaming the directory: a
-    // stale application window can then neither mistake the thread for a live one nor keep a new draft.
+    // A copy of a thread has the same ID. These files belong to the thread named in the anchor.
+    // Remove the anchors first, while the thread directory still exists, and the drafts after
+    // renaming the directory: a stale application window can then neither mistake the thread for a
+    // live one nor keep a new draft.
     let mut owned = Vec::new();
     for (location, thread) in all.iter().zip(&threads) {
         let own = fs::canonicalize(&location.dir).map_err(|error| error.to_string())?;
@@ -446,8 +453,8 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
             owned.push(draft);
         }
     }
-    // Renaming removes the thread in a single step. If deletion is interrupted, the rest is removed the next
-    // time.
+    // Renaming removes the thread in a single step. If deletion is interrupted, the next deletion
+    // removes the rest.
     let deleted = state.join("deleted");
     let bad = |e: std::io::Error| Fail::failed(format!("{}: {e}", deleted.display()));
     fs::DirBuilder::new()
@@ -489,8 +496,8 @@ fn all(filter_one: Option<&str>, include_idle_subagents: bool) -> Result<Vec<Val
     let counts = ThreadLocation::top_name_counts(&thread_locations);
     let config_dir = home().ok().map(|h| h.join(".config/skein"));
     let route_cache: RouteCache = Mutex::new(HashMap::new());
-    // Pre-compute O(N) display names and filter before reading journals when listing a single thread
-    // or skipping idle subagents.
+    // Pre-compute O(N) display names and filter before reading journals when listing a single
+    // thread or skipping idle subagents.
     let work_items: Vec<(&ThreadLocation, String)> = thread_locations
         .iter()
         .filter_map(|loc| {
@@ -509,8 +516,8 @@ fn all(filter_one: Option<&str>, include_idle_subagents: bool) -> Result<Vec<Val
             Some((loc, display))
         })
         .collect();
-    // Every record is read and verified. This is done in parallel, because it would be slow for a thousand
-    // threads.
+    // Every record is read and verified. This is done in parallel, because it would be slow for a
+    // thousand threads.
     let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
     let cfg_ref = config_dir.as_deref();
     let cache_ref = &route_cache;
@@ -556,8 +563,8 @@ fn all(filter_one: Option<&str>, include_idle_subagents: bool) -> Result<Vec<Val
 }
 
 pub fn list(g: &Arguments) -> Result<i32, Fail> {
-    // With a name, list that thread and all its subagents. Without one, subagents are listed only while they are
-    // working.
+    // With a name, list that thread and all its subagents. Without one, subagents are listed only
+    // while they are working.
     let one = g
         .operands
         .first()
@@ -650,7 +657,8 @@ pub fn search(g: &Arguments) -> Result<i32, Fail> {
     let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
     let wanted_ref = wanted.as_str();
     let mut found = false;
-    // Process in bounded batches so peak memory stays bounded even for broad queries across large stores.
+    // Process in bounded batches so peak memory stays bounded even for broad queries across large
+    // stores.
     const BATCH: usize = 64;
     for batch in items.chunks(BATCH) {
         let results: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
@@ -810,8 +818,8 @@ impl Listener for Printer<'_> {
     }
 }
 
-/// Print the events of a thread and its state. With `on`, continue while the thread is working, then print
-/// the final state.
+/// Print the events of a thread and its state. With `on`, continue while the thread is working,
+/// then print the final state.
 fn print_events(location: &ThreadLocation, on: bool) -> Result<i32, Fail> {
     let name = if location.path.is_some() {
         location.name.clone()
@@ -835,14 +843,16 @@ fn print_events_with_name(location: &ThreadLocation, name: String, on: bool) -> 
         }
         other => other?,
     }
-    // The reason has already been reported as an event. The exit status is for callers that wait for the end.
+    // The reason has already been reported as an event. The exit status is for callers that wait
+    // for the end.
     Ok(printer
         .ending
         .filter(|_| on)
         .map_or(0, |ending| ending.code()))
 }
 
-/// Batch-emit JSONL event streams for multiple threads in a single process, enumerating the store once.
+/// Batch-emit JSONL event streams for multiple threads in a single process, enumerating the store
+/// once.
 fn show_batch_json(names: &[String]) -> Result<i32, Fail> {
     let locations = thread_locations()?;
     let counts = ThreadLocation::top_name_counts(&locations);
@@ -917,7 +927,8 @@ fn answer(location: &ThreadLocation, wait: bool) -> Result<i32, Fail> {
             .hint(format!("skein show -fl {}", location.command_argument())));
     }
     if let Some(detail) = listener.damage {
-        // There is content after the readable part, so the last readable answer may not be the most recent.
+        // There is content after the readable part, so the last readable answer may not be the most
+        // recent.
         return Err(Fail::failed(format!("the thread is damaged: {detail}"))
             .hint(format!("skein show {}", location.command_argument())));
     }
@@ -1029,8 +1040,8 @@ pub fn show(g: &Arguments) -> Result<i32, Fail> {
 /// `skein diff`: print the changes that `undo` would revert, as a patch.
 pub fn diff(g: &Arguments) -> Result<i32, Fail> {
     let location = find_thread(&g.operands[0])?;
-    // If Skein was killed, determine now what the command changed. If the thread is working, use only what is
-    // recorded.
+    // If Skein was killed, determine now what the command changed. If the thread is working, use
+    // only what is recorded.
     if let Ok((_held, mut journal)) = lock_thread(&location) {
         changes::recover(&mut journal).map_err(Fail::failed)?;
     }
@@ -1118,12 +1129,14 @@ pub fn undo(g: &Arguments) -> Result<i32, Fail> {
 
 // ---- skein shorten ----
 
-/// `skein shorten`: omit the output of previous commands from future requests. It remains in the thread.
+/// `skein shorten`: omit the output of previous commands from future requests. It remains in the
+/// thread.
 pub fn shorten(g: &Arguments) -> Result<i32, Fail> {
     let location = find_thread(&g.operands[0])?;
     let (_held, mut j) = lock_thread(&location)?;
     let was = skein::context_usage::of_thread(j.thread());
-    // A model that doesn't accept images can't continue a thread that contains one, regardless of its size.
+    // A model that does not accept images cannot continue a thread that contains one, regardless of
+    // its size.
     if !skein::context_usage::can_be_shortened(&was) && !j.thread().shows_pictures() {
         return Err(Fail::failed(
             "there is too little command output for this to free up context; start a new thread",
@@ -1152,8 +1165,9 @@ pub fn shorten(g: &Arguments) -> Result<i32, Fail> {
 
 // ---- skein stop ----
 
-/// `skein stop`: stop the work and wait until it has ended. Subagents that a lead is waiting for stop with it.
-/// Subagents that the user started separately may still be working afterwards and are stopped as well.
+/// `skein stop`: stop the work and wait until it has ended. Subagents that a lead is waiting for
+/// stop with it. Subagents that the user started separately may still be working afterwards and are
+/// stopped as well.
 pub fn stop(g: &Arguments) -> Result<i32, Fail> {
     let location = find_thread(&g.operands[0])?;
     let mut any = false;
@@ -1170,7 +1184,8 @@ pub fn stop(g: &Arguments) -> Result<i32, Fail> {
         }
     }
     if !any {
-        // If the thread is paused waiting for an answer to a persistent question, withdraw it cleanly.
+        // If the thread is paused waiting for an answer to a persistent question, withdraw it
+        // cleanly.
         if let Ok((thread, _)) = journal::read(&location.dir) {
             if let Some(open) = thread.open_ask().cloned() {
                 let mut journal =

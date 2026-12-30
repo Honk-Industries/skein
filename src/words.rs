@@ -1,18 +1,20 @@
 //! Checks the origin of the text in a task before it is passed to a web subagent.
 //!
-//! A task can be disclosed to the provider of the subagent's model and, to a small extent, through the pages
-//! the subagent chooses to open. Therefore, words that the lead has seen only in command output, piped input or
-//! the answers of subagents with file access are rejected, and the lead is told which. The user can allow them
-//! by including them in a message. This detects copied text, which a lead tends to include without
-//! considering it. It doesn't detect common words (unless several appear in the same order as in the source),
-//! paraphrases, or words that are deliberately split.
+//! A task can be disclosed to the provider of the subagent's model and, to a small extent, through
+//! the pages the subagent chooses to open. Therefore, words that the lead has seen only in command
+//! output, piped input or the answers of subagents with file access are rejected, and the lead is
+//! told which. The user can allow them by including them in a message. This detects copied text,
+//! which a lead tends to include without considering it. It does not detect common words (unless
+//! several appear in the same order as in the source), paraphrases, or words that are deliberately
+//! split.
 
 use crate::journal::{Effect, Outcome, Record, Speaker, Thread};
 use crate::subagents;
 use std::collections::HashSet;
 use std::fs;
 
-/// Common words, which are always allowed. Capitalized entries are mostly names and are ignored.
+/// The system word list. Its capitalized entries are mostly names, and they are ignored, so that a
+/// name which appears only in private material is still treated as revealing.
 const DICTIONARY: &str = "/usr/share/dict/words";
 /// Words missing from the dictionary that reveal nothing.
 const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven hadn couldn wouldn shouldn won ain \
@@ -25,10 +27,11 @@ const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven had
     ram readme repo rfc rust sandbox sdk sha256 sql sqlite ssd ssh stdin stdout sudo svg swift tcp timeout tls tokenizer \
     toml typescript udp ui unicode unix uri url urls usb username utf uuid ux vs web webpage website wifi wikipedia \
     windows workflow xml yaml zip";
-/// Words of at least this length are also detected as part of other words, and vice versa.
+/// Words of at least this length are also detected when the task contains one only as part of a
+/// longer word, or when a task word contains a private one.
 const MIN_SUBSTRING_LENGTH: usize = 8;
-/// A sequence of this many words that also appears in private material counts as copied, even if each word is
-/// common.
+/// A sequence of this many words that also appears in private material counts as copied, even if
+/// each word is common.
 const COPIED_SEQUENCE_LENGTH: usize = 4;
 
 fn split(text: &str) -> impl Iterator<Item = &str> {
@@ -40,7 +43,8 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     split(text).map(str::to_lowercase)
 }
 
-/// Combining marks: the same character can be written with one or precomposed.
+/// Combining marks. A character can be written as one precomposed code point or as a base character
+/// followed by a mark, so both forms must be recognized.
 fn is_mark(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
@@ -52,6 +56,8 @@ fn long_numbers(text: &str) -> Vec<String> {
     for character in text.chars() {
         match character.is_ascii_digit() {
             true => {
+                // A single separator such as a space or a dash keeps a number together. A letter or
+                // a run of two separators starts another one.
                 if apart > 1 {
                     out.push(String::new());
                 }
@@ -72,11 +78,12 @@ fn is_plain(number: &str) -> bool {
     number.len() <= 4 || number.trim_end_matches('0').len() <= 2 || day
 }
 
-/// The private material the lead had seen when it wrote its last message, apart from the user's messages and
-/// public information, or `None`. Search relies on this rather than on the text of the task, because it
-/// covers everything the lead could disclose. The role's prompt and directory names are not included;
-/// `private` checks for those.
+/// The kind of private material the lead had seen when it wrote its last message, other than the
+/// user's messages and public information, or `None` if there is none. Search relies on this rather
+/// than on the text of the task, because it covers everything the lead could disclose. The role's
+/// prompt and directory names are not included; `private` checks for those.
 pub(crate) fn private_source(thread: &Thread) -> Option<&'static str> {
+    // Only records written before the lead's last reply can have shaped that reply.
     let last_reply_index = thread
         .records
         .iter()
@@ -107,7 +114,8 @@ pub(crate) fn private_source(thread: &Thread) -> Option<&'static str> {
             } if call.function.name == subagents::NAME => {
                 last_delegate_id = id;
             }
-            // A command that didn't run can still reveal a file name. A rejected delegation reveals nothing new.
+            // A command that did not run can still reveal a file name. A delegation that was
+            // rejected reveals nothing new.
             Record::Receipt {
                 id,
                 outcome: Outcome::Tool(result),
@@ -166,7 +174,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                     hide(piped);
                 }
             }
-            // The model knows these as well, except for the directory if it has no file access.
+            // The model has seen these terms as well, except for the directory when the role has no
+            // file access.
             Record::Terms(terms) => {
                 if !terms.reads.is_empty() {
                     hide(&terms.folder);
@@ -187,7 +196,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 }
                 all => {
                     for result in all {
-                        // Answers of web subagents are based on public information. All others are private.
+                        // Answers of web subagents are based on public information. All others are
+                        // private.
                         for text in [&result.answer, &result.unfinished].into_iter().flatten() {
                             if result.outside {
                                 own.extend(words(text));
@@ -210,7 +220,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
     dictionary.extend(COMMON.split_whitespace());
     let is_common = |w: &str| forms(w).iter().any(|f| dictionary.contains(f.as_str()));
     let known: HashSet<String> = words(&hidden).collect();
-    // For these, words that contain them are rejected as well.
+    // A task word that contains one of these long private words is rejected as well.
     let long: Vec<&String> = known
         .iter()
         .filter(|w| w.len() >= MIN_SUBSTRING_LENGTH && !own.contains(*w) && !is_common(w))
@@ -224,7 +234,9 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         }
     };
     for (index, word) in low.iter().enumerate() {
-        // A private word that was split. Two common words that happen to form one are allowed.
+        // A private word that the task splits into several words, such as an identifier with a
+        // prefix. Only long words that mix digits and letters are checked, because shorter
+        // combinations of ordinary words would match by chance.
         for length in 2..=4.min(low.len() - index) {
             let whole = low[index..index + length].concat();
             if whole.len() > 5
@@ -246,7 +258,8 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
         }
         let inside = word.len() >= MIN_SUBSTRING_LENGTH
             && (hidden.contains(word.as_str()) || long.iter().any(|part| word.contains(*part)));
-        // Characters can be encoded in two ways, only one of which would be found.
+        // A character can be written with a combining mark or precomposed, so a word that contains
+        // a combining mark is rejected even when the written forms differ.
         if known.contains(word) || inside || word.contains(is_mark) {
             hold(all[index].to_string());
         }

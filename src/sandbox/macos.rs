@@ -6,12 +6,13 @@ use super::{passwd, plain_path, Finished, View, COMMAND_PATH, PAGE_PROGRAMS};
 use std::path::Path;
 use std::time::Duration;
 
-/// Deny everything, then allow what programs need. Apple's `system.sb` is not imported, because it allows
-/// access to services such as preferences, and a later general `deny` doesn't override an earlier specific
-/// `allow`.
+/// Deny everything, then allow what programs need. Apple's `system.sb` is not imported, because it
+/// allows access to services such as preferences, and a later general `deny` does not override an
+/// earlier specific `allow`.
 ///
-/// Two rules together prevent commands from reading the arguments and environment of processes outside their
-/// sandbox, including Skein's own: macOS returns them if either operation is allowed.
+/// Commands must not read the arguments and environment of processes outside their sandbox,
+/// including Skein's own. Both the `kern.procargs` deny and the `process-info-pidinfo` deny are
+/// needed, because macOS returns those values when either operation is allowed.
 const BASE: &str = r#"(version 1)
 (deny default)
 (deny file-test-existence)
@@ -41,8 +42,9 @@ const BASE: &str = r#"(version 1)
   (literal "/opt/homebrew") (literal "/Applications") (literal "/Library") (literal "/private/var/db"))
 "#;
 
-/// The sandbox profile for web subagents, whose behavior may be influenced by an untrusted page. They can't
-/// determine the user's name, the computer's name or the installed software.
+/// The sandbox profile for web subagents, whose behavior may be influenced by an untrusted page.
+/// The rules are appended to `BASE`, so each one overrides the grants above it. A web subagent
+/// cannot determine the user's name, the computer's name or the installed software.
 fn for_pages() -> String {
     let mine = ["/bin/sh", "/bin/bash", "/bin/zsh"]
         .map(String::from)
@@ -66,11 +68,12 @@ fn for_pages() -> String {
 }
 
 impl View {
-    /// Build a Seatbelt profile with parameter references (`FOLDER*`, `EXTRA*`, `WRITE*`, `OWN*`, `KEY*`,
-    /// `TMP`, `MARK`). Directory names are never interpolated into profile text.
+    /// Build a Seatbelt profile with parameter references (`FOLDER*`, `EXTRA*`, `WRITE*`, `OWN*`,
+    /// `KEY*`, `TMP`, `MARK`). Directory names are never interpolated into profile text.
     ///
-    /// Cloning a directory would include protected files, because the sandbox checks only the directory
-    /// itself, so it is denied. Cloning a single file is checked like reading it and is allowed.
+    /// Cloning a directory would include protected files, because the sandbox checks only the
+    /// directory itself, so it is denied. Cloning a single file is checked like reading it and is
+    /// allowed.
     fn build_profile(&self, extra_count: usize, allow_writes: bool, include_pages: bool) -> String {
         let mut folders = String::new();
         let mut parents = String::new();
@@ -119,11 +122,15 @@ impl View {
         } else {
             String::new()
         };
-        // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these sections:
-        // 1. `{git_config}` must sit between `{folder_rule}` and `TMP` so `TMP` stays exempt from the ENOENT deny.
-        // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folder_rule}`, `TMP`, and `{changes}` so
-        //    protected files and Skein directories override every read/write grant above.
-        // 3. `{page_rules}` must come last so web-subagent binary restrictions override `BASE`.
+        // Seatbelt evaluates rules in order with last-match precedence. Do not reorder these
+        // sections:
+        // 1. `{git_config}` must sit between `{folder_rule}` and `TMP`, so that `TMP` stays exempt
+        //    from the ENOENT deny.
+        // 2. `{secrets}` and `(deny ... {own}{keys})` must follow `{folder_rule}`, `TMP` and
+        //    `{changes}`, so that protected files and Skein directories override every read and
+        //    write grant above.
+        // 3. `{page_rules}` must come last, so that web-subagent binary restrictions override
+        //    `BASE`.
         format!(
             r#"{BASE}
 (allow file-read-metadata file-test-existence{parents} (path-ancestors (param "TMP")))
@@ -142,6 +149,8 @@ impl View {
         )
     }
 
+    /// The `-D` bindings for the parameters that `build_profile` references. A directory name is
+    /// passed as the value of a binding, never as part of the profile text.
     fn param_bindings(
         &self,
         temp_path: &str,
@@ -172,10 +181,11 @@ impl View {
         params
     }
 
-    /// Build a Seatbelt profile and `-D KEY=VALUE` parameter bindings for an external stdio MCP server
-    /// or custom executable tool running under this `View`. Never interpolates paths into profile text.
-    /// Denies network, secrets, credential files, and Skein's own directories while permitting read-only
-    /// access to the authorized view and to any explicit executable/script literals in `extra_read_files`.
+    /// Build a Seatbelt profile and `-D KEY=VALUE` parameter bindings for an external stdio MCP
+    /// server or custom executable tool running under this `View`. Never interpolates paths into
+    /// profile text. Denies network, secrets, credential files and Skein's own directories while
+    /// permitting read-only access to the authorized view and to any explicit executable or script
+    /// literals in `extra_read_files`.
     pub(crate) fn mcp_sandbox_args(
         &self,
         temp_dir: &Path,
@@ -193,8 +203,8 @@ impl View {
     }
 
     /// Minimal Seatbelt profile for on-demand MCP discovery or non-file roles: no view directories,
-    /// no network, no access to Skein directories, configured route credential files, or secrets,
-    /// writable private `$TMPDIR` only.
+    /// no network, no access to Skein directories, configured route credential files or secrets,
+    /// and a writable private `$TMPDIR` only.
     pub(crate) fn minimal_mcp_sandbox_args(
         temp_dir: &Path,
         extra_read_files: &[String],
@@ -227,30 +237,32 @@ impl View {
     }
 }
 
-/// The wrapper that starts each command, already sandboxed. Its standard input is a pipe that Skein keeps
-/// open. If Skein dies, a watchdog process detects that the pipe was closed and kills the process group.
-/// Signals are ignored in the watchdog, so that a command that signals its own group, for example with `kill
-/// 0`, doesn't terminate it.
+/// The wrapper that starts each command, already sandboxed. Its standard input is a pipe that Skein
+/// keeps open. If Skein dies, a watchdog process detects that the pipe was closed and kills the
+/// process group. Signals are ignored in the watchdog, so that a command that signals its own
+/// group, for example with `kill 0`, does not terminate it.
 ///
-/// The wrapper then limits CPU time and file size and executes the command. CPU time is summed over all
-/// threads, so the limit is what all cores together can provide in the time allowed. Only a process that
-/// outlives its command can reach it.
+/// The wrapper then limits CPU time and file size and executes the command. CPU time is summed over
+/// all threads, so the limit is what all cores together can provide in the time allowed. Only a
+/// process that outlives its command can reach it.
 ///
-/// The command itself doesn't run in `/bin/sh`, because Apple's version writes here-documents outside
-/// `$TMPDIR`. With `sh`, `-f` would disable globbing instead of skipping startup files.
+/// The command itself does not run in `/bin/sh`, because Apple's version writes here-documents
+/// outside `$TMPDIR`. With `sh`, `-f` would disable globbing instead of skipping startup files.
 ///
-/// The `trap` prevents zsh from replacing itself with the last program of the command. macOS would then
-/// discard the resource usage of the processes zsh had waited for, and `make && ls` would appear to have used
-/// nothing.
+/// The `trap` prevents zsh from replacing itself with the last program of the command. macOS would
+/// then discard the resource usage of the processes zsh had waited for, and `make && ls` would
+/// appear to have used nothing.
 const START: &str = "s='HUP INT QUIT ABRT PIPE ALRM TERM XCPU VTALRM PROF USR1 USR2'; trap '' $s; \
                      { read -r _; kill -9 0; } <&0 >&- 2>&- & trap - $s; ulimit -c 0 -f 131072 -t \"$1\" && exec /bin/zsh --emulate sh -o no_rcs -c \"trap : EXIT; $2\" </dev/null";
 
-/// Where Apple's compiler and `make` look for tools. They would otherwise query a service that is not
-/// accessible.
+/// Where Apple's compiler and `make` look for tools. They would otherwise query a service that is
+/// not accessible.
 const SDK: &str = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
 
 impl View {
-    /// The directories in the user's `PATH` that are inside the view, each followed by `:`.
+    /// The directories in the user's `PATH` that are inside the view, each followed by `:`. A
+    /// directory that is relative or whose path contains a colon is skipped, because `PATH` cannot
+    /// represent it.
     fn programs(&self) -> String {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut result = String::new();
@@ -279,8 +291,8 @@ impl View {
         result
     }
 
-    /// Run one command until it exits, reaches its timeout or is cancelled with Ctrl-C. On return, all
-    /// processes it started have been terminated, unless `left` explains why not.
+    /// Run one command until it exits, reaches its timeout or is cancelled with Ctrl-C. On return,
+    /// all processes it started have been terminated, unless `left` explains why not.
     pub fn run(
         &self,
         command: &str,
@@ -289,6 +301,7 @@ impl View {
     ) -> Result<Finished, String> {
         let tmp = crate::sandbox::PrivateFolder::new()?;
         let tmp_path = plain_path(&tmp.0)?;
+        // The view's limit applies even when the caller allows more time.
         let limit = limit.min(self.timeout);
         let mark = Mark::new()?;
         let mark_str = mark.name.to_str().map_err(|e| e.to_string())?;
@@ -320,7 +333,8 @@ impl View {
             "GIT_PAGER=cat".into(),
             "GIT_OPTIONAL_LOCKS=0".into(),
         ];
-        // The user database can't be queried. A web subagent must not learn the name.
+        // The sandbox denies reading the user database, so the name is set here. A web subagent
+        // does not receive it, because an untrusted page must not learn the user's name.
         if !self.pages {
             env.push(format!("USER={}", passwd()?.0));
         }
@@ -348,8 +362,8 @@ impl View {
             cancelled,
             &mark,
         )?;
-        // A command moved one of the user's protected files here. It would be deleted together with this
-        // directory.
+        // A command moved one of the user's protected files here. It would be deleted together with
+        // this directory.
         if !self.writes.is_empty() && super::rules::contains_protected(&tmp.0) {
             done.kept = Some(tmp_path);
             std::mem::forget(tmp);

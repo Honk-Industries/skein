@@ -1,8 +1,11 @@
 //! Local date and time formatting used by reports and settings.
 
-/// The date of the day this many days before the given time. Days have different lengths when the clocks
-/// change, so this can't be calculated in milliseconds.
+/// The date of the day this many days before the given time. Days have different lengths when the
+/// clocks change, so this cannot be calculated in milliseconds.
 pub fn date_days_before(unix_ms: u64, days: u64) -> String {
+    // Subtracting days in the broken-down time lets `mktime` normalize month and year boundaries.
+    // The time is set to local noon first, so that a day on which the clocks change still has a
+    // time that exists exactly once.
     let noon = unsafe {
         let mut time: libc::tm = std::mem::zeroed();
         libc::localtime_r(&((unix_ms / 1000) as _), &mut time);
@@ -13,8 +16,11 @@ pub fn date_days_before(unix_ms: u64, days: u64) -> String {
     format_time((noon as u64).saturating_mul(1000))[..10].to_string()
 }
 
-/// Format a time in the local time zone, to the minute.
+/// Format a time in the local time zone, to the minute. The result begins with the date as
+/// `YYYY-MM-DD`, so callers that need only the date take the first ten characters.
 pub fn format_time(unix_ms: u64) -> String {
+    // `localtime_r` writes the whole structure before it returns. If it fails, the zeroed structure
+    // reports an implausible date rather than a plausible one, which keeps the failure visible.
     let time = unsafe {
         let mut time: libc::tm = std::mem::zeroed();
         libc::localtime_r(&((unix_ms / 1000) as _), &mut time);

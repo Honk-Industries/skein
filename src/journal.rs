@@ -1,11 +1,11 @@
 //! The journal: the append-only record of a thread and the only authority on its state.
 //!
-//! An intent is written before an action and a receipt after it. An assistant message is the receipt of a
-//! model call. Everything else is derived: the conversation sent to the model (`turns_for` / `provider::chat`),
-//! the next step (`next`) and the actions without a receipt.
+//! An intent is written before an action and a receipt after it. An assistant message is the
+//! receipt of a model call. Everything else is derived: the conversation sent to the model
+//! (`turns_for` / `provider::chat`), the next step (`next`) and the actions without a receipt.
 //!
-//! Every record contains the time it was written. Records from older versions have no time, and none is
-//! invented for them.
+//! Every record contains the time it was written. Records from older versions have no time, and
+//! none is invented for them.
 
 use crate::changes::Change;
 use crate::config::{Billing, PriceConfig};
@@ -31,8 +31,11 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The name of the journal file inside a thread's directory.
 pub const FILE: &str = "journal.hlog";
+/// The file that the single writer of a thread locks.
 const LOCK: &str = "writer.lock";
+/// The framing format of the journal.
 const LAYOUT: Layout = Layout {
     magic: "HJNL2",
     meta: &[],
@@ -45,6 +48,7 @@ const BLOB_THRESHOLD: usize = 32 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Record {
+    /// The first record of a thread. It names the thread's identity and its role.
     Open {
         thread: String,
         renderer: u32,
@@ -60,6 +64,7 @@ pub enum Record {
     },
     /// The terms of the thread from this record on.
     Terms(Terms),
+    /// A message in the conversation.
     Say {
         text: String,
         /// The author of the message. Unknown for threads from older versions.
@@ -80,8 +85,8 @@ pub enum Record {
         /// Addresses that a web subagent can open from here on, numbered consecutively.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         offers: Vec<String>,
-        /// The number of records the sender had seen, if known. The same message with the same number is a
-        /// duplicate request.
+        /// The number of records the sender had seen, if known. The same message with the same
+        /// number is a duplicate request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
     },
@@ -94,28 +99,30 @@ pub enum Record {
         duration_ms: u64,
         outcome: Outcome,
     },
-    /// Files that undo can't restore if the next command changes them, because there was no space for copies.
+    /// Files that undo cannot restore if the next command changes them, because there was no space
+    /// for copies.
     NotCopied {
         files: u64,
         bytes: u64,
     },
-    /// The files changed by a command. Written before its receipt, so that a result never exists without its
-    /// changes.
+    /// The files changed by a command. Written before its receipt, so that a result never exists
+    /// without its changes.
     Changed {
         id: String,
         files: Vec<Change>,
         /// Why the list may be incomplete or include changes made by something else.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         doubt: Option<String>,
-        /// Untracked files it created, because Git ignores them or they can be regenerated. Names only.
+        /// Untracked files it created, because Git ignores them or they can be regenerated. Names
+        /// only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ignored: Vec<String>,
-        /// Files of this kind that it deleted. Undo can't restore them.
+        /// Files of this kind that it deleted. Undo cannot restore them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lost: Vec<String>,
     },
-    /// A web page, available to the model from here on as `NUMBER.txt`. Its links are numbered consecutively
-    /// after the addresses already known. Written before the receipt.
+    /// A web page, available to the model from here on as `NUMBER.txt`. Its links are numbered
+    /// consecutively after the addresses already known. Written before the receipt.
     Page {
         id: String,
         number: u64,
@@ -140,8 +147,8 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<String>,
     },
-    /// The results of a search, available to the model from here on as `sNUMBER.txt`. Written before the
-    /// receipt. The addresses are numbered like those of a page.
+    /// The results of a search, available to the model from here on as `sNUMBER.txt`. Written
+    /// before the receipt. The addresses are numbered like those of a page.
     Search {
         id: String,
         number: u64,
@@ -151,7 +158,8 @@ pub enum Record {
         queries: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<String>,
-        /// When the service was contacted, and whether the results were reused from earlier in the turn.
+        /// When the service was contacted, and whether the results were reused from earlier in the
+        /// turn.
         asked_at: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shared: bool,
@@ -167,10 +175,11 @@ pub enum Record {
         asked: String,
         commands: Vec<String>,
     },
-    /// Context was freed up: the output of earlier commands is no longer sent. It remains in the journal.
+    /// Context was freed up: the output of earlier commands is no longer sent. It remains in the
+    /// journal.
     Shortened {
-        /// Set if Skein did this automatically, as configured in the route or for a subagent, and kept the most
-        /// recent output.
+        /// Set if Skein did this automatically, as configured in the route or for a subagent, and
+        /// kept the most recent output.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept: Option<Newest>,
     },
@@ -179,8 +188,9 @@ pub enum Record {
         why: Why,
         detail: String,
     },
-    /// A persistent question waiting for the user's answer. Clarification (`choice`) accepts numbered options
-    /// or free text; permission requests (`permission`) require an explicit numbered choice.
+    /// A persistent question waiting for the user's answer. Clarification (`choice`) accepts
+    /// numbered options or free text; permission requests (`permission`) require an explicit
+    /// numbered choice.
     Ask {
         id: String,
         ask_kind: AskKind,
@@ -190,16 +200,20 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<(String, String)>,
         waits: String,
-        /// The open tool intent paused on this question, if triggered by a model tool call (`ask_user`).
+        /// The open tool intent paused on this question, if triggered by a model tool call
+        /// (`ask_user`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_intent_id: Option<String>,
     },
     /// The user's recorded answer to the open `Ask` record with the same `id`.
     Answer {
         id: String,
+        /// The index of the chosen option in `choices`. The command line and the model see it as a
+        /// number that starts at 1.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<usize>,
         text: String,
+        /// The label of the permission that the user granted, if the answer granted one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         granted: Option<String>,
     },
@@ -210,7 +224,8 @@ pub enum Record {
     },
 }
 
-/// Distinguishes clarification questions from permission requests so consent is never inferred from text.
+/// Distinguishes clarification questions from permission requests so consent is never inferred from
+/// text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AskKind {
@@ -237,7 +252,8 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// The command output that is still sent: everything after the first `after` records, about this many tokens.
+/// The command output that is still sent: everything after the first `after` records, about this
+/// many tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Newest {
@@ -264,7 +280,7 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Speaker {
-    /// The user who runs Skein. A program running as that user can't be distinguished from them.
+    /// The user who runs Skein. A program running as that user cannot be distinguished from them.
     Owner,
     /// The question itself was piped in.
     Piped,
@@ -277,7 +293,9 @@ pub enum Speaker {
 pub enum Why {
     /// Stopped deliberately by the user.
     Stopped,
+    /// A limit was reached.
     Limit,
+    /// A step failed.
     Failed,
 }
 
@@ -288,8 +306,8 @@ pub struct Origin {
     pub thread: String,
     /// The number of copied records, not including the first.
     pub records: u64,
-    /// The cost of what was not copied, if the copy ends before one of the messages. It still counts towards
-    /// the spending threshold.
+    /// The cost of what was not copied, if the copy ends before one of the messages. It still
+    /// counts towards the spending threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_copied: Option<Spend>,
 }
@@ -357,6 +375,7 @@ fn deserialize_stamped(bytes: &[u8]) -> Result<(Option<u64>, Record), String> {
     Ok((at, record))
 }
 
+/// The time now, in milliseconds since 1970.
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -364,7 +383,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// An action whose outcome Skein has to determine.
-// Few records are in memory at the same time, so the size of a price doesn't matter.
+// Few records are in memory at the same time, so the size of a price does not matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
@@ -373,8 +392,8 @@ pub enum Effect {
     Tool(ToolCall),
     /// A request to a search service, as part of a tool call.
     Search(search::Sent),
-    /// Renewal of the ChatGPT sign-in. This is a network request, but not an inference request. Its result is
-    /// stored in the credential file, so a missing receipt doesn't block anything.
+    /// Renewal of the ChatGPT sign-in. This is a network request, but not an inference request. Its
+    /// result is stored in the credential file, so a missing receipt does not block anything.
     Renewal {
         url: String,
     },
@@ -408,21 +427,24 @@ pub struct ModelRequest {
     /// The request body without its messages.
     pub params: Value,
     pub request_sha256: String,
-    /// The price in the route file at the time of the request. Later price changes don't affect it.
+    /// The price in the route file at the time of the request. Later price changes do not affect
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<PriceConfig>,
-    /// The amount reserved by a strict spending cap. Such caps no longer exist, so this is zero in new
-    /// records and is kept only to read old ones.
+    /// The amount reserved by a strict spending cap. Such caps no longer exist, so this is zero in
+    /// new records and is kept only to read old ones.
     pub reserved: PicoUsd,
 }
 
 impl ModelRequest {
-    /// Whether the request may have cost money if its outcome is unknown. Never true for subscriptions.
+    /// Whether the request may have cost money if its outcome is unknown. Never true for
+    /// subscriptions.
     pub fn may_cost(&self) -> bool {
         self.api == Api::Chat
     }
 }
 
+/// The result of an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
@@ -444,28 +466,29 @@ pub struct ToolResult {
     pub error: Option<String>,
     /// The exact text shown to the model.
     pub content: String,
-    /// The resources used by the command. The system reports them once, when it ends. Not recorded by older
-    /// versions.
+    /// The resources used by the command. The system reports them once, when it ends. Not recorded
+    /// by older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
 }
 
-/// The resources used by a command and its child processes, as reported by the operating system. The actual
-/// usage can be higher: processes that detached from the command and ended before it are missing, as are the
-/// children of a process that later replaced itself using `exec`.
+/// The resources used by a command and its child processes, as reported by the operating system.
+/// The actual usage can be higher: processes that detached from the command and ended before it are
+/// missing, as are the children of a process that later replaced itself using `exec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Used {
     /// User and system CPU time, summed over all cores.
     pub user_us: u64,
     pub system_us: u64,
-    /// The peak memory of the largest process, not of all processes together. Unknown if processes had to be
-    /// killed.
+    /// The peak memory of the largest process, not of all processes together. Unknown if processes
+    /// had to be killed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_rss_bytes: Option<u64>,
 }
 
 impl Used {
+    /// The CPU time in milliseconds, summed over all cores.
     pub fn cpu_ms(&self) -> u64 {
         self.user_us.saturating_add(self.system_us) / 1000
     }
@@ -478,6 +501,7 @@ pub enum Next {
     Wait,
     /// The user's answer to the currently open `Record::Ask`.
     WaitAnswer,
+    /// The model must be called with the conversation so far.
     CallModel,
     /// Tool calls that were requested but never started, and whose permissions still apply.
     RunTools(Vec<ToolCall>),
@@ -491,6 +515,7 @@ struct BlobRef {
     len: u64,
 }
 
+/// The records of a thread and the state that they imply.
 #[derive(Debug, Default)]
 pub struct Thread {
     pub records: Vec<Record>,
@@ -513,8 +538,8 @@ impl Thread {
             Record::Open {
                 renderer, thread, ..
             } if self.records.is_empty() => {
-                // The ID is used as a file name outside the thread's directory, so only the format generated
-                // by Skein is accepted.
+                // The ID is used as a file name outside the thread's directory, so only the format
+                // generated by Skein is accepted.
                 let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
                 if !thread.is_empty() && !(thread.len() == 32 && thread.bytes().all(hex)) {
                     return Err("malformed thread id".to_string());
@@ -662,6 +687,7 @@ impl Thread {
         Ok(())
     }
 
+    /// The identity of the thread, or an empty string for a thread that is only in memory.
     pub fn id(&self) -> &str {
         match self.records.first() {
             Some(Record::Open { thread, .. }) => thread,
@@ -669,6 +695,7 @@ impl Thread {
         }
     }
 
+    /// The role that was recorded when the thread was opened.
     pub fn role(&self) -> Option<&str> {
         match self.records.first() {
             Some(Record::Open { role, .. }) => role.as_deref(),
@@ -694,10 +721,10 @@ impl Thread {
             .any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty()))
     }
 
-    /// Whether a request made when the thread had `after` records was already accepted: the next record is
-    /// the same message with the same attachments or, for a request without a message, work resumed. Returns
-    /// an error if something else happened. This way, a request is carried out only once, however often it is
-    /// submitted.
+    /// Whether a request made when the thread had `after` records was already accepted: the next
+    /// record is the same message with the same attachments or, for a request without a message,
+    /// work resumed. Returns an error if something else happened. This way, a request is carried
+    /// out only once, however often it is submitted.
     pub fn has_taken(
         &self,
         after: u64,
@@ -715,8 +742,8 @@ impl Thread {
         };
         let next = new.map(|new| new.iter().find(|r| !aside(r)));
         match (next, say) {
-            // The thread has only been opened. Later on, changed terms alone also count as a change, because
-            // the sender has not seen them.
+            // The thread has only been opened. Later on, changed terms alone also count as a
+            // change, because the sender has not seen them.
             (Some(None), _) if after == 0 || new.is_some_and(<[Record]>::is_empty) => Ok(false),
             (
                 Some(Some(Record::Say {
@@ -732,8 +759,9 @@ impl Thread {
         }
     }
 
-    /// Whether this message, with its attachments, was recorded from a sender that had seen the first `after`
-    /// records. Someone deliberately sending the same message again has seen more records.
+    /// Whether this message, with its attachments, was recorded from a sender that had seen the
+    /// first `after` records. Someone deliberately sending the same message again has seen more
+    /// records.
     pub fn has_said(&self, after: u64, words: (&str, Option<&str>, &[Picture])) -> bool {
         self.records.iter().any(|r| {
             matches!(r, Record::Say { text, piped, pictures, after: Some(a), .. }
@@ -741,12 +769,14 @@ impl Thread {
         })
     }
 
+    /// Whether a message with this note ID is recorded.
     pub fn has_note(&self, id: &str) -> bool {
         self.records
             .iter()
             .any(|r| matches!(r, Record::Say { note: Some(n), .. } if n == id))
     }
 
+    /// Whether an action with this ID has no receipt yet.
     pub fn is_open(&self, id: &str) -> bool {
         self.effects.get(id).is_some_and(|(_, done)| !done)
     }
@@ -762,12 +792,13 @@ impl Thread {
         })
     }
 
+    /// Whether an action with this ID was recorded, whether or not it has a receipt yet.
     pub fn has_effect(&self, id: &str) -> bool {
         self.effects.contains_key(id)
     }
 
-    /// The positions of the messages that started a turn. Messages sent while the thread was working belong to
-    /// the same turn.
+    /// The positions of the messages that started a turn. Messages sent while the thread was
+    /// working belong to the same turn.
     pub fn turn_starts(&self) -> Vec<usize> {
         let mut answered = false;
         let mut out = Vec::new();
@@ -787,8 +818,8 @@ impl Thread {
         out
     }
 
-    /// Where a copy ends that contains nothing sent with the message at `start`: before the settings recorded
-    /// for it, and before unread messages that were sent together with it.
+    /// Where a copy ends that contains nothing sent with the message at `start`: before the
+    /// settings recorded for it, and before unread messages that were sent together with it.
     pub fn before_message(&self, start: usize) -> usize {
         let belongs =
             |r: &Record| matches!(r, Record::Terms(_) | Record::Say { note: Some(_), .. });
@@ -798,7 +829,7 @@ impl Thread {
 
     /// The end of the last turn that had ended after the first `known` records.
     pub fn end_of_last_turn(&self, known: usize) -> Option<usize> {
-        // These don't belong to the work of a turn.
+        // Terms, omissions and undos do not belong to the work of a turn.
         let separate = |r: &Record| {
             matches!(
                 r,
@@ -881,8 +912,8 @@ impl Thread {
         self.times.iter().rev().find_map(|at| *at)
     }
 
-    /// Whether the latest model request was sent, or may have been sent, without a usable response. Repeating
-    /// it could cost money twice, so the user decides.
+    /// Whether the latest model request was sent, or may have been sent, without a usable response.
+    /// Repeating it could cost money twice, so the user decides.
     pub fn last_call_unanswered(&self) -> bool {
         for record in self.records.iter().rev() {
             match record {
@@ -936,6 +967,7 @@ impl Thread {
         (requests, tools)
     }
 
+    /// What the thread needs in order to continue.
     pub fn next(&self) -> Next {
         if self.active_ask.is_some() {
             return Next::WaitAnswer;
@@ -952,8 +984,8 @@ impl Thread {
                     if reply.tool_calls.is_empty() {
                         return Next::Wait;
                     }
-                    // A command that was requested when the thread had read-only access must not run after
-                    // write access was granted.
+                    // A command that was requested when the thread had read-only access must not
+                    // run after write access was granted.
                     let then = self.records[..i].iter().rev().find_map(|r| match r {
                         Record::Terms(t) => Some(t),
                         _ => None,
@@ -980,7 +1012,8 @@ impl Thread {
     }
 }
 
-/// The records that can contain results for the tool calls of a response: up to the next message or response.
+/// The records that can contain results for the tool calls of a response: up to the next message or
+/// response.
 fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     after.iter().take_while(|r| match r {
         Record::Say { .. } => false,
@@ -992,6 +1025,7 @@ fn answers(after: &[Record]) -> impl Iterator<Item = &Record> {
     })
 }
 
+/// The intent of the tool call with this ID, if it was recorded after the response.
 fn tool_intent<'a>(after: &'a [Record], call_id: &str) -> Option<&'a str> {
     answers(after).find_map(|r| match r {
         Record::Intent {
@@ -1076,11 +1110,13 @@ fn tool_answer(after: &[Record], call_id: &str) -> (Option<usize>, String) {
     (None, unknown())
 }
 
+/// The tool result for an action whose outcome was not recorded.
 fn unknown() -> String {
     json!({"error": crate::prompts::runtime::TOOL_OUTCOME_UNKNOWN}).to_string()
 }
 
-/// The last group of subagents started for a question before the model responded, with their result, if known.
+/// The last group of subagents started for a question before the model responded, with their
+/// result, if known.
 pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolResult>)> {
     let (id, call) = answers(after)
         .filter_map(|r| match r {
@@ -1102,12 +1138,13 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
     Some((call, result))
 }
 
-/// A tool result without the command's output, or `None` if this would save little. The exit status is kept.
-/// `by_user`: requested by the user and not done automatically.
+/// A tool result without the command's output, or `None` if this would save little. The exit status
+/// is kept. `by_user`: requested by the user and not done automatically.
 pub fn shortened(content: &str, by_user: bool) -> Option<String> {
     shortened_for(content, by_user, crate::prompts::PromptVersion::CURRENT)
 }
 
+/// Like `shortened`, with the wording of the given prompt version.
 pub(crate) fn shortened_for(
     content: &str,
     by_user: bool,
@@ -1125,7 +1162,7 @@ pub(crate) fn shortened_for(
         version,
     );
     value["output"] = json!(replacement);
-    // It refers to an omission within the output that is now removed.
+    // The omitted byte count refers to an omission within the output that is now removed.
     value.as_object_mut()?.remove("omitted_bytes");
     Some(value.to_string())
 }
@@ -1139,8 +1176,8 @@ pub enum Turn<'a> {
     Answer(&'a ToolCall, String),
 }
 
-/// The position where output was last omitted, the record before which output is omitted since, and whether
-/// the user requested it.
+/// The position where output was last omitted, the record before which output is omitted since, and
+/// whether the user requested it.
 pub(crate) fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)> {
     records.iter().enumerate().rev().find_map(|(i, r)| match r {
         Record::Shortened { kept: None } => Some((i, i, true)),
@@ -1151,8 +1188,9 @@ pub(crate) fn last_shortened(records: &[Record]) -> Option<(usize, usize, bool)>
     })
 }
 
-/// The most recent output that fits into `room` tokens, estimated by length, if that leaves older output to
-/// omit. Output after the last response is always kept, because the model hasn't seen it yet.
+/// The most recent output that fits into `room` tokens, estimated by length, if that leaves older
+/// output to omit. Output after the last response is always kept, because the model has not seen it
+/// yet.
 pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     let before = last_shortened(records).map_or(0, |s| s.1);
     let saves = |r: &Record| match r {
@@ -1196,6 +1234,7 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     None
 }
 
+/// The conversation as the model sees it, with the configured omissions applied.
 pub(crate) fn turns_for(
     records: &[Record],
     version: crate::prompts::PromptVersion,
@@ -1219,7 +1258,8 @@ pub(crate) fn turns_for(
                     Some(p) if *by == Some(Speaker::Lead) => {
                         words.to_mut().push_str(&format!("\n\n{p}"))
                     }
-                    // Enclose it, so that it can't close its own tag and continue in the user's name.
+                    // Enclose it, so that it cannot close its own tag and continue in the user's
+                    // name.
                     Some(p) => {
                         words.to_mut().push_str(&format!(
                             "\n\n<stdin>\n{}\n</stdin>",
@@ -1243,7 +1283,7 @@ pub(crate) fn turns_for(
                             &names, by_user, version,
                         ));
                 }
-                // These subagents were requested by the user and not by a response, and ran before the first
+                // The subagents that the user requested, and not a response, ran before the first
                 // request.
                 if let Some((c, back)) = first_sent(&records[i + 1..]) {
                     let back = back.map_or_else(unknown, |t| t.content.clone());
@@ -1255,7 +1295,8 @@ pub(crate) fn turns_for(
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
             }
             Record::Page { links, .. } | Record::Search { links, .. } => numbers += links.len(),
-            // Otherwise the model would assume that its changes are still in place.
+            // Tell the model that the changes were undone, because it would otherwise assume that
+            // its changes are still in place.
             Record::Undone { files, asked, .. } => out.push(Turn::User(
                 Cow::Owned(crate::prompts::runtime::undone_changes(
                     asked, files, version,
@@ -1273,8 +1314,8 @@ pub(crate) fn turns_for(
                     } => Some(m),
                     _ => None,
                 });
-                // Text that was added to a request must remain in later ones. Changing the history would
-                // invalidate the provider's cache and Claude's reasoning.
+                // Text that was added to a request must remain in later ones. Changing the history
+                // would invalidate the provider's cache and Claude's reasoning.
                 tell_last(&mut out, asked.and_then(|a| a.params[LAST].as_str()));
                 out.push(Turn::Reply(m, asked));
                 let answers = m.tool_calls.iter();
@@ -1297,13 +1338,13 @@ pub(crate) fn turns_for(
     out
 }
 
-/// The name of the parameter that contains the instruction added to the last request of a turn. It is
-/// recorded, so that the request can be rebuilt even if the wording changes, but isn't itself sent as a
-/// parameter.
+/// The name of the parameter that contains the instruction added to the last request of a turn. It
+/// is recorded, so that the request can be rebuilt even if the wording changes, but it is not
+/// itself sent as a parameter.
 pub(crate) const LAST: &str = "last";
 
-/// The instruction to answer now. It isn't placed in command output, because that is data, and some models
-/// rightly ignore instructions found there.
+/// The instruction to answer now. It is not placed in command output, because that is data, and
+/// some models rightly ignore instructions found there.
 pub(crate) const ANSWER_NOW: &str = crate::prompts::runtime::ANSWER_NOW;
 
 /// The history as sent with these parameters.
@@ -1314,6 +1355,7 @@ pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Result<Vec<Turn
     Ok(all)
 }
 
+/// Add the instruction that was sent with the last request to the end of the history.
 fn tell_last(turns: &mut Vec<Turn<'_>>, told: Option<&str>) {
     let Some(told) = told else { return };
     match turns.last_mut() {
@@ -1462,7 +1504,7 @@ impl Reader {
     }
 }
 
-/// Whether a process is working on this thread. Doesn't acquire or create the lock.
+/// Whether a process is working on this thread. The check does not acquire or create the lock.
 pub fn in_use(dir: &Path) -> Result<bool, String> {
     is_locked(&dir.join(LOCK))
         .map_err(|e| format!("can't determine whether the thread is in use: {LOCK}: {e}"))
@@ -1473,6 +1515,7 @@ pub const COPY: &str = "this is a duplicate or outdated copy of the thread";
 
 pub const OTHER_WRITER: &str = "writer_locked: another process is using this thread";
 
+/// Acquire the single writer's lock of a thread.
 fn lock(dir: &Path) -> Result<ExclusiveLock, String> {
     ExclusiveLock::try_acquire(&dir.join(LOCK))
         .map_err(|e| format!("flock error: {e}"))?
@@ -1482,9 +1525,11 @@ fn lock(dir: &Path) -> Result<ExclusiveLock, String> {
 /// The single writer of a thread, or a thread that exists only in memory.
 pub struct Journal {
     thread: Thread,
+    /// The directory, log and lock of a stored thread.
     store: Option<(PathBuf, Log, ExclusiveLock)>,
     /// Stored outside the thread: the last action this computer started in it.
     anchor: Option<(PathBuf, String)>,
+    /// Called with each record after it has been stored.
     watch: Option<Watch>,
 }
 
@@ -1521,6 +1566,7 @@ impl Journal {
         Self::open_or_begin(dir, role, None)
     }
 
+    /// Open a thread for writing, or create it and write its opening record.
     fn open_or_begin(
         dir: &Path,
         role: Option<&str>,
@@ -1594,6 +1640,7 @@ impl Journal {
         Ok(journal)
     }
 
+    /// The records of the thread.
     pub fn thread(&self) -> &Thread {
         &self.thread
     }
@@ -1603,14 +1650,15 @@ impl Journal {
         self.store.as_ref().map(|s| s.0.as_path())
     }
 
+    /// Call the watch function with each record after it has been stored.
     pub fn watch(&mut self, watch: Watch) {
         self.watch = Some(watch);
     }
 
-    /// Reject a copy that lacks an action this computer already started, for example one restored from a
-    /// backup. If the entire computer is restored, the anchor is restored as well, which can't be detected
-    /// here. Also reject a second directory with the same thread, because the two would diverge under one
-    /// identity.
+    /// Reject a copy that lacks an action this computer already started, for example one restored
+    /// from a backup. If the entire computer is restored, the anchor is restored as well, which
+    /// cannot be detected here. Also reject a second directory with the same thread, because the
+    /// two would diverge under one identity.
     pub fn anchor(&mut self, anchors: &Path) -> Result<(), String> {
         let (Some((dir, ..)), false) = (&self.store, self.thread.id().is_empty()) else {
             return Err("only a stored thread can have an anchor".to_string());
@@ -1627,8 +1675,8 @@ impl Journal {
             .map_err(|e| format!("create {}: {e}", anchors.display()))?;
         let file = anchors.join(self.thread.id());
         let last = self.thread.shas.last().map_or("", |s| s);
-        // The first directory to register owns the thread, even before any action. Creating a hard link to a
-        // complete file is atomic, so a crash can't leave an empty claim.
+        // The first directory to register owns the thread, even before any action. Creating a hard
+        // link to a complete file is atomic, so a crash cannot leave an empty claim.
         let claim = file.with_extension(random_hex()?);
         let linked =
             fs::write(&claim, format!("{last}\n{own}")).and_then(|()| fs::hard_link(&claim, &file));
@@ -1648,8 +1696,8 @@ impl Journal {
         Ok(())
     }
 
-    /// Rename the thread's directory and update its anchor. After a crash between the two steps, the thread
-    /// counts as moved and can be continued as a fork.
+    /// Rename the thread's directory and update its anchor. After a crash between the two steps,
+    /// the thread counts as moved and can be continued as a fork.
     pub fn rename(self, to: &Path) -> Result<(), String> {
         let (Some((dir, ..)), Some((anchor, own))) = (&self.store, &self.anchor) else {
             return Err("only a stored thread with an anchor can be renamed".to_string());
@@ -1691,8 +1739,8 @@ impl Journal {
         fs::rename(&claim, anchor).map_err(bad)
     }
 
-    /// Copy the records of a thread into a new thread with its own identity. `role` is the new role and its
-    /// terms, if they change. `part`: copy only the beginning.
+    /// Copy the records of a thread into a new thread with its own identity. `role` is the new role
+    /// and its terms, if they change. `part`: copy only the beginning.
     pub fn fork(
         from: &Path,
         to: &Path,
@@ -1761,20 +1809,22 @@ impl Journal {
         new.store.as_ref().map_or(Ok(()), |(_, log, _)| log.sync())
     }
 
+    /// Write records without synchronizing each one.
     fn set_defer_sync(&mut self, yes: bool) {
         if let Some((_, log, _)) = &mut self.store {
             log.defer_sync = yes;
         }
     }
 
-    /// Append a record durably. A record that is inconsistent with the thread is rejected and not written.
+    /// Append a record durably. A record that is inconsistent with the thread is rejected and not
+    /// written.
     pub fn append(&mut self, r: Record) -> Result<(), String> {
         self.put(r, Some(now_ms()))
     }
 
     fn put(&mut self, r: Record, at: Option<u64>) -> Result<(), String> {
-        // Validate and persist before mutating in-memory thread state so a disk failure never leaves
-        // `records`, `times`, `effects` and `shas` out of sync with the log on disk.
+        // Validate and persist before mutating in-memory thread state so a disk failure never
+        // leaves `records`, `times`, `effects` and `shas` out of sync with the log on disk.
         self.thread.check(&r)?;
         let bytes = serialize_stamped(at, &r).map_err(|e| format!("encode record: {e}"))?;
         let sha = match &mut self.store {
@@ -1801,8 +1851,8 @@ impl Journal {
         if let (Some((anchor, own)), Some(Record::Intent { .. })) =
             (&self.anchor, self.thread.records.last())
         {
-            // Written before the action starts. Not synced, because losing it only weakens the detection of
-            // copies.
+            // Written before the action starts. Not synced, because losing it only weakens the
+            // detection of copies.
             let new = anchor.with_extension(random_hex()?);
             fs::write(
                 &new,
@@ -1815,6 +1865,7 @@ impl Journal {
         Ok(())
     }
 
+    /// Tell the watch function about the record that was just stored.
     fn stored(&mut self) {
         if let (Some(watch), Some(r)) = (&mut self.watch, self.thread.records.last()) {
             watch(r);

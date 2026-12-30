@@ -1,14 +1,15 @@
 //! Records the changes made by commands, so that they can be displayed and undone.
 //!
-//! Before the first command of a turn that can change files, every file it could change is copied. On APFS,
-//! this takes very little time and no additional space. If the files are on another volume, the copies need
-//! space, so their size is limited, and the remaining files can't be restored. Differences found after a
-//! command are stored in the thread, with the contents before and after. What can be changed is determined
-//! only by the sandbox (`sandbox`), not by this module.
+//! Before the first command of a turn that can change files, every file it could change is copied.
+//! On APFS, this takes very little time and no additional space. If the files are on another
+//! volume, the copies need space, so their size is limited, and the remaining files cannot be
+//! restored. Differences found after a command are stored in the thread, with the contents before
+//! and after. What can be changed is determined only by the sandbox (`sandbox`), not by this
+//! module.
 //!
-//! Not covered: files ignored by Git, files whose names mark them as secret, and empty directories. Threads
-//! take turns running commands in a directory, so their changes are kept apart. Changes made by other
-//! programs while a command is running are attributed to the command.
+//! Not covered: files ignored by Git, files whose names mark them as secret, and empty directories.
+//! Threads take turns running commands in a directory, so their changes are kept apart. Changes
+//! made by other programs while a command is running are attributed to the command.
 
 use crate::durability::{
     durable_sync_dir, random_hex, sha256_hex, stage_blob, verify_blob_readonly, ExclusiveLock,
@@ -32,29 +33,32 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The directory for a turn's copies, inside the thread's directory. Deleted after the turn, unless Skein was
-/// killed.
+/// The directory for a turn's copies, inside the thread's directory. Deleted after the turn, unless
+/// Skein was killed.
 const COPIES: &str = "before";
 const LIST: &str = "list.json";
-/// Larger files are not stored and can't be restored. Commands can't write files of this size.
+/// Larger files are not stored and cannot be restored. Commands cannot write files of this size.
 const MAX_STORED_BYTES: u64 = 64 << 20;
-/// The maximum total size of a turn's copies that take up space. Clones don't count.
+/// The maximum total size of a turn's copies that take up space. Clones do not count.
 const MAX_COPIED_BYTES: u64 = 1 << 30;
-/// The maximum number of files outside a Git repository, where there is no way to tell which files matter.
+/// The maximum number of files Skein lists outside a Git repository, where there is no way to tell
+/// which files matter.
 const MAX_FILES_WITHOUT_GIT: usize = 20_000;
 /// The maximum size in bytes of one recorded patch, and of all patches of one command.
 const MAX_PATCH_BYTES: usize = 64 << 10;
 const MAX_PATCHES_BYTES: usize = 1 << 20;
 /// Larger files are compared only on request, because it takes too long.
 const MAX_COMPARED_BYTES: u64 = 8 << 20;
+/// Appended to a patch that is truncated.
 const MORE: &str = "(truncated; see skein diff)\n";
+/// The file type of a symbolic link.
 const LINK: u32 = libc::S_IFLNK as u32;
 
 /// The previous state of a file. For a symlink, the content is its target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedFile {
-    /// `None` if the file was too large, wasn't copied or couldn't be read.
+    /// `None` if the file was too large, was not copied or could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
     pub len: u64,
@@ -66,18 +70,19 @@ pub struct SavedFile {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub path: String,
-    /// `None` if the file didn't exist.
+    /// `None` if the file did not exist.
     pub before: Option<SavedFile>,
     pub after: Option<SavedFile>,
-    /// The number of lines.
+    /// Lines added by the change.
     pub added: u64,
+    /// Lines removed by the change.
     pub removed: u64,
-    /// The output of `diff -u` up to a size limit, so that the change can be displayed from the journal
-    /// alone.
+    /// The output of `diff -u` up to a size limit, so that the change can be displayed from the
+    /// journal alone.
     pub patch: String,
 }
 
-/// Metadata used to detect modified files. Programs can't set the last field.
+/// Metadata used to detect modified files. Programs cannot set the last field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
     ino: u64,
@@ -86,8 +91,8 @@ struct Stamp {
     changed: (i64, i64),
 }
 
-/// Looks up files by their names as stored on disk. Several spellings can refer to the same file if they
-/// differ in case or Unicode normalization.
+/// Looks up files by their names as stored on disk. Several spellings can refer to the same file if
+/// they differ in case or Unicode normalization.
 struct Disk {
     /// Symlinks below these directories are not followed.
     folders: Vec<PathBuf>,
@@ -120,7 +125,7 @@ impl Disk {
         Ok(self.known[folder].as_ref())
     }
 
-    /// The path as spelled on disk. `None` if it doesn't exist or contains a symlink.
+    /// The path as spelled on disk. `None` if it does not exist or contains a symlink.
     fn spelled(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
         if self.folders.iter().any(|f| f == path) {
             return Ok(Some(path.to_path_buf()));
@@ -147,8 +152,8 @@ impl Disk {
     }
 }
 
-/// Convert errors that mean that a path doesn't lead to a file to `None`: it doesn't exist, a component isn't a
-/// directory, or its symlinks form a loop.
+/// Convert errors that mean that a path does not lead to a file to `None`: it does not exist, a
+/// component is not a directory, or its symlinks form a loop.
 fn none_if_unresolvable<T>(got: io::Result<T>) -> io::Result<Option<T>> {
     match got {
         Err(e)
@@ -164,8 +169,8 @@ fn none_if_unresolvable<T>(got: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 impl Stamp {
-    /// The state of a regular file or symlink with exactly this name. Returns an error if it can't be
-    /// determined.
+    /// The state of a regular file or symlink with exactly this name. Returns an error if it cannot
+    /// be determined.
     fn of(path: &str, disk: &mut Disk) -> io::Result<Option<Self>> {
         if disk
             .spelled(Path::new(path))?
@@ -207,12 +212,14 @@ impl Stamp {
 
 #[derive(Default, Serialize, Deserialize)]
 struct List {
+    /// The directories in which commands can change files.
     folders: Vec<String>,
     /// Each file, with the number of its copy.
     files: BTreeMap<String, (Stamp, u64)>,
+    /// The number of the next copy.
     next: u64,
-    /// Files that are ignored by Git or can be regenerated. A directory that contains nothing else is listed
-    /// as one entry ending in `/`.
+    /// Files that are ignored by Git or can be regenerated. A directory that contains nothing else
+    /// is listed as one entry ending in `/`.
     ignored: BTreeSet<String>,
 }
 
@@ -220,22 +227,28 @@ struct List {
 pub struct Before {
     thread: PathBuf,
     list: List,
+    /// A reader for the directories, used to list files and to run `git ls-files`.
     view: View,
     /// The sizes of the copies that take up space, by their number.
     copied: BTreeMap<u64, u64>,
-    /// Files that can't be restored, because there was no space for a copy. They have been reported.
+    /// Files that cannot be restored, because there was no space for a copy. They have been
+    /// reported.
     not_copied: BTreeSet<String>,
 }
 
 /// Files that could not be copied before a command.
 #[derive(Default)]
 struct NotCopied {
+    /// The number of files.
     files: u64,
+    /// Their total size in bytes.
     bytes: u64,
 }
 
 impl Drop for Before {
     fn drop(&mut self) {
+        // The copies belong to one run of a turn. When they are dropped, the turn has ended, or an
+        // error discarded the state that refers to them.
         let copies: Vec<u64> = self.list.files.values().map(|f| f.1).collect();
         let _ = in_parallel(&copies, |number| {
             let _ = fs::remove_file(self.copy(*number));
@@ -260,8 +273,9 @@ fn reader(folders: &[String]) -> Result<View, String> {
     View::open(&settings, None)
 }
 
-/// For small files, most of the time is spent waiting for the disk, so up to four threads work in parallel.
-/// Small batches run directly on the current thread to avoid needless thread-creation overhead.
+/// For small files, most of the time is spent waiting for the disk, so up to four threads work in
+/// parallel. Small batches run directly on the current thread to avoid needless thread-creation
+/// overhead.
 fn in_parallel<T: Sync, R: Send>(
     all: &[T],
     work: impl Fn(&T) -> Result<R, String> + Sync,
@@ -288,11 +302,13 @@ fn in_parallel<T: Sync, R: Send>(
     Ok(done?.into_iter().flatten().collect())
 }
 
+/// A cancellation check that never cancels.
 fn never() -> bool {
     false
 }
 
-/// The changes made by a command, why they may be incomplete, and the untracked files it created and deleted.
+/// The changes made by a command, why they may be incomplete, and the untracked files it created
+/// and deleted.
 struct Found {
     files: Vec<Change>,
     doubt: Option<String>,
@@ -303,8 +319,8 @@ struct Found {
 /// Whether `folder` has a `.git` entry inside `roots` (or an unreadable/broken `.git` that must
 /// fail closed). Returns `false` only on positive evidence of no in-view repository: every
 /// ancestor inside `roots` lacks `.git`, contains only an empty `.git` directory, or has a valid
-/// worktree/submodule `gitdir:` pointer whose target directory (containing `HEAD`) is outside
-/// `roots` and unreadable in the view.
+/// worktree/submodule `gitdir:` pointer to a repository directory (containing `HEAD`) outside
+/// `roots`.
 fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
     let in_roots = |p: &Path| roots.iter().any(|root| p.starts_with(root));
     for dir in folder.ancestors().take_while(|d| in_roots(d)) {
@@ -317,7 +333,8 @@ fn has_git_in_view(folder: &Path, roots: &[String]) -> bool {
             {
                 continue;
             }
-            // Any other error (e.g. EACCES) cannot be treated as a non-repository: fail closed.
+            // Any other error, for example EACCES, cannot be treated as a non-repository: fail
+            // closed.
             Err(_) => return true,
         };
         if meta.file_type().is_dir() {
@@ -394,6 +411,7 @@ fn walk_plain_dir(
     while let Some(dir) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
+            // A subdirectory that cannot be listed is skipped; the root must be listable.
             Err(_) if dir == root => return Err(format!("can't list the files in {root_str}")),
             Err(_) => continue,
         };
@@ -421,8 +439,8 @@ fn walk_plain_dir(
                 dir_files.push(path);
             }
         }
-        // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable unless files
-        // inside it are already tracked (preventing a command from hiding changes to tracked files).
+        // Outside a repository, `CACHEDIR.TAG` marks a directory as regenerable unless files inside
+        // it are already tracked (preventing a command from hiding changes to tracked files).
         if has_cache_tag {
             let dir_prefix = format!("{}/", spelled_string(disk, dir)?);
             let already_followed = tracked
@@ -459,7 +477,8 @@ impl Before {
         }
     }
 
-    /// The copies are made by `update_copies`.
+    /// Prepare to record the state of the files that commands can change. `update_copies` makes the
+    /// copies.
     fn take(thread: &Path, folders: &[String]) -> Result<Self, String> {
         let view = reader(folders)?;
         let copies = thread.join(COPIES);
@@ -475,8 +494,8 @@ impl Before {
         Ok(Self::with(thread.to_path_buf(), list, view))
     }
 
-    /// All files that a command could change: those that Git tracks or would add, or all files outside a
-    /// repository. Also returns the files ignored by Git.
+    /// All files that a command could change: those that Git tracks or would add, or all files
+    /// outside a repository. Also returns the files ignored by Git.
     fn files(&self, disk: &mut Disk) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         const ERR_MARK: &str = "---SKEIN-GIT-ERR---";
         const GIT_LIST: &str =
@@ -536,8 +555,8 @@ impl Before {
                     continue;
                 }
                 let path = Path::new(&folder).join(name.strip_prefix("./").unwrap_or(name));
-                // `.gitignore` files are always tracked. Otherwise, one could hide itself and other
-                // new files.
+                // `.gitignore` files are never ignored. Otherwise a file could hide itself and
+                // other new files.
                 if is_ignored && !path.ends_with(".gitignore") {
                     ignored.insert(path.to_string_lossy().into_owned());
                     continue;
@@ -568,18 +587,19 @@ impl Before {
         self.thread.join(COPIES).join(number.to_string())
     }
 
-    /// Copy files that are new or have changed since the last check. Returns the files that could not be copied
-    /// and have not been reported yet.
+    /// Copy files that are new or have changed since the last check. Returns the files that could
+    /// not be copied and have not been reported yet.
     fn update_copies(&mut self) -> Result<NotCopied, String> {
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
-        // Written even if there are no files, or new files could not be identified after Skein was killed.
+        // The list is written even when it is empty, because without it new files cannot be
+        // identified after Skein was killed.
         let file = self.thread.join(COPIES).join(LIST);
         let mut news = self.list.ignored != ignored || !file.exists();
         self.list.ignored = ignored;
         let mut new = Vec::new();
         for path in files {
-            // A file that can't be inspected is treated as unknown.
+            // A file that cannot be inspected is treated as unknown.
             let now = Stamp::of(&path, &mut disk).unwrap_or(None);
             let old = self.list.files.get(&path);
             if old.map(|o| &o.0) == now.as_ref() {
@@ -614,7 +634,7 @@ impl Before {
                 missing.bytes += len;
             }
         };
-        // As many files as possible.
+        // Copy as many files as possible: smaller files first, and by name where sizes are equal.
         rest.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let mut used: u64 = self.copied.values().sum();
         let mut fitting = Vec::new();
@@ -653,9 +673,9 @@ impl Before {
         Ok(missing)
     }
 
-    /// Read the metadata immediately before copying, so that later changes by the user are detected. Returns
-    /// `None` if the file no longer exists, such as an editor's temporary file, and otherwise whether it was
-    /// copied. `copy` returns this for a regular file.
+    /// Read the metadata immediately before copying, so that later changes by the user are
+    /// detected. Returns `None` if the file no longer exists, such as an editor's temporary file,
+    /// and otherwise whether it was copied. `copy` returns this for a regular file.
     fn copy_one(
         &self,
         path: &str,
@@ -674,7 +694,7 @@ impl Before {
             false => copy(path, &to),
         };
         match made {
-            // Commands can't read the file either, but they could replace it.
+            // Commands cannot read the file either, but they could replace it.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Some((now, true))),
             other => Ok(none_if_unresolvable(other)
                 .map_err(bad)?
@@ -682,9 +702,9 @@ impl Before {
         }
     }
 
-    /// Copy the contents of a file. Unlike cloning, this takes time, and a copy made while another program
-    /// writes to the file can be a mixture of two states. It is therefore used only if the file didn't change in
-    /// the meantime.
+    /// Copy the contents of a file. Unlike cloning, this takes time, and a copy made while another
+    /// program writes to the file can be a mixture of two states. It is therefore used only if the
+    /// file did not change in the meantime.
     fn copy_stable(&self, path: &str, number: u64) -> Result<Option<(Stamp, bool)>, String> {
         const MAX_ATTEMPTS: usize = 3;
         let mut last = None;
@@ -703,15 +723,16 @@ impl Before {
         Ok(last)
     }
 
-    /// The changes since the last check, why they may be incomplete, and new files ignored by Git. `until`
-    /// limits this to files modified up to that time, in seconds since 1970.
+    /// The changes since the last check, why they may be incomplete, and new files ignored by Git.
+    /// `until` limits this to files modified up to that time, in seconds since 1970.
     fn changes(&self, until: Option<i64>) -> Result<Found, String> {
         let (mut out, mut doubt, mut room) = (Vec::new(), None, MAX_PATCHES_BYTES);
         let mut disk = Disk::new(&self.list.folders);
         let (files, ignored) = self.files(&mut disk)?;
         for path in files {
             let old = self.list.files.get(&path);
-            // The file already existed and is no longer ignored, so it wasn't created by the command.
+            // The file already existed and is no longer ignored, so it was not created by the
+            // command.
             let was_ignored =
                 |i: &String| path == *i || i.ends_with('/') && path.starts_with(i.as_str());
             if old.is_none() && self.list.ignored.iter().any(was_ignored) {
@@ -780,7 +801,7 @@ impl Before {
             room = room.saturating_sub(change.patch.len());
             out.push(change);
         }
-        // The directory doesn't exist if no content has been stored in this thread.
+        // The directory does not exist if no content has been stored in this thread.
         if out
             .iter()
             .flat_map(|c| [&c.before, &c.after])
@@ -815,7 +836,8 @@ impl Before {
     }
 }
 
-/// Copy a file without using additional space. Returns `false` if this isn't possible between these locations.
+/// Copy a file without using additional space. Returns `false` if this is not possible between
+/// these locations.
 #[cfg(target_os = "macos")]
 fn clone_file(from: &str, to: &Path) -> io::Result<bool> {
     let file = fs::File::open(from)?;
@@ -858,13 +880,14 @@ fn whole(sign: char, text: &[u8]) -> Option<String> {
 }
 
 impl SavedFile {
+    /// The stored content, if it was kept and is intact.
     fn read(&self, thread: &Path) -> Option<Vec<u8>> {
         verify_blob_readonly(thread, self.blob.as_ref()?, self.len).ok()
     }
 }
 
 impl Change {
-    /// Why undo can't restore the file, if its earlier content is unknown.
+    /// Why undo cannot restore the file, if its earlier content is unknown.
     fn why_not_restorable(&self) -> Option<&'static str> {
         match &self.before {
             Some(k) if k.blob.is_none() && k.len > MAX_STORED_BYTES => {
@@ -932,9 +955,9 @@ fn relative_path(path: &str, folder: &Path) -> String {
         .into_owned()
 }
 
-/// Threads that change files in the same directory, or in one of its subdirectories, take turns. The
-/// directory itself is locked exclusively and its parents are locked shared. Returns `None` if another thread
-/// still holds a conflicting lock at the time `until`.
+/// Threads that change files in the same directory, or in one of its subdirectories, take turns.
+/// The directory itself is locked exclusively and its parents are locked shared. Returns `None` if
+/// another thread still holds a conflicting lock at the time `until`.
 fn lock_folders(
     folders: &[String],
     until: Option<Instant>,
@@ -956,7 +979,7 @@ fn lock_folders(
                     return Ok(None)
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                // A directory that the user can't read isn't one they work in.
+                // A directory that the user cannot read is not one where the user works.
                 Err(_) if !alone => break,
                 Err(e) => return Err(format!("{}: {e}", folder.display())),
             }
@@ -984,7 +1007,7 @@ pub fn run_and_record<T>(
     };
     let _held = match turn? {
         Some(held) => held,
-        // The command detects the cancellation itself and doesn't run.
+        // The command detects the cancellation itself and does not run.
         None if is_cancelled() => return Ok((run().0, None)),
         None => {
             return Err(
@@ -1002,8 +1025,8 @@ pub fn run_and_record<T>(
             before.insert(Before::take(thread, view.writes())?)
         }
     };
-    // After an error, the next command starts over and reports all files again. The changes of the commands so
-    // far are already recorded.
+    // After an error, the next command starts over and reports all files again. The changes of the
+    // commands so far are already recorded.
     let NotCopied { files, bytes } = before_state
         .update_copies()
         .inspect_err(|_| *before = None)?;
@@ -1019,7 +1042,7 @@ pub fn run_and_record<T>(
         let _ = list_file.set_modified(std::time::SystemTime::now());
     }
     let (done, doubt) = run();
-    // The command has run, so errors from here on don't affect its result.
+    // The command has run, so errors from here on do not affect its result.
     let trouble = before
         .as_ref()
         .map_or(Ok(()), |b| record(b, journal, id.to_string(), None, doubt));
@@ -1029,6 +1052,7 @@ pub fn run_and_record<T>(
     ))
 }
 
+/// Record the changes since the last check, or why they are unknown.
 fn record(
     b: &Before,
     journal: &mut Journal,
@@ -1092,8 +1116,8 @@ pub fn recover(journal: &mut Journal) -> Result<(), String> {
     };
     let open = journal.thread().open_command().filter(|(id, _)| !known(id));
     if let (Some(list), Some((id, at))) = (list, open) {
-        // A command runs for at most ten minutes, but may have waited for the directory first. A subagent is
-        // active as long as it writes to its journal.
+        // A command runs for at most ten minutes, but may have waited for the directory first. A
+        // subagent is active as long as it writes to its journal.
         let written = |f: &Path| fs::metadata(f).map_or(0, |m| m.mtime());
         let of_subagents = subagents::subagent_dirs(&thread)
             .into_iter()
@@ -1101,8 +1125,8 @@ pub fn recover(journal: &mut Journal) -> Result<(), String> {
         let last = of_subagents.fold(written(&copies.join(LIST)), i64::max);
         let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
         match reader(&list.folders) {
-            // If the comparison fails, `record` stores that the changes are unknown, and the thread can
-            // continue.
+            // If the comparison fails, `record` stores that the changes are unknown, and the thread
+            // can continue.
             Ok(view) => drop(record(
                 &Before::with(thread, list, view),
                 journal,
@@ -1140,12 +1164,14 @@ pub struct Work {
     pub doubt: Option<String>,
     /// Files ignored by Git that the commands created. Undo leaves them in place.
     pub ignored: Vec<String>,
-    /// Files ignored by Git that the commands deleted. Undo can't restore them.
+    /// Files ignored by Git that the commands deleted. Undo cannot restore them.
     pub lost: Vec<String>,
     /// Why a later turn may also have changed something, if its changes are unknown.
     pub later: Option<String>,
-    /// The directories that the commands could change, regardless of the thread's current permissions.
+    /// The directories that the commands could change, regardless of the thread's current
+    /// permissions.
     pub writes: Vec<String>,
+    /// The turn was undone.
     pub undone: bool,
 }
 
@@ -1168,8 +1194,8 @@ fn first_words(text: &str) -> String {
     out
 }
 
-/// The last turn that changed anything and was not undone. If there is none, the turn that was undone last.
-/// `folder`: the thread's directory.
+/// The last turn that changed anything and was not undone. If there is none, the turn that was
+/// undone last. `folder`: the thread's directory.
 pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
     #[derive(Default)]
     struct Turn<'a> {
@@ -1231,8 +1257,8 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                         after: file.before.clone(),
                         ..file.clone()
                     });
-                    // The user may have changed the file between two commands, and these changes must not be
-                    // lost.
+                    // The user may have changed the file between two commands, and these changes
+                    // must not be lost.
                     if known.after != file.before {
                         let name = relative_path(&file.path, folder);
                         let what = match &file.before {
@@ -1251,7 +1277,8 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     known.added += file.added;
                     known.removed += file.removed;
                 }
-                // A file that ends up in its original state counts as unchanged, if both states are known.
+                // A file that ends up in its original state counts as unchanged, if both states are
+                // known.
                 turn.files.retain(|_, change| {
                     change.before != change.after || change.why_not_restorable().is_some()
                 });
@@ -1299,6 +1326,8 @@ enum Now {
     Other,
 }
 
+/// Whether the file is now as it was before the change, as it was after, or something else, and its
+/// current stamp.
 fn now(c: &Change, disk: &mut Disk) -> io::Result<(Now, Option<Stamp>)> {
     let now = Stamp::of(&c.path, disk)?;
     let other = now.is_none()
@@ -1340,8 +1369,8 @@ impl Work {
         self.commands.last().map_or("", String::as_str)
     }
 
-    /// Whether undo is possible, and whether the changes are still in place, based on the current files and
-    /// not on the journal.
+    /// Whether undo is possible, and whether the changes are still in place, based on the current
+    /// files and not on the journal.
     pub fn undo_status(&self, folder: &Path) -> (bool, String) {
         let (mut back, mut other) = (Vec::new(), Vec::new());
         let mut disk = Disk::new(&self.writes);
@@ -1391,11 +1420,11 @@ impl Work {
 pub const FOR_LEAD: &str =
     "changes that a subagent made for its lead can only be undone in the lead's thread";
 
-/// Restore the files to their state before the last turn that changed any. Nothing is changed unless all
-/// files are still as the turn left them and no other process is known to have modified them. If interrupted,
-/// undo can be repeated: files that were already restored are skipped, and it is recorded only after all
-/// files have been restored. `change`: the change that the user has seen, if any other must not be undone.
-/// Returns the result for each file.
+/// Restore the files to their state before the last turn that changed any. Nothing is changed
+/// unless all files are still as the turn left them and no other process is known to have modified
+/// them. If interrupted, undo can be repeated: files that were already restored are skipped, and it
+/// is recorded only after all files have been restored. `change`: the change that the user has
+/// seen, if any other must not be undone. Returns the result for each file.
 pub fn undo(journal: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<String>), String> {
     recover(journal)?;
     let thread = journal
@@ -1415,7 +1444,8 @@ pub fn undo(journal: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<St
         );
     }
     if work.for_lead {
-        // These changes are recorded in the lead's thread too, and its model has to be informed.
+        // Changes that a subagent made for its lead are recorded in the lead's thread too, and its
+        // model has to be informed.
         return Err(FOR_LEAD.into());
     }
     let refuse = |why: String| Err(format!("nothing was undone: {why}"));
@@ -1459,8 +1489,8 @@ pub fn undo(journal: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<St
     if let Some(doubt) = work.doubt.as_ref().filter(|_| !todo.is_empty()) {
         return refuse(doubt.clone());
     }
-    // Delete files first. On a case-insensitive file system, two names that differ only in case refer to the
-    // same file.
+    // Delete files first. On a case-insensitive file system, two names that differ only in case
+    // refer to the same file.
     todo.sort_by_key(|t| t.3.is_some());
     let mut left = todo.into_iter();
     while let Some((name, c, was, content)) = left.next() {
@@ -1500,6 +1530,7 @@ pub fn undo(journal: &mut Journal, change: Option<&str>) -> Result<(Work, Vec<St
     Ok((work, done))
 }
 
+/// Write the file as it was, or remove it if it did not exist then.
 fn restore_file(c: &Change, content: Option<Vec<u8>>) -> io::Result<()> {
     let path = Path::new(&c.path);
     let (Some(kept), Some(content)) = (&c.before, content) else {

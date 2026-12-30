@@ -1,5 +1,5 @@
-//! `skein cost`: the usage of all stored threads by day, model and provider. Settled costs, unreported costs
-//! and subscription usage are listed separately and never added together.
+//! `skein cost`: the usage of all stored threads by day, model and provider. Settled costs,
+//! unreported costs and subscription usage are listed separately and never added together.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -11,6 +11,7 @@ use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, C
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 
+/// `skein cost`: print the usage of all stored threads and the figures that are missing from it.
 pub fn cost(g: &Arguments) -> Result<i32, Fail> {
     let sites = thread_sites()?;
     let (all, missing) = accounting::all_calls(&sites, |_, _| {})?;

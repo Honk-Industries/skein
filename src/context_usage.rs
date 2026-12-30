@@ -20,9 +20,12 @@ pub fn can_be_shortened(context: &Context) -> bool {
     context.outputs > 0 && context.outputs * 20 >= context.measured.unwrap_or(0) + context.estimated
 }
 
+/// Add the contribution of one record to the running estimate.
 pub fn take(context: &mut Context, record: &Record) {
     match record {
-        // Models can count the same text differently.
+        // A Terms record can repeat when the terms change, so the system text is counted only at
+        // the start. The measurement becomes part of the estimate, because the next request adds
+        // text that the provider has not counted.
         Record::Terms(terms) => {
             if *context == Context::default() {
                 context.add(
@@ -54,8 +57,8 @@ pub fn take(context: &mut Context, record: &Record) {
             context.outputs = context.outputs.saturating_add(saved);
             context.rest = context.rest.saturating_sub(saved);
         }
-        // The measured count can be higher than an estimate based on length, but the result is never
-        // lower than the estimate of what remains.
+        // The output that the provider counted is subtracted, so the total could fall below the
+        // estimate based on length; the maximum keeps it from going lower.
         Record::Shortened { kept } => {
             let measured = context.measured.take().unwrap_or(0);
             let all = context.estimated.saturating_add(measured);
@@ -66,7 +69,8 @@ pub fn take(context: &mut Context, record: &Record) {
                 .saturating_sub(gone)
                 .max(context.rest.saturating_add(kept_tokens));
         }
-        // Includes the surrounding text.
+        // The notice that replaces the changes has fixed wording around the list of files. Skein
+        // estimates that wording as 130 bytes and counts two separator bytes for each path.
         Record::Undone { files, asked, .. } => {
             let mut bytes = 130 + asked.len();
             for file in files {

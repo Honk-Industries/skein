@@ -1,5 +1,5 @@
-//! Waits for events: a process exits, a file changes, a signal arrives, or standard output is closed by its
-//! reader. Uses kqueue or epoll, without polling.
+//! Waits for events: a process exits, a file changes, a signal arrives, or standard output is
+//! closed by its reader. Uses kqueue or epoll, without polling.
 
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
@@ -16,7 +16,8 @@ pub enum ProcessExit {
 }
 
 impl ProcessExit {
-    /// Decode a POSIX `wait(2)` status word into an exit code or terminating signal.
+    /// Decode a POSIX `wait(2)` status word into an exit code or terminating signal. `None` if the
+    /// process stopped or continued.
     pub fn from_wait_status(status: libc::c_int) -> Option<Self> {
         if libc::WIFSIGNALED(status) {
             Some(Self::Signaled(libc::WTERMSIG(status)))
@@ -60,11 +61,12 @@ impl ProcessExit {
     }
 }
 
-/// The reason for waking. A timeout is reported as an empty list. A signal is reported as `Signal` by kqueue.
-/// With epoll, it only ends the wait early.
+/// The reason for waking. A timeout is reported as an empty list. A signal is reported as `Signal`
+/// by kqueue. With epoll, it only ends the wait early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeReason {
-    /// The watched process exited. On macOS/FreeBSD, `Some(ProcessExit)` carries the kernel wait status.
+    /// The watched process exited. On macOS/FreeBSD, `Some(ProcessExit)` carries the kernel wait
+    /// status.
     ProcessExited(Option<ProcessExit>),
     FileChanged,
     Signal,
@@ -72,10 +74,13 @@ pub enum WakeReason {
     OutputClosed,
 }
 
+/// The error for a failure to watch events, which the user sees as a failure to follow the thread.
 fn wait_error(e: Error) -> String {
     format!("follow the thread: {e}")
 }
 
+/// The file descriptor from a system call, closed when the value is dropped. A negative value is an
+/// error.
 fn owned_fd(fd: libc::c_int) -> Result<OwnedFd, String> {
     match fd {
         -1 => Err(wait_error(Error::last_os_error())),
@@ -107,15 +112,19 @@ fn ready_count(n: libc::c_int) -> Result<usize, String> {
 mod system {
     use super::*;
 
+    /// The event queue of the operating system.
     pub struct Queue(OwnedFd);
 
     impl Queue {
+        /// Create a queue whose descriptors do not pass to a child process.
         pub fn new() -> Result<Self, String> {
             let queue = owned_fd(unsafe { libc::kqueue() })?;
             unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
             Ok(Self(queue))
         }
 
+        /// Watch this event. `EV_CLEAR` reports each change once, so the caller must collect the
+        /// state that the event indicates.
         fn add(&self, ident: usize, filter: i16, fflags: u32) -> io::Result<()> {
             let mut event: libc::kevent = unsafe { std::mem::zeroed() };
             (event.ident, event.filter, event.flags, event.fflags) =
@@ -146,8 +155,9 @@ mod system {
                 );
                 match res {
                     Err(ref e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
-                        // Watching another user's PID (for example PID 1) may disallow NOTE_EXITSTATUS;
-                        // fall back to plain NOTE_EXIT so caller liveness checks keep working.
+                        // Watching another user's PID (for example PID 1) may disallow
+                        // NOTE_EXITSTATUS; fall back to plain NOTE_EXIT so caller liveness checks
+                        // keep working.
                         existed(self.add(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
                     }
                     other => existed(other),
@@ -159,7 +169,7 @@ mod system {
             }
         }
 
-        /// The file must stay open.
+        /// Watch a file for writes. The file must stay open while it is watched.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
             self.add(
                 f.as_raw_fd() as usize,
@@ -169,6 +179,7 @@ mod system {
             .map_err(wait_error)
         }
 
+        /// Watch for the signals that stop a thread.
         pub fn signals(&mut self) -> Result<(), String> {
             let one = |s: &libc::c_int| {
                 self.add(*s as usize, libc::EVFILT_SIGNAL, 0)
@@ -182,6 +193,7 @@ mod system {
             self.add(1, libc::EVFILT_WRITE, 0).map_err(wait_error)
         }
 
+        /// Wait for events for up to `timeout`, or indefinitely when it is `None`.
         pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
             let time = timeout.map(|duration| libc::timespec {
                 tv_sec: duration.as_secs() as libc::time_t,
@@ -248,7 +260,8 @@ mod system {
         }
 
         fn add(&self, fd: libc::c_int, events: libc::c_int, what: u64) -> Result<(), String> {
-            // Edge-triggered. Otherwise, a file that has grown once would wake every later wait immediately.
+            // Edge-triggered. Otherwise, a file that has grown once would wake every later wait
+            // immediately.
             let mut event = libc::epoll_event {
                 events: (events | libc::EPOLLET) as u32,
                 u64: what,
@@ -261,8 +274,8 @@ mod system {
             }
         }
 
-        /// Returns `false` if the process no longer exists, and an error if the kernel doesn't support
-        /// `pidfd_open`.
+        /// Returns `false` if the process no longer exists, and an error if the kernel does not
+        /// support `pidfd_open`.
         pub fn process(&mut self, pid: libc::pid_t) -> Result<bool, String> {
             let end = match unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int {
                 -1 => return existed(Err(Error::last_os_error())),
@@ -273,7 +286,7 @@ mod system {
             Ok(true)
         }
 
-        /// The file must stay open.
+        /// Watch a file for writes. The file must stay open while it is watched.
         pub fn file(&mut self, f: &File) -> Result<(), String> {
             let news =
                 owned_fd(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) })?;
@@ -289,6 +302,8 @@ mod system {
             Ok(())
         }
 
+        /// Watch for the signals that stop a thread. epoll cannot watch signals, so a wait is
+        /// limited in time instead.
         pub fn signals(&mut self) -> Result<(), String> {
             self.signals = true;
             Ok(())
@@ -299,16 +314,17 @@ mod system {
             self.add(1, 0, 3)
         }
 
+        /// Wait for events for up to `timeout`, or indefinitely when it is `None`.
         pub fn wait(&self, timeout: Option<Duration>) -> Result<Vec<WakeReason>, String> {
-            // A signal interrupts a wait in progress, but not one that hasn't started. If the caller handles
-            // signals, the wait is therefore limited to one second.
+            // A signal interrupts a wait in progress, but not one that has not started. If the
+            // caller handles signals, the wait is therefore limited to one second.
             let timeout = if self.signals {
                 Some(timeout.unwrap_or(Duration::MAX).min(Duration::from_secs(1)))
             } else {
                 timeout
             };
-            // Round up. Otherwise, waits of less than a millisecond would return immediately and be repeated
-            // in a busy loop.
+            // Round up. Otherwise, waits of less than a millisecond would return immediately and be
+            // repeated in a busy loop.
             let time = timeout.map_or(-1, |duration| {
                 duration.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
             });
@@ -319,6 +335,7 @@ mod system {
             let mut reasons = Vec::with_capacity(count);
             let mut drain_inotify = false;
             for event in &got[..count] {
+                // The values come from the `what` argument of `add`.
                 match event.u64 {
                     0 => reasons.push(WakeReason::ProcessExited(None)),
                     1 => {

@@ -14,7 +14,8 @@ pub fn configured_editor() -> String {
         .unwrap_or_else(|| "vi".into())
 }
 
-/// Basename of the editor executable from a shell command string (e.g. `"/usr/local/bin/bbedit -w"` -> `"bbedit"`).
+/// Basename of the editor executable from a shell command string, for example
+/// `"/usr/local/bin/bbedit -w"` gives `"bbedit"`.
 pub fn editor_program(editor: &str) -> &str {
     let first = editor.split_whitespace().next().unwrap_or("");
     let stripped = first.trim_matches(['"', '\'']);
@@ -50,7 +51,8 @@ pub fn source_line_args(editor: &str, file: &str, line: usize) -> Vec<String> {
     }
 }
 
-/// Arguments that open `file` in `editor` and block until the user finishes editing (for drafts and config).
+/// Arguments that open `file` in `editor` and block until the user finishes editing, for drafts and
+/// configuration files.
 pub fn blocking_edit_args(editor: &str, file: &str) -> Vec<String> {
     let mut args = Vec::new();
     match editor_program(editor) {
@@ -73,7 +75,8 @@ pub fn blocking_edit_args(editor: &str, file: &str) -> Vec<String> {
     args
 }
 
-/// Locate an optional command strictly in trusted system or Homebrew directories (never `./` or project dirs).
+/// Locate an optional command strictly in trusted system or Homebrew directories, never in `./` or
+/// a project directory, so that a file in the working directory cannot shadow a system program.
 pub fn find_trusted_binary(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') {
         return None;
@@ -102,7 +105,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Arguments to open a two-file diff with `bbdiff` (`--wait --resume`) when available and requested.
+/// Arguments that open a two-file diff in `bbdiff` and block until the user closes it.
 pub fn bbdiff_args(left: &str, right: &str) -> Vec<String> {
     vec![
         "--wait".into(),
@@ -112,7 +115,8 @@ pub fn bbdiff_args(left: &str, right: &str) -> Vec<String> {
     ]
 }
 
-/// Arguments for bounded non-interactive text search using `bbfind`, `rg`, or portable `grep`.
+/// Command and arguments for a non-interactive text search, preferring `bbfind`, then `rg`, then
+/// portable `grep`. Only the `rg` form limits the number and width of matching lines.
 pub fn bounded_search_command(
     query: &str,
     dir: &str,

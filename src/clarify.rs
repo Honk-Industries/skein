@@ -1,20 +1,26 @@
 //! Persistent interactive clarification (`ask_user`) and structured answer formatting.
 //!
-//! Clarification questions (`AskKind::Choice`) allow a model to pause a turn and ask the user to choose
-//! between concrete options or supply free-text guidance without terminating the thread or running a
-//! daemon. Permission requests (`AskKind::Permission`) are strictly separate: `ask_user` can never create
-//! a permission request, and permission requests never accept free text or inferred consent.
+//! Clarification questions (`AskKind::Choice`) allow a model to pause a turn and ask the user to
+//! choose between concrete options or supply free-text guidance without terminating the thread or
+//! running a daemon. Permission requests (`AskKind::Permission`) are strictly separate: `ask_user`
+//! can never create a permission request, and permission requests never accept free text or
+//! inferred consent.
 
 use crate::journal::{AskKind, OpenAsk, Record};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use skein_shared::text::single_line;
 
+/// The name of the tool that a model calls to ask the user a question.
 pub const NAME: &str = "ask_user";
 
+/// The longest title, in characters. A longer title is truncated.
 const MAX_TITLE_CHARS: usize = 240;
+/// The maximum number of facts in one question.
 const MAX_FACTS: usize = 8;
+/// The maximum number of choices in one question.
 const MAX_CHOICES: usize = 6;
+/// The longest fact value or choice description, in characters. A longer value is truncated.
 const MAX_FIELD_CHARS: usize = 400;
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +98,8 @@ pub fn tool_schema() -> Value {
     })
 }
 
+/// Shorten text to one line of at most `max_chars` characters, ending in an ellipsis if it is
+/// longer.
 fn bounded(text: &str, max_chars: usize) -> String {
     let clean = single_line(text);
     let mut out = String::new();

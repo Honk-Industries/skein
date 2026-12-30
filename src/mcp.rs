@@ -1,16 +1,16 @@
 //! External local stdio MCP (Model Context Protocol) client and server configuration registry.
 //!
 //! Security and process-management invariants:
-//! - Server configurations live strictly in user-owned `~/.config/skein/mcp/<name>.json`. Project-local
-//!   files such as `.mcp.json` are never read or auto-executed.
-//! - Every server requires explicit user approval (`approved: true`) before tool discovery or invocation,
-//!   and can be revoked at any time (`approved: false`).
-//! - Child processes run with a minimal sanitized environment (never passing Skein API keys, tokens, or
-//!   host credential variables) and inside macOS Seatbelt sandboxing when available.
-//! - Each child runs in its own process group (`setpgid(0, 0)`). On timeout, cancellation, or drop, the
-//!   entire process group is terminated (`SIGTERM`, then `SIGKILL`) and reaped with `waitpid`.
-//! - Tool names, descriptions, schemas, and outputs are treated as untrusted: control characters are
-//!   stripped, lengths are bounded, and truncated outputs report `omitted_bytes`.
+//! - Server configurations live strictly in user-owned `~/.config/skein/mcp/<name>.json`.
+//!   Project-local files such as `.mcp.json` are never read or auto-executed.
+//! - Every server requires explicit user approval (`approved: true`) before tool discovery or
+//!   invocation, and can be revoked at any time (`approved: false`).
+//! - Child processes run with a minimal sanitized environment (never passing Skein API keys,
+//!   tokens, or host credential variables) and inside macOS Seatbelt sandboxing when available.
+//! - Each child runs in its own process group (`setpgid(0, 0)`). On timeout, cancellation, or drop,
+//!   the entire process group is terminated (`SIGTERM`, then `SIGKILL`) and reaped with `waitpid`.
+//! - Tool names, descriptions, schemas, and outputs are treated as untrusted: control characters
+//!   are stripped, lengths are bounded, and truncated outputs report `omitted_bytes`.
 
 use crate::config::validate_no_duplicate_json_keys;
 use crate::durability::{durable_sync_dir, durable_sync_file};
@@ -28,12 +28,19 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// The timeout of a server, in seconds, unless its settings name another.
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+/// The longest timeout that a server may set.
 pub const MAX_TIMEOUT_SECONDS: u64 = 300;
+/// The output kept from one call, in bytes, unless the server's settings name another.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 16_384;
+/// The largest output that a server may keep.
 pub const MAX_OUTPUT_BYTES: usize = 262_144;
+/// The maximum number of tools used from one server.
 const MAX_TOOLS_PER_SERVER: usize = 64;
+/// The maximum length of a tool description, in characters.
 const MAX_DESCRIPTION_CHARS: usize = 500;
+/// The protocol version that Skein announces.
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Metadata of one tool discovered from an external MCP server.
@@ -64,16 +71,20 @@ fn default_max_output() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
     pub command: String,
+    /// The arguments passed to the command.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Explicit host environment variable names forwarded to the server (credential-like names are rejected).
+    /// Explicit host environment variable names forwarded to the server (credential-like names are
+    /// rejected).
     #[serde(default)]
     pub env_allow: Vec<String>,
     /// Must be true before Skein will connect to discover or invoke tools.
     #[serde(default)]
     pub approved: bool,
+    /// The time limit for one connection to the server, in seconds.
     #[serde(default = "default_timeout_s")]
     pub timeout_seconds: u64,
+    /// The output kept from one call, in bytes.
     #[serde(default = "default_max_output")]
     pub max_output_bytes: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +95,7 @@ pub struct McpServerConfig {
 }
 
 impl McpServerConfig {
+    /// Check the settings against the documented limits.
     pub fn validate(&self) -> Result<(), String> {
         if self.command.trim().is_empty() {
             return Err("command must not be empty".into());
@@ -112,9 +124,8 @@ impl McpServerConfig {
     }
 }
 
-/// Reject credential-like environment variable names so MCP servers and custom tools cannot exfiltrate keys.
-/// Reject credential-like and runtime-injection environment variable names so MCP servers and custom
-/// tools cannot exfiltrate credentials or override sanitized `PATH`/`HOME`/`TMPDIR`/`LANG`.
+/// Reject credential-like and runtime-injection environment variable names so MCP servers and
+/// custom tools cannot exfiltrate credentials or override sanitized `PATH`/`HOME`/`TMPDIR`/`LANG`.
 pub fn is_forbidden_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if upper.is_empty()
@@ -179,10 +190,12 @@ pub fn is_forbidden_env_name(name: &str) -> bool {
         || FORBIDDEN_SUFFIXES.iter().any(|s| upper.ends_with(s))
 }
 
+/// The directory in which the settings of MCP servers are stored.
 pub fn mcp_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("mcp")
 }
 
+/// The settings file of one server, after checking its name.
 pub fn server_path(config_dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name("mcp server", name)?;
     Ok(mcp_dir(config_dir).join(format!("{name}.json")))
@@ -275,7 +288,8 @@ pub fn remove_server(config_dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Detect untrusted project-local MCP configs (which Skein deliberately ignores and never auto-runs).
+/// Detect untrusted project-local MCP configs (which Skein deliberately ignores and never
+/// auto-runs).
 pub fn detect_ignored_project_configs(here: &Path) -> Vec<String> {
     const CANDIDATES: &[&str] = &[".mcp.json", ".skein/mcp.json", ".skein/mcp"];
     let mut found = Vec::new();
@@ -316,8 +330,8 @@ pub fn parse_model_tool_name(name: &str) -> Option<(&str, &str)> {
 }
 
 /// Build OpenAI-compatible function tool definitions for all approved, role-authorized MCP servers.
-/// Tool descriptions are marked explicitly as untrusted external text, and colliding sanitized names
-/// are deduplicated so providers never receive duplicate function definitions.
+/// Tool descriptions are marked explicitly as untrusted external text, and colliding sanitized
+/// names are deduplicated so providers never receive duplicate function definitions.
 pub fn authorized_tool_schemas(
     config_dir: &Path,
     authorized_servers: &[String],
@@ -361,6 +375,7 @@ pub fn authorized_tool_schemas(
     out
 }
 
+/// The schema itself if it is an object, or an empty object schema otherwise.
 fn sanitize_schema(schema: &Value) -> Value {
     if schema.is_object() {
         schema.clone()
@@ -369,6 +384,7 @@ fn sanitize_schema(schema: &Value) -> Value {
     }
 }
 
+/// Shorten text to at most `max` characters, ending in an ellipsis if it is longer.
 fn truncate_chars(text: &str, max: usize) -> String {
     let mut out = String::new();
     for (count, ch) in text.chars().enumerate() {
@@ -437,8 +453,8 @@ impl ProcessGroupGuard {
     }
 
     /// Close stdin gracefully, wait briefly for leader exit, then unconditionally signal the entire
-    /// process group (`SIGTERM`, then `SIGKILL`), reap the leader, and sweep any `setsid()`-detached
-    /// descendants carrying the session sandbox mark.
+    /// process group (`SIGTERM`, then `SIGKILL`), reap the leader, and sweep any
+    /// `setsid()`-detached descendants carrying the session sandbox mark.
     pub(crate) fn shutdown_and_reap(&mut self) {
         if self.reaped {
             return;
@@ -461,7 +477,8 @@ impl ProcessGroupGuard {
                 }
             }
         }
-        // Always signal the entire process group (even if the leader already exited) to terminate descendants.
+        // Always signal the entire process group (even if the leader already exited) to terminate
+        // descendants.
         unsafe {
             libc::kill(-self.pgid, libc::SIGTERM);
         }
@@ -506,6 +523,7 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+/// Whether the command is a script interpreter that runs a script file.
 fn is_script_interpreter(command: &str) -> bool {
     let base = command.rsplit('/').next().unwrap_or(command);
     matches!(
@@ -558,8 +576,8 @@ fn first_interpreter_script_arg<'a>(command: &str, args: &'a [String]) -> Option
     None
 }
 
-/// Spawn an external command in its own process group with filtered environment, stripped Mach ports,
-/// sandbox mark, and macOS Seatbelt sandbox. Fails closed on platforms without sandboxing.
+/// Spawn an external command in its own process group with filtered environment, stripped Mach
+/// ports, sandbox mark, and macOS Seatbelt sandbox. Fails closed on platforms without sandboxing.
 pub(crate) fn spawn_confined_stdio(
     command: &str,
     args: &[String],
@@ -592,8 +610,9 @@ pub(crate) fn spawn_confined_stdio(
 
     #[cfg(target_os = "macos")]
     {
-        // Grant read-only literal access only to the executable itself and (for script interpreters)
-        // the first positional script-file argument, never arbitrary data-file arguments.
+        // Grant read-only literal access only to the executable itself and (for script
+        // interpreters) the first positional script-file argument, never arbitrary data-file
+        // arguments.
         let mut extra_files = Vec::new();
         let mut allow_file = |candidate: &str| {
             if candidate.contains('/') {
@@ -705,8 +724,8 @@ fn read_bounded_line<R: BufRead>(
 }
 
 struct StdioSession {
-    // Field drop order is load-bearing: `stdin` is declared before `guard` so stdin closes first,
-    // giving the child an EOF signal before `ProcessGroupGuard::drop` terminates the process group.
+    // The field order matters: `stdin` is declared before `guard` so stdin closes first, which
+    // gives the child an EOF signal before `ProcessGroupGuard::drop` terminates the process group.
     stdin: Option<File>,
     guard: ProcessGroupGuard,
     responses: mpsc::Receiver<Result<Value, String>>,
@@ -725,6 +744,7 @@ fn parse_header(line: &str) -> Option<(&str, &str)> {
 }
 
 impl StdioSession {
+    /// Start a server and complete the protocol handshake.
     fn open(
         cfg: &McpServerConfig,
         view: Option<&View>,
@@ -758,8 +778,8 @@ impl StdioSession {
             .take_stderr()
             .ok_or("external MCP server has no stderr")?;
 
-        // Drain stderr continuously so a verbose server cannot deadlock on a full 64 KiB OS pipe buffer.
-        // Keep only a bounded 4 KiB tail for diagnostics on unexpected disconnect.
+        // Drain stderr continuously so a verbose server cannot deadlock on a full 64 KiB OS pipe
+        // buffer. Keep only a bounded 4 KiB tail for diagnostics on unexpected disconnect.
         let (err_tx, err_rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let mut reader = stderr;
@@ -799,8 +819,9 @@ impl StdioSession {
                 if trimmed.is_empty() {
                     continue;
                 }
-                // Support both NDJSON (lines starting with '{') and Content-Length framing with arbitrary
-                // case-insensitive header ordering (e.g., Content-Type before Content-Length).
+                // Support both NDJSON (lines starting with '{') and Content-Length framing with
+                // arbitrary case-insensitive header ordering, for example Content-Type before
+                // Content-Length.
                 if !trimmed.starts_with('{') {
                     if let Some((hdr_name, hdr_val)) = parse_header(trimmed) {
                         let mut content_len: Option<usize> = None;
@@ -945,6 +966,7 @@ impl StdioSession {
         }))
     }
 
+    /// Send a request and wait for its reply, within the deadline.
     fn request(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value, String> {
         if is_cancelled() {
             self.guard.shutdown_and_reap();
@@ -1102,12 +1124,16 @@ pub fn discover_tools(config_dir: &Path, server_name: &str) -> Result<Vec<McpToo
 /// Output returned from one bounded external MCP tool invocation.
 #[derive(Debug, Clone)]
 pub struct McpCallOutput {
+    /// Whether the server reported an error.
     pub is_error: bool,
+    /// The sanitized text of the result.
     pub output: String,
+    /// The number of bytes omitted from the middle of the output.
     pub omitted_bytes: u64,
 }
 
-/// Call one tool on an approved, role-authorized local stdio MCP server with bounded time and output.
+/// Call one tool on an approved, role-authorized local stdio MCP server with bounded time and
+/// output.
 pub fn call_tool(
     config_dir: &Path,
     server_name: &str,
@@ -1159,6 +1185,7 @@ pub fn call_tool(
     })
 }
 
+/// The text of a tool result, with items that hold no text described instead.
 fn extract_mcp_text(result: &Value) -> String {
     if let Some(content) = result["content"].as_array() {
         let mut parts = Vec::new();

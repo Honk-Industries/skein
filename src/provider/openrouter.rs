@@ -30,6 +30,7 @@ pub fn explain_restriction(route: &RouteConfig, said: &str) -> &'static str {
     }
 }
 
+/// The error for a rejected key, with the command that replaces the default key.
 pub(super) fn key_refused(file: &str, said: &str) -> String {
     match file.ends_with("/.config/skein/openrouter.key") {
         true => {
@@ -39,10 +40,11 @@ pub(super) fn key_refused(file: &str, said: &str) -> String {
     }
 }
 
-/// The cost of a rejected request. OpenRouter does not charge when no response was started (see "Zero
-/// Completion Insurance" in its documentation). HTTP 408, 429, and 5xx errors other than 503 may have
-/// started a response or incurred a charge (OpenRouter documents exceptional billed 429 and partial-output
-/// failover paths), so without proof of no charge Skein classifies them as unknown and does not auto-retry.
+/// The cost of a rejected request. OpenRouter does not charge when no response was started (see
+/// "Zero Completion Insurance" in its documentation). HTTP 408, 429, and 5xx errors other than 503
+/// may have started a response or incurred a charge (OpenRouter documents exceptional billed 429
+/// and partial-output failover paths), so without proof of no charge Skein classifies them as
+/// unknown and does not retry them automatically.
 pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
     let no_response_started =
         status == 503 || ((400..500).contains(&status) && !matches!(status, 408 | 429));
@@ -54,10 +56,10 @@ pub fn refused_cost(route: &RouteConfig, status: u16) -> BillingOutcome {
     }
 }
 
-/// Identifies Skein's requests in the user's OpenRouter statistics. OpenRouter requires a URL for this, and
-/// the one used here doesn't resolve. `hidden` requests that no public page is created. OpenRouter creates
-/// one anyway once several accounts use the same name; it then shows Skein's total usage, but not that of
-/// individual users.
+/// Identifies Skein's requests in the user's OpenRouter statistics. OpenRouter requires a URL for
+/// this, and the one used here does not resolve. `hidden` requests that no public page is created.
+/// OpenRouter creates one anyway once several accounts use the same name; it then shows Skein's
+/// total usage, but not that of individual users.
 pub fn attribution(route: &RouteConfig) -> &'static [(&'static str, &'static str)] {
     match route.is_openrouter() {
         true => &[
@@ -69,8 +71,8 @@ pub fn attribution(route: &RouteConfig) -> &'static [(&'static str, &'static str
     }
 }
 
-/// Convert a price per token to a price per million tokens, rounded to six decimal places. Used only for
-/// display.
+/// Convert a price per token to a price per million tokens, rounded to six decimal places. Used
+/// only for display.
 fn per_million(price: &Value) -> Option<String> {
     let millionths = picos(price.as_str()?)?;
     let part = format!("{:06}", millionths % 1_000_000);
@@ -83,11 +85,14 @@ fn per_million(price: &Value) -> Option<String> {
 
 /// A model at OpenRouter, with its providers.
 pub struct Listed {
+    /// Every provider of the model, as reported.
     pub all: Vec<Value>,
+    /// The effort levels that the model supports.
     pub efforts: Vec<String>,
 }
 
 impl Listed {
+    /// Look up a model, its providers and the effort levels that it supports.
     pub fn find(base: &str, model: &str) -> Result<Self, String> {
         let valid_character = |byte: u8| byte.is_ascii_alphanumeric() || b"-._:/".contains(&byte);
         let valid_name = model.bytes().all(valid_character)
@@ -124,13 +129,14 @@ impl Listed {
         })
     }
 
+    /// The provider entry with this tag.
     pub fn by(&self, tag: &str) -> Option<&Value> {
         self.all.iter().find(|entry| entry["tag"] == tag)
     }
 }
 
-/// The models at OpenRouter whose names contain all of these words, newest first. The entire public list is
-/// requested, so the search terms are not sent.
+/// The models at OpenRouter whose names contain all of these words, newest first. The entire public
+/// list is requested, so the search terms are not sent.
 pub fn find_models(base: &str, words: &str) -> Result<Vec<(String, String)>, String> {
     let response =
         get_public_json(&format!("{base}/models"))?.ok_or("OpenRouter returned no model list")?;
@@ -176,6 +182,8 @@ pub fn find_models(base: &str, words: &str) -> Result<Vec<(String, String)>, Str
     Ok(summaries)
 }
 
+/// The prices of one provider, including conditional prices, converted to dollars per million
+/// tokens.
 pub fn price(served: &Value, checked_on: &str) -> Result<PriceConfig, String> {
     let pricing = &served["pricing"];
     let missing = || format!("can't read its price: {pricing}");
@@ -190,7 +198,8 @@ pub fn price(served: &Value, checked_on: &str) -> Result<PriceConfig, String> {
         checked_on: checked_on.to_string(),
         ..PriceConfig::default()
     };
-    // The list contains an entry for every hour of the week. Keep only prices that differ, and each price once.
+    // The list contains an entry for every hour of the week. Keep only prices that differ, and each
+    // price once.
     let overrides = match pricing["overrides"].as_array() {
         Some(overrides) => overrides,
         None => return Ok(result),
@@ -279,6 +288,7 @@ pub fn price(served: &Value, checked_on: &str) -> Result<PriceConfig, String> {
     Ok(result)
 }
 
+/// The smallest context limit that the provider reports.
 pub fn context_size(served: &Value) -> Option<u64> {
     let total = served["context_length"].as_u64();
     let prompt_limit = served["max_prompt_tokens"].as_u64();
@@ -335,8 +345,11 @@ pub fn account(config: &Path) -> (String, Value) {
 }
 
 /// The choices for a new metered OpenRouter route.
+/// The choices that the user made for a new metered OpenRouter route.
 pub struct MeteredRouteOptions<'a> {
+    /// The reasoning effort to store, if the user chose one.
     pub effort: Option<&'a str>,
+    /// The service tier to store, if the user chose one.
     pub tier: Option<&'a str>,
     pub checked_on: &'a str,
 }
@@ -360,7 +373,7 @@ pub fn build_metered_route(
         "provider_only": [tag], "expected_response_provider": served["provider_name"],
         "credential_file": key, "timeout_seconds": 600, "request": default_request_fields()});
     match tier {
-        // The list doesn't contain prices for other tiers, and the standard price would be wrong.
+        // The list does not contain prices for other tiers, and the standard price would be wrong.
         Some(tier) => route["service_tier"] = json!(tier),
         None => route["price"] = json!(price(served, checked_on)?),
     }
@@ -373,7 +386,8 @@ pub fn build_metered_route(
     if let Some(e) = effort {
         route["reasoning_effort"] = json!(e);
     }
-    // Caching has to be requested only for Claude models. Other providers do it automatically or not at all.
+    // Caching has to be requested only for Claude models. Other providers do it automatically or
+    // not at all.
     if model.starts_with("anthropic/") {
         route["prompt_cache"] = json!(true);
     }
@@ -429,6 +443,7 @@ pub fn validate_pinned_provider(route: &RouteConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the address belongs to OpenRouter.
 pub fn is_openrouter_url(url: &str) -> bool {
     let host = crate::config::host(url);
     host == "openrouter.ai" || host.ends_with(".openrouter.ai")

@@ -1,5 +1,5 @@
-//! The OpenAI Responses API as available with a ChatGPT subscription: streaming only, without storage by the
-//! provider, and with the complete history in every request.
+//! The OpenAI Responses API as available with a ChatGPT subscription: streaming only, without
+//! storage by the provider, and with the complete history in every request.
 
 use super::chatgpt_auth;
 use super::http::{get_json, keep_first, optional_str, parse_tool_calls_value, reply_object};
@@ -49,8 +49,8 @@ pub fn validate_subscription_route(route: &RouteConfig) -> Result<(), String> {
 /// With a subscription, this API accepts function tools only within a namespace.
 const NAMESPACE: &str = "skein";
 
-/// The models that ChatGPT offers for the user's subscription. No message is sent to a model. An expired sign-in
-/// is renewed first.
+/// The models that ChatGPT offers for the user's subscription. No message is sent to a model. An
+/// expired sign-in is renewed first.
 pub fn offered_models(base_url: &str, sign_in: &str) -> Result<Vec<OfferedModel>, String> {
     // Checked before the sign-in is read.
     let token_url = chatgpt_auth::token_url(base_url)?;
@@ -89,8 +89,8 @@ fn message(role: &str, text: &str) -> Value {
     json!({"type": "message", "role": role, "content": text})
 }
 
-/// Convert the history to input items. A response, including its reasoning, is returned unchanged, but only
-/// to the model that generated it. Other models receive its text and tool calls.
+/// Convert the history to input items. A response, including its reasoning, is returned unchanged,
+/// but only to the model that generated it. Other models receive its text and tool calls.
 pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> {
     // Newer models cache developer messages but not `instructions`.
     let mut out: Vec<Value> = system
@@ -136,9 +136,9 @@ pub fn input(system: Option<&str>, model: &Value, turns: &[Turn]) -> Vec<Value> 
     out
 }
 
-/// Parse a complete stream. Only `response.completed` indicates success, and later events must not contradict
-/// it. If the stream has no final event, the result is unknown. A connection error after the final event is
-/// ignored.
+/// Parse a complete stream. Only `response.completed` indicates success, and later events must not
+/// contradict it. If the stream has no final event, the result is unknown. A connection error after
+/// the final event is ignored.
 pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
     let mut reply = ModelReply::without_reply(
         ReplyStatus::Incomplete,
@@ -174,6 +174,7 @@ pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
     reply
 }
 
+/// Apply one stream event to the reply. An invalid event fails the response.
 fn event(
     ev: &Value,
     reply: &mut ModelReply,
@@ -183,7 +184,8 @@ fn event(
     let response = &ev["response"];
     keep_first(&mut reply.response_model, &response["model"], "model")?;
     keep_first(&mut reply.response_id, &response["id"], "response id")?;
-    // The last value is used. The tier isn't recorded, because subscriptions always report `default`.
+    // The last value is used. The tier is not recorded, because subscriptions always report
+    // `default`.
     if let Some(effort) = response["reasoning"]["effort"].as_str() {
         reply.response_effort = Some(effort.to_string());
     }
@@ -221,7 +223,8 @@ fn event(
             if reply.status == ReplyStatus::Completed {
                 return Err("invalid response: it contains two final events".to_string());
             }
-            // The items are sent twice, as separate events and in the final event. Both must be valid.
+            // The items are sent twice, as separate events and in the final event. Both must be
+            // valid.
             take_output(reply, std::mem::take(items))?;
             if let Some(all) = response["output"].as_array().filter(|a| !a.is_empty()) {
                 take_output(reply, all.clone())?;
@@ -238,6 +241,8 @@ fn event(
     Ok(())
 }
 
+/// Collect the text and tool calls of the final output items, and keep the items for the next
+/// request to the same model.
 fn take_output(reply: &mut ModelReply, output: Vec<Value>) -> Result<(), String> {
     let (mut texts, mut calls) = (Vec::new(), Vec::new());
     for item in &output {
@@ -294,6 +299,7 @@ pub fn explain_http(status: u16, raw: &str) -> String {
     }
 }
 
+/// The action for a rejected sign-in or a missing permission.
 const SIGN_IN: &str =
     "OpenAI rejected the sign-in or its permissions; sign in again with: skein login chatgpt, and \
                        allow use of the subscription";
@@ -301,6 +307,7 @@ const TEMPORARY: &str =
     "OpenAI was unable to check the subscription. This is a temporary error and doesn't mean that a limit was \
                          reached. You can try again";
 
+/// The reason for a failed response, with an action that the user can take when there is one.
 fn explain(error: &Value) -> String {
     let code = error["code"].as_str().unwrap_or("no code");
     let text: String = error["message"]

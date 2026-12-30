@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The maximum size of a response.
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The client settings that every provider request shares: no redirects, no proxy taken from the
+/// environment, and a resolver that does not call `getaddrinfo`, which loads system frameworks.
 fn base_agent_builder() -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
         .resolver(crate::dns::resolve_netloc)
@@ -19,8 +21,8 @@ fn base_agent_builder() -> ureq::AgentBuilder {
         .try_proxy_from_env(false)
 }
 
-/// Shared HTTP client with TCP connection pooling for idempotent `GET` requests (catalogs,
-/// price lists, model lists), where `ureq` safely retries a recycled socket closed by the peer.
+/// Shared HTTP client with TCP connection pooling for idempotent `GET` requests (catalogs, price
+/// lists, model lists), where `ureq` safely retries a recycled socket closed by the peer.
 fn get_client() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -32,21 +34,25 @@ fn get_client() -> &'static ureq::Agent {
 }
 
 /// Shared HTTP client for non-idempotent `POST` requests (model inference, OAuth token renewal).
-/// Reuses the `rustls::ClientConfig`, root certificate store, TLS session resumption cache, and
-/// macOS DNS-SD resolver across requests, while disabling idle socket pooling (`max_idle_connections(0)`)
-/// so `ureq 2.12`'s `peek()` `ECONNRESET` -> `ErrorKind::Io` behavior or half-closed idle sockets
-/// cannot misclassify an unsent `POST` as `BillingOutcome::Unknown` or lock out sign-in renewal.
+/// Reuses the `rustls::ClientConfig`, root certificate store, TLS session resumption cache and
+/// macOS DNS-SD resolver across requests, while disabling idle socket pooling
+/// (`max_idle_connections(0)`).
+///
+/// Without pooling, `ureq 2.12` cannot report a recycled socket as an `ECONNRESET`
+/// (`ErrorKind::Io`) or leave a half-closed idle socket. Either would misclassify an unsent `POST`
+/// as `BillingOutcome::Unknown` or lock out sign-in renewal.
 pub(super) fn client() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| base_agent_builder().max_idle_connections(0).build())
 }
 
-/// Retrieve public JSON without a key. `None` if it doesn't exist.
+/// Retrieve public JSON without a key. `None` if the document does not exist.
 pub fn get_public_json(url: &str) -> Result<Option<Value>, String> {
     get_json(url, None)
 }
 
-/// Request a JSON document, with an access token if one is given. `None`: it doesn't exist.
+/// Request a JSON document, with an access token if one is given. `None`: the document does not
+/// exist.
 pub(super) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, String> {
     let mut asked = get_client()
         .get(url)
@@ -78,15 +84,15 @@ pub(super) fn get_json(url: &str, token: Option<&str>) -> Result<Option<Value>, 
         .map_err(|e| format!("failed to retrieve {url}: {e}"))
 }
 
-/// The delay in seconds requested by a busy provider, or 0 if it didn't specify one. `None` if this is a
-/// different error or the provider indicates that a retry won't help.
+/// The delay in seconds requested by a busy provider, or 0 if the provider did not specify one.
+/// `None` if this is a different error or the provider indicates that a retry will not help.
 pub(super) fn retry_delay(status: u16, resp: &ureq::Response) -> Option<u64> {
     if !matches!(status, 429 | 503) || resp.header("x-should-retry") == Some("false") {
         return None;
     }
     const YEAR: f64 = 31_536_000.0;
     let read = |s: &str| s.trim().parse::<f64>().ok().filter(|n| *n >= 0.0);
-    // If the value is a date or can't be parsed, don't retry.
+    // If the value is a date or cannot be parsed, no retry is attempted.
     let after = match resp.header("retry-after") {
         Some(s) => Some(read(s)?.max(1.0)),
         None => None,
@@ -151,11 +157,12 @@ pub(super) fn connection_error(url: &str, transport: &ureq::Transport) -> String
     }
 }
 
-/// Whether a response contains the API key. Providers sometimes include it, usually in an error message, and
-/// it must never be stored. This protects against mistakes. It can't stop a malicious provider, which already
-/// has the key and could encode it. The parsed fields are checked, in which chunks have been joined, and the
-/// body or each event of a stream after decoding escapes. A key contains no characters that JSON escapes, so
-/// a plain search is sufficient. A truncated response may end in the middle of the key.
+/// Whether a response contains the API key. Providers sometimes include it, usually in an error
+/// message, and it must never be stored. This protects against mistakes. It cannot stop a malicious
+/// provider, which already has the key and could encode it. The parsed fields are checked, in which
+/// chunks have been joined, and the body or each event of a stream after decoding escapes. A key
+/// contains no characters that JSON escapes, so a plain search is sufficient. A truncated response
+/// may end in the middle of the key.
 pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
     let cut = |s: &str| begun(s.trim_end(), key) > 0;
     fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
@@ -216,6 +223,7 @@ pub(super) fn read_reply(
     (String::from_utf8_lossy(&raw).into_owned(), cut)
 }
 
+/// The tool calls of a response. A repeated ID or anything that is not a function call is an error.
 pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<ToolCall>, String> {
     let Some(v) = raw_calls else {
         return Ok(Vec::new());
@@ -276,8 +284,8 @@ pub(crate) fn parse_tool_calls_value(raw_calls: Option<&Value>) -> Result<Vec<To
     Ok(out)
 }
 
-// Preserve the decimal number as sent. Conversion to f64 could turn an amount with more than 12 decimal
-// places into one that appears exact.
+// Preserve the decimal number as sent. Conversion to f64 could turn an amount with more than 12
+// decimal places into one that appears exact.
 pub(crate) fn reply_object(raw: &str) -> Result<Value, String> {
     #[derive(Deserialize)]
     struct Envelope<'a> {

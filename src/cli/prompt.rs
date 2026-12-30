@@ -5,12 +5,15 @@ use super::output::write_stdout;
 use super::threads::is_interactive;
 use std::io::{BufRead, IsTerminal};
 
-/// Ask for confirmation. Only an explicit yes counts, and input typed before the question was shown is
-/// discarded. Without a terminal, the answer is no.
+/// Ask for confirmation. Only an explicit yes counts, and input typed before the question was shown
+/// is discarded. Without a terminal, the answer is no.
 pub(crate) fn ask_to_confirm(question: &str) -> Result<bool, Fail> {
     if !is_interactive() {
         return Ok(false);
     }
+    // SAFETY: `is_interactive` has established that standard input is a terminal, and `tcflush`
+    // requires only an open descriptor. Its result is ignored, because input typed before the
+    // question was shown is discarded whether or not the flush succeeds.
     unsafe { libc::tcflush(0, libc::TCIFLUSH) };
     write_stdout(&format!("{question} [y/N] "))?;
     let mut line = Vec::new();
@@ -60,8 +63,8 @@ fn hidden(prompt: &str) -> Result<String, Fail> {
         .to_string())
 }
 
-/// Read a line from the terminal without echo, on systems that lack `readpassphrase`. Ctrl-C ends the input
-/// like Enter, and other signals are blocked until echo has been restored.
+/// Read a line from the terminal without echo, on systems that lack `readpassphrase`. Ctrl-C ends
+/// the input like Enter, and other signals are blocked until echo has been restored.
 #[cfg(target_os = "linux")]
 fn hidden(prompt: &str) -> Result<String, Fail> {
     let bad = |e: std::io::Error| Fail::from(format!("read the key: {e}"));

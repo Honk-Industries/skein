@@ -1,9 +1,9 @@
 //! The run loop: determine the next step from the journal, perform it and record the result.
 //!
-//! Every model call follows the same sequence: record the intent, send the request once, record the receipt.
-//! Skein never repeats an action on its own, except that a request is retried if the provider reported being
-//! busy. A failure either ends the run or is returned to the model as a result. The thread can always be
-//! continued.
+//! Every model call follows the same sequence: record the intent, send the request once, record the
+//! receipt. Skein never repeats an action on its own, except that a request is retried if the
+//! provider reported being busy. A failure either ends the run or is returned to the model as a
+//! result. The thread can always be continued.
 
 use crate::changes;
 use crate::config::{validate_no_duplicate_json_keys, Billing};
@@ -62,6 +62,7 @@ impl CrashStep {
     }
 }
 
+/// What one run of the engine produced.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunOutcome {
     pub op_id: String,
@@ -106,10 +107,12 @@ impl CancelBoundary {
     }
 }
 
+/// A number followed by a noun, with a plural `s` unless the number is one.
 pub fn counted(n: u64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
+/// The time that remains in the turn, or an error if the limit has been reached.
 fn check_wall_remaining(start: Instant, max_wall: Duration) -> Result<Duration, String> {
     let elapsed = start.elapsed();
     if elapsed >= max_wall {
@@ -121,6 +124,7 @@ fn check_wall_remaining(start: Instant, max_wall: Duration) -> Result<Duration, 
     Ok(max_wall - elapsed)
 }
 
+/// Stop if the user cancelled, or if a test asked for this boundary to fail.
 fn check_cancel(current: CancelBoundary, hook: CancelBoundary, stage: &str) -> Result<(), String> {
     if is_cancelled() || hook == current {
         return Err(format!("cancelled_at_safe_boundary:{stage}"));
@@ -163,14 +167,16 @@ fn stopped(error: String) -> Ended {
     }
 }
 
+/// One model call that produced a reply, with the request that was sent.
 struct Step {
     reply: ModelReply,
     request_bytes: usize,
     request_sha256: String,
 }
 
-/// Record the next message that arrived during the turn. `done` includes messages queued for after the turn.
-/// Duplicates are detected here, because only the process that holds the lock sees all messages.
+/// Record the next message that arrived during the turn. `done` includes messages queued for after
+/// the turn. Duplicates are detected here, because only the process that holds the lock sees all
+/// messages.
 fn record_next_message(
     journal: &mut Journal,
     beside: Option<&Path>,
@@ -224,9 +230,9 @@ struct Call<'a> {
     live: Option<&'a Arc<PosixLock>>,
     /// Whether a stop request takes effect without waiting for the response.
     prompt_stop: bool,
-    /// The number of consecutive busy responses, or `None` if retries are not allowed, and the deadline of
-    /// the turn.
+    /// The number of consecutive busy responses, or `None` if retries are not allowed.
     busy: Option<usize>,
+    /// The deadline of the turn.
     over: Option<Instant>,
     /// Whether this is the last request of the turn, in which the model is told to answer.
     last: bool,
@@ -238,9 +244,11 @@ struct Call<'a> {
 const RETRY_DELAYS: [u64; 3] = [2, 5, 15];
 /// If a provider requests a longer delay than this, in seconds, the turn ends.
 const MAX_RETRY_DELAY: u64 = 60;
-/// The time in seconds that must remain after the delay, or the route's timeout if that is shorter.
+/// The time in seconds that must remain after the delay ends, or the route's timeout if that is
+/// shorter.
 const MIN_TIME_AFTER_DELAY: u64 = 30;
 
+/// Sleep for the retry delay, and stop early if the user stops the thread.
 fn wait_before_retry(seconds: u64) -> Result<(), Ended> {
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
@@ -331,8 +339,8 @@ fn call_model(
         outcome: Outcome::Model(Box::new(reply.clone())),
     };
 
-    // A higher cost for a single request is assumed to be an error in the response, so the cost is recorded
-    // as unknown.
+    // A higher cost for a single request is assumed to be an error in the response, so the cost is
+    // recorded as unknown.
     let sane = PicoUsd::parse_decimal_str("1000.00", false).ok();
     let request_bytes = body.len();
     let mut text = Live::begin(live, id, api_key, api);
@@ -356,8 +364,8 @@ fn call_model(
         trigger_sigkill();
     }
 
-    // An incomplete response from a model whose earlier responses were all free of charge is also counted as
-    // free.
+    // An incomplete response from a model whose earlier responses were all free of charge is also
+    // counted as free.
     let bare = reply.status == ReplyStatus::Refused || reply.raw.is_empty();
     if let BillingOutcome::Unknown {
         reason,
@@ -485,8 +493,8 @@ struct ExecArgs {
     command: String,
 }
 
-/// Run one shell command in the view. A failing command is an ordinary result, not an error. Also returns a
-/// notice if its changes need the user's attention.
+/// Run one shell command in the view. A failing command is an ordinary result, not an error. Also
+/// returns a notice if its changes need the user's attention.
 fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option<String>) {
     let refuse = |ran: bool, error: String| {
         (
@@ -557,6 +565,7 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
     )
 }
 
+/// The identifier of the `n`th sign-in renewal of this operation.
 fn renewal_id(op_id: &str, n: u32) -> String {
     if n > 1 {
         format!("{op_id}-renewal{n}")
@@ -595,18 +604,19 @@ fn renew_sign_in(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAction<'a> {
     Say(&'a str),
-    /// Continue from the last record and repeat a request that has no response. Only the user can decide
-    /// this.
+    /// Continue from the last record and repeat a request that has no response. Only the user can
+    /// decide this.
     Resend,
 }
 
 /// Optional parameters of a run.
 #[derive(Default)]
 pub struct RunOptions<'a> {
-    /// The directory for anchors, which are used to detect copies of a thread. Required for stored threads.
+    /// The directory for anchors, which are used to detect copies of a thread. Required for stored
+    /// threads.
     pub anchors: Option<&'a Path>,
     pub role: Option<&'a str>,
-    /// The user accepts earlier costs that can't be estimated, for this run only.
+    /// The user accepts earlier costs that cannot be estimated, for this run only.
     pub accept_unknown_cost: bool,
     pub watch: Option<Watch>,
     /// The new terms of the thread, and its terms at the time they were determined.
@@ -617,15 +627,16 @@ pub struct RunOptions<'a> {
     pub pictures: Vec<Picture>,
     /// The number of records when the request was made, used to detect duplicates.
     pub after: Option<u64>,
-    /// Subagents requested by the user together with `RunAction::Say`. They run before the model is asked, so the
-    /// model can't skip them.
+    /// Subagents requested by the user together with `RunAction::Say`. They run before the model is
+    /// asked, so the model cannot skip them.
     pub with: Vec<String>,
     /// For web subagents: the addresses from the user's messages in the lead's thread.
     pub offers: Vec<String>,
-    /// Allow other processes to follow and stop this run, and don't wait for a response after a stop. The
-    /// lock is stored here, so that it is held across turns.
+    /// Allow other processes to follow and stop this run, and do not wait for a response after a
+    /// stop. The lock is stored here, so that it is held across turns.
     pub live: Option<&'a OnceCell<Arc<PosixLock>>>,
-    /// Redirect standard error to the thread's private `worker.err` once the `live` lock is acquired.
+    /// Redirect standard error to the thread's private `worker.err` once the `live` lock is
+    /// acquired.
     pub capture_stderr: bool,
 }
 
@@ -652,10 +663,10 @@ pub fn execute(
         (Some(_), None) => return Err("a stored thread requires an anchor directory".to_string()),
         (None, _) => None,
     };
-    // Web subagents use a directory with their downloaded pages instead of the user's files.
-    // Drop order is load-bearing: `folder` must drop before `page_cache` (reverse declaration order)
-    // so the private temp directory is removed while the shared `web/` lock is still held, before
-    // `PageCache::drop` sweeps `web/`.
+    // Web subagents use a directory with their downloaded pages instead of the user's files. The
+    // declaration order matters: `folder` must drop before `page_cache` (drop order is the reverse
+    // of the declaration order), so the private temporary directory is removed while the shared
+    // `web/` lock is still held, before `PageCache::drop` sweeps `web/`.
     let mut page_cache = None;
     let mut folder = None;
     if cfg.pages.is_some() {
@@ -740,8 +751,8 @@ pub fn execute(
         cancel_at,
         "before_first_request",
     )?;
-    // A sign-in token has to remain valid for one request, not for the whole turn, which can exceed its
-    // lifetime.
+    // A sign-in token has to remain valid for one request, not for the whole turn, which can exceed
+    // its lifetime.
     let one_request = Duration::from_secs(cfg.route.timeout_seconds).min(max_wall);
     let sign_in = cfg
         .route
@@ -768,9 +779,10 @@ pub fn execute(
         offers,
         ..
     } = extras;
-    // Acquire the `live` lock before opening the journal, and keep the owning `Arc<File>` in the caller's
-    // `OnceCell` so it outlives the local `journal` (`writer.lock`). Otherwise a follower or `ask_to_stop`
-    // could observe `writer.lock` held with no `live` holder and fail to stop the worker.
+    // Acquire the `live` lock before opening the journal, and keep the owning `Arc<File>` in the
+    // caller's `OnceCell` so it outlives the local `journal` (`writer.lock`). Otherwise a follower
+    // or `ask_to_stop` could observe `writer.lock` held with no `live` holder and fail to stop the
+    // worker.
     let attended = live.is_some();
     let live = match (live, stored_thread) {
         (Some(kept), Some((dir, _))) => {
@@ -837,7 +849,8 @@ pub fn execute(
             }
             // Record earlier unread messages first, in their original order.
             while record_next_message(&mut journal, beside, false)? {}
-            // These can include the current message, if a previous worker was killed before reading it.
+            // The unread messages can include the current message, if a previous worker was killed
+            // before reading it.
             let words = (text, piped.as_deref(), pictures.as_slice());
             if !with.is_empty() || !after.is_some_and(|a| journal.thread().has_said(a, words)) {
                 let by = by.or(Some(Speaker::Owner));
@@ -919,8 +932,8 @@ pub fn execute(
         // Time reserved for the answer. Commands and subagents must end before that.
         let reserve = (max_wall / 5).min(MAX_ANSWER_TIME);
         let mut answer_now = false;
-        // Whether the model requested a command after being told to answer. One request is reserved for
-        // repeating the instruction.
+        // Whether the model requested a command after being told to answer. One request is reserved
+        // for repeating the instruction.
         let mut ignored_instruction = false;
         let spare = u32::from(max_requests > 2);
         let send = thread_dir
@@ -1013,7 +1026,8 @@ pub fn execute(
                             )
                             .map_err(limit)?;
                     }
-                    // Without tools, the only possible result is an answer, so retries don't count.
+                    // Without tools, the only possible result is an answer, so retries do not
+                    // count.
                     if requests >= max_requests && (with_tools || busy == 0) {
                         return Err(limit(format!(
                             "request_limit_exceeded: the role allows {} for one turn (max_requests in its file)",
@@ -1022,8 +1036,8 @@ pub fn execute(
                     }
                     check_wall_remaining(start, max_wall).map_err(limit)?;
                     while record_next_message(&mut journal, beside, false)? {
-                        // There is more new content than the tool results it is waiting for, so the whole
-                        // conversation has to be sent again.
+                        // There is more new content than the tool results that the Claude Code
+                        // process is waiting for, so the whole conversation has to be sent again.
                         claude = None;
                     }
                     if let Some(kept) = output_to_omit(cfg, &journal) {
@@ -1108,8 +1122,8 @@ pub fn execute(
                         if crash_step == CrashStep::AfterToolIntentBeforeExec {
                             trigger_sigkill();
                         }
-                        // The run time of the command only, without waiting for other threads or copying
-                        // files for undo.
+                        // The run time of the command only, without waiting for other threads or
+                        // copying files for undo.
                         let mut took = Duration::ZERO;
                         let was_delegate = call.function.name == subagents::NAME;
                         let refuse = |error: String| {
@@ -1224,8 +1238,8 @@ pub fn execute(
                                     if page_cache.is_none()
                                         && jobs.iter().any(|e| e.web || e.search)
                                     {
-                                        // Kept until the end of the turn, so that later subagents can reuse the
-                                        // pages.
+                                        // Kept until the end of the turn, so that later subagents
+                                        // can reuse the pages.
                                         page_cache = Some(Arc::new(PageCache::open(dir)?));
                                     }
                                     let max_concurrency = limits.max_subagent_concurrency as usize;
@@ -1238,8 +1252,8 @@ pub fn execute(
                                         searches += sent;
                                         (done, None)
                                     };
-                                    // Changes made by a subagent are recorded here as well, like those of a
-                                    // command.
+                                    // Changes made by a subagent are recorded here as well, like
+                                    // those of a command.
                                     let done = match view
                                         .as_ref()
                                         .filter(|_| jobs.iter().any(|e| e.changes))
@@ -1277,7 +1291,8 @@ pub fn execute(
                             ) {
                                 Ok(ask_record) => {
                                     journal.append(ask_record)?;
-                                    // Pause immediately without running later tool calls until `skein answer` resumes.
+                                    // Pause immediately without running later tool calls until
+                                    // `skein answer` resumes.
                                     continue 'run;
                                 }
                                 Err(error) => refuse(error),
@@ -1415,8 +1430,8 @@ pub fn execute(
                             }
                         }
                         if let Some(error) = unsent {
-                            // The user asked for the answers of these subagents, so the model is not asked
-                            // without them.
+                            // The user asked for the answers of these subagents, so the model is
+                            // not asked without them.
                             let why = if attended && is_cancelled() {
                                 Why::Stopped
                             } else {
@@ -1425,7 +1440,8 @@ pub fn execute(
                             return Err(Ended { why, error });
                         }
                     }
-                    // A third request would only add cost, and an answer that arrives too late is useless.
+                    // A third request would only add cost, and an answer that arrives too late is
+                    // useless.
                     let late = answer_now && max_wall.saturating_sub(start.elapsed()) < reserve / 2;
                     if (ignored_instruction || late) && requests < max_requests {
                         return Err(limit(crate::prompts::errors::wall_time_exceeded_no_answer(
@@ -1439,7 +1455,7 @@ pub fn execute(
     };
     let done = run();
     done.map_err(|Ended { why, error }| {
-        // If the response itself contains the reason for the failure, it isn't recorded twice.
+        // If the response itself contains the reason for the failure, it is not recorded twice.
         let already_recorded = why == Why::Failed
             && matches!(
                 journal.thread().records.last(),
@@ -1456,7 +1472,8 @@ pub fn execute(
                 Why::Stopped => crate::prompts::errors::EXEC_STOPPED.to_string(),
                 _ => error.clone(),
             };
-            // If this can't be written either, the thread is shown as interrupted, which is correct.
+            // If this cannot be written either, the thread is shown as interrupted, which is
+            // correct.
             let _ = journal.append(Record::End { why, detail });
         }
         error
@@ -1474,9 +1491,10 @@ fn with_note(result: &str) -> String {
     }
 }
 
-/// Whether older command output should be omitted now, and which output to keep. For the user's threads, only
-/// if the route is configured for it; subagents always do it, because no user is present to free up context.
-/// Done in few large steps, because each one invalidates part of the provider's cache.
+/// Whether older command output should be omitted now, and which output to keep. For the user's
+/// threads, only if the route is configured for it; subagents do it when the route reports its
+/// context size, because no user is present to free up context. Done in few large steps, because
+/// each one invalidates part of the provider's cache.
 fn output_to_omit(cfg: &RunConfig, journal: &Journal) -> Option<journal::Newest> {
     let own = || {
         cfg.route

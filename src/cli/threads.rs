@@ -19,7 +19,8 @@ pub fn is_interactive() -> bool {
 pub struct ThreadLocation {
     /// Empty for a thread without a role.
     pub role: String,
-    /// For a subagent thread, the role directory of its lead (used for `lead_role:lead/subagent` resolution).
+    /// For a subagent thread, the role directory of its lead, used for `lead_role:lead/subagent`
+    /// resolution.
     pub lead_role: Option<String>,
     pub name: String,
     pub dir: PathBuf,
@@ -42,7 +43,8 @@ pub fn quote_argument(word: &str) -> String {
 }
 
 impl ThreadLocation {
-    /// Count top-level thread names once in O(N) so display-name formatting for N threads is O(N) instead of O(N^2).
+    /// Count top-level thread names once in O(N), so that display-name formatting for N threads is
+    /// O(N) instead of O(N^2).
     pub(super) fn top_name_counts(
         locations: &[ThreadLocation],
     ) -> std::collections::HashMap<&str, usize> {
@@ -55,6 +57,7 @@ impl ThreadLocation {
         counts
     }
 
+    /// Prefix the name with its role when another stored thread has the same top-level name.
     fn format_display_name(&self, count: usize) -> String {
         if count <= 1 {
             self.name.clone()
@@ -85,8 +88,8 @@ impl ThreadLocation {
         Ok(self.display_name_among(&locations))
     }
 
-    /// Resolve the thread's unambiguous CLI argument (explicit path or display name among `locations`),
-    /// quoting it for a shell if it contains special characters.
+    /// Resolve the thread's unambiguous CLI argument (explicit path or display name among
+    /// `locations`), quoting it for a shell if it contains special characters.
     pub fn resolve_thread_argument(&self, locations: &[ThreadLocation]) -> String {
         let word = match &self.path {
             Some(path) => path.clone(),
@@ -116,7 +119,8 @@ fn directory_names(dir: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-        // Use d_type from getdirentries (zero extra stat syscalls on APFS/macOS), falling back only for symlinks.
+        // Use d_type from getdirentries (zero extra stat syscalls on APFS/macOS), falling back only
+        // for symlinks.
         let is_dir = match entry.file_type() {
             Ok(ft) if ft.is_dir() => true,
             Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
@@ -135,8 +139,8 @@ fn directory_names(dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// All stored threads, each followed by its subagents, which are named `lead/subagent`. Directories without a
-/// journal are skipped.
+/// All stored threads, each followed by its subagents, which are named `lead/subagent`. Directories
+/// without a journal are skipped.
 pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
     let root = state_folder()?.join("threads");
     let mut locations = Vec::new();
@@ -202,6 +206,8 @@ fn stored_location(dir: &Path, threads_root: &Path) -> Option<ThreadLocation> {
                 lead_dir: None,
             })
         }
+        // Subagents are stored in the lead's `helpers` directory, a name kept from when subagents
+        // were called helpers.
         [lead_role, lead_name, "helpers", sub_name]
             if check_name("name", lead_role).is_ok()
                 && check_name("name", lead_name).is_ok()
@@ -226,7 +232,8 @@ fn stored_location(dir: &Path, threads_root: &Path) -> Option<ThreadLocation> {
     }
 }
 
-/// Resolve an explicit directory path to a `ThreadLocation` in O(1) without scanning all stored threads.
+/// Resolve an explicit directory path to a `ThreadLocation` in O(1) without scanning all stored
+/// threads.
 fn find_thread_by_path(name: &str, not_found: &impl Fn() -> Fail) -> Result<ThreadLocation, Fail> {
     let dir = fs::canonicalize(name).map_err(|_| not_found())?;
     let threads_root = state_folder()?.join("threads");
@@ -298,6 +305,7 @@ pub fn find_thread_in(name: &str, locations: &[ThreadLocation]) -> Result<Thread
         return Err(not_found());
     }
 
+    // A bare name that contains a slash names a subagent thread (`lead/subagent`).
     let wants_subagent = bare.contains('/');
     let mut narrowed = Vec::new();
     for location in locations {

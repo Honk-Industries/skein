@@ -1,9 +1,9 @@
 //! Subagents: threads started by another thread to do parts of its work in parallel.
 //!
-//! A subagent is an ordinary thread, stored in the directory of the thread that started it (its lead), with its
-//! own process, journal and limits. It can therefore be followed, stopped, continued and accounted for like
-//! any other thread. The lead waits without polling and receives the last message of each subagent. Subagents
-//! can't start other subagents.
+//! A subagent is an ordinary thread, stored in the directory of the thread that started it (its
+//! lead), with its own process, journal and limits. It can therefore be followed, stopped,
+//! continued and accounted for like any other thread. The lead waits without polling and receives
+//! the last message of each subagent. Subagents cannot start other subagents.
 
 use crate::config::validate_no_duplicate_json_keys;
 use crate::events;
@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 
 /// The name of the tool with which the model starts subagents.
 pub const NAME: &str = "delegate";
+/// The maximum number of subagents that one lead can start in a turn.
 pub const MAX_SUBAGENTS: usize = 8;
-/// The directory of a thread's subagents. The name was chosen when they were called helpers, and existing
-/// threads use it.
+/// The directory of a thread's subagents. The name was chosen when they were called helpers, and
+/// existing threads use it.
 const FOLDER: &str = "helpers";
 /// The key for subagents in calls and results recorded before 2026-12-28.
 const EARLIER_KEY: &str = "helpers";
@@ -38,6 +39,7 @@ const MAX_ANSWER_BYTES: usize = 24 << 10;
 const MIN_SECONDS: u64 = 20;
 /// The maximum length of a route name used as a subagent's name, leaving room for a number.
 const MAX_ROUTE_NAME: usize = 32;
+/// The minimum number of requests that a turn must have left to start a subagent.
 const MIN_REQUESTS: u32 = 2;
 
 // ---- locations ----
@@ -52,6 +54,7 @@ pub fn lead(dir: &Path) -> Option<&Path> {
     lead.join(journal::FILE).is_file().then_some(lead)
 }
 
+/// The directory of the subagent with this name.
 pub fn subagent_directory(lead: &Path, name: &str) -> PathBuf {
     lead.join(FOLDER).join(name)
 }
@@ -111,23 +114,33 @@ pub fn is_starting(lead: &Path, name: &str) -> bool {
 
 // ---- tool interface ----
 
+/// One subagent that the model or the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
+    /// The name of the subagent, which is unique within its lead.
     pub name: String,
+    /// What the subagent must do.
     pub task: String,
+    /// The specialist role to use, if one was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The route on which to run the subagent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort to use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The material to pass on: the names of earlier subagents, or `user` for the user's message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub give: Vec<String>,
+    /// Whether the subagent may change files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changes: bool,
+    /// Whether the subagent may read public web pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
+    /// Whether the subagent may search the web.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<bool>,
 }
@@ -135,7 +148,8 @@ pub struct Assignment {
 /// The value of `give` that refers to the user's message rather than a subagent's answer.
 const USER: &str = "user";
 
-/// The schema must be identical in every request of a thread, or the provider's prompt cache is invalidated.
+/// The schema must be identical in every request of a thread, or the provider's prompt cache is
+/// invalidated.
 pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     if cfg.subagents.is_empty() {
         return None;
@@ -151,8 +165,8 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
     let files = cfg.view.is_some();
     let limits = cfg.limits.clone().unwrap_or_default();
     let has_specialists = !cfg.specialists.is_empty();
-    // Models tend to choose subagents of their own kind, even for reading files.
-    // When specialist roles are offered, `model` stays optional so a specialist's preferred route can apply.
+    // Models tend to choose subagents of their own kind, even for reading files. When specialist
+    // roles are offered, `model` stays optional so a specialist's preferred route can apply.
     let mut needed = vec!["name", "task"];
     needed.extend((names.len() > 1 && !has_specialists).then_some("model"));
     // Required because the lead omitted it in two of three runs with a real model.
@@ -225,13 +239,18 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
 /// - `@ROLE//EFFORT[:TASK]`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSubagentSpec<'a> {
+    /// The specialist role, if the specification names one.
     pub role: Option<&'a str>,
+    /// The route override, if the specification names one.
     pub route: Option<&'a str>,
+    /// The effort override, if the specification names one.
     pub effort: Option<&'a str>,
+    /// The task, if the specification contains one after a colon.
     pub task: Option<&'a str>,
 }
 
-/// Parse a user `-w` / `/with` argument into optional specialist role, route override, effort override, and task.
+/// Parse a user `-w` / `/with` argument into optional specialist role, route override, effort
+/// override, and task.
 pub fn parse_user_spec(one: &str) -> UserSubagentSpec<'_> {
     let (head, tail) = one.split_once(':').unwrap_or((one, ""));
     let head = head.trim();
@@ -266,8 +285,8 @@ pub fn named(one: &str) -> (&str, Option<&str>) {
     (route.trim(), Some(task.trim()).filter(|t| !t.is_empty()))
 }
 
-/// The subagents the user requested for the current question, unless they already ran. Subagents that could not
-/// be started are requested again on retry.
+/// The subagents the user requested for the current question, unless they already ran. Subagents
+/// that could not be started are requested again on retry.
 pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignment> {
     let open = records.iter().enumerate().rev().take_while(
         |(_, r)| !matches!(r, Record::Receipt { outcome: Outcome::Model(m), .. } if m.status == ReplyStatus::Completed),
@@ -299,8 +318,8 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
     let mut out: Vec<Assignment> = Vec::new();
     for spec in with.iter().map(|w| parse_user_spec(w)) {
         let base_label = spec.role.or(spec.route).unwrap_or("subagent");
-        // Name the subagent after its role or route, if that name is free or belongs to a subagent that can
-        // continue with this task.
+        // Name the subagent after its role or route, if that name is free or belongs to a subagent
+        // that can continue with this task.
         let fits = |name: &String| {
             let there = subagent_directory(dir, name);
             let existing = journal::read(&there).ok().map(|(t, _)| t);
@@ -402,6 +421,7 @@ pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Args {
+        /// The key was `helpers` before 2026-12-28.
         #[serde(alias = "helpers")]
         subagents: Vec<Assignment>,
     }
@@ -413,8 +433,8 @@ pub fn read(arguments: &str) -> Result<Vec<Assignment>, String> {
 
 // ---- starting subagents ----
 
-/// Everything the subagent process needs. It is passed through a pipe, so that it doesn't appear in the process
-/// list.
+/// Everything the subagent process needs. It is passed through a pipe, so that it does not appear
+/// in the process list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubagentJob {
@@ -426,22 +446,29 @@ pub struct SubagentJob {
     /// The lead's own role name, used to enforce the parent-specialist permission intersection.
     #[serde(default)]
     pub lead_role: String,
+    /// The name of the subagent.
     pub name: String,
+    /// The task to perform.
     pub task: String,
+    /// The material that the lead passed on, already quoted.
     pub given: Option<String>,
     /// `None` for an existing subagent, which keeps its route.
     pub route: Option<String>,
     pub effort: Option<String>,
+    /// Whether the subagent may change files.
     pub changes: bool,
-    /// The subagent can read public pages, starting from these addresses, which were written by the user.
+    /// The subagent can read public pages, starting from these addresses, which were written by the
+    /// user.
     pub web: bool,
     pub offers: Vec<String>,
-    /// The maximum number of searches, if the subagent can search. Missing if the lead was started by an older
-    /// version of Skein.
+    /// The maximum number of searches, if the subagent can search. Missing if the lead was started
+    /// by an older version of Skein.
     #[serde(default)]
     pub search: bool,
+    /// The maximum number of searches that the subagent may send.
     #[serde(default)]
     pub searches: u32,
+    /// The maximum number of model requests that the subagent may send.
     pub requests: u32,
     /// Optional intersected command limit (`min(lead, specialist)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,12 +476,15 @@ pub struct SubagentJob {
     /// Optional intersected per-role concurrency cap (`min(lead, specialist)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// The time limit for the subagent's turn, in seconds.
     pub seconds: u64,
+    /// Whether the user accepts that this run may have an unknown cost.
     pub accept_unknown_cost: bool,
     /// Whether this subagent was explicitly requested by the user via `-w` / `/with`.
     #[serde(default)]
     pub by_user: bool,
-    /// Whether the user explicitly named the route in `-w` / `/with` (e.g. `-w paid` or `-w @role/paid`).
+    /// Whether the user explicitly named the route in `-w` / `/with` (e.g. `-w paid` or `-w
+    /// @role/paid`).
     #[serde(default)]
     pub route_explicit: bool,
 }
@@ -464,11 +494,15 @@ pub struct Lead<'a> {
     pub cfg: &'a RunConfig,
     pub thread: &'a Thread,
     pub dir: &'a Path,
+    /// The requests that the turn has left.
     pub requests: u32,
+    /// The searches that the turn has left.
     pub searches: u32,
+    /// The time that the turn has left.
     pub left: Duration,
     pub accept_unknown_cost: bool,
-    /// The subagents were requested by the user, so routes that the model can't choose are allowed.
+    /// The subagents were requested by the user, so routes that the model cannot choose are
+    /// allowed.
     pub by_user: bool,
 }
 
@@ -482,13 +516,13 @@ pub struct SubagentResult {
     pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
-    /// The last message, if it isn't an answer.
+    /// The last message, if it is not an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted_bytes: Option<u64>,
-    /// Whether the subagent had web access, and therefore no access to the user's files. Recorded with the
-    /// result, because the name can later belong to a different subagent.
+    /// Whether the subagent had web access, and therefore no access to the user's files. Recorded
+    /// with the result, because the name can later belong to a different subagent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
     /// The web pages that correspond to the files named in the answer.
@@ -508,8 +542,10 @@ pub struct SubagentResult {
     /// The resolved reasoning effort of the subagent, if configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The number of model requests that the subagent sent.
     #[serde(default)]
     pub requests: u32,
+    /// The cost of what the subagent did, as words.
     #[serde(default)]
     pub cost: String,
     /// How long the subagent ran, when it was started.
@@ -517,6 +553,7 @@ pub struct SubagentResult {
     pub duration_ms: Option<u64>,
 }
 
+/// For `serde`, to leave a count of zero out of the record.
 fn is_zero(count: &u32) -> bool {
     *count == 0
 }
@@ -540,7 +577,8 @@ impl Lead<'_> {
         }
         for job in &mut assignments {
             check_name("name", &job.name)?;
-            // Determine access flags first so web/search rules also apply when continuing an existing subagent.
+            // Determine access flags first so web/search rules also apply when continuing an
+            // existing subagent.
             let dir = subagent_directory(self.dir, &job.name);
             if (job.web.is_none() || job.search.is_none()) && dir.join(journal::FILE).is_file() {
                 let (existing, _) = journal::read(&dir)?;
@@ -664,8 +702,8 @@ impl Lead<'_> {
             }
             let dir = subagent_directory(self.dir, &job.name);
             if let Some(source) = private_source.filter(|_| uses_search) {
-                // Paraphrased information would pass any check of the text, so the origin of the text is what
-                // counts.
+                // Paraphrased information would pass any check of the text, so the origin of the
+                // text is what counts.
                 if !words::is_quoted_from_user(self.thread, &job.task)
                     || job.give.iter().any(|given| given != USER)
                 {
@@ -797,8 +835,8 @@ impl Lead<'_> {
                 }
                 let requested_route = job.model.clone().filter(|model| !model.is_empty());
                 if let Some(spec_name) = &requested_role {
-                    // Enforce user delegation policy: models may choose only roles explicitly allowed
-                    // by the user when automatic specialist delegation is enabled.
+                    // Enforce user delegation policy: models may choose only roles explicitly
+                    // allowed by the user when automatic specialist delegation is enabled.
                     if !self.by_user {
                         if !self.cfg.auto_delegate {
                             return Err(errors::subagent_role_selection_disabled());
@@ -844,10 +882,11 @@ impl Lead<'_> {
                         return Err(errors::subagent_specialist_search_mismatch(spec_name));
                     }
                     // Route intersection:
-                    // - If the user explicitly named a route (`-w @role/route`), any route in BOTH lead and
-                    //   specialist `routes` is permitted.
-                    // - Otherwise (model delegation OR `-w @role` without explicit `/route`), routes MUST be
-                    //   authorized by the lead's subagent policy so metered routes are never picked implicitly.
+                    // - If the user explicitly named a route (`-w @role/route`), any route in BOTH
+                    //   lead and specialist `routes` is permitted.
+                    // - Otherwise (model delegation OR `-w @role` without an explicit `/route`),
+                    //   routes MUST be authorized by the lead's subagent policy, so that metered
+                    //   routes are never picked implicitly.
                     let parent_routes: Vec<String> = if route_explicit {
                         crate::role::routes(cfg_dir, lead_role, here)?
                     } else {
@@ -994,8 +1033,9 @@ impl Lead<'_> {
         Ok(prepared)
     }
 
-    /// The requested material, quoted verbatim so that the model doesn't have to repeat it. `is_online`: the
-    /// recipient has web access, so only the user's messages and public information are allowed.
+    /// The requested material, quoted verbatim so that the model does not have to repeat it.
+    /// `is_online`: the recipient has web access, so only the user's messages and public
+    /// information are allowed.
     fn quoted_material(&self, names: &[String], is_online: bool) -> Result<Option<String>, String> {
         use crate::prompts::errors;
 
@@ -1080,28 +1120,35 @@ fn answer(records: &[Record]) -> Option<&str> {
 
 struct Sent<'a> {
     job: &'a SubagentJob,
+    /// The directory of the subagent's thread.
     dir: PathBuf,
     /// The number of records before the subagent was started.
     before: usize,
     /// `None` while waiting for a concurrency slot.
     child: Option<Result<Child, String>>,
+    /// The exit code, once the process has ended.
     code: Option<i32>,
+    /// When the process was started.
     began: Option<Instant>,
+    /// How long the process ran.
     duration_ms: Option<u64>,
 }
 
 impl Sent<'_> {
+    /// Signal the process, if it is still running.
     fn signal(&self, signal: libc::c_int) {
-        // The process has not been reaped yet, so its ID can't have been reused.
+        // The process has not been reaped yet, so its ID cannot have been reused.
         if let (Some(Ok(child)), None) = (&self.child, self.code) {
             unsafe { libc::kill(child.id() as libc::pid_t, signal) };
         }
     }
 
+    /// Whether the process has been started and has not ended.
     fn is_running(&self) -> bool {
         self.child.is_some() && self.code.is_none()
     }
 
+    /// Record how long the process ran, once.
     fn record_duration(&mut self) {
         if self.duration_ms.is_none() {
             self.duration_ms = self.began.map(|t| t.elapsed().as_millis() as u64);
@@ -1137,8 +1184,8 @@ fn start(job: &SubagentJob) -> Result<Child, String> {
     }
     let pid = child.id();
     std::thread::spawn(move || unsafe {
-        // `WNOWAIT` leaves the process unreaped, so its ID stays reserved until its exit has been recorded
-        // here.
+        // `WNOWAIT` leaves the process unreaped, so its ID stays reserved until its exit has been
+        // recorded here.
         let mut info: libc::siginfo_t = std::mem::zeroed();
         while libc::waitid(
             libc::P_PID,
@@ -1153,8 +1200,8 @@ fn start(job: &SubagentJob) -> Result<Child, String> {
     Ok(child)
 }
 
-/// Start the subagents subject to concurrency limits and wait for all of them.
-/// Also returns the number of requests and searches they made.
+/// Start the subagents subject to concurrency limits, and wait for all of them. Returns the tool
+/// result and the number of requests and searches that they made.
 pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u32) {
     let began = Instant::now();
     let batch_limit = max_concurrency.clamp(1, MAX_SUBAGENTS);
@@ -1251,7 +1298,7 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
         if all.iter().all(|sent| sent.code.is_some()) {
             break;
         }
-        // Subagents enforce their own time limits. This is a fallback for one that doesn't.
+        // Subagents enforce their own time limits. This is a fallback for one that does not.
         let over = began.elapsed() >= wait_limit;
         match asked {
             None if is_cancelled() || over => {
@@ -1308,8 +1355,8 @@ pub fn send(jobs: &[SubagentJob], max_concurrency: usize) -> (ToolResult, u32, u
     )
 }
 
-/// Whether the subagent is renewing a sign-in, which takes at most 30 seconds. Interrupting it could invalidate
-/// the sign-in.
+/// Whether the subagent is renewing a sign-in, which takes at most 30 seconds. Interrupting it
+/// could invalidate the sign-in.
 fn is_renewing_sign_in(dir: &Path) -> bool {
     let last = journal::read(dir)
         .ok()
@@ -1323,9 +1370,11 @@ fn is_renewing_sign_in(dir: &Path) -> bool {
     )
 }
 
+/// The state of a subagent that never ran.
 const NOT_SENT: &str = "not sent";
 
-/// Determine the result from the subagent's journal. Its error output is used only if nothing was recorded.
+/// Determine the result from the subagent's journal. Its error output is used only if nothing was
+/// recorded.
 fn result(sent: &mut Sent) -> SubagentResult {
     sent.record_duration();
     let mut said = String::new();
@@ -1356,7 +1405,8 @@ fn result(sent: &mut Sent) -> SubagentResult {
             }
         }
     }
-    // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating system.
+    // Skein reports its own errors as JSON here (`start`). Any other text comes from the operating
+    // system.
     let said = said
         .lines()
         .last()
@@ -1475,7 +1525,8 @@ fn format_cost(spend: &Spend, new: &[Record], thread: &Thread) -> String {
             false => format!("{} at unknown cost", spend.unknown),
         });
     }
-    // `skein cost` explains that search prices are not reported, so it isn't repeated in every row.
+    // `skein cost` explains that search prices are not reported, so it is not repeated in every
+    // row.
     let searches = (spend.searches > 0).then(|| crate::spend::searches(spend.searches));
     if parts.is_empty() {
         let plan = thread
@@ -1527,7 +1578,8 @@ mod tests {
         );
     }
 
-    /// Live V2 rendering never emits legacy helper wording, even for threads recorded with `"helpers"`.
+    /// Live V2 rendering never emits legacy helper wording, even for threads recorded with
+    /// `"helpers"`.
     #[test]
     fn live_v2_rendering_never_emits_legacy_helper_wording() {
         let sent = call(json!({"helpers": [{"name": "a", "task": "Is it so?"}]}));
@@ -1564,7 +1616,7 @@ mod tests {
         );
     }
 
-    /// An answer can't imitate another source, in either wording.
+    /// An answer cannot imitate another source, in either wording.
     #[test]
     fn answer_cannot_imitate_another_answer() {
         for (key, tag, version) in [

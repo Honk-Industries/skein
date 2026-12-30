@@ -1,7 +1,7 @@
-//! Terminal output of `skein ask` and related commands. The answer is written to standard output, everything
-//! else to standard error. Control characters are removed from text that comes from a model or a program. In
-//! a terminal, Skein's own lines are dimmed. Because sanitized text can't change its style, it can't imitate
-//! them.
+//! Terminal output of `skein ask` and related commands. The answer is written to standard output,
+//! everything else to standard error. Control characters are removed from text that comes from a
+//! model or a program. In a terminal, Skein's own lines are dimmed. Because sanitized text cannot
+//! change its style, it cannot imitate Skein's own lines.
 
 use skein::config::Billing;
 use skein::context::Context;
@@ -69,7 +69,7 @@ pub fn write_stderr(text: &str) {
     }
 }
 
-/// Describe files that undo can't restore if the next command changes them.
+/// Describe files that undo cannot restore if the next command changes them.
 fn not_copied(files: u64, bytes: u64) -> String {
     format!(
         "undo can't restore {} ({} MB) if this command changes {}: from this volume, Skein copies at most 1 GB for \
@@ -80,7 +80,7 @@ fn not_copied(files: u64, bytes: u64) -> String {
     )
 }
 
-/// Print an answer. A closed pipe isn't an error, because the answer is stored in the thread.
+/// Print an answer. A closed pipe is not an error, because the answer is stored in the thread.
 pub fn write_stdout(text: &str) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
@@ -165,7 +165,7 @@ pub struct TerminalOutput {
     command: Vec<String>,
     /// The model's most recent text, until it is known whether it is the answer.
     words: String,
-    /// The part of it that has already been displayed.
+    /// The part of `words` that has already been displayed.
     shown: String,
     pub ending: Option<CommandEnding>,
     pub failed: Option<String>,
@@ -256,7 +256,7 @@ impl TerminalOutput {
                 if !self.shown.is_empty() {
                     self.finish_text();
                 } else if !self.words.trim().is_empty() {
-                    // This isn't one of Skein's own lines, so it is labeled and not dimmed.
+                    // This is not one of Skein's own lines, so it is labeled and not dimmed.
                     eprintln!("  model: {}", line(&self.words));
                 }
                 self.words.clear();
@@ -267,7 +267,8 @@ impl TerminalOutput {
                     self.command = vec![format!("> {} {what}", line(name))];
                 }
                 if !subagents.is_empty() {
-                    // Print the names, so that the user can view or stop a subagent while it is working.
+                    // Print the names, so that the user can view or stop a subagent while it is
+                    // working.
                     self.command.clear();
                     for subagent in subagents {
                         write_stderr(&format!(
@@ -321,7 +322,7 @@ impl TerminalOutput {
                     0 => String::new(),
                     n => format!(", output truncated for the model: {n} bytes omitted"),
                 };
-                // Print only significant CPU usage. The events contain all of it.
+                // Print CPU usage only when it is significant. The events record every measurement.
                 let cost = used
                     .filter(|u| u.cpu_ms() >= 1000)
                     .map_or(String::new(), |u| {
@@ -469,6 +470,7 @@ impl TerminalOutput {
         }
     }
 
+    /// Report an interrupted response, so that partial text is not mistaken for an answer.
     fn broke(&mut self) {
         if !std::mem::take(&mut self.shown).is_empty() {
             self.put("\n");
@@ -579,6 +581,7 @@ pub fn change(f: &ChangedFile, folder: &Path) -> String {
     format!("{} {}{lines}", f.how, line(&path.to_string_lossy()))
 }
 
+/// The first line of a thread's output: its role, route, what commands can reach and its name.
 pub fn header(role: &str, terms: &Terms, name: &str) -> String {
     let sees = match &terms.view_notice {
         Some(notice) => notice.clone(),

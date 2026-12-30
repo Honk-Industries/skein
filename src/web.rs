@@ -1,16 +1,17 @@
 //! Reading public web pages, for subagents that were given permission to do so.
 //!
-//! Requesting an address discloses it to the site, so a model never supplies one. It selects a number, which
-//! only the thread's journal can resolve to an address. Addresses are added to the journal from the user's
-//! own messages and from pages that were read. A web subagent has none of the user's data except its task, and
-//! the origin of the text in the task is checked before it is sent (`words`).
+//! Requesting an address discloses it to the site, so a model never supplies one. It selects a
+//! number, which only the thread's journal can resolve to an address. Addresses are added to the
+//! journal from the user's own messages and from pages that were read. A web subagent has none of
+//! the user's data except its task, and the origin of the text in the task is checked before it is
+//! sent (`words`).
 //!
-//! Each page is requested once, without cookies, credentials or identifying information. Its content is
-//! untrusted. The conversion to text is done by `page` from the stored bytes. That module could be replaced
-//! without gaining any additional authority.
+//! Each page is requested once, without cookies, credentials or identifying information. Its
+//! content is untrusted. The conversion to text is done by `page` from the stored bytes. That
+//! module could be replaced without gaining any additional authority.
 //!
-//! Remaining limitation: a site learns which of the numbered links a model selects. This is a narrow channel,
-//! but it is not closed.
+//! Remaining limitation: a site learns which of the numbered links a model selects. This is a
+//! narrow channel, but it is not closed.
 
 use crate::durability::{sha256_hex, ExclusiveLock};
 use crate::interrupt;
@@ -33,7 +34,9 @@ use std::time::{Duration, Instant};
 pub const NAME: &str = "open";
 /// The maximum size of a page in bytes. The rest is not read, and the model is informed.
 const MAX_PAGE_BYTES: u64 = 4 << 20;
+/// The time limit for one request to a site.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// The number of redirects within one site that are followed.
 const MAX_REDIRECTS: usize = 4;
 /// The time limit for fetching a page, including redirects and waiting for other subagents.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -41,23 +44,28 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_REQUESTS_PER_SITE: u32 = 2;
 /// The maximum delay requested by a site that is honored, in seconds.
 const MAX_SITE_DELAY: u64 = 3600;
+/// The maximum length of an address, in bytes.
 const MAX_ADDRESS_BYTES: usize = 2000;
-/// The number of seconds before a failed page is requested again, or a site after two consecutive timeouts.
+/// The number of seconds before a failed page is requested again, or a site after two consecutive
+/// timeouts.
 const FAILURE_DELAY: u64 = 30;
 /// The maximum number of links per page that are numbered.
 const MAX_LINKS: usize = 1000;
 /// The maximum number of addresses taken from the user's messages. The most recent ones are used.
 const MAX_USER_ADDRESSES: usize = 50;
-/// The maximum length of the excerpt shown immediately, in bytes. The file contains the complete text.
+/// The maximum length of the excerpt shown immediately, in bytes. The file contains the complete
+/// text.
 const MAX_EXCERPT_BYTES: usize = 4000;
 
 // ---- addresses ----
 
-/// A normalized public address. Only this module creates them, and never from text written by a model.
+/// A normalized public address. Only this module creates them, and never from text written by a
+/// model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address(String);
 
 impl Address {
+    /// Normalize an address, or explain why it cannot be opened.
     pub fn parse(raw: &str) -> Result<Self, String> {
         use crate::prompts::errors;
         let reject = |reason: &str| Err(format!("not opened: {reason}"));
@@ -96,7 +104,7 @@ impl Address {
         Ok(Self(normalized))
     }
 
-    /// Resolve a link on this page. `None` if it can't be opened or refers to the same page.
+    /// Resolve a link on this page. `None` if it cannot be opened or refers to the same page.
     fn join(&self, link: &str) -> Option<Self> {
         let link = link.trim();
         let whole = link
@@ -120,20 +128,22 @@ impl Address {
         &self.0
     }
 
+    /// The host name of the address, which always begins with `https://`.
     fn site(&self) -> &str {
         self.0[8..].split(['/', '?']).next().unwrap_or("")
     }
 
-    /// The host name without a leading `www.`. Used to group addresses of the same site; it is not evidence of
-    /// who operates the site.
+    /// The host name without a leading `www.`. Used to group addresses of the same site; it is not
+    /// evidence of who operates the site.
     fn normalized_host(&self) -> &str {
         self.site().strip_prefix("www.").unwrap_or(self.site())
     }
 }
 
-/// Accept only public domain names in ASCII. An IP address doesn't identify the owner of a site, and
-/// characters of other scripts can look like ASCII letters.
+/// Accept only public domain names in ASCII. An IP address does not identify the owner of a site,
+/// and characters of other scripts can look like ASCII letters.
 fn check_site(site: &str) -> Result<(), String> {
+    /// Domain suffixes that name a private network.
     const OWN: [&str; 9] = [
         "local",
         "localhost",
@@ -171,6 +181,7 @@ fn check_site(site: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Percent-encode a byte that cannot appear in an address as it is.
 fn encode(out: &mut String, b: u8) {
     if b.is_ascii_graphic() && !b"\"<>^`{|}".contains(&b) {
         out.push(b as char);
@@ -179,6 +190,7 @@ fn encode(out: &mut String, b: u8) {
     }
 }
 
+/// Remove `.` and `..` from a path. Servers treat the result as equivalent to the original.
 fn without_dots(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let all: Vec<&str> = path.split('/').skip(1).collect();
@@ -202,8 +214,8 @@ fn without_dots(path: &str) -> String {
     out
 }
 
-/// The addresses contained in a text. An address within another one, as used by web archives, is part of the
-/// outer one.
+/// The addresses contained in a text. An address within another one, as used by web archives, is
+/// part of the outer one.
 pub fn written(text: &str) -> Vec<Address> {
     let mut out: Vec<Address> = Vec::new();
     let mut seen = HashSet::new();
@@ -227,7 +239,8 @@ pub fn written(text: &str) -> Vec<Address> {
         let mut address = rest[..long].split(ends).next().unwrap_or("");
         address = address.split(",http").next().unwrap_or(address);
         end = at + address.len();
-        // A closing bracket at the end belongs to the sentence, unless the address contains the opening one.
+        // A closing bracket at the end belongs to the sentence, unless the address contains the
+        // opening one.
         let count = |c: char| address.matches(c).count() as i64;
         let mut open = [
             count('(') - count(')'),
@@ -278,8 +291,8 @@ pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a s
     known.get(number.checked_sub(1)?).copied()
 }
 
-/// The addresses in a message that a web subagent may open, if the user wrote them in this thread or in that of
-/// its lead. Only new addresses are returned.
+/// The addresses in a message that a web subagent may open, if the user wrote them in this thread
+/// or in that of its lead. Only new addresses are returned.
 pub(crate) fn new_user_addresses(
     thread: &Thread,
     by: Option<Speaker>,
@@ -318,7 +331,8 @@ pub(crate) fn user_addresses(thread: &Thread) -> Vec<String> {
     out.split_off(out.len().saturating_sub(MAX_USER_ADDRESSES))
 }
 
-/// The text that informs a subagent of these addresses. `before`: the number of addresses already numbered.
+/// The text that informs a subagent of these addresses. `before`: the number of addresses already
+/// numbered.
 pub(crate) fn describe_addresses(
     offers: &[String],
     before: usize,
@@ -336,16 +350,21 @@ pub(crate) fn describe_addresses(
     )
 }
 
-/// The links of a page with their existing or new numbers.
+/// The links of one page, with their existing or new numbers.
 pub struct Links {
     page: Address,
+    /// The address against which relative links are resolved.
     base: Address,
+    /// The number of each address that is known.
     numbers: HashMap<String, usize>,
+    /// The addresses that were numbered before this page.
     known: Vec<String>,
+    /// The addresses that this page numbered.
     new: Vec<String>,
 }
 
 impl Links {
+    /// Number the links of a page, starting after the addresses that are already known.
     pub fn new(page: Address, known: Vec<String>) -> Self {
         let numbers = known
             .iter()
@@ -361,10 +380,12 @@ impl Links {
         }
     }
 
+    /// Resolve relative links against this address.
     pub(crate) fn based_on(&mut self, link: &str) {
         self.base = self.page.join(link).unwrap_or(self.base.clone());
     }
 
+    /// The number of a link on this page, or `None` if it cannot be opened or the limit is reached.
     pub(crate) fn number(&mut self, link: &str) -> Option<usize> {
         let to = self.base.join(link).filter(|a| *a != self.page)?.0;
         if let Some(n) = self.numbers.get(&to) {
@@ -379,6 +400,7 @@ impl Links {
         Some(number)
     }
 
+    /// The address with this number.
     fn of(&self, number: usize) -> &str {
         self.known
             .iter()
@@ -412,8 +434,8 @@ pub fn is_public(ip: IpAddr) -> bool {
                 let ipv4 = Ipv4Addr::from(((segments[6] as u32) << 16) | segments[7] as u32);
                 return is_public(ipv4.into());
             }
-            // Global unicast addresses, except for ranges that embed an IPv4 address or are reserved for
-            // documentation.
+            // Global unicast addresses, except for ranges that embed an IPv4 address or are
+            // reserved for documentation.
             segments[0] & 0xe000 == 0x2000
                 && !(segments[0] == 0x2001 && (segments[1] < 0x200 || segments[1] == 0xdb8))
                 && segments[0] != 0x2002
@@ -423,8 +445,8 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// Resolve the host name of a site once. If any of its addresses isn't public, the request is rejected,
-/// because it could be used to access the local network.
+/// Resolve the host name of a site once. If any of its addresses is not public, the request is
+/// rejected, because it could be used to access the local network.
 fn resolve(site: &str, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
     let addrs = match pretend().map(|p| p.numbers(site)) {
         Some(addrs) => addrs,
@@ -444,6 +466,7 @@ struct Pretend {
     names: Value,
 }
 
+/// The simulated web that the tests configure in the environment.
 #[cfg(debug_assertions)]
 fn pretend() -> Option<Pretend> {
     let value: Value = serde_json::from_str(&std::env::var("SKEIN_PRETEND_WEB").ok()?).ok()?;
@@ -453,6 +476,8 @@ fn pretend() -> Option<Pretend> {
     })
 }
 
+/// Release builds cannot use the simulated web, so that no environment variable can redirect a
+/// request.
 #[cfg(not(debug_assertions))]
 fn pretend() -> Option<Pretend> {
     None
@@ -488,27 +513,35 @@ struct FetchedPage {
     /// The addresses that were requested, ending with that of the page.
     way: Vec<String>,
     at: u64,
+    /// The content type that the site reported.
     kind: String,
     /// The date according to the site.
     dated: Option<String>,
     /// A redirect to another site, which was not followed.
     elsewhere: Option<String>,
+    /// Whether the page was larger than the limit.
     cut: bool,
     #[serde(skip)]
     body: Vec<u8>,
 }
 
+/// The response of a site to one request.
 struct Reply {
     status: u16,
+    /// The address to which the site redirects, if it does.
     to: Option<String>,
+    /// The delay that the site requests, in seconds.
     wait: Option<u64>,
+    /// The content type, in lowercase.
     kind: String,
+    /// The date that the site reports for the page.
     dated: Option<String>,
     body: Vec<u8>,
 }
 
-/// The URL and the client for one request to a public address, and the IP addresses of its site. The client
-/// connects only to these addresses, which were checked, without resolving the name again.
+/// The URL and the client for one request to a public address, and the IP addresses of its site.
+/// The client connects only to these addresses, which were checked, without resolving the name
+/// again.
 fn pinned_client(
     address: &Address,
     time: Duration,
@@ -581,8 +614,8 @@ fn ask(address: &Address, left: Duration) -> Result<Reply, String> {
 /// The HTTP status, the requested delay and the body of a response.
 type Answer = (u16, Option<u64>, Vec<u8>);
 
-/// Send one request to a service configured by the user, with the key in a header. If there is no response,
-/// the error includes whether the request was sent.
+/// Send one request to a service configured by the user, with the key in a header. If there is no
+/// response, the error includes whether the request was sent.
 pub(crate) fn post(
     url: &str,
     (name, key): (&str, &str),
@@ -639,9 +672,10 @@ pub(crate) fn post(
 
 // ---- shared pages ----
 
-/// The directory in which the subagents of one lead share fetched pages, so that no page is requested twice. It
-/// is stored with the lead's thread and lasts for one turn. No process manages it: access is coordinated by
-/// file locks, which the operating system releases when their holder exits.
+/// The directory in which the subagents of one lead share fetched pages, so that no page is
+/// requested twice. It is stored with the lead's thread and lasts for one turn. No process manages
+/// it: access is coordinated by file locks, which the operating system releases when their holder
+/// exits.
 pub struct PageCache {
     dir: PathBuf,
     here: Option<ExclusiveLock>,
@@ -653,7 +687,8 @@ impl PageCache {
         let dir = thread.join("web");
         let bad = |e: io::Error| format!("the folder for pages: {e}");
         for _ in 0..100 {
-            // If the directory isn't in use, its contents were left behind by a process that was killed.
+            // If the directory is not in use, its contents were left behind by a process that was
+            // killed.
             sweep(&dir).map_err(bad)?;
             DirBuilder::new()
                 .recursive(true)
@@ -675,8 +710,8 @@ impl PageCache {
         Err("the folder for pages is not free".into())
     }
 
-    /// Wait for a lock. If it is acquired after the deadline, the result would no longer be used, so nothing
-    /// is requested.
+    /// Wait for a lock. If it is acquired after the deadline, the result would no longer be used,
+    /// so nothing is requested.
     pub(crate) fn lock(&self, name: &str, until: Instant) -> Result<ExclusiveLock, String> {
         let file = self.dir.join(format!("{name}.lock"));
         let held =
@@ -688,6 +723,7 @@ impl PageCache {
         }
     }
 
+    /// The file of this name in the shared directory.
     pub(crate) fn file(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
@@ -699,15 +735,15 @@ impl PageCache {
         fs::rename(new, self.file(name))
     }
 
-    /// Register a directory outside this one, so that it is deleted even if the process that created it is
-    /// killed.
+    /// Register a directory outside this one, so that it is deleted even if the process that
+    /// created it is killed.
     pub(crate) fn register(&self, folder: &PrivateFolder) -> Result<(), String> {
         let name = folder.0.file_name().ok_or("a folder without a name")?;
         symlink(&folder.0, self.dir.join(name)).map_err(|e| format!("the folder for pages: {e}"))
     }
 
-    /// Get a page, either from this directory (`true`) or from its site. If another subagent is already
-    /// requesting it, wait for the result.
+    /// Get a page, either from this directory (`true`) or from its site. If another subagent is
+    /// already requesting it, wait for the result.
     fn get(&self, address: &Address, until: Instant) -> Result<(FetchedPage, bool), String> {
         let name = &sha256_hex(address.0.as_bytes())[..32];
         let _turn = self.lock(name, until)?;
@@ -721,10 +757,11 @@ impl PageCache {
         }
         let got = self.fetch(address, until);
         match &got {
-            // If neither can be written, the next subagent requests the page again. Nothing else is affected.
+            // If neither can be written, the next subagent requests the page again. Nothing else is
+            // affected.
             Ok(got) => drop(write(&file, got)),
-            // Report the failure to subagents that waited for this page, unless it was only caused by this
-            // subagent's deadline.
+            // Report the failure to subagents that waited for this page, unless it was only caused
+            // by this subagent's deadline.
             Err(why) if Instant::now() < until && blocked_until(&self.until(address)).is_none() => {
                 block_until(&not, now_ms() / 1000 + FAILURE_DELAY, why)
             }
@@ -733,6 +770,7 @@ impl PageCache {
         got.map(|got| (got, false))
     }
 
+    /// Fetch a page, following redirects within the same site.
     fn fetch(&self, address: &Address, until: Instant) -> Result<FetchedPage, String> {
         let mut at = address.clone();
         let mut way = Vec::new();
@@ -817,8 +855,8 @@ impl PageCache {
         self.lock(&format!("{site}-{own}"), until)
     }
 
-    /// Send a request, respecting the limit for concurrent requests and any delay requested by the site or
-    /// caused by timeouts.
+    /// Send a request, respecting the limit for concurrent requests and any delay requested by the
+    /// site or caused by timeouts.
     fn ask(&self, address: &Address, by: Instant) -> Result<Reply, String> {
         let site = &sha256_hex(address.normalized_host().as_bytes())[..32];
         let _lock = self.lock_site(site, by)?;
@@ -871,6 +909,7 @@ pub(crate) fn block_until(file: &Path, until: u64, what: &str) {
     let _ = fs::write(file, format!("{until} {what}"));
 }
 
+/// When the condition that `block_until` recorded ends, and why.
 pub(crate) fn blocked_until(file: &Path) -> Option<(String, u64)> {
     let said = fs::read_to_string(file).ok()?;
     let (until, what) = said.split_once(' ')?;
@@ -886,6 +925,7 @@ impl Drop for PageCache {
     }
 }
 
+/// `None` if the file does not exist, and an error for any other failure.
 fn none_if_missing<T>(e: io::Error) -> io::Result<Option<T>> {
     if e.kind() == io::ErrorKind::NotFound {
         return Ok(None);
@@ -893,7 +933,7 @@ fn none_if_missing<T>(e: io::Error) -> io::Result<Option<T>> {
     Err(e)
 }
 
-/// Delete a page directory that isn't in use, and the directories registered in it.
+/// Delete a page directory that is not in use, and the directories registered in it.
 fn sweep(dir: &Path) -> io::Result<()> {
     let Some(_alone) = ExclusiveLock::try_folder(dir, true)
         .or_else(none_if_missing)?
@@ -919,6 +959,7 @@ fn sweep(dir: &Path) -> io::Result<()> {
     fs::remove_dir_all(dir)
 }
 
+/// Write a page so that another subagent reads either all of it or none.
 fn write(file: &Path, got: &FetchedPage) -> io::Result<()> {
     let new = file.with_extension("new");
     fs::write(
@@ -933,6 +974,7 @@ fn write(file: &Path, got: &FetchedPage) -> io::Result<()> {
     fs::rename(new, file)
 }
 
+/// Read a page, or `None` if it was not written completely.
 fn read(file: &Path) -> Option<FetchedPage> {
     let raw = fs::read(file).ok()?;
     let ends = raw.iter().position(|b| *b == b'\n')?;
@@ -964,6 +1006,7 @@ pub fn tool_schema(has_search: bool) -> Value {
     })
 }
 
+/// The arguments of a call of `open`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
@@ -972,12 +1015,13 @@ struct Args {
     look_for: Option<String>,
 }
 
+/// Whether these arguments are a call of `open`.
 pub fn is_call(arguments: &str) -> bool {
     serde_json::from_str::<Args>(arguments).is_ok()
 }
 
-/// Open a page. Also returns the record to write before the result, with the text and the newly numbered
-/// links.
+/// Open a page. Also returns the record to write before the result, with the text and the newly
+/// numbered links.
 pub(crate) fn open(
     t: &Thread,
     page_cache: &Arc<PageCache>,
@@ -1077,8 +1121,8 @@ pub(crate) fn open(
     }
     let wanted = task(t).to_string() + " " + args.look_for.as_deref().unwrap_or("");
     let from = page.clone();
-    // Conversion runs in its own thread, so that it can be canceled and is subject to the deadline, whatever
-    // the page contains.
+    // Conversion runs in its own thread, so that it can be canceled and is subject to the deadline,
+    // whatever the page contains.
     let work = move || read_it(&got, from, known, &wanted).map(|r| (r, got));
     let ((mut text, links, output, headings), got) =
         match interrupt::run_cancellable(work, left.saturating_sub(began.elapsed())) {
@@ -1108,8 +1152,8 @@ pub(crate) fn open(
     if text.text.len() < 400 && got.body.len() > 8 * text.text.len() + 1000 {
         warnings.push(crate::prompts::errors::WEB_SCRIPT_RENDERED_WARNING.to_string());
     }
-    // For large directories, GitHub includes only some of the names in the HTML and the complete list as data
-    // for scripts.
+    // For large directories, GitHub includes only some of the names in the HTML and the complete
+    // list as data for scripts.
     if text.for_scripts > 20_000.max(text.text.len() + text.rest.len()) {
         warnings.push(crate::prompts::errors::web_script_data_warning(
             text.for_scripts / 1000,
@@ -1159,6 +1203,7 @@ pub(crate) fn open(
 /// The page as text, its links, the relevant excerpts and its headings.
 type AsRead = (page::Text, Links, String, String);
 
+/// Convert a page, and select the excerpts and headings to show.
 fn read_it(
     got: &FetchedPage,
     from: Address,
@@ -1183,14 +1228,15 @@ fn task(t: &Thread) -> &str {
     last.unwrap_or("")
 }
 
-/// The characters that browsers use for 0x80 to 0x9F, regardless of the declared Western encoding. Without
-/// them, a dash between two numbers would be lost, for example.
+/// The characters that browsers use for 0x80 to 0x9F, regardless of the declared Western encoding.
+/// Without them, a dash between two numbers would be lost, for example.
 const WINDOWS: [char; 32] = [
     '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
     '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
-/// Convert a page to text. This uses only the stored bytes and content type, and has no network access.
+/// Convert a page to text. This uses only the stored bytes and content type, and has no network
+/// access.
 fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
     let kind = got.kind.split(';').next().unwrap_or("").trim();
     let begins =
@@ -1252,6 +1298,7 @@ fn as_text(got: &FetchedPage, links: &mut Links) -> Result<page::Text, String> {
     })
 }
 
+/// The time in UTC, to the minute, with the zone.
 pub(crate) fn utc(unix_ms: u64) -> String {
     let mut time: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::gmtime_r(&((unix_ms / 1000) as _), &mut time) };
@@ -1282,8 +1329,8 @@ pub(crate) fn write_page(folder: &Path, page: &Record) -> Result<(), String> {
     }
 }
 
-/// The title and text of a page or a search result by the file name that the subagent uses (`7.txt`, `s2.txt`).
-/// The line numbers are those the subagent saw.
+/// The title and text of a page or a search result by the file name that the subagent uses
+/// (`7.txt`, `s2.txt`). The line numbers are those the subagent saw.
 pub fn shown<'a>(file: &str, records: &'a [Record]) -> Option<([String; 2], &'a str)> {
     records.iter().rev().find_map(|r| match r {
         Record::Page {
@@ -1340,8 +1387,8 @@ pub struct Cited {
     pub wrong: Option<String>,
 }
 
-/// Parse a line written by `sources`. These lines are read by a model and stored in journals, so this is the only
-/// place that parses them, and it must accept those of all earlier versions.
+/// Parse a line written by `sources`. These lines are read by a model and stored in journals, so
+/// this is the only place that parses them, and it must accept those of all earlier versions.
 pub fn cited(line: &str) -> Cited {
     match line.split_once(" is ") {
         Some((file, rest)) if file.ends_with(".txt") => {
@@ -1363,8 +1410,8 @@ pub fn cited(line: &str) -> Cited {
     }
 }
 
-/// The sources for references such as `7.txt` or `7.txt:120` in an answer, for readers who don't have these
-/// files: the address, when the page was read, and any reference that is incorrect.
+/// The sources for references such as `7.txt` or `7.txt:120` in an answer, for readers who do not
+/// have these files: the address, when the page was read, and any reference that is incorrect.
 pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (at, _) in answer.match_indices(".txt") {
@@ -1373,8 +1420,8 @@ pub fn sources(answer: &str, records: &[Record]) -> Vec<String> {
         let Ok(number) = before[before.len() - digits..].parse::<u64>() else {
             continue;
         };
-        // A search result is not the page itself, and the reader of the answer has to be able to tell the
-        // difference.
+        // A search result is not the page itself, and the reader of the answer has to be able to
+        // tell the difference.
         let ahead = &before[..before.len() - digits];
         let searched =
             ahead.ends_with('s') && !ahead[..ahead.len() - 1].ends_with(char::is_alphanumeric);

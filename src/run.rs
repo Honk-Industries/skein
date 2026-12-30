@@ -21,13 +21,13 @@ pub struct ViewSettings {
     pub timeout_seconds: u64,
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
-    /// `read` contains canonical paths. If one has been redirected since, nothing is run.
+    /// `read` contains canonical paths. If a path has been redirected since, nothing is run.
     #[serde(skip)]
     pub resolved: bool,
     /// The credential files of all routes, which commands must not read.
     #[serde(skip)]
     pub keys: Vec<String>,
-    /// The lead already prevents other threads from changing files here.
+    /// The lead already holds the lock that prevents other threads from changing files here.
     #[serde(skip)]
     pub held: bool,
     /// The view contains only downloaded web pages.
@@ -84,17 +84,20 @@ pub struct RunConfig {
     pub view: Option<ViewSettings>,
     pub limits: Option<RunLimitsConfig>,
     pub stop: Option<StopConfig>,
-    /// The routes the model can use for subagents. If empty, the `delegate` tool isn't offered.
+    /// The routes the model can use for subagents. If empty, the `delegate` tool is not offered.
     pub subagents: Vec<Offer>,
     /// Eligible specialist roles the model may automatically choose among when delegating.
     pub specialists: Vec<SpecialistOffer>,
     /// All specialist role names explicitly allowed by this role's delegation policy.
     pub delegate_roles: Vec<String>,
-    /// Whether the model may automatically pick among `delegate_roles` (false disables automatic selection).
+    /// Whether the model may automatically pick among `delegate_roles` (false disables automatic
+    /// selection).
     pub auto_delegate: bool,
-    /// How readily the lead delegates work to subagents. `None` for subagents and persisted configs without a role.
+    /// How readily the lead delegates work to subagents. `None` for subagents and persisted
+    /// configurations without a role.
     pub delegation: Option<DelegationStyle>,
-    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for delegation.
+    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for
+    /// delegation.
     pub allow_project_roles: Vec<String>,
     /// Whether this thread is a subagent.
     pub subagent: bool,
@@ -102,24 +105,29 @@ pub struct RunConfig {
     pub web: bool,
     /// The search service that subagents can use or, for a subagent, that this thread uses.
     pub search: Option<SearchService>,
-    /// Set for web subagents, which have no access to the user's files: the limits for commands that examine
-    /// downloaded pages.
+    /// Set for web subagents, which have no access to the user's files: the limits for commands
+    /// that examine downloaded pages.
     pub pages: Option<ViewSettings>,
-    /// Whether the model may pause the turn with `ask_user` to ask the user a clarification question.
+    /// Whether the model may pause the turn with `ask_user` to ask the user a clarification
+    /// question.
     pub clarify: bool,
     /// Approved external stdio MCP servers authorized by the role.
     pub mcp: Vec<String>,
     /// Approved custom executable tools authorized by the role.
     pub custom_tools: Vec<String>,
-    /// Whether this role includes persisted local CLI tool guidance on new threads with a local view.
+    /// Whether this role includes persisted local CLI tool guidance on new threads with a local
+    /// view.
     pub tool_guidance_enabled: bool,
-    /// Persisted deterministic local CLI tool guidance for this thread (never mutated on inventory drift).
+    /// Persisted deterministic local CLI tool guidance for this thread, which inventory drift never
+    /// changes.
     pub tool_guidance: Option<String>,
-    /// User configuration directory (`~/.config/skein`) used to load authorized MCP/tool definitions.
+    /// User configuration directory (`~/.config/skein`) used to load authorized MCP and tool
+    /// definitions.
     pub config_dir: Option<PathBuf>,
     /// The origin of the role, unless it is one of the user's own.
     pub origin: Option<Origin>,
-    /// A notice for the user when the role runs without local file access because the directory is excluded.
+    /// A notice for the user when the role runs without local file access because the directory is
+    /// excluded.
     pub view_notice: Option<String>,
     /// Subagent routes that were omitted because local readiness checks found them unready.
     pub excluded_subagent_routes: Vec<(String, String)>,
@@ -163,6 +171,7 @@ impl RunConfig {
         Ok(SkeinConfig::load_from_path(path)?.into())
     }
 
+    /// Parse a settings file, rejecting unknown fields instead of ignoring them.
     pub fn parse_strict_json(raw: &str) -> Result<Self, String> {
         Ok(SkeinConfig::parse_strict_json(raw)?.into())
     }

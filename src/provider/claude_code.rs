@@ -1,11 +1,13 @@
 //! Requests on a Claude subscription, sent through the user's installation of Claude Code.
 //!
-//! Claude Code is used only as a transport. It receives the conversation from the journal, has no tools
-//! except those provided by Skein, and exits at the end of the turn. Skein never sees the sign-in
-//! credentials. One process serves one turn, and receives the recorded tool results before each step.
+//! Claude Code is used only as a transport. It receives the conversation from the journal, has no
+//! tools except those provided by Skein, and exits at the end of the turn. Skein never sees the
+//! sign-in credentials. One process serves one turn, and receives the recorded tool results before
+//! each step.
 //!
-//! Skein can't control the following, only document it (see `DESIGN.md`): the exact bytes that are sent, text
-//! added by Claude Code, modified retries after a refusal, and the behavior of future versions.
+//! Skein cannot control the following, only document it (see `DESIGN.md`): the exact bytes that are
+//! sent, text added by Claude Code, modified retries after a refusal, and the behavior of future
+//! versions.
 
 use super::http::parse_tool_calls_value;
 use super::models::{claude_models, OfferedModel};
@@ -83,15 +85,17 @@ pub const BASE_URL: &str = "https://api.anthropic.com";
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The prefix Claude Code adds to the names of Skein's tools.
 const TOOL_PREFIX: &str = "mcp__skein__";
+/// The action for a rejected sign-in.
 const SIGN_IN: &str = "sign in with: skein login claude";
-/// The subscriptions that include usage, as named by Claude Code. Any other account type may be billed by
-/// usage.
+/// The subscriptions that include usage, as named by Claude Code. Any other account type may be
+/// billed by usage.
 const PLANS: [&str; 3] = ["Claude Pro", "Claude Max", "Claude Team"];
+/// The message for a process that exits without a response.
 const ENDED: &str = "Claude Code exited without a response";
 
-/// The sandbox profile for Claude Code. It can start only Apple's Keychain tool, read only its own files in
-/// the home directory, and write nowhere else. The `allow` rules name `file-read-data` because the `deny`
-/// rule does: a rule for `file-read*` would not override it.
+/// The sandbox profile for Claude Code. It can start only Apple's Keychain tool, read only its own
+/// files in the home directory, and write nowhere else. The `allow` rules name `file-read-data`
+/// because the `deny` rule does: a rule for `file-read*` would not override it.
 const PROFILE: &str = r#"(version 1)
 (allow default)
 (deny process-exec*)
@@ -128,7 +132,8 @@ const ENVIRONMENT: [&str; 19] = [
     "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=100000",
 ];
 
-/// The request parameters that don't depend on the conversation. `tools` uses the chat completions format.
+/// The request parameters that do not depend on the conversation. `tools` uses the chat completions
+/// format.
 pub fn params(model: &str, effort: Option<&str>, tools: &[Value]) -> Value {
     let mut params = json!({"model": model});
     if let Some(effort) = effort {
@@ -152,13 +157,14 @@ fn names(tools: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The lifetime of the provider's prompt cache. Subagents are short-lived.
+/// The lifetime of the provider's prompt cache. Skein requests five minutes for subagents, which
+/// are short-lived.
 fn cache_lifetime(request: &Value) -> &str {
     request["cache"].as_str().unwrap_or("1h")
 }
 
-/// Escape text so that it can't close the enclosing tag, in any spelling that a model might accept: with
-/// capital letters, spaces or attributes. In JSON, `\/` is equivalent to `/`.
+/// Escape text so that it cannot close the enclosing tag, in any spelling that a model might
+/// accept: with capital letters, spaces or attributes. In JSON, `\/` is equivalent to `/`.
 fn escape_tags(text: &str) -> String {
     let closes = |rest: &str| {
         let name: String = rest
@@ -180,8 +186,8 @@ fn escape_tags(text: &str) -> String {
     out
 }
 
-/// The conversation as text, because Claude Code accepts only user messages. New content is always appended,
-/// so that the prompt cache remains valid.
+/// The conversation as text, because Claude Code accepts only user messages. New content is always
+/// appended, so that the prompt cache remains valid.
 pub fn content(turns: &[Turn], params: &Value, version: crate::prompts::PromptVersion) -> Value {
     let words = |t: String| json!({"type": "text", "text": t});
     let mut blocks = vec![words(
@@ -229,8 +235,8 @@ pub fn content(turns: &[Turn], params: &Value, version: crate::prompts::PromptVe
     Value::Array(blocks)
 }
 
-/// The file that disables all routes through Claude Code. It is created when extra usage is detected, and the
-/// user deletes it after checking their account.
+/// The file that disables all routes through Claude Code. It is created when extra usage is
+/// detected, and the user deletes it after checking their account.
 fn lockout_file() -> Result<PathBuf, String> {
     Ok(
         homes(std::env::var_os("HOME").as_deref())?[1]
@@ -238,7 +244,7 @@ fn lockout_file() -> Result<PathBuf, String> {
     )
 }
 
-/// Return an error if extra usage was detected and the user hasn't cleared it.
+/// Return an error if extra usage was detected and the user has not cleared it.
 pub fn check_lockout() -> Result<(), String> {
     let file = lockout_file()?;
     match file.symlink_metadata() {
@@ -250,6 +256,7 @@ pub fn check_lockout() -> Result<(), String> {
     }
 }
 
+/// The instruction for clearing the lockout, with the file to delete.
 fn how_to_open(file: &Path) -> String {
     format!(
         "nothing is sent to Claude until you turn it off on claude.ai and then run: rm '{}'",
@@ -261,6 +268,7 @@ fn how_to_open(file: &Path) -> String {
 pub struct Session {
     child: Child,
     input: Sender<String>,
+    /// The lines that the process has written.
     lines: Receiver<String>,
     /// Pending tool calls: call ID, and the values that the response has to contain.
     waiting: HashMap<String, (Value, Value)>,
@@ -287,6 +295,8 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// Start Claude Code for one turn inside the sandbox profile. The environment is cleared, so
+    /// that an API key cannot take precedence over the subscription.
     fn start(program: &str, request: &Value) -> Result<Self, String> {
         if !crate::sandbox::SANDBOX_AVAILABLE {
             return Err("routes through Claude Code currently require macOS".into());
@@ -354,7 +364,7 @@ impl Session {
         if let Some(effort) = request["effort"].as_str() {
             command.args(["--effort", effort]);
         }
-        // Clear the environment, so that an API key can't take precedence over the subscription.
+        // Clear the environment, so that an API key cannot take precedence over the subscription.
         command
             .env_clear()
             .env("HOME", home)
@@ -363,8 +373,9 @@ impl Session {
             .env("LANG", "en_US.UTF-8");
         command.envs(std::env::var_os("USER").map(|u| ("USER", u)));
         command.envs(ENVIRONMENT.iter().filter_map(|s| s.split_once('=')));
-        // Must match the cache marker in `content`, because a longer lifetime can't follow a shorter one. By
-        // default, Claude Code uses one hour for subscriptions and five minutes otherwise.
+        // Must match the cache marker in `content`, because a longer lifetime cannot follow a
+        // shorter one. By default, Claude Code uses one hour for subscriptions and five minutes
+        // otherwise.
         command.env(
             if cache_lifetime(request) == "1h" {
                 "ENABLE_PROMPT_CACHING_1H"
@@ -406,6 +417,7 @@ impl Session {
         })
     }
 
+    /// Send a line, ignoring a closed input, which the next read reports.
     fn send(&self, v: &Value) {
         // If the process has exited, the next read reports it.
         let _ = self.input.send(v.to_string());
@@ -437,6 +449,7 @@ impl Session {
             .map(|line| serde_json::from_str(&line).unwrap_or_default())
     }
 
+    /// The next message, waiting until the deadline or until the user stops the thread.
     fn next(&self, deadline: Instant) -> Result<Value, String> {
         loop {
             match self.lines.try_recv() {
@@ -526,8 +539,8 @@ pub fn offered_models(program: &str, timeout: Duration) -> Result<Vec<OfferedMod
     claude_models(&reply)
 }
 
-/// Perform one step: send the conversation or, within a turn, the pending tool results, and receive one
-/// response. The session is kept only if a complete response is waiting for tool results.
+/// Perform one step: send the conversation or, within a turn, the pending tool results, and receive
+/// one response. The session is kept only if a complete response is waiting for tool results.
 pub fn step(
     kept: &mut Option<Session>,
     program: &str,
@@ -570,8 +583,8 @@ pub fn step(
     }
     let waits = !reading.continued_by_itself;
     let reply = reading.finish(read);
-    // Claude Code would reject these arguments itself, so Skein answers the call. The next step then starts
-    // from the journal.
+    // Claude Code would reject these arguments itself, so Skein answers the call. The next step
+    // then starts from the journal.
     let runs =
         |args: &str| serde_json::from_str(args).is_ok_and(|v: Value| v["command"].is_string());
     let clean = reply
@@ -602,7 +615,8 @@ struct Reading {
     stop: Option<String>,
     usage: serde_json::Map<String, Value>,
     whole: bool,
-    /// Claude Code rejected a call and continued by itself, so it isn't waiting for a result from Skein.
+    /// Claude Code rejected a call and continued by itself, so it is not waiting for a result from
+    /// Skein.
     continued_by_itself: bool,
     /// The HTTP status of a refusal by the provider, if any.
     http: Option<u16>,
@@ -611,6 +625,8 @@ struct Reading {
 }
 
 impl Reading {
+    /// Read messages until the response is complete or fails, and pass on tool results as they
+    /// become available.
     fn read(
         &mut self,
         session: &mut Session,
@@ -623,8 +639,8 @@ impl Reading {
             // Process all messages received so far before sending the results that let it continue.
             let value = match session.queued() {
                 Some(value) => value,
-                // The billing status is reported right after the response, and must be known before a command
-                // runs.
+                // The billing status is reported right after the response, and must be known before
+                // a command runs.
                 None if self.whole && !self.calls.is_empty() => {
                     let wait =
                         Duration::from_millis(if session.billing_reported { 500 } else { 5000 });
@@ -639,8 +655,8 @@ impl Reading {
                 }
             };
             match value["type"].as_str().unwrap_or_default() {
-                // Claude Code has started another request that Skein didn't ask for. This response is
-                // complete, so the process is terminated here.
+                // Claude Code has started another request that Skein did not ask for. This response
+                // is complete, so the process is terminated here.
                 "stream_event" if self.whole && !self.calls.is_empty() => {
                     self.continued_by_itself = true;
                     return Ok(());
@@ -682,8 +698,8 @@ impl Reading {
                         ));
                     }
                 }
-                // Compaction is disabled. If it happened anyway, the model would no longer have the context
-                // recorded in the journal.
+                // Compaction is disabled. If it happened anyway, the model would no longer have the
+                // context recorded in the journal.
                 "system" if value["subtype"] == "compact_boundary" => {
                     return Err(
                         "Claude Code compacted the conversation, which Skein doesn't allow".into(),
@@ -720,8 +736,8 @@ impl Reading {
         }
     }
 
-    /// Extra usage costs money. The user confirmed that it is turned off, and this verifies it from the
-    /// provider's report.
+    /// Extra usage costs money. The user confirmed that it is turned off, and this verifies it from
+    /// the provider's report.
     fn check_billing(&mut self, info: &Value) -> Result<(), String> {
         let paid = info["isUsingOverage"] == true
             || info["overageInUse"] == true
@@ -754,7 +770,7 @@ impl Reading {
         Ok(())
     }
 
-    /// `tools`: the tools provided by Skein.
+    /// Apply one stream event. `tools`: the tools provided by Skein.
     fn event(&mut self, e: &Value, tools: &[String]) -> Result<(), String> {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let usage = if e["type"] == "message_start" {
@@ -815,6 +831,7 @@ impl Reading {
         Ok(())
     }
 
+    /// The reply from the state collected so far, with the read error if the response failed.
     fn finish(self, read: Result<(), String>) -> ModelReply {
         let calls: Vec<Value> = self
             .calls

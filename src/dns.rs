@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
+/// The time limit for resolving a hostname, unless the caller sets another.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn invalid(msg: impl Into<String>) -> io::Error {
@@ -62,6 +63,8 @@ pub fn resolve_host(host: &str, port: u16, timeout: Duration) -> io::Result<Vec<
     }
 }
 
+/// Parse an IP address, including an IPv6 scope that is an interface name. `None` if the text is
+/// not an address.
 fn parse_ip_literal(host: &str, port: u16) -> io::Result<Option<SocketAddr>> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return Ok(Some(SocketAddr::new(IpAddr::V4(ip), port)));
@@ -191,6 +194,9 @@ mod macos {
         _: u32,
         context: *mut c_void,
     ) {
+        // SAFETY: DNS-SD calls this callback only from `DNSServiceProcessResult`, while `resolve`
+        // waits and its `UnsafeCell<State>` is alive. The `UnsafeCell` permits the mutation, and
+        // DNS-SD calls the callback on one thread at a time.
         let state = &mut *(*(context as *const UnsafeCell<State>)).get();
         state.more_coming = (flags & K_FLAGS_MORE_COMING) != 0;
 
@@ -208,6 +214,8 @@ mod macos {
             code if code != 0 => state.fatal_error = code,
             _ if (flags & K_FLAGS_ADD) == 0 || address.is_null() => {}
             _ => {
+                // SAFETY: DNS-SD reports the size of this `sockaddr` in `sa_len`, and the pointer
+                // is non-null here. Each address is read only after `sa_len` shows that it fits.
                 let sa_len = std::ptr::read(std::ptr::addr_of!((*address).sa_len)) as usize;
                 let sa_family = std::ptr::read(std::ptr::addr_of!((*address).sa_family)) as i32;
                 if sa_family == libc::AF_INET && sa_len >= std::mem::size_of::<libc::sockaddr_in>()
@@ -234,6 +242,7 @@ mod macos {
         }
     }
 
+    /// The error for a resolution that the user stopped.
     fn cancelled() -> io::Error {
         io::Error::new(ErrorKind::Interrupted, "DNS resolution cancelled")
     }
@@ -281,6 +290,8 @@ mod macos {
                 let s = &*state.get();
                 (s.first_answer_at, s.more_coming)
             };
+            // After the first answer, wait only a short grace period for the other address family,
+            // so that the request is not delayed by a provider that answers slowly.
             let deadline = match first {
                 Some(at) if !more => overall.min(at + DUAL_STACK_GRACE),
                 _ => overall,
@@ -378,6 +389,8 @@ mod macos {
             if (v6.ip().segments()[0] & 0xe000) == 0x2000 {
                 if let Ok(SocketAddr::V6(local)) = sock.local_addr() {
                     let first = local.ip().segments()[0];
+                    // A global address that the kernel reaches from a private or link-local source
+                    // address is not usable from here.
                     return (first & 0xfe00) != 0xfc00 && (first & 0xffc0) != 0xfe80;
                 }
             }

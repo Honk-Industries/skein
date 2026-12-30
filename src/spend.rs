@@ -1,9 +1,9 @@
 //! The cost of a thread, and when to stop.
 //!
-//! There are three figures, which are never combined: the cost reported by providers, the number of requests
-//! with unknown cost, and an estimate that is used only to decide whether to continue. The spending threshold
-//! is not a cap. The actual cost can exceed it by any amount, because of a request already sent or a cost
-//! that was not reported.
+//! There are three figures, which are never combined: the cost reported by providers, the number of
+//! requests with unknown cost, and an estimate that is used only to decide whether to continue. The
+//! spending threshold is not a cap. The actual cost can exceed it by any amount, because of a
+//! request already sent or a cost that was not reported.
 
 use crate::config::{Billing, StopConfig};
 use crate::frame::Tail;
@@ -22,11 +22,13 @@ pub struct Spend {
     pub unknown: u32,
     /// Subagent requests that are still in progress.
     pub under_way: u32,
-    /// Searches sent. Search services don't report a price, so searches are not included in any cost.
+    /// Searches sent. Search services do not report a price, so searches are not included in any
+    /// cost.
     pub searches: u32,
-    /// The cost of the searches according to the price in the settings at the time. Used only for the
-    /// threshold.
+    /// The cost of the searches according to the price in the settings at the time. Used only for
+    /// the threshold.
     searched: PicoUsd,
+    /// The largest cost reported for one request, used as the fallback estimate for unknown costs.
     largest: PicoUsd,
 }
 
@@ -52,6 +54,7 @@ impl Spend {
         }
     }
 
+    /// Add the figures of another thread. Costs are checked for overflow, and counts saturate.
     pub fn plus(&self, other: &Self) -> Result<Self, String> {
         Ok(Self {
             settled: self.settled.checked_add(other.settled)?,
@@ -122,8 +125,8 @@ impl Spend {
         Ok(total)
     }
 
-    /// The combined cost of all threads that share a spending threshold: a lead and its subagents. A subagent's
-    /// request in progress is not counted as unknown.
+    /// The combined cost of all threads that share a spending threshold: a lead and its subagents.
+    /// A subagent's request in progress is not counted as unknown.
     pub fn of_all(thread: &Thread, dir: &Path) -> Result<Self, String> {
         let mut all = Self::of(thread)?;
         for other in subagents::lead_and_subagents(dir)
@@ -154,8 +157,8 @@ impl Spend {
         Ok(all)
     }
 
-    /// Whether a local model has answered in this thread, and always free of charge. A local server may
-    /// forward requests to a paid service, which only its responses reveal.
+    /// Whether a local model has answered in this thread, and always free of charge. A local server
+    /// may forward requests to a paid service, which only its responses reveal.
     pub fn local_is_free(thread: &Thread) -> bool {
         let (mut local, mut free) = (false, false);
         for record in &thread.records {
@@ -184,8 +187,9 @@ impl Spend {
         free
     }
 
-    /// The settled cost, plus the largest known cost for each unknown one, plus the cost of searches. `None`
-    /// if there is no known cost to base an estimate on. An overflow is an error, not `None`.
+    /// The settled cost, plus the largest known cost for each unknown one, plus the cost of
+    /// searches. `None` if there is no known cost to base an estimate on. An overflow is an error,
+    /// not `None`.
     pub fn estimate(&self) -> Result<Option<PicoUsd>, String> {
         if self.unknown > 0 && self.largest.is_zero() {
             return Ok(None);
@@ -206,6 +210,8 @@ impl Spend {
         format!("{} at an unreported price", searches(self.searches))
     }
 
+    /// Whether no cost has settled, no cost is unknown, nothing is in progress and no search was
+    /// sent.
     pub fn is_nothing(&self) -> bool {
         self.settled.is_zero() && self.unknown == 0 && self.under_way == 0 && self.searches == 0
     }

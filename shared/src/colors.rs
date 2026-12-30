@@ -1,9 +1,10 @@
-//! Authoritative model accent colors (sRGB and Display P3), alias resolution, and terminal fallbacks.
+//! Authoritative model accent colors (sRGB and Display P3), alias resolution and terminal
+//! fallbacks.
 //!
-//! Each model entry stores its exact sRGB value and, when defined, its Display P3 hex and channel values.
-//! Accent colors identify models across pickers, conversations, subagents, background work, and usage views
-//! without displacing thread identity (`Yarn`) or status cues (`Need`, `Bad`, `Good`). Information is never
-//! conveyed by color alone.
+//! Each model entry stores its exact sRGB value and, when defined, its Display P3 hex and channel
+//! values. Accent colors identify models across pickers, conversations, subagents, background work
+//! and usage views without displacing thread identity (`Yarn`) or status cues (`Need`, `Bad`,
+//! `Good`). Information is never conveyed by color alone.
 
 /// An 8-bit sRGB color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,7 +311,8 @@ pub enum Background {
 }
 
 impl ColorMode {
-    /// Detect terminal color support from environment variables while honoring `NO_COLOR` and `TERM=dumb`.
+    /// Detect terminal color support from environment variables while honoring `NO_COLOR` and
+    /// `TERM=dumb`.
     pub fn detect(tty: bool) -> Self {
         let var = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
         let term = var("TERM");
@@ -372,9 +374,9 @@ impl Background {
 
 /// Resolve a model name, provider-prefixed model ID, route label, or alias to its accent.
 ///
-/// Strips trailing route details (` · ...`, `, ...`), provider pin (`@provider`), and tier/effort
-/// suffixes (`:high`, `:tee`, `:free`), then strips provider namespaces (`openai/`, `anthropic/`,
-/// `google/`, `~google/`, etc.) before matching specific variants ahead of broader families.
+/// Strips trailing route details (` · ...`, `, ...`), a provider pin (`@provider`) and an effort
+/// suffix (`:high`), then strips provider namespaces (`openai/`, `anthropic/`, `google/`,
+/// `~google/` and others) before matching specific variants ahead of broader families.
 pub fn resolve_model_accent(identifier: &str) -> Option<ModelAccent> {
     let before_bullet = identifier
         .split_once(" · ")
@@ -387,7 +389,7 @@ pub fn resolve_model_accent(identifier: &str) -> Option<ModelAccent> {
         return None;
     }
 
-    // Strip provider pins (`@deepinfra/fp8`) and effort/variant suffixes (`:high`, `:tee`).
+    // Strip a provider pin (`@deepinfra/fp8`) and an effort suffix (`:high`).
     let without_pin = head.split_once('@').map_or(head, |(name, _)| name).trim();
     let without_suffix = without_pin
         .split_once(':')
@@ -429,7 +431,8 @@ pub fn resolve_model_accent(identifier: &str) -> Option<ModelAccent> {
     }
 }
 
-/// Resolve the accent for a route by preferring the explicit model ID and falling back to the route alias.
+/// Resolve the accent for a route by preferring the explicit model ID and falling back to the route
+/// alias.
 pub fn resolve_route_accent(route_name: &str, model_name: &str) -> Option<ModelAccent> {
     resolve_model_accent(model_name).or_else(|| resolve_model_accent(route_name))
 }
@@ -593,8 +596,8 @@ fn blend_toward(color: Rgb, target: Rgb, factor: f64) -> Rgb {
 ///
 /// - On dark backgrounds, lifts dark accents toward `#FFFFFF` until contrast >= 4.5.
 /// - On light backgrounds, deepens pale accents toward `#121212` until contrast >= 4.5.
-/// - When background polarity is unknown, balances extreme light or dark accents so they remain readable
-///   on both dark and light terminals (>= 3.0 against both references).
+/// - When background polarity is unknown, balances extreme light or dark accents so they remain
+///   readable on both dark and light terminals (>= 3.0 against both references).
 pub fn legible_srgb(color: Rgb, background: Background) -> Rgb {
     match background {
         Background::Dark => {
@@ -681,13 +684,14 @@ fn meets_contrast(color: Rgb, background: Background) -> bool {
     }
 }
 
-/// Map an sRGB color to the nearest xterm 256-color index (`16..=255`), avoiding theme-dependent `0..=15`.
+/// Map an sRGB color to the nearest xterm 256-color index (`16..=255`), avoiding the
+/// theme-dependent indices `0..=15`.
 pub fn rgb_to_ansi256(color: Rgb) -> u8 {
     rgb_to_ansi256_filtered(color, |_| true)
 }
 
-/// Map `color` to the nearest xterm 256-color index (`16..=255`) that still satisfies the legibility
-/// contrast target for `background` after quantization.
+/// Map `color` to the nearest xterm 256-color index (`16..=255`) that still satisfies the
+/// legibility contrast target for `background` after quantization.
 pub fn rgb_to_legible_ansi256(color: Rgb, background: Background) -> u8 {
     rgb_to_ansi256_filtered(color, |candidate| meets_contrast(candidate, background))
 }
@@ -697,7 +701,8 @@ fn rgb_to_ansi256_filtered(color: Rgb, accept: impl Fn(Rgb) -> bool) -> u8 {
         let dr = i32::from(a.r) - i32::from(b.r);
         let dg = i32::from(a.g) - i32::from(b.g);
         let db = i32::from(a.b) - i32::from(b.b);
-        // Fixed 2/4/3 RGB weights emphasize green luminance sensitivity without floating-point overhead.
+        // Fixed 2/4/3 RGB weights emphasize green luminance sensitivity without floating-point
+        // overhead.
         2 * dr * dr + 4 * dg * dg + 3 * db * db
     };
 
@@ -722,8 +727,8 @@ fn rgb_to_ansi256_filtered(color: Rgb, accept: impl Fn(Rgb) -> bool) -> u8 {
     best_index.unwrap_or(fallback_index)
 }
 
-/// Format the SGR parameter sequence for `accent` under `mode` and `background` (without leading `\x1b[`
-/// or trailing `m`). Returns `None` when color is disabled.
+/// Format the SGR parameter sequence for `accent` under `mode` and `background` (without the
+/// leading `\x1b[` or the trailing `m`). Returns `None` when color is disabled.
 pub fn sgr_foreground(
     accent: ModelAccent,
     mode: ColorMode,
@@ -742,7 +747,8 @@ pub fn sgr_foreground(
     }
 }
 
-/// Wrap `text` with ANSI escape codes for `accent`, or return `text` unchanged when color is disabled.
+/// Wrap `text` with ANSI escape codes for `accent`, or return `text` unchanged when color is
+/// disabled.
 pub fn paint_model_text(
     text: &str,
     accent: Option<ModelAccent>,

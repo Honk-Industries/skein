@@ -1,13 +1,13 @@
 //! Roles and routes, which are small configuration files written by the user.
 //!
 //! `roles/look.json` defines a prompt, a view, limits, and the routes that may receive the data.
-//! `routes/luna.json` is a pinned configuration for reaching one model. Anything a command can read may be
-//! sent to the route, so a role can use only the routes it names.
+//! `routes/luna.json` is a pinned configuration for reaching one model. Anything a command can read
+//! may be sent to the route, so a role can use only the routes it names.
 //!
-//! A prompt can be stored next to the settings, in `roles/look.md`. A role can inherit from another of the
-//! user's roles, including its permissions. Project roles and built-in roles always inherit from one of the
-//! user's roles: they can define a prompt and suggest an effort, but can't determine who receives the data,
-//! what can be changed or how much can be spent.
+//! A prompt can be stored next to the settings, in `roles/look.md`. A role can inherit from another
+//! of the user's roles, including its permissions. Project roles and built-in roles always inherit
+//! from one of the user's roles: they can define a prompt and suggest an effort, but cannot
+//! determine who receives the data, what can be changed or how much can be spent.
 
 pub use crate::config::DelegationStyle;
 use crate::config::{
@@ -29,23 +29,26 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+/// A role file, as the user writes it. Every setting that is absent is inherited.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleFile {
-    /// The role to inherit from. Unspecified settings are inherited, and the inherited prompt comes first.
+    /// The role to inherit from. Unspecified settings are inherited, and the inherited prompt comes
+    /// first.
     #[serde(default)]
     like: Option<String>,
     /// A description for the user. It is not sent to the model.
     #[serde(default)]
     about: Option<String>,
-    /// The names of the routes this role can use. The first is the default unless `preferred_model` is set.
+    /// The names of the routes this role can use. The first is the default unless `preferred_model`
+    /// is set.
     #[serde(default)]
     routes: Option<Vec<String>>,
     /// Optional preferred route within `routes` (must be listed in `routes`).
     #[serde(default)]
     preferred_model: Option<String>,
-    /// The routes the model can use for subagents. The default is the thread's own route and all routes that
-    /// are not metered. An empty list disables subagents.
+    /// The routes the model can use for subagents. The default is the thread's own route and all
+    /// routes that are not metered. An empty list disables subagents.
     #[serde(default)]
     subagents: Option<Vec<String>>,
     /// Specialist role names that this lead role is explicitly allowed to delegate to.
@@ -58,38 +61,46 @@ struct RoleFile {
     /// How readily the lead delegates work to subagents.
     #[serde(default)]
     delegation: Option<DelegationStyle>,
-    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for delegation.
+    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for
+    /// delegation.
     #[serde(default)]
     allow_project_roles: Option<Vec<String>>,
-    /// Whether subagents can read public web pages. Such subagents have no access to the user's files.
+    /// Whether subagents can read public web pages. Such subagents have no access to the user's
+    /// files.
     #[serde(default)]
     web: Option<bool>,
-    /// The search service that subagents can use, which receives their queries. Such subagents have no access to
-    /// the user's files.
+    /// The search service that subagents can use, which receives their queries. Such subagents have
+    /// no access to the user's files.
     #[serde(default)]
     search: Option<String>,
     /// Whether the model may pause a turn to ask the user a clarification question via `ask_user`.
     #[serde(default)]
     clarify: Option<bool>,
-    /// External local stdio MCP servers authorized for this role (defined in `~/.config/skein/mcp/`).
+    /// External local stdio MCP servers authorized for this role (defined in
+    /// `~/.config/skein/mcp/`).
     #[serde(default)]
     mcp: Option<Vec<String>>,
     /// Custom executable tools authorized for this role (defined in `~/.config/skein/tools/`).
     #[serde(default)]
     tools: Option<Vec<String>>,
-    /// Whether new threads in this role persist deterministic local CLI tool guidance (default: true).
+    /// Whether new threads in this role persist deterministic local CLI tool guidance (default:
+    /// true).
     #[serde(default)]
     tool_guidance: Option<bool>,
+    /// The prompt, if it is written in this file rather than in the file beside it.
     #[serde(default)]
     system_prompt: Option<String>,
     /// The preferred reasoning effort, if the model supports it.
     #[serde(default)]
     effort: Option<String>,
-    /// See `ViewConfig`. `"."` is the directory in which Skein is started. `null` removes an inherited view.
+    /// See `ViewConfig`. `"."` is the directory in which Skein is started. `null` removes an
+    /// inherited view.
     #[serde(default, deserialize_with = "explicit_null")]
     view: Option<Option<ViewConfig>>,
+    /// The limits for one turn.
     #[serde(default)]
     limits: Option<RunLimitsConfig>,
+    /// The spending threshold for metered routes.
     #[serde(default)]
     stop: Option<StopConfig>,
 }
@@ -103,21 +114,27 @@ fn explicit_null<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<ViewCo
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum From {
+    /// One of the user's own roles.
     User,
+    /// A project's `.skein/roles` directory.
     Project,
+    /// A role that Skein provides.
     Skein,
 }
 
-/// The origin of a role that is not the user's own. It is recorded in the thread, because a different role
-/// with the same name but different permissions could appear later.
+/// The origin of a role that is not the user's own. It is recorded in the thread, because a
+/// different role with the same name but different permissions could appear later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
+    /// Where the role is defined.
     pub from: From,
+    /// The user role that it inherits from.
     pub like: String,
 }
 
 impl Origin {
+    /// The origin in words, for the user.
     pub fn words(of: Option<&Self>) -> String {
         match of {
             None => "your own".into(),
@@ -133,24 +150,36 @@ impl Origin {
 /// A role, including everything it inherits.
 #[derive(Debug)]
 pub struct Role {
+    /// Where the role file is, which decides what it may grant.
     pub from: From,
+    /// The user role that it inherits from, if any.
     pub like: Option<String>,
     /// The files that define the role, followed by those of the role it inherits from.
     pub files: Vec<PathBuf>,
     pub about: Option<String>,
+    /// The routes this role can use. Anything a command can read may be sent to them.
     pub routes: Vec<String>,
+    /// The route to use unless the user names another.
     pub preferred_model: Option<String>,
     pub effort: Option<String>,
     subagents: Option<Vec<String>>,
+    /// The specialist roles that this lead may delegate to.
     pub delegate_roles: Vec<String>,
+    /// Whether the model may choose a specialist role, rather than only the user.
     pub auto_delegate: bool,
     pub delegation: Option<DelegationStyle>,
+    /// The project roles that the user has allowed for delegation in this project.
     pub allow_project_roles: Vec<String>,
+    /// Whether subagents can read public web pages.
     pub web: bool,
+    /// The search service that subagents can use.
     pub search: Option<String>,
     pub clarify: bool,
+    /// The approved MCP servers.
     pub mcp: Vec<String>,
+    /// The approved custom tools.
     pub tools: Vec<String>,
+    /// Whether new threads receive the local CLI tool guidance.
     pub tool_guidance: bool,
     pub system_prompt: Option<String>,
     /// The role's own prompt, without the prompt of the role it inherits from.
@@ -160,14 +189,16 @@ pub struct Role {
     stop: Option<StopConfig>,
 }
 
-/// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes precedence.
+/// The built-in roles: name, settings (if any) and prompt. A user role with the same name takes
+/// precedence.
 const BUILT_IN: [(&str, Option<&str>, &str); 8] = crate::prompts::roles::BUILT_IN_ROLES;
 /// The role for conversation. It has no file access, so it works in any directory.
 pub const TALK: &str = crate::prompts::roles::TALK_ROLE;
-/// The roles used when the user names none. A project can't override them.
+/// The roles used when the user names none. A project cannot override them.
 const DEFAULT_ROLES: [&str; 2] = [PLAIN, TALK];
 /// The role from which roles without settings inherit.
 pub const PLAIN: &str = crate::prompts::roles::DEFAULT_LOOK_ROLE;
+/// The largest prompt file that a role may have.
 const MAX_PROMPT_BYTES: u64 = 64 * 1024;
 
 /// Names are used as file names, so only a restricted character set is allowed.
@@ -310,6 +341,7 @@ pub fn excluded_view_reason(view: &ViewSettings) -> Option<&'static str> {
     None
 }
 
+/// Read and parse a role, route or search service file.
 fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T, String> {
     check_name(kind, name)?;
     // The directory for routes is plural, but the one for search services is not.
@@ -322,8 +354,10 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
     parse(&raw).map_err(|e| reworded(&e, |e| format!("{kind} {name:?}: {}: {e}", short(&file))))
 }
 
+/// Parse a settings file, rejecting the names that older versions used.
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
-    // This pass reports syntax errors with their line. The next one detects duplicate names.
+    // The first pass reports syntax errors with their line. The second pass detects
+    // duplicate names.
     let value = serde_json::from_str::<Value>(raw)
         .map_err(|error| plain(&error))
         .map_err(invalid)?;
@@ -352,8 +386,8 @@ fn invalid(error: String) -> String {
     format!("invalid_settings_file: {error}")
 }
 
-/// Describe an error in a settings file. The parser's own message lists every valid setting, which obscures
-/// the relevant one.
+/// Describe an error in a settings file. The parser's own message lists every valid setting, which
+/// obscures the relevant one.
 pub fn plain(e: &serde_json::Error) -> String {
     let said = e.to_string();
     let said = said.rsplit_once(" at line ").map_or(said.as_str(), |s| s.0);
@@ -409,8 +443,8 @@ fn common_affix_length(a: &str, b: &str) -> usize {
             .unwrap_or_else(|n| n)
 }
 
-/// The credential files of all routes and search services. An unreadable configuration file is an error,
-/// because it could name a credential file that must be protected.
+/// The credential files of all routes and search services. An unreadable configuration file is an
+/// error, because it could name a credential file that must be protected.
 pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
     let mut all = keys_in(&config.join("routes"))?;
     let search = config.join("search");
@@ -421,8 +455,8 @@ pub(crate) fn keys(config: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Like [`keys`], but returns an empty list only if the `routes` directory is genuinely absent
-/// (`ErrorKind::NotFound`). Any metadata error (`EACCES`, dangling symlink, etc.) or unreadable
-/// route/search configuration file fails closed.
+/// (`ErrorKind::NotFound`). Any metadata error (`EACCES`, a dangling symlink or another such
+/// failure) or unreadable route or search configuration file fails closed.
 pub(crate) fn keys_if_present(config: &Path) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
     for dir in [config.join("routes"), config.join("search")] {
@@ -440,6 +474,8 @@ pub(crate) fn keys_if_present(config: &Path) -> Result<Vec<String>, String> {
     Ok(all)
 }
 
+/// The credential files named by the configuration files in this directory. An unreadable file is
+/// an error, because it could name a credential file that must be protected.
 fn keys_in(folder: &Path) -> Result<Vec<String>, String> {
     let bad = |at: &Path, e: String| {
         reworded(&e, |e| {
@@ -515,8 +551,9 @@ pub fn format_project_role_opt_in(project_dir: &Path, role_name: &str) -> Result
 }
 
 /// Whether `role_name` defined by the project at `here` is explicitly opted in for delegation.
-/// Matches ONLY when the entry's canonical project root equals the canonical root of the `.skein/roles`
-/// directory governing `here`, so opting into a role in one repository never authorizes another repository.
+/// Matches ONLY when the entry's canonical project root equals the canonical root of the
+/// `.skein/roles` directory governing `here`, so opting into a role in one repository never
+/// authorizes another repository.
 pub fn is_project_role_opted_in(
     allow_project_roles: &[String],
     role_name: &str,
@@ -541,8 +578,8 @@ pub fn is_project_role_opted_in(
     false
 }
 
-/// Read a file of a role. A project's role must not be a symlink: it could point to a private file, whose
-/// contents would be sent to the model.
+/// Read a file of a role. A project's role must not be a symlink: it could point to a private file,
+/// whose contents would be sent to the model.
 fn text(file: &Path, from: From) -> Result<Option<String>, String> {
     let bad = |e: String| format!("{}: {e}", short(file));
     let opened = match from {
@@ -588,8 +625,8 @@ fn text(file: &Path, from: From) -> Result<Option<String>, String> {
     Ok(Some(words))
 }
 
-/// Open `.skein/roles/NAME` below a directory, rejecting symlinks at each of the three steps. Checking the
-/// path before opening it would allow a symlink to be inserted in between.
+/// Open `.skein/roles/NAME` below a directory, rejecting symlinks at each of the three steps.
+/// Checking the path before opening it would allow a symlink to be inserted in between.
 fn open_without_symlinks(file: &Path) -> io::Result<File> {
     let steps: Vec<_> = file.iter().collect();
     let (above, steps) = steps.split_at(steps.len() - 3);
@@ -609,6 +646,7 @@ fn open_without_symlinks(file: &Path) -> io::Result<File> {
 /// The contents of a role's files: settings, prompt and paths.
 type Files = (Option<String>, Option<String>, Vec<PathBuf>);
 
+/// The settings, prompt and paths of a role, or `None` if it has no file here.
 fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String> {
     let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
     let (settings, words) = (text(&json, from)?, text(&md, from)?);
@@ -622,6 +660,7 @@ fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String>
     Ok((settings.is_some() || words.is_some()).then_some((settings, words, there)))
 }
 
+/// Find the files of a role, in the order of precedence: the user's, the project's, then Skein's.
 fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String> {
     check_name("role", name)?;
     let own = config.join("roles");
@@ -664,7 +703,8 @@ fn heading(words: &str) -> (Option<String>, String) {
     }
 }
 
-/// Merge a role's own settings with the inherited ones. Limits are merged individually.
+/// Merge a role's own settings with its inherited settings. Limits and spending thresholds are
+/// merged individually, so that a role can lower one limit without repeating every remaining limit.
 fn merge_settings(like: &str, own: &str) -> Result<RoleFile, String> {
     let object = |raw: &str| serde_json::from_str::<Value>(raw).map_err(|e| plain(&e));
     let (mut all, own) = (object(like)?, object(own)?);
@@ -679,7 +719,8 @@ fn merge_settings(like: &str, own: &str) -> Result<RoleFile, String> {
     serde_json::from_value(all).map_err(|e| e.to_string())
 }
 
-/// The user role that determines which routes this role can use, and in which another route can be allowed.
+/// The user role that determines which routes this role can use, and in which another route can be
+/// allowed.
 pub fn permission_source(config: &Path, name: &str, here: &Path) -> String {
     let own = fs::read_to_string(config.join(format!("roles/{name}.json"))).unwrap_or_default();
     let own: Value = serde_json::from_str(&own).unwrap_or_default();
@@ -721,9 +762,9 @@ pub fn preview(
     build(config, name, (From::User, files), None)
 }
 
-/// The first user role that inherits from this one, works now and would stop working with the given settings,
-/// together with the reason. Project roles are not considered, so that a project can't prevent the user from
-/// changing a role.
+/// The first user role that inherits from this one, works now and would stop working with the given
+/// settings, together with the reason. Project roles are not considered, so that a project cannot
+/// prevent the user from changing a role.
 pub fn role_broken_by(
     config: &Path,
     name: &str,
@@ -772,7 +813,8 @@ fn build(
             .filter(|_| from == From::User)
             .and_then(|s| default_prompt(name, s))
     });
-    // Overriding only the prompt of a built-in role keeps its settings, so it doesn't grant file access.
+    // Overriding only the prompt of a built-in role keeps its settings, so it does not grant file
+    // access.
     let settings = settings.or_else(|| {
         base(name)
             .filter(|_| from != From::Project)
@@ -847,7 +889,8 @@ fn build(
     let Some(like) = like else {
         return Ok(whole(own, told, about, from, None, files, own_prompt));
     };
-    // Only one level of inheritance is allowed, so that permissions can be found in a single other file.
+    // Only one level of inheritance is allowed, so that permissions can be found in a single other
+    // file.
     check_name("role", &like).map_err(bad)?;
     let none = || {
         bad(format!(
@@ -901,7 +944,7 @@ fn build(
                 .min(most.max_subagent_concurrency),
         });
     }
-    // A prompt written for a role with file access doesn't suit a conversation without it.
+    // A prompt written for a role with file access does not suit a conversation without it.
     let blind = name == TALK
         && from != From::Project
         && file.view.as_ref().is_none_or(Option::is_none)
@@ -971,8 +1014,8 @@ pub fn prompt_of(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
-/// The prompt of a built-in role for which the user has defined settings but no prompt. The prompt of `talk`
-/// says that there is no file access, so it applies only in that case.
+/// The prompt of a built-in role for which the user has defined settings but no prompt. The prompt
+/// of `talk` says that there is no file access, so it applies only in that case.
 fn default_prompt(name: &str, settings: &str) -> Option<String> {
     let own: Value = serde_json::from_str(settings).ok()?;
     let fits = name != TALK || own.get("view").is_some_and(Value::is_null);
@@ -981,6 +1024,7 @@ fn default_prompt(name: &str, settings: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The prompt of a built-in role, as Skein provides it.
 pub fn built_in_prompt(name: &str) -> Option<&'static str> {
     BUILT_IN.iter().find(|s| s.0 == name).map(|s| s.2)
 }
@@ -990,7 +1034,8 @@ pub fn base(name: &str) -> Option<&'static str> {
     BUILT_IN.iter().find(|s| s.0 == name)?.1
 }
 
-/// The role used when the user names none: `look`, or `talk` if the directory can't be exposed to commands.
+/// The role used when the user names none: `look`, or `talk` if the directory cannot be exposed to
+/// commands.
 pub fn default_role(config: &Path, here: &Path) -> &'static str {
     let view = |name| open(config, name, here).and_then(|r| r.view(here));
     let shut = view(PLAIN)
@@ -1009,6 +1054,7 @@ pub fn user_roles(config: &Path) -> Vec<String> {
     named(&config.join("roles"))
 }
 
+/// The names of the role files in this directory, without their extension.
 fn named(folder: &Path) -> Vec<String> {
     let files = fs::read_dir(folder)
         .into_iter()
@@ -1024,14 +1070,15 @@ fn named(folder: &Path) -> Vec<String> {
     names
 }
 
-/// The names of all roles available in this directory: the user's, the project's and the built-in ones.
+/// The names of all roles available in this directory: the user's, the project's and the built-in
+/// ones.
 pub fn all(config: &Path, here: &Path) -> Vec<String> {
     let mut all = user_roles(config);
     let ours = BUILT_IN
         .iter()
         .filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
     let mut theirs = project(here).map_or(Vec::new(), |p| named(&p));
-    // Skip project roles that can't be selected because of their name. The name is untrusted text.
+    // Skip project roles that cannot be selected because of their name. The name is untrusted text.
     theirs.retain(|n| !DEFAULT_ROLES.contains(&n.as_str()) && check_name("role", n).is_ok());
     for name in theirs.into_iter().chain(ours.map(|s| s.0.to_string())) {
         if !all.contains(&name) {
@@ -1044,9 +1091,13 @@ pub fn all(config: &Path, here: &Path) -> Vec<String> {
 /// One candidate definition layer for a role name, in precedence order (user > project > built-in).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleSourceLayer {
+    /// Where this layer is defined.
     pub from: From,
+    /// Whether this layer supplies the role.
     pub active: bool,
+    /// The files of this layer.
     pub files: Vec<PathBuf>,
+    /// Why the layer does not apply, for display.
     pub note: Option<String>,
 }
 
@@ -1145,7 +1196,8 @@ pub fn intersect_canonical_paths(parent: &[String], specialist: &[String]) -> Ve
 }
 
 impl Role {
-    /// The effective delegation style for this role, using the role's name when it has no explicit setting.
+    /// The effective delegation style for this role, using the role's name when it has no explicit
+    /// setting.
     pub fn effective_delegation(&self, name: &str) -> DelegationStyle {
         self.delegation
             .unwrap_or_else(|| DelegationStyle::default_for_role(name))
@@ -1177,6 +1229,7 @@ impl Role {
         }
     }
 
+    /// The origin of the role, unless it is one of the user's own.
     fn origin_of(&self) -> Option<Origin> {
         let like = self.like.clone().filter(|_| self.from != From::User)?;
         Some(Origin {
@@ -1206,14 +1259,14 @@ impl Role {
         self.view.is_some() || self.subagents_can_go_online()
     }
 
-    /// Whether subagents can use the web or search. Downloaded pages are examined with sandboxed commands, so
-    /// this requires a system where sandboxing is available.
+    /// Whether subagents can use the web or search. Downloaded pages are examined with sandboxed
+    /// commands, so this requires a system where sandboxing is available.
     pub fn subagents_can_go_online(&self) -> bool {
         SANDBOX_AVAILABLE && (self.web || self.search.is_some())
     }
 
-    /// Whether this role, in this directory, has no local file access because the directory is excluded,
-    /// and can still delegate to web or search subagents.
+    /// Whether this role, in this directory, has no local file access because the directory is
+    /// excluded, and can still delegate to web or search subagents.
     pub fn is_web_only_here(&self, here: &Path) -> bool {
         let Ok(Some(view)) = self.view(here) else {
             return false;
@@ -1224,8 +1277,8 @@ impl Role {
         excluded_view_reason(&ViewSettings::from(view)).is_some() && self.subagents_can_go_online()
     }
 
-    /// A description of the role's access in a directory where it runs without local files but with web
-    /// subagents.
+    /// A description of the role's access in a directory where it runs without local files but with
+    /// web subagents.
     pub fn web_only_here_description(&self, here: &Path) -> Option<&'static str> {
         if !self.is_web_only_here(here) {
             return None;
@@ -1242,7 +1295,7 @@ impl Role {
         })
     }
 
-    /// Why commands in this role can't run in the current directory, if so.
+    /// Why commands in this role cannot run in the current directory, if so.
     pub fn blocked_reason(&self, config: &Path, here: &Path) -> Option<String> {
         if self.is_web_only_here(here) {
             return None;
@@ -1275,7 +1328,8 @@ impl Role {
         )
     }
 
-    /// The settings that the role defines itself, for editing: view, limits, spending thresholds and subagents.
+    /// The settings that the role defines itself, for editing: view, limits, spending thresholds
+    /// and subagents.
     pub fn parts(
         &self,
     ) -> (
@@ -1324,8 +1378,9 @@ impl Role {
         )
     }
 
-    /// A one-line summary: purpose, file access and routes. If the role has no description, its prompt is
-    /// included. Text from a project role is quoted, so that it can't be mistaken for information from Skein.
+    /// A one-line summary: purpose, file access and routes. If the role has no description, its
+    /// prompt is included. Text from a project role is quoted, so that it cannot be mistaken for
+    /// information from Skein.
     pub fn summary(&self, config: &Path, here: &Path) -> String {
         let told = self.system_prompt.clone().filter(|_| self.about.is_none());
         let (mut about, mut told) = (self.about.clone(), told);
@@ -1419,7 +1474,7 @@ pub fn search_file(folder: &Path, name: &str) -> Result<SearchService, String> {
     Ok(found)
 }
 
-/// Load a route from its file, or return `None` if it can't be read.
+/// Load a route from its file, or return `None` if it cannot be read.
 pub fn route_file(folder: &Path, route: &str) -> Option<RouteConfig> {
     load_route(folder, route).ok()
 }
@@ -1427,8 +1482,8 @@ pub fn route_file(folder: &Path, route: &str) -> Option<RouteConfig> {
 /// Load a route and apply the preferences of a role.
 pub fn route_in(folder: &Path, route: &str, role: &str, here: &Path) -> Option<RouteConfig> {
     let mut file = route_file(folder, route)?;
-    // If the role can't be loaded, the result would be misleading, for example by reporting a change that
-    // didn't happen.
+    // If the role cannot be loaded, the result would be misleading, for example by reporting a
+    // change that did not happen.
     apply_preferred_effort(&mut file, open(folder, role, here).ok()?.effort.as_deref());
     Some(file)
 }
@@ -1440,26 +1495,28 @@ fn apply_preferred_effort(route: &mut RouteConfig, effort: Option<&str>) {
     }
 }
 
-/// What local checks say about whether a route can be used. Remote account or balance status cannot be
-/// verified without a live request and is therefore never guessed.
+/// What local checks say about whether a route can be used. Remote account or balance status cannot
+/// be verified without a live request and is therefore never guessed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteReadiness {
-    /// Local checks pass and no remote check is needed (e.g. a local route) or a cached account verification
-    /// succeeded.
+    /// Local checks pass and no remote check is needed (for example, a local route) or a cached
+    /// account verification succeeded.
     Ready,
-    /// Known unready from concrete local evidence: missing key or token, bad permissions, expired sign-in
-    /// without renewal, missing binary, lockout, or an unconfirmed subscription route.
+    /// Known unready from concrete local evidence: missing key or token, bad permissions, expired
+    /// sign-in without renewal, missing binary, lockout, or an unconfirmed subscription route.
     NotReady(String),
-    /// Local files and permissions are valid, but remote provider, account or plan status cannot be verified
-    /// offline without a live request.
+    /// Local files and permissions are valid, but remote provider, account or plan status cannot be
+    /// verified offline without a live request.
     UnverifiableOffline(String),
 }
 
 impl RouteReadiness {
+    /// Whether local evidence shows that the route cannot be used.
     pub fn is_known_unready(&self) -> bool {
         matches!(self, Self::NotReady(_))
     }
 
+    /// The readiness as a stable name, for structured output.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Ready => "ready",
@@ -1468,6 +1525,7 @@ impl RouteReadiness {
         }
     }
 
+    /// The reason, when the route is not ready.
     pub fn note(&self) -> Option<&str> {
         match self {
             Self::Ready => None,
@@ -1476,6 +1534,8 @@ impl RouteReadiness {
     }
 }
 
+/// Whether the account of a subscription is known from the saved model list, which shows that the
+/// model is offered to this account.
 fn cached_account_has_model(config: &Path, model: &str) -> bool {
     let Some(file) = config
         .parent()
@@ -1588,8 +1648,9 @@ pub fn check_route_readiness(config: &Path, cfg: &RouteConfig) -> RouteReadiness
     }
 }
 
-/// The routes available for subagents of a thread that uses `own`, with the descriptions given to the model.
-/// Unreadable routes are omitted, and routes that local checks show to be unready are excluded with the reason.
+/// The routes available for subagents of a thread that uses `own`, with the descriptions given to
+/// the model. Unreadable routes are omitted, and routes that local checks show to be unready are
+/// excluded with the reason.
 fn offers(folder: &Path, file: &Role, own: &str) -> (Vec<Offer>, Vec<(String, String)>) {
     let all = file.subagents.as_ref().unwrap_or(&file.routes).iter();
     let mut offers = Vec::new();
@@ -1634,9 +1695,10 @@ fn offers(folder: &Path, file: &Role, own: &str) -> (Vec<Offer>, Vec<(String, St
     (offers, excluded)
 }
 
-/// Evaluate whether a named specialist role can be delegated to by `lead` under `lead_subagent_routes`,
-/// returning either the resolved `SpecialistOffer` (intersection of parent permissions, specialist
-/// restrictions, and user delegation policy) or a concise human-readable reason why it is ineligible.
+/// Evaluate whether a named specialist role can be delegated to by `lead` under
+/// `lead_subagent_routes`, returning either the resolved `SpecialistOffer` (intersection of parent
+/// permissions, specialist restrictions, and user delegation policy) or a concise human-readable
+/// reason why it is ineligible.
 pub fn evaluate_specialist(
     folder: &Path,
     lead: &Role,
@@ -1659,7 +1721,8 @@ pub fn evaluate_specialist(
             ));
         }
     }
-    // Eligible routes are the intersection of parent-allowed subagent routes and specialist-allowed routes.
+    // Eligible routes are the intersection of parent-allowed subagent routes and specialist-allowed
+    // routes.
     let mut eligible_routes = Vec::new();
     let preferred_in_spec = spec.default_route().map(str::to_string);
     if let Some(pref) = &preferred_in_spec {
@@ -1820,7 +1883,8 @@ pub fn evaluate_specialist(
     })
 }
 
-/// Build the eligible specialist offers for a lead role when automatic specialist delegation is enabled.
+/// Build the eligible specialist offers for a lead role when automatic specialist delegation is
+/// enabled.
 pub fn specialist_offers(
     folder: &Path,
     lead: &Role,
@@ -1850,8 +1914,8 @@ pub fn context_limit(folder: &Path, route: &str) -> Option<u64> {
     route_file(folder, route)?.context_tokens
 }
 
-/// The settings for one run in the directory `here`: a role and one of its routes. Also returns the name of
-/// that route.
+/// The settings for one run in the directory `here`: a role and one of its routes. Also returns the
+/// name of that route.
 pub fn settings(
     folder: &Path,
     role: &str,
@@ -1861,6 +1925,7 @@ pub fn settings(
     settings_of(folder, role, open(folder, role, here)?, route, here)
 }
 
+/// The settings for one run in the directory `here`, from a role that has already been opened.
 fn settings_of(
     folder: &Path,
     role: &str,
@@ -1974,7 +2039,8 @@ fn settings_of(
         view_notice: None,
         excluded_subagent_routes,
     };
-    // A role can have both metered and other routes. Spending thresholds matter only if money can be spent.
+    // A role can have both metered and other routes. Spending thresholds matter only if money can
+    // be spent.
     if !cfg.spends_money() && cfg.search.is_none() {
         cfg.stop = None;
     }

@@ -1,5 +1,5 @@
-//! Information about models: built in, and as reported by the services of the user's subscriptions when the user
-//! last asked for it.
+//! Information about models: built in, and as reported by the services of the user's subscriptions
+//! when the user last asked for it.
 
 use crate::config::EFFORTS;
 use crate::role::check_name;
@@ -8,8 +8,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The models available with a subscription: short name, full name, context size, and a description that is
-/// given to models that choose subagents.
+/// The models available with a subscription: short name, full name, context size, and a description
+/// that is given to models that choose subagents.
 pub const SUBSCRIPTION_MODELS: [(&str, &str, u64, &str); 8] = [
     (
         "sonnet",
@@ -61,6 +61,7 @@ pub const SUBSCRIPTION_MODELS: [(&str, &str, u64, &str); 8] = [
     ),
 ];
 
+/// The built-in entry for a full model name.
 pub fn subscription_model(
     model: &str,
 ) -> Option<&'static (&'static str, &'static str, u64, &'static str)> {
@@ -76,6 +77,7 @@ pub enum SubscriptionService {
 }
 
 impl SubscriptionService {
+    /// The service that provides a model, according to the model's name.
     pub fn of(model: &str) -> Self {
         match model.starts_with("claude-") {
             true => Self::Claude,
@@ -98,15 +100,15 @@ pub struct OfferedModel {
     /// The description by the service.
     pub about: String,
     pub efforts: Vec<String>,
-    /// `None` if the service doesn't report it.
+    /// `None` if the service does not report it.
     pub context_tokens: Option<u64>,
     /// Whether the service lists it as an earlier model.
     pub older: bool,
 }
 
 impl OfferedModel {
-    /// `None` if the name can't be used in a request to this service. The text comes from outside, so
-    /// control characters are removed.
+    /// `None` if the name cannot be used in a request to this service. The text comes from outside,
+    /// so control characters are removed.
     pub(crate) fn new(
         service: SubscriptionService,
         model: &str,
@@ -143,10 +145,11 @@ pub struct AccountModels {
     pub models: Vec<OfferedModel>,
 }
 
+/// The saved lists, by service.
 pub type SavedModels = BTreeMap<SubscriptionService, AccountModels>;
 
-/// The lists saved by the last refresh. A missing or unreadable file counts as empty, because the built-in
-/// list is sufficient and a refresh replaces the file.
+/// The lists saved by the last refresh. A missing or unreadable file counts as empty, because the
+/// built-in list is sufficient and a refresh replaces the file.
 pub fn saved_models(file: &Path) -> SavedModels {
     std::fs::read(file)
         .ok()
@@ -165,6 +168,7 @@ pub enum Source {
 }
 
 impl Source {
+    /// The origin of the information, in words.
     pub fn describe(&self) -> String {
         match self {
             Self::BuiltIn => "built-in list".into(),
@@ -179,8 +183,10 @@ impl Source {
 pub struct PlanModel {
     /// The name of the route, unless the user chooses another.
     pub name: String,
+    /// The full model name that a request contains.
     pub model: String,
     pub context_tokens: Option<u64>,
+    /// The description shown when choosing a model.
     pub about: String,
     /// `None` if they were not reported.
     pub efforts: Option<Vec<String>>,
@@ -232,7 +238,8 @@ pub fn plan_models(saved: &SavedModels) -> Vec<PlanModel> {
     all
 }
 
-/// Claude Code reports which models have no efforts. For ChatGPT, an empty list means that they are unknown.
+/// Claude Code reports which models have no efforts. For ChatGPT, an empty list means that they are
+/// unknown.
 fn reported_efforts(m: &OfferedModel) -> Option<Vec<String>> {
     let is_known =
         SubscriptionService::of(&m.model) == SubscriptionService::Claude || !m.efforts.is_empty();
@@ -270,7 +277,8 @@ pub(crate) fn claude_models(reply: &Value) -> Result<Vec<OfferedModel>, String> 
             about,
             &efforts,
         );
-        // The entry for the default model repeats another one, with the model's name in its description.
+        // The entry for the default model repeats another one, with the model's name in its
+        // description.
         if let Some(mut offered) = offered.filter(|_| model["value"] != "default") {
             offered.older = model["overflow"] == true;
             if !out.iter().any(|existing| existing.model == offered.model) {
@@ -311,6 +319,7 @@ pub(crate) fn chatgpt_models(reply: &Value) -> Result<Vec<OfferedModel>, String>
 /// More models than any service offers.
 const MAX_MODELS: usize = 200;
 
+/// The models, or an error if the service reported nothing that Skein can read.
 fn not_empty(
     mut models: Vec<OfferedModel>,
     service: SubscriptionService,

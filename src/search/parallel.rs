@@ -1,17 +1,20 @@
-//! The Parallel search service: request format and response parsing. Everything that applies to all services
-//! is in `search`.
+//! The Parallel search service: request format and response parsing. Everything that applies to all
+//! services is in `search`.
 //!
-//! Based on the published API description as of 2026-12-26. Responses contain a usage count but no price.
+//! Based on the published API description as of 2026-12-26. Responses contain a usage count but no
+//! price.
 
 use crate::search::{Found, Question, Reply, SearchService};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// The maximum number of wordings per request, which is billed as one search. The service ignores any after
-/// the fifth.
+/// The maximum number of wordings per request, which is billed as one search. The service ignores
+/// any after the fifth.
 pub const MAX_WORDINGS: usize = 3;
+/// The request header that carries the API key.
 pub const KEY: &str = "x-api-key";
-/// The only addresses to which the key is sent, with their data retention policy as published on 2026-12-26.
+/// The only addresses to which the key is sent, with their data retention policy as published on
+/// 2026-12-26.
 const ENDPOINTS: [(&str, &str); 2] = [
     (
         "https://eu.parallel.ai/v1/search",
@@ -22,9 +25,11 @@ const ENDPOINTS: [(&str, &str); 2] = [
         "may store queries and results and use them for training",
     ),
 ];
+/// The search modes that the service accepts.
 const MODES: [&str; 4] = ["fast", "turbo", "basic", "advanced"];
 /// Requesting more than ten results costs extra.
 const MAX_RESULTS: usize = 10;
+/// The total number of excerpt characters to request in one answer.
 const MAX_EXCERPT_CHARS: usize = 12_000;
 
 pub fn check(s: &SearchService) -> Result<(), String> {
@@ -48,12 +53,14 @@ pub fn check(s: &SearchService) -> Result<(), String> {
     Ok(())
 }
 
+/// The retention policy published for the configured address, for the user to weigh before
+/// authorizing searches.
 pub fn retention_policy(s: &SearchService) -> &'static str {
     ENDPOINTS.iter().find(|p| p.0 == s.url).map_or("", |p| p.1)
 }
 
 pub fn body(s: &SearchService, q: &Question) -> Value {
-    // The default mode is the slowest and most expensive.
+    // The mode is always set, because the service's default is the slowest and most expensive.
     let mut body = json!({
         "search_queries": q.queries,
         "mode": s.mode,
@@ -95,7 +102,8 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
         message: String,
     }
     let all: Response = serde_json::from_slice(raw).map_err(|error| {
-        // Don't include the JSON parser's message, which would quote the response.
+        // The parser's message is omitted, because it would quote the response, which may contain
+        // text the user did not intend to share.
         crate::prompts::errors::search_invalid_json(error.line(), error.column())
     })?;
     let one = |r: SearchResult| Found {
@@ -117,8 +125,8 @@ pub fn read(raw: &[u8]) -> Result<Reply, String> {
     })
 }
 
-/// The reason given for a rejected request. The response to an invalid key has a different format from all
-/// others.
+/// The reason given for a rejected request. The response to an invalid key has a different format
+/// from all others.
 pub fn why(raw: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(raw).ok()?;
     value["error"]["message"]

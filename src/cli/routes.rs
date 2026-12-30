@@ -12,7 +12,8 @@ use skein::role::{self, RouteReadiness};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The path of the installed Claude Code. This is the symlink, because its target changes with every update.
+/// The path of the installed Claude Code. This is the symlink, because its target changes with
+/// every update.
 pub(super) fn installed_claude() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let local_bin = home().ok().map(|h| h.join(".local/bin"));
@@ -41,10 +42,13 @@ pub fn find_files(route: &RouteConfig) -> Result<(), String> {
     }
 }
 
+/// The error for a subscription route whose sign-in file is missing.
 const SIGN_IN: &str = "chatgpt_sign_in_required: sign in with: skein login chatgpt";
+/// The description of the date at which the user confirmed that extra usage or credits are off.
 pub(super) const DATE: &str =
     "YYYY-MM-DD, the date you confirmed that extra usage or credits are off";
 
+/// Read a route file, or an empty value if it cannot be read.
 pub fn read_route(routes: &Path, name: &str) -> Value {
     let text = fs::read_to_string(routes.join(format!("{name}.json"))).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
@@ -58,7 +62,8 @@ pub(super) fn signed_in(route: &Value) -> bool {
     file.is_none_or(|f| Path::new(f).is_file())
 }
 
-/// Why a route can't be used, for display next to its name. A missing sign-in is reported first.
+/// Why a route cannot be used, for display next to its name. A missing sign-in takes precedence
+/// over the reason that the route itself reports.
 pub fn route_problem(routes: &Path, route: &str, why: String) -> String {
     if signed_in(&read_route(routes, route)) {
         // The row in which this is displayed already names the route.
@@ -72,7 +77,8 @@ pub fn route_problem(routes: &Path, route: &str, why: String) -> String {
     }
 }
 
-/// The sign-in used by a subscription route. Routes with the same sign-in belong to the same subscription.
+/// The sign-in used by a subscription route. Routes with the same sign-in belong to the same
+/// subscription.
 pub(super) fn sign_in(route: &Value) -> Option<&str> {
     let on_a_plan = route["billing"] == "subscription";
     route["claude_code"]
@@ -97,8 +103,8 @@ pub fn route_readiness(config: &Path, route: &str) -> RouteReadiness {
     }
 }
 
-/// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing route for that
-/// subscription.
+/// Create a route for a subscription model. `reuse_settings`: copy the settings of an existing
+/// route for that subscription.
 pub fn plan_route(
     config: &Path,
     model: &str,

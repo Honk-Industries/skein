@@ -1,5 +1,5 @@
-//! Read-only access to threads created before journal format 2 (`thread.hlog`). They can be viewed and
-//! exported, but not continued.
+//! Read-only access to threads created before journal format 2 (`thread.hlog`). They can be viewed
+//! and exported, but not continued.
 
 use crate::durability::{hex_encode, verify_blob_readonly};
 use crate::frame::{self, Layout, Tail};
@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 const FILE: &str = "thread.hlog";
+/// The record types that a format 1 journal can contain.
 const KINDS: [&str; 7] = [
     "user_message",
     "assistant_message",
@@ -18,6 +19,8 @@ const KINDS: [&str; 7] = [
     "tool_receipt",
 ];
 
+// Field validators for `LAYOUT`. `partial` is true for the last field of a frame that the end of
+// the file cut off, where a prefix of a valid value is accepted.
 fn name(t: &str, _partial: bool) -> bool {
     !t.is_empty()
 }
@@ -27,6 +30,8 @@ fn kind(t: &str, partial: bool) -> bool {
         .any(|k| if partial { k.starts_with(t) } else { *k == t })
 }
 fn blob(t: &str, partial: bool) -> bool {
+    // `-` records that the payload follows inline. Otherwise the field is the SHA-256 digest of a
+    // separate blob file.
     t == "-"
         || (t.bytes().all(|b| b.is_ascii_hexdigit())
             && (t.len() == 64 || (partial && t.len() < 64)))

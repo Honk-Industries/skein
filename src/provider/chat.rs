@@ -2,11 +2,11 @@
 //!
 //! Invariants and provider quirks handled here:
 //! - Message rendering is byte-exact for `request_sha256` and prompt-cache prefix stability.
-//! - Reasoning blocks are returned only when the configured `params["model"]` matches the model name that
-//!   produced them (DeepSeek `reasoning_content`, Anthropic contiguous reasoning blocks, OpenRouter
-//!   `reasoning_details`).
-//! - Metered billing distinguishes provider-reported cost, verified zero cost, BYOK charges, and unknown cost;
-//!   missing or unverified amounts are never coerced to zero.
+//! - Reasoning blocks are returned only when the configured `params["model"]` matches the model
+//!   name that produced them (DeepSeek `reasoning_content`, Anthropic contiguous reasoning blocks,
+//!   OpenRouter `reasoning_details`).
+//! - Metered billing distinguishes provider-reported cost, verified zero cost, BYOK charges, and
+//!   unknown cost. Missing or unverified amounts are never coerced to zero.
 
 use super::http::{keep_first, optional_str, parse_tool_calls_value, reply_object};
 use super::{ModelReply, ReplyStatus, ToolCall};
@@ -25,6 +25,7 @@ pub struct ChatMessage {
     /// Text, or a list of text and image parts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Value>,
+    /// The name of the function for a tool result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Reasoning as plain text, as used by DeepSeek and llama.cpp.
@@ -34,6 +35,7 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
     pub role: String,
+    /// The ID of the tool call that a tool result answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,9 +103,9 @@ impl ChatMessage {
 
 /// The history as chat messages. The same records always produce the same bytes.
 ///
-/// Reasoning is returned to the model that produced it. Claude binds its reasoning to everything sent before
-/// it and rejects it if the prompt, the tools or an output have changed. It also doesn't accept gaps, so all
-/// reasoning from before such a change is omitted.
+/// Reasoning is returned to the model that produced it. Claude binds its reasoning to everything
+/// sent before it and rejects it if the prompt, the tools or an output have changed. Claude also
+/// does not accept gaps, so all reasoning from before such a change is omitted.
 pub fn render(
     base_url: &str,
     system: Option<&str>,
@@ -114,6 +116,7 @@ pub fn render(
         .expect("chat::render called with unsupported prompt_version")
 }
 
+/// The history as chat messages, or an error if the recorded prompt version is unsupported.
 pub(crate) fn render_checked(
     base_url: &str,
     system: Option<&str>,
@@ -131,8 +134,8 @@ pub(crate) fn render_checked(
     let bound = params["model"]
         .as_str()
         .is_some_and(|m| m.contains("claude"));
-    // The DeepSeek API rejects a history with tool calls if `reasoning_content` is missing from any response,
-    // including responses from other models. An empty value is accepted.
+    // The DeepSeek API rejects a history with tool calls if `reasoning_content` is missing from any
+    // response, including responses from other models. An empty value is accepted.
     let requires_reasoning_field = host(base_url) == "api.deepseek.com";
     let changed = turns
         .iter()
@@ -196,8 +199,8 @@ pub fn is_untranslated_call(text: &str) -> bool {
         && last.ends_with("calls>")
 }
 
-/// The request body without its messages. Identical input always produces identical JSON, because prompt
-/// caching requires an identical prefix.
+/// The request body without its messages. Identical input always produces identical JSON, because
+/// prompt caching requires an identical prefix.
 pub(super) fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
     let mut params = json!({"model": route.model, "stream": route.stream});
     if !tools.is_empty() {
@@ -211,7 +214,8 @@ pub(super) fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
     }
     if !route.provider_only.is_empty() {
         params["provider"] = json!({"only": route.provider_only, "allow_fallbacks": false});
-        // By default, OpenRouter removes the middle of long conversations for models with a small context.
+        // By default, OpenRouter removes the middle of long conversations for models with a small
+        // context.
         params["plugins"] = json!([{"id": "context-compression", "enabled": false}]);
     }
     if route.prompt_cache {
@@ -226,7 +230,7 @@ pub(super) fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
             params["reasoning_effort"] = json!(effort);
         } else {
             params["reasoning"] = json!({"effort": effort});
-            // Without this, a provider that doesn't support a parameter may silently ignore it.
+            // Without this, a provider that does not support a parameter may silently ignore it.
             params["provider"]["require_parameters"] = json!(true);
         }
     }
@@ -248,7 +252,9 @@ pub(super) fn request_params(route: &RouteConfig, tools: &[Value]) -> Value {
     params
 }
 
-/// Extract token counts and the `BillingOutcome` from the `usage` object of an OpenAI-compatible response.
+/// Extract token counts and the `BillingOutcome` from the `usage` object of an OpenAI-compatible
+/// response. The tuple holds the prompt, cached, completion and reasoning token counts, in that
+/// order, followed by the billing outcome.
 pub fn parse_usage_and_billing(
     usage: Option<&Value>,
     local: bool,
@@ -285,7 +291,8 @@ pub fn parse_usage_and_billing(
         .and_then(|v| v.get("reasoning_tokens"))
         .and_then(|v| v.as_u64());
 
-    // If the user's own provider key is used, OpenRouter charges a fee and the provider bills the rest.
+    // If the user's own provider key is used, OpenRouter charges a fee and the provider bills the
+    // rest.
     let rest = u
         .get("cost_details")
         .and_then(|d| d.get("upstream_inference_cost"))
@@ -293,8 +300,8 @@ pub fn parse_usage_and_billing(
     let whole_cost = |fee: PicoUsd| match u.get("is_byok").unwrap_or(&Value::Null) {
         Value::Bool(true) => fee.checked_add(PicoUsd::from_json_value(rest, false)?),
         Value::Bool(false) => Ok(fee),
-        // The response doesn't always state whose key was used. If it states an upstream cost, even one
-        // that can't be read, the provider may bill it in addition.
+        // The response does not always state whose key was used. If it states an upstream cost,
+        // even one that cannot be read, the provider may bill it in addition.
         Value::Null
             if rest.is_null()
                 || PicoUsd::from_json_value(rest, false).is_ok_and(PicoUsd::is_zero) =>
@@ -412,7 +419,8 @@ pub fn parse_usage_and_billing(
     )
 }
 
-/// Fields that OpenRouter adds to an error for its own purposes, in addition to the provider's message.
+/// Fields that OpenRouter adds to an error for its own purposes, in addition to the provider's
+/// message.
 const OPENROUTER_ERROR_FIELDS: [&str; 11] = [
     "raw",
     "provider_name",
@@ -427,8 +435,8 @@ const OPENROUTER_ERROR_FIELDS: [&str; 11] = [
     "failed_routing_step",
 ];
 
-/// Extract the message from an error response, including that of the upstream provider if there is one.
-/// Responses in an unknown format are returned unchanged.
+/// Extract the message from an error response, including that of the upstream provider if there is
+/// one. Responses in an unknown format are returned unchanged.
 pub(super) fn provider_error(raw: &str) -> String {
     let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let only = |v: &Value, known: &[&str]| {
@@ -448,8 +456,8 @@ pub(super) fn provider_error(raw: &str) -> String {
     match (said, &error["metadata"]["raw"]) {
         (Some(said), Value::Null) => said.to_string(),
         (Some(said), Value::String(more)) => format!("{said}: {more}"),
-        // An HTML error page from a gateway. A one-word title such as "Error" is less informative than the
-        // page itself.
+        // An HTML error page from a gateway. A one-word title such as "Error" is less informative
+        // than the page itself.
         _ => {
             let html = raw.trim_start().starts_with('<');
             let mut title = None;
@@ -480,6 +488,7 @@ struct Parts {
     model: Option<String>,
     tier: Option<String>,
     id: Option<String>,
+    /// The usage object, if the response contained one.
     usage: Option<Value>,
     text: Option<String>,
     tool_calls: Vec<ToolCall>,
@@ -494,7 +503,8 @@ fn ended_well(finish: Option<&str>) -> bool {
     matches!(finish, None | Some("stop" | "tool_calls"))
 }
 
-/// A tool call in a stream, identified by its index. Its ID and name are sent once, its arguments in parts.
+/// A tool call in a stream, identified by its index. Its ID and name are sent once, its arguments
+/// in parts.
 #[derive(Default)]
 struct CallPieces {
     id: Option<String>,
@@ -503,6 +513,8 @@ struct CallPieces {
 }
 
 impl CallPieces {
+    /// Add a piece of a streamed tool call. The ID and name arrive once; the arguments arrive in
+    /// parts.
     fn add(&mut self, piece: &Value) -> Result<(), String> {
         let function = &piece["function"];
         if !matches!(
@@ -520,7 +532,8 @@ impl CallPieces {
     }
 }
 
-/// Combine reasoning chunks with the same index and type. Text is appended, other fields are kept.
+/// Combine reasoning pieces with the same index and type. Text, summary and data are appended;
+/// other fields take the last value.
 fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
     let pieces = match pieces {
         Value::Null => return Ok(()),
@@ -553,8 +566,8 @@ fn add_reasoning(all: &mut Vec<Value>, pieces: &Value) -> Result<(), String> {
 }
 
 impl Parts {
-    /// Read the fields that can occur in any response object. Returns an error if the response contains one
-    /// despite status 200.
+    /// Read the fields that can occur in any response object. Returns an error if the response
+    /// contains one despite status 200.
     fn absorb(&mut self, obj: &Value) -> Result<(), String> {
         keep_first(&mut self.provider, &obj["provider"], "provider")?;
         keep_first(&mut self.model, &obj["model"], "model")?;
@@ -578,6 +591,7 @@ impl Parts {
         }
     }
 
+    /// Read a complete response body.
     fn read_json(&mut self, raw: &str) -> Result<(), String> {
         let val = reply_object(raw)?;
         self.absorb(&val)?;
@@ -640,7 +654,8 @@ impl Parts {
                     .ok_or("invalid tool_calls: missing index")?;
                 calls.entry(index).or_default().add(piece)?;
             }
-            // Once a chunk has reported an error as the finish reason, a later one can't replace it.
+            // Once a chunk has reported an error as the finish reason, a later one cannot replace
+            // it.
             let finish = optional_str(&choice["finish_reason"], "finish_reason")?;
             if !finish.is_empty() && ended_well(self.finish.as_deref()) {
                 self.finish = Some(finish.to_string());
@@ -653,9 +668,11 @@ impl Parts {
 /// The type of an item that contains reasoning as plain text.
 pub const THOUGHT: &str = "reasoning_content";
 
-/// The reason code for the unknown cost of a local response that isn't a usable answer.
+/// The reason code for the unknown cost of a local response that is not a usable answer.
 pub const NO_ANSWER: &str = "local_reply_is_no_answer";
 
+/// The reply from a complete response body or from a stream, with its cost where the response
+/// reported one.
 pub(super) fn parse_reply(
     raw: &str,
     sse: bool,
@@ -678,7 +695,8 @@ pub(super) fn parse_reply(
             Some("the response ended prematurely".into()),
         ),
         (None, Err(e)) => (ReplyStatus::Failed, Some(e)),
-        // Truncated by a limit or a filter. The text is stored in the journal but isn't treated as an answer.
+        // Truncated by a limit or a filter. The text is stored in the journal but is not treated as
+        // an answer.
         (None, Ok(true)) if !ended_well(parts.finish.as_deref()) => {
             let why = parts.finish.as_deref().unwrap_or_default();
             (
@@ -703,8 +721,8 @@ pub(super) fn parse_reply(
         parse_usage_and_billing(parts.usage.as_ref(), local, max_sane_picos);
     let named = parts.usage.as_ref().is_some_and(|u| !u["cost"].is_null());
     if local && !named && status != ReplyStatus::Completed {
-        // No cost was reported and there is no usable answer. Whether the request was free is determined by
-        // the thread.
+        // No cost was reported and there is no usable answer. Whether the request was free is
+        // determined by the thread.
         billing = BillingOutcome::Unknown {
             reason: NO_ANSWER.into(),
             reported_cost_picos: None,

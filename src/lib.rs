@@ -1,5 +1,5 @@
-/// The environment variable that selects the format of the error that ends a command: `json`, or text if it has
-/// any other value.
+/// The environment variable that selects the format of the error that ends a command: `json`, or
+/// text if it has any other value.
 pub const ERRORS: &str = "SKEIN_ERRORS";
 
 pub use skein_shared::{context, name};

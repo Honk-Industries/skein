@@ -1,5 +1,5 @@
-//! Context usage of a model. Tokens counted by the provider and Skein's own estimates are kept separate.
-//! The engine and the application use this shared crate, so both use the same wording.
+//! Context usage of a model. Tokens counted by the provider and Skein's own estimates are kept
+//! separate. The engine and the application use this shared crate, so both use the same wording.
 
 /// From this percentage on, a warning is shown before the next message.
 pub const WARN: u64 = 80;
@@ -11,12 +11,14 @@ pub struct Context {
     pub measured: Option<u64>,
     /// An estimate, based on length, for everything added since or never counted.
     pub estimated: u64,
-    /// The part that consists of command output, estimated by length, and images. `skein shorten` omits it.
+    /// The part that consists of command output, estimated by length, and images. `skein shorten`
+    /// omits it.
     pub outputs: u64,
     /// The part that would remain after `skein shorten`, estimated by length.
     pub rest: u64,
 }
 
+/// Format an integer with comma thousands separators.
 fn count(number: u64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
@@ -40,7 +42,7 @@ fn round(n: u64) -> String {
 }
 
 impl Context {
-    /// Add text that hasn't been counted. Four bytes per token is typical for English and code.
+    /// Add text that has not been counted. Four bytes per token is typical for English and code.
     pub fn add(&mut self, bytes: usize) {
         self.estimated = self.estimated.saturating_add((bytes as u64).div_ceil(4));
         self.rest = self.rest.saturating_add((bytes as u64).div_ceil(4));
@@ -70,8 +72,8 @@ impl Context {
         limit.filter(|l| *l > 0).map(|l| all as f64 / l as f64)
     }
 
-    /// A short form of the usage. `~` indicates that the figure includes an estimate; `words` lists both
-    /// parts separately. Below one percent, no `~` is needed.
+    /// A short form of the usage. `~` indicates that the figure includes an estimate; the `words`
+    /// method lists both parts separately. Below one percent, no `~` is needed.
     pub fn brief(&self, limit: Option<u64>) -> String {
         let all = self.measured.unwrap_or(0).saturating_add(self.estimated);
         let show = |c: &Self, n: u64| match (limit, c.percent(limit)) {

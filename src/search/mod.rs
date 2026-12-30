@@ -1,18 +1,18 @@
 //! Web search, for subagents that were given permission to use it.
 //!
-//! A search query, written by a model, is sent to a company. Search is therefore a separate permission from
-//! reading pages, and the restriction depends on what the author of the query has seen, not on how the text
-//! looks. A search subagent has access only to its task, search results and pages it opened. Its task is either
-//! written by a lead that hasn't seen any of the user's files, or consists of the user's own words
-//! (`words::private_source`).
+//! A search query, written by a model, is sent to a company. Search is therefore a separate
+//! permission from reading pages, and the restriction depends on what the author of the query has
+//! seen, not on how the text looks. A search subagent has access only to its task, search results
+//! and pages it opened. Its task is either written by a lead that has not seen any of the user's
+//! files, or consists of the user's own words (`words::private_source`).
 //!
-//! Each call sends one request, or none if a subagent already sent the same query in this turn. The exact
-//! queries are recorded before they are sent, and never repeated automatically. The service reports a usage
-//! count but no price, so no cost is recorded; the price in the settings is used only for the spending
-//! threshold.
+//! Each call sends one request, or none if a subagent already sent the same query in this turn. The
+//! exact queries are recorded before they are sent, and never repeated automatically. The service
+//! reports a usage count but no price, so no cost is recorded; the price in the settings is used
+//! only for the spending threshold.
 //!
-//! Search results are untrusted text, like web pages. The addresses they contain are numbered, so that `web`
-//! can open them. To support another service, add a module like `parallel`.
+//! Search results are untrusted text, like web pages. The addresses they contain are numbered, so
+//! that `web` can open them. To support another service, add a module like `parallel`.
 
 pub mod parallel;
 
@@ -40,15 +40,18 @@ const MAX_GOAL_CHARS: usize = 500;
 /// The maximum length of the results shown immediately, per page and in total, in characters.
 const MAX_CHARS_PER_PAGE: usize = 500;
 const MAX_CHARS_SHOWN: usize = 6000;
+/// The maximum number of results that are kept from one search.
 const MAX_PAGES: usize = 10;
+/// The time limit for one search request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The time limit for a search, including waiting for another subagent with the same query.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
+/// The maximum size of a search response.
 const MAX_RESPONSE_BYTES: usize = 2 << 20;
-/// How long a query or the service stays blocked if it must not be used again in this turn, in seconds. Longer
-/// than the longest turn.
+/// How long a query or the service stays blocked if it must not be used again in this turn, in
+/// seconds. Longer than the longest turn.
 const REST_OF_TURN: u64 = 24 * 3600;
-/// The number of seconds to wait after an error if the service doesn't specify a delay.
+/// The number of seconds to wait after an error if the service does not specify a delay.
 const DEFAULT_DELAY: u64 = 5;
 
 // ---- credential and test checks ----
@@ -89,7 +92,8 @@ pub fn check_credential_file(service: &SearchService) -> Result<(), String> {
     }
 }
 
-/// Send one minimal search query to verify the service and key. This is only called when the user asks for it.
+/// Send one minimal search query to verify the service and key. This is only called when the user
+/// asks for it.
 pub fn test_query(service: &SearchService) -> Result<TestSearchResult, String> {
     check_credential_file(service)?;
     let key = read_key(&service.credential_file)?;
@@ -153,17 +157,21 @@ pub struct SearchService {
     /// The name of the file, which must not be repeated in the settings.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// The service that receives the searches.
     pub service: Kind,
+    /// The address to which the searches are sent.
     pub url: String,
+    /// The search mode that the settings select.
     pub mode: String,
     /// The path of the credential file, never the key itself.
     pub credential_file: String,
-    /// The price per search according to the user, and the date it was checked. Used only for the spending
-    /// threshold.
+    /// The price per search according to the user, and the date it was checked. Used only for the
+    /// spending threshold.
     pub price_usd: String,
     pub checked_on: String,
 }
 
+/// The search services that Skein supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -171,6 +179,7 @@ pub enum Kind {
 }
 
 impl SearchService {
+    /// Validate the settings of the service against what it accepts.
     pub fn check(&self) -> Result<(), String> {
         crate::money::PicoUsd::parse_decimal_str(&self.price_usd, false)
             .map_err(|e| format!("price_usd: {e}"))?;
@@ -192,14 +201,15 @@ impl SearchService {
         }
     }
 
+    /// The retention policy of the service, as published.
     pub fn retention(&self) -> &'static str {
         match self.service {
             Kind::Parallel => parallel::retention_policy(self),
         }
     }
 
-    /// Whether two services are equivalent, so that the user doesn't have to accept a change. The price is
-    /// ignored.
+    /// Whether two services are equivalent, so that the user does not have to accept a change. The
+    /// price is ignored.
     pub fn is(&self, other: &Self) -> bool {
         let (price_usd, checked_on) = (other.price_usd.clone(), other.checked_on.clone());
         Self {
@@ -209,12 +219,14 @@ impl SearchService {
         } == *other
     }
 
+    /// The maximum number of wordings that the service accepts in one request.
     fn wordings(&self) -> usize {
         match self.service {
             Kind::Parallel => parallel::MAX_WORDINGS,
         }
     }
 
+    /// The request body for one search.
     fn body(&self, q: &Question) -> Value {
         match self.service {
             Kind::Parallel => parallel::body(self, q),
@@ -228,6 +240,7 @@ impl SearchService {
 pub struct Question {
     /// Alternative wordings of the same search.
     pub queries: Vec<String>,
+    /// What the search should establish, if the model said.
     #[serde(default)]
     pub goal: Option<String>,
 }
@@ -235,18 +248,25 @@ pub struct Question {
 /// The results of a search, independent of the service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reply {
+    /// The request ID assigned by the service.
     pub id: String,
     /// The usage count, as reported by the service.
     pub counted: Option<Value>,
+    /// Warnings from the service, for the model.
     pub warnings: Vec<String>,
+    /// The results, in the order that the service ranked them.
     pub found: Vec<Found>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Found {
+    /// The address of the page.
     pub url: String,
+    /// The title of the page, if the service gave one.
     pub title: Option<String>,
+    /// The publication date, if the service reported one.
     pub dated: Option<String>,
+    /// The excerpt that the service returned.
     pub words: String,
 }
 
@@ -256,13 +276,15 @@ pub struct Found {
 pub struct Sent {
     /// The name of the service in the settings.
     pub by: String,
+    /// The address to which the search was sent.
     pub url: String,
+    /// The body of the request.
     pub body: Value,
     /// The expected price at the time.
     pub price_usd: String,
 }
 
-/// The result of a request. The response doesn't contain a price.
+/// The result of a request. The response does not contain a price.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ended {
@@ -303,6 +325,7 @@ pub fn tool_schema(s: &SearchService, opens: bool) -> Value {
     })
 }
 
+/// Whether these arguments are a search call.
 pub fn is_call(arguments: &str) -> bool {
     serde_json::from_str::<Question>(arguments).is_ok()
 }
@@ -313,6 +336,7 @@ pub fn requested_queries(arguments: &str) -> Option<String> {
     Some(question.queries.join(" · ")).filter(|queries| !queries.is_empty())
 }
 
+/// The question, after checking it against the limits of the service.
 fn parse_question(arguments: &str, service: &SearchService) -> Result<Question, String> {
     let mut question: Question = serde_json::from_str(arguments)
         .map_err(|error| format!("invalid_tool_arguments: {error}"))?;
@@ -340,8 +364,8 @@ fn parse_question(arguments: &str, service: &SearchService) -> Result<Question, 
     Ok(question)
 }
 
-/// The key that identifies equivalent searches, regardless of spelling and the order of wordings. The goal is
-/// ignored, because every subagent phrases it differently.
+/// The key that identifies equivalent searches, regardless of spelling and the order of wordings.
+/// The goal is ignored, because every subagent phrases it differently.
 fn search_key(s: &SearchService, q: &Question) -> String {
     let plain = |t: &String| {
         t.to_lowercase()
@@ -360,7 +384,9 @@ fn search_key(s: &SearchService, q: &Question) -> String {
 /// The results of a search that are shared by all subagents of a turn.
 #[derive(Serialize, Deserialize)]
 struct SharedResults {
+    /// When the search was completed.
     at: u64,
+    /// The results, as received.
     reply: Reply,
 }
 
@@ -370,6 +396,8 @@ enum Claim {
     Acquired(ExclusiveLock),
 }
 
+/// Claim the right to send this search, or return the results that another subagent already
+/// received. The lock in `Claim::Acquired` is held until the search has been recorded.
 fn claim(
     page_cache: &PageCache,
     key: &str,
@@ -383,8 +411,8 @@ fn claim(
     }
     let query_block_key = format!("search-{key}-not");
     let service_backoff_key = format!("service-{service}-until");
-    // If the service requested a delay, wait for it. This search has not been sent yet, so nothing is
-    // repeated.
+    // If the service requested a delay, wait for it. This search has not been sent yet, so nothing
+    // is repeated.
     while let Some((_, end)) = web::blocked_until(&page_cache.file(&service_backoff_key))
         .filter(|_| !page_cache.file(&query_block_key).exists())
     {
@@ -398,7 +426,7 @@ fn claim(
         .map(|(reason, end)| (reason, end.saturating_sub(now_ms() / 1000)));
     let query_blocked = web::blocked_until(&page_cache.file(&query_block_key));
     match (service_backoff, query_blocked) {
-        // Errors that can't be resolved within this turn are reported without a time.
+        // Errors that cannot be resolved within this turn are reported without a time.
         (Some((reason, left)), _) if left > 3600 => {
             Err(crate::prompts::errors::search_permanent_error(&reason))
         }
@@ -435,8 +463,8 @@ fn ask(
     let header = match service.service {
         Kind::Parallel => parallel::KEY,
     };
-    // Recorded before sending, so that other subagents don't repeat the search if this process dies before
-    // recording a result.
+    // Recorded before sending, so that other subagents do not repeat the search if this process
+    // dies before recording a result.
     record_block(
         crate::prompts::errors::SEARCH_SENT_OUTCOME_UNKNOWN,
         &query_block_key,
@@ -451,8 +479,8 @@ fn ask(
     ) {
         Ok(reply) => reply,
         Err((sent, error)) => {
-            // A request that was not sent can be repeated. One that may have been sent may also have been
-            // counted.
+            // A request that was not sent can be repeated. One that may have been sent may also
+            // have been counted.
             if sent {
                 record_block(&error, &query_block_key, REST_OF_TURN);
             } else {
@@ -471,7 +499,8 @@ fn ask(
         let said = match service.service {
             Kind::Parallel => parallel::why(&raw),
         };
-        // This is untrusted text. It must not contain the key or control the terminal.
+        // The reason from the service is untrusted text. It must not contain the key or control the
+        // terminal.
         let detail = said.map_or(String::new(), |words| {
             format!(
                 ": {}",
@@ -481,8 +510,8 @@ fn ask(
         let error = crate::prompts::errors::search_http_error(&service.name, status, &detail);
         record_block(&error, &query_block_key, REST_OF_TURN);
         match status {
-            // Errors related to the key, billing or the account affect all searches until the user resolves
-            // them.
+            // Errors related to the key, billing or the account affect all searches until the user
+            // resolves them.
             401..=403 => record_block(&error, &service_backoff_key, REST_OF_TURN),
             408 | 429 | 500.. => record_block(
                 &error,
@@ -528,13 +557,16 @@ pub(crate) struct SearchContext<'a> {
     pub service: &'a SearchService,
     /// The subagent can also open pages.
     pub opens: bool,
+    /// The pages of this turn, which the results join.
     pub page_cache: &'a Arc<PageCache>,
+    /// The time left in the turn.
     pub left: Duration,
+    /// The searches left in the turn.
     pub searches: u32,
 }
 
-/// Run a search. Also returns the record to write before the result, and whether a search was used up. `may`
-/// checks the spending threshold, and is called only if a request would be sent.
+/// Run a search. Also returns the record to write before the result, and whether a search was used
+/// up. `may` checks the spending threshold, and is called only if a request would be sent.
 pub(crate) fn run(
     context: &SearchContext,
     call: &ToolCall,
@@ -710,15 +742,17 @@ pub(crate) fn run(
 
 struct FormattedResults {
     pages: usize,
+    /// The number of results that were dropped because their address is unusable.
     dropped: u64,
     /// The complete text, and the part shown to the model immediately.
     text: String,
     shown: String,
+    /// The addresses that this search added to the numbering of the turn.
     links: Vec<String>,
 }
 
-/// Shorten untrusted text. Invisible characters are removed, and nothing in it can imitate Skein's link
-/// numbers.
+/// Shorten untrusted text. Invisible characters are removed, and nothing in it can imitate Skein's
+/// link numbers.
 fn short(text: &str, most: usize) -> String {
     let clean: String = text.chars().filter_map(page::plain).collect();
     let line = clean.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -728,6 +762,7 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
+/// Format the results for the model, numbering the addresses that the subagent can open.
 fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedResults {
     let mut out = FormattedResults {
         pages: 0,
@@ -796,7 +831,8 @@ fn format_results(reply: &Reply, known: Vec<String>, opens: bool) -> FormattedRe
     out
 }
 
-/// The queries that were sent, for the lead. Taken from the journal, not from the subagent's own report.
+/// The queries that were sent, for the lead. Taken from the journal, not from the subagent's own
+/// report.
 pub(crate) fn sent_queries(records: &[Record]) -> Vec<String> {
     let one = |r: &Record| match r {
         Record::Search {

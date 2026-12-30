@@ -1,6 +1,7 @@
-//! Loads the JSON settings files. Loading is strict: unknown settings and duplicate keys at any depth are
-//! errors. Duplicate keys are detected during parsing, because a map would silently keep only one of them.
-//! API keys are read only from the private files named in the settings, never from the environment.
+//! Loads the JSON settings files. Loading is strict: unknown settings and duplicate keys at any
+//! depth are errors. Duplicate keys are detected during parsing, because a map would silently keep
+//! only one of them. API keys are read only from the private files named in the settings, never
+//! from the environment.
 
 use crate::money::PicoUsd;
 pub use crate::price::PriceConfig;
@@ -12,6 +13,8 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+/// The settings of one invocation: a route, and the optional system prompt, authority, view, limits
+/// and spending thresholds.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkeinConfig {
@@ -33,7 +36,9 @@ pub struct SkeinConfig {
 /// A route for subagents, with the description given to the lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
+    /// The name of the route.
     pub route: String,
+    /// The description given to the lead.
     pub words: String,
 }
 
@@ -56,13 +61,15 @@ pub struct SpecialistOffer {
     pub max_concurrency: u32,
 }
 
-/// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the provider's
-/// API key is.
+/// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the
+/// provider's API key is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopConfig {
+    /// The amount in US dollars at which the user is warned.
     #[serde(default = "default_warn_usd")]
     pub warn_usd: String,
+    /// The amount in US dollars at which the thread stops.
     #[serde(default = "default_stop_usd")]
     pub stop_usd: String,
 }
@@ -102,12 +109,14 @@ fn default_max_output_bytes() -> usize {
     16_384
 }
 
+/// What shell commands can access, as configured in the settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewConfig {
     /// Absolute paths of the directories commands can read. Commands start in the first one.
     pub read: Vec<String>,
-    /// The subset of these directories, or directories inside them, in which commands can change files.
+    /// The subset of these directories, or directories inside them, in which commands can change
+    /// files.
     #[serde(default)]
     pub write: Vec<String>,
     /// Timeout for one command, in seconds (default 60; 1..=600).
@@ -163,6 +172,7 @@ impl ViewConfig {
     }
 }
 
+/// Limits for one run, as configured in the settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunLimitsConfig {
@@ -235,15 +245,17 @@ pub enum Billing {
     Local,
 }
 
+/// A complete route: a provider, a model, the service tier and how they are billed.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteConfig {
-    /// Base URL, e.g. `http://127.0.0.1:8080/v1` or `https://openrouter.ai/api/v1`.
+    /// Base URL, for example `http://127.0.0.1:8080/v1` or `https://openrouter.ai/api/v1`.
     pub base_url: String,
     /// Exact pinned model identifier (never inferred).
     pub model: String,
     pub billing: Billing,
-    /// The path of Claude Code, for a Claude subscription. It sends the requests using its own sign-in.
+    /// The path of Claude Code, for a Claude subscription. It sends the requests using its own
+    /// sign-in.
     #[serde(default)]
     pub claude_code: Option<String>,
     /// The model name a reply must carry, if the provider reports it differently from `model`.
@@ -258,19 +270,20 @@ pub struct RouteConfig {
     /// Absolute path of a file that contains only the key and is readable only by its owner.
     #[serde(default)]
     pub credential_file: Option<String>,
-    /// The date (`YYYY-MM-DD`) on which the user confirmed that ChatGPT credits or Claude extra usage can't
-    /// be charged. Required for subscription routes, because Skein can't verify it.
+    /// The date (`YYYY-MM-DD`) on which the user confirmed that ChatGPT credits or Claude extra
+    /// usage cannot be charged. Required for subscription routes, because Skein cannot verify it.
     #[serde(default)]
     pub credits_blocked_on: Option<String>,
     /// The reasoning effort, for subscriptions and OpenRouter.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    /// The efforts supported by the model. OpenRouter silently replaces an unsupported effort by the nearest
-    /// one, so threads can be pinned only to efforts listed here.
+    /// The efforts supported by the model. OpenRouter silently replaces an unsupported effort by
+    /// the nearest one, so threads can be pinned only to efforts listed here.
     #[serde(default)]
     pub efforts: Vec<String>,
-    /// The OpenRouter service tier: `default`, `flex` or `priority`. Tiers have different prices. OpenRouter
-    /// can fall back to another tier unless the provider is named with its tier, as in `openai/flex`.
+    /// The OpenRouter service tier: `default`, `flex` or `priority`. Tiers have different prices.
+    /// OpenRouter can fall back to another tier unless the provider is named with its tier, as in
+    /// `openai/flex`.
     #[serde(default)]
     pub service_tier: Option<String>,
     /// Optional explicit max_tokens ceiling sent on the wire.
@@ -282,12 +295,12 @@ pub struct RouteConfig {
     /// Send `X-OpenRouter-Cache: false` when true.
     #[serde(default)]
     pub disable_provider_cache: bool,
-    /// Request prompt caching. For Claude models, OpenRouter doesn't enable it by default. Writing to the
-    /// cache costs more than regular input, so a single request becomes more expensive.
+    /// Request prompt caching. For Claude models, OpenRouter does not enable it by default. Writing
+    /// to the cache costs more than regular input, so a single request becomes more expensive.
     #[serde(default)]
     pub prompt_cache: bool,
-    /// Additional request fields, sent unchanged. Skein doesn't interpret them, and rejects only those that
-    /// affect its own guarantees.
+    /// Additional request fields, sent unchanged. Skein does not interpret them, and rejects only
+    /// those that affect its own guarantees.
     #[serde(default)]
     pub request: Map<String, Value>,
     /// Per-request HTTP timeout in seconds (default 90).
@@ -296,13 +309,16 @@ pub struct RouteConfig {
     /// The context size of the model in tokens. Used to display context usage and to warn.
     #[serde(default)]
     pub context_tokens: Option<u64>,
-    /// The context usage in tokens above which older command output is omitted automatically between steps.
+    /// The context usage in tokens above which older command output is omitted automatically
+    /// between steps.
     #[serde(default)]
     pub shorten_at: Option<u64>,
-    /// The user's description of what the model is suited for, given to models that choose subagents.
+    /// The user's description of what the model is suited for, given to models that choose
+    /// subagents.
     #[serde(default)]
     pub good_for: Option<String>,
-    /// The provider's price at the time it was checked. Displayed only; never used to calculate a cost.
+    /// The provider's price at the time it was checked. Displayed only; never used to calculate a
+    /// cost.
     #[serde(default)]
     pub price: Option<PriceConfig>,
 }
@@ -349,8 +365,8 @@ pub(crate) fn host(url: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Whether a field appears to contain a key, judging by its name or format. Detection is incomplete, so the
-/// manual also warns about it.
+/// Whether a field appears to contain a key, judging by its name or format. Detection is
+/// incomplete, so the manual also warns about it.
 fn looks_like_key(name: &str, value: &Value) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
     let named = [
@@ -376,6 +392,7 @@ fn default_timeout_s() -> u64 {
     90
 }
 
+/// Whether anything may be sent. Reading still works when it is false.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityConfig {
@@ -396,7 +413,7 @@ fn default_true() -> bool {
     true
 }
 
-/// The efforts defined by OpenAI. The API rejects those that a model doesn't support.
+/// The efforts defined by OpenAI. The API rejects those that a model does not support.
 pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// How readily a lead delegates work to subagents.
@@ -410,6 +427,7 @@ pub enum DelegationStyle {
 }
 
 impl DelegationStyle {
+    /// Every style, in order from the least to the most delegation.
     pub const ALL: [Self; 4] = [
         Self::Manual,
         Self::Selective,
@@ -438,6 +456,7 @@ impl DelegationStyle {
         }
     }
 
+    /// The sentence that describes the style to the lead.
     pub fn description(&self) -> &'static str {
         match self {
             Self::Manual => "delegate only when explicitly asked",
@@ -453,6 +472,7 @@ impl DelegationStyle {
         }
     }
 
+    /// The style that a role uses unless the user chooses another.
     pub fn default_for_role(role: &str) -> Self {
         match role {
             "research" | "review" | "audit" => Self::Balanced,
@@ -508,8 +528,8 @@ impl RouteConfig {
         self.billing == Billing::Metered && !is_loopback_base_url(&self.base_url)
     }
 
-    /// Whether a response came from the requested model. OpenRouter may add a date to the name: `maker/model`
-    /// and `maker/model-20261221` are the same model.
+    /// Whether a response came from the requested model. OpenRouter may add a date to the name:
+    /// `maker/model` and `maker/model-20261221` are the same model.
     pub fn is_model(&self, answered: &str) -> bool {
         let want = self.expected_response_model.as_ref().unwrap_or(&self.model);
         let dated = |d: &str| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit());
@@ -538,8 +558,8 @@ impl RouteConfig {
         if pins.into_iter().any(|p| p.trim().is_empty()) {
             return Err("a pinned provider or model name must not be blank".to_string());
         }
-        // The HTTP client parses this URL again. Allowing only simple characters ensures that both parsers
-        // agree.
+        // The HTTP client parses this URL again. Allowing only simple characters ensures that both
+        // parsers agree.
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~/:[]".contains(&b);
         if !self.base_url.bytes().all(plain) || self.base_url.split('/').any(|p| p == "..") {
             return Err(
@@ -582,9 +602,10 @@ impl RouteConfig {
         Ok(())
     }
 
-    /// Validate additional request fields. Users can send any field, except those known to override Skein's
-    /// settings, discard content, allow another model to answer or run something at the provider. Values that
-    /// look like a key are also rejected. Providers may support other names for the same purpose.
+    /// Validate additional request fields. Users can send any field, except those known to override
+    /// Skein's settings, discard content, allow another model to answer or run something at the
+    /// provider. Values that look like a key are also rejected. Providers may support other names
+    /// for the same purpose.
     fn validate_request(&self) -> Result<(), String> {
         const SET_BY_SKEIN: [&str; 17] = [
             "model",
@@ -687,8 +708,8 @@ impl RouteConfig {
         }
     }
 
-    /// The efforts to which a thread can be pinned. Empty if the supported efforts are unknown and the
-    /// provider wouldn't reject an unsupported one.
+    /// The efforts to which a thread can be pinned. Empty if the supported efforts are unknown and
+    /// the provider would not reject an unsupported one.
     pub fn levels(&self) -> Vec<String> {
         match self.billing {
             Billing::Subscription if self.efforts.is_empty() && self.refuses_efforts() => {
@@ -698,7 +719,7 @@ impl RouteConfig {
         }
     }
 
-    /// Whether the provider rejects an effort that the model doesn't support.
+    /// Whether the provider rejects an effort that the model does not support.
     fn refuses_efforts(&self) -> bool {
         self.billing == Billing::Subscription && self.claude_code.is_none()
     }
@@ -709,7 +730,8 @@ impl RouteConfig {
             (self.max_tokens.is_some(), "max_tokens"),
             (self.disable_provider_cache, "disable_provider_cache"),
             (self.prompt_cache, "prompt_cache"),
-            // The API accepts this setting, but always reports `default`, so the result can't be verified.
+            // The API accepts this setting, but always reports `default`, so the result cannot be
+            // verified.
             (self.service_tier.is_some(), "service_tier"),
             (!self.provider_only.is_empty(), "provider_only"),
             (
@@ -736,6 +758,7 @@ impl SkeinConfig {
         Self::parse_strict_json(&raw)
     }
 
+    /// Parse and validate settings from JSON text, rejecting duplicate keys at any depth.
     pub fn parse_strict_json(raw: &str) -> Result<Self, String> {
         // Pass 1: fail-closed duplicate-key structural check across the entire JSON tree
         validate_no_duplicate_json_keys(raw)?;
@@ -746,6 +769,7 @@ impl SkeinConfig {
         Ok(cfg)
     }
 
+    /// Check that the settings are consistent with each other and within the documented ranges.
     pub fn validate(&self) -> Result<(), String> {
         if self.route.base_url.trim().is_empty()
             || !(self.route.base_url.starts_with("http://")

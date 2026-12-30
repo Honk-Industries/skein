@@ -1,7 +1,7 @@
 //! Reads API keys from private files.
 //!
-//! Keys are never read from environment variables, because child processes inherit them and they are easily
-//! disclosed by accident.
+//! Keys are never read from environment variables, because child processes inherit them and they
+//! are easily disclosed by accident.
 
 use crate::durability::{durable_sync_dir, durable_sync_file};
 use std::fs::{File, OpenOptions};
@@ -12,14 +12,17 @@ use std::path::Path;
 /// Larger than any key or token.
 const MAX_BYTES: u64 = 64 * 1024;
 
+/// Formats an error about a credential file. The message contains the path but never the content.
 pub(crate) fn bad(path: &str, why: &str) -> String {
     format!("credential_file {path:?}: {why}")
 }
 
-/// Read a file that only its owner can access. Error messages contain the path but never the content.
+/// Read a file that only its owner can access. Error messages contain the path but never the
+/// content.
 pub(crate) fn read_private(path: &str) -> Result<String, String> {
     let bad = |why: &str| bad(path, why);
-    // Without O_NONBLOCK, opening a named pipe would block before it could be rejected.
+    // Without O_NONBLOCK, opening a named pipe would block before it could be rejected. O_NOFOLLOW
+    // makes the ownership and permission checks apply to the file that is actually read.
     let file: File = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -29,6 +32,7 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
     if !meta.is_file() {
         return Err(bad("not a regular file"));
     }
+    // SAFETY: `geteuid` has no preconditions and does not fail.
     if meta.uid() != unsafe { libc::geteuid() } {
         return Err(bad("belongs to another user"));
     }
@@ -45,8 +49,8 @@ pub(crate) fn read_private(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Whether a key is long enough and contains no characters that JSON would escape. Otherwise, the check that
-/// a response doesn't contain the key would be unreliable.
+/// Whether a key is long enough and contains no characters that JSON would escape. Otherwise, the
+/// check that a response does not contain the key would be unreliable.
 pub(crate) fn is_plain(key: &str) -> bool {
     key.len() >= 8
         && key
@@ -54,8 +58,8 @@ pub(crate) fn is_plain(key: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
-/// The length of the suffix of a text that could be the beginning of the key. Matches of up to three
-/// characters are ignored.
+/// The length of the suffix of a text that could be the beginning of the key, so that no part of a
+/// key is written. Matches of up to three characters are ignored.
 pub(crate) fn begun(text: &str, key: &str) -> usize {
     (4..key.len())
         .rev()
@@ -63,7 +67,8 @@ pub(crate) fn begun(text: &str, key: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Save a key in the file to which a route refers, replacing an existing one. It is on disk when this returns.
+/// Save a key in the file to which a route refers, replacing an existing one. The key is durable on
+/// disk when this returns.
 pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     use std::io::Write;
     if !is_plain(key) {
@@ -73,6 +78,7 @@ pub fn save_key(path: &str, key: &str) -> Result<(), String> {
     }
     let new = format!("{path}.new");
     let write = || {
+        // An earlier save may have been interrupted before the rename.
         let _ = std::fs::remove_file(&new);
         let mut file = OpenOptions::new()
             .write(true)

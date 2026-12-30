@@ -1,5 +1,5 @@
-//! Prices published by a provider. They are displayed, compared and recorded with each request, but never used
-//! to calculate a cost.
+//! Prices published by a provider. They are displayed, compared and recorded with each request, but
+//! never used to calculate a cost.
 
 use crate::config::day;
 use crate::money::PicoUsd;
@@ -12,6 +12,7 @@ const PRICE_DAYS: i64 = 30;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PriceConfig {
+    /// The standard price of input and output, per million tokens.
     pub input_usd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_usd: Option<String>,
@@ -33,7 +34,8 @@ pub struct PriceConfig {
     pub checked_on: String,
 }
 
-/// Prices that apply if all of the conditions are met. An amount that isn't set has no known replacement.
+/// Prices that apply if all of the conditions are met. An amount that is not set has no known
+/// replacement.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConditionalPrice {
@@ -46,6 +48,7 @@ pub struct ConditionalPrice {
     /// Periods in UTC, each with its start and end as `HH:MM`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hours: Vec<[String; 2]>,
+    /// The replacement amounts, per million tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_usd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +59,7 @@ pub struct ConditionalPrice {
     pub output_usd: Option<String>,
 }
 
+/// The amount, if it can be read as a price.
 fn amount(usd: &str) -> Option<PicoUsd> {
     PicoUsd::parse_decimal_str(usd, false).ok()
 }
@@ -76,7 +80,8 @@ pub fn picos(usd: &str) -> Option<u64> {
     all.checked_add(u64::from(digits.as_bytes()[12] >= b'5'))
 }
 
-/// The charge for each request, rounded to the 12 decimal places that a price can have. `None` if it is free.
+/// The charge for each request, rounded to the 12 decimal places that a price can have. `None` if
+/// it is free.
 pub fn per_request(usd: &str) -> Option<String> {
     let picos = picos(usd).filter(|n| *n > 0)?;
     let part = format!("{:012}", picos % 1_000_000_000_000);
@@ -94,6 +99,7 @@ fn equal(a: &Option<String>, b: &Option<String>) -> bool {
 }
 
 impl ConditionalPrice {
+    /// Whether these conditions and amounts are the same, compared by value rather than by text.
     fn costs_the_same(&self, other: &Self) -> bool {
         (self.above_tokens, &self.days, &self.hours)
             == (other.above_tokens, &other.days, &other.hours)
@@ -142,6 +148,7 @@ impl ConditionalPrice {
     }
 }
 
+/// The days of the week in order, for recognizing a consecutive span.
 const WEEK: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -200,6 +207,7 @@ impl PriceConfig {
         legacy::note(self).is_some()
     }
 
+    /// Check that every amount and the date can be read.
     pub fn validate(&self) -> Result<(), String> {
         let more = |c: &ConditionalPrice| {
             [
@@ -229,7 +237,7 @@ impl PriceConfig {
             .ok_or("route.price.checked_on must be a date (YYYY-MM-DD)".to_string())
     }
 
-    /// The prices only.
+    /// The prices with their unit, for display.
     pub fn amounts(&self) -> String {
         self.with_unit(" per million tokens")
     }
@@ -269,6 +277,8 @@ impl PriceConfig {
         )
     }
 
+    /// The prices for display, with the date they were checked and a warning when they may be out
+    /// of date.
     pub fn words(&self) -> String {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -283,8 +293,9 @@ impl PriceConfig {
     }
 }
 
-/// The text in which older versions of Skein stored request charges and conditional prices. It exists in route
-/// files and journals, so this format must never change. It is used to recognize and compare such data.
+/// The text in which older versions of Skein stored request charges and conditional prices. It
+/// exists in route files and journals, so this format must never change. It is used to recognize
+/// and compare such data.
 mod legacy {
     use super::{amount, per_request, weekdays, PriceConfig, WEEK};
 
@@ -301,8 +312,8 @@ mod legacy {
             .map(|all| all.join("; "))
     }
 
-    /// One charge in the wording of `write`. `None` if any part of it is something else, because it is then a
-    /// note by the user.
+    /// One charge in the wording of `write`. `None` if any part of it is something else, because it
+    /// is then a note by the user.
     fn charge(text: &str) -> Option<String> {
         let is_amount = |usd: &str| {
             usd.strip_prefix('$')
@@ -312,7 +323,7 @@ mod legacy {
             .strip_suffix(" for each request")
             .and_then(|usd| usd.strip_prefix('$'))
         {
-            // It was stored as listed, which can have more decimal places than `request_usd`.
+            // The listed amount can have more decimal places than `request_usd` can hold.
             let usd = if amount(usd).is_some() {
                 usd.to_string()
             } else {
@@ -347,6 +358,7 @@ mod legacy {
         matches!(text.as_bytes(), [a, b, b':', c, d] if [a, b, c, d].iter().all(|n| n.is_ascii_digit()))
     }
 
+    /// A condition in the wording of `write`, if the text is one.
     fn condition(text: &str) -> Option<String> {
         let tokens = |n: &str| {
             (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.to_string())

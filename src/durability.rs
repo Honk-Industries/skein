@@ -1,8 +1,9 @@
 //! Durable writes, file locks, and content-addressed storage of blobs.
 //!
-//! `fcntl(F_FULLFSYNC)` on macOS and `fsync(2)` elsewhere ask the operating system to write data to permanent
-//! storage. The tests with `SIGKILL` verify atomic writes and recovery from incomplete ones with respect to
-//! the page cache. They don't verify behavior after a power failure. FreeBSD with ZFS has not been tested.
+//! `fcntl(F_FULLFSYNC)` on macOS and `fsync(2)` elsewhere ask the operating system to write data to
+//! permanent storage. The tests with `SIGKILL` verify atomic writes and recovery from incomplete
+//! ones with respect to the page cache. They do not verify behavior after a power failure. FreeBSD
+//! with ZFS has not been tested.
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -14,11 +15,15 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// How a directory was synchronized, for platforms that offer more than one method.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirSyncOutcome {
+    /// `F_FULLFSYNC` succeeded.
     FullFsync,
+    /// `F_FULLFSYNC` is not supported here, so `fsync` was used.
     FsyncFallback,
+    /// `fsync` was used.
     Fsync,
 }
 
@@ -51,6 +56,7 @@ pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
         }
         let error = io::Error::last_os_error();
         let raw = error.raw_os_error().unwrap_or(0);
+        // Not every file system supports `F_FULLFSYNC` on a directory.
         if raw == libc::ENOTSUP || raw == libc::EINVAL || raw == libc::ENOTTY {
             directory.sync_all()?;
             return Ok(DirSyncOutcome::FsyncFallback);
@@ -64,8 +70,8 @@ pub fn durable_sync_dir(dir: &Path) -> io::Result<DirSyncOutcome> {
     }
 }
 
-/// Open a file only if it is a regular file. A symbolic link could lead elsewhere, and opening a named pipe
-/// would block.
+/// Open a file only if it is a regular file. A symbolic link could lead elsewhere, and opening a
+/// named pipe would block.
 pub fn plain_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     open_plain(path, how).map(|(file, _)| file)
 }
@@ -82,8 +88,8 @@ fn open_plain(path: &Path, how: &mut OpenOptions) -> io::Result<(File, fs::Metad
     }
 }
 
-/// Like `plain_file`, for files that are written or locked. The file must not have additional hard links,
-/// because another process could then lock or modify it through a different path.
+/// Like `plain_file`, for files that are written or locked. The file must not have additional hard
+/// links, because another process could then lock or modify it through a different path.
 pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     let (file, metadata) = open_plain(path, how)?;
     if metadata.nlink() <= 1 && metadata.uid() == unsafe { libc::geteuid() } {
@@ -95,9 +101,9 @@ pub fn own_file(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
     }
 }
 
-/// Whether a process holds the `flock` of a file, without acquiring the lock or creating the file. A file
-/// that doesn't exist isn't locked. An error means that the state can't be determined. On macOS and FreeBSD,
-/// `fcntl` can detect a `flock` held by another process (flock(2), NOTES).
+/// Whether a process holds the `flock` of a file, without acquiring the lock or creating the file.
+/// A file that does not exist is not locked. An error means that the state cannot be determined. On
+/// macOS and FreeBSD, `fcntl` can detect a `flock` held by another process (flock(2), NOTES).
 #[cfg(not(target_os = "linux"))]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
     conflicting_lock(path, plain_file).map(|l| l.is_some())
@@ -159,11 +165,14 @@ impl Drop for PosixLock {
     }
 }
 
+/// The device and inode of a path, without following a symbolic link. The pair identifies the file
+/// itself, which a rename or a second name does not change.
 fn path_id(path: &Path) -> Option<(u64, u64)> {
     fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// If this process holds a POSIX `fcntl(F_SETLK)` lock on `path`, returns `Some(briefly)` via `lstat`.
+/// Whether this process holds a POSIX `fcntl(F_SETLK)` lock on `path`, and whether it holds the
+/// lock only briefly.
 pub fn held_here(path: &Path) -> Option<bool> {
     let id = path_id(path)?;
     HELD_POSIX_LOCKS
@@ -210,7 +219,8 @@ pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
         .filter(|&pid| pid > 0))
 }
 
-/// On Linux, the two types of locks are independent, but both are listed in `/proc/locks`.
+/// On Linux, `flock` and POSIX locks are independent, so a `flock` is detected by reading
+/// `/proc/locks`.
 #[cfg(target_os = "linux")]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
     let metadata = match fs::metadata(path) {
@@ -225,8 +235,9 @@ pub fn is_locked(path: &Path) -> io::Result<bool> {
     )
 }
 
-/// Parse a line such as `1: FLOCK  ADVISORY  WRITE 1234 08:01:5678 0 EOF`. Some file systems report a
-/// different device here than `stat` does, so a matching inode on another device is an error, not a match.
+/// Parse a line such as `1: FLOCK ADVISORY WRITE 1234 08:01:5678 0 EOF`. Some file systems report a
+/// different device here than `stat` does, so a matching inode on another device is an error, not a
+/// match.
 #[cfg(any(test, target_os = "linux"))]
 fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
     let mut elsewhere = false;
@@ -276,8 +287,8 @@ impl ExclusiveLock {
         Self::lock(lock_path, libc::LOCK_EX)
     }
 
-    /// Lock a directory itself, without writing to it. `alone`: request an exclusive lock instead of a shared
-    /// one. Returns `None` if another process holds a conflicting lock.
+    /// Lock a directory itself, without writing to it. `alone`: request an exclusive lock instead
+    /// of a shared one. Returns `None` if another process holds a conflicting lock.
     pub fn try_folder(folder: &Path, alone: bool) -> io::Result<Option<Self>> {
         let file = File::open(folder)?;
         let how = if alone { libc::LOCK_EX } else { libc::LOCK_SH };
@@ -325,12 +336,14 @@ pub fn trigger_sigkill() -> ! {
     std::process::abort()
 }
 
+/// The SHA-256 digest of the bytes, in lowercase hexadecimal.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex_encode(&hasher.finalize())
 }
 
+/// Bytes in lowercase hexadecimal.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const LUT: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -350,15 +363,16 @@ pub fn random_hex() -> Result<String, String> {
     Ok(hex_encode(&bytes))
 }
 
-/// Store a blob under its digest, durably and before any record refers to it: write a temporary file,
-/// synchronize it, verify the digest, rename it and synchronize the directory.
+/// Store a blob under its digest, durably and before any record refers to it: write a temporary
+/// file, synchronize it, verify the digest, rename it and synchronize the directory.
 pub fn publish_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
     let blob = store_blob(base_dir, bytes, durable_sync_file)?;
     durable_sync_dir(&base_dir.join("blobs"))?;
     Ok(blob)
 }
 
-/// Store one of several blobs. They are durable after a single `durable_sync_dir` of their directory.
+/// Store one of several blobs. They are durable after a single `durable_sync_dir` of their
+/// directory.
 pub fn stage_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
     store_blob(base_dir, bytes, |file| {
         match unsafe { libc::fsync(file.as_raw_fd()) } {
@@ -368,6 +382,7 @@ pub fn stage_blob(base_dir: &Path, bytes: &[u8]) -> io::Result<(String, u64)> {
     })
 }
 
+/// Write a blob under its digest. The caller decides when the file and its directory are durable.
 fn store_blob(
     base_dir: &Path,
     bytes: &[u8],

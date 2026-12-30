@@ -36,7 +36,8 @@ pub fn run(args: &[String]) -> i32 {
         // Used by Skein to start a subagent. The job is read from standard input.
         // Leads that were started before an upgrade still use the earlier name.
         Some("--subagent" | "--helper") => ask::run_subagent(),
-        // Used by Skein to run a detached turn in a fresh process. The job is read from standard input.
+        // Used by Skein to run a detached turn in a fresh process. The job is read from standard
+        // input.
         Some("--worker") => ask::run_worker(),
         Some(word) => match COMMANDS.iter().find(|c| c.name == word) {
             Some(c) => command(c, &args[1..]),

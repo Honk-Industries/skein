@@ -11,10 +11,14 @@ pub(crate) const SUBAGENT_BASE: &str =
 
 pub(crate) const SUBAGENT_READ_ONLY: &str = "You can read files, but not change them.";
 
+/// Capability section for a subagent that may change files. Only a single subagent dispatched alone
+/// with explicit write permission receives it.
 pub(crate) const SUBAGENT_WRITABLE: &str =
     "You can change files. No other subagent changes files while you work. List the files you \
     changed in your last message.";
 
+/// Statement that an online subagent has none of its lead's files. It is included for web and
+/// search subagents alike.
 const ONLINE_ISOLATION: &str = "You have no access to the user's local files.";
 
 const SEARCH_WITH_OPEN: &str =

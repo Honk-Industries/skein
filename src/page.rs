@@ -1,6 +1,6 @@
-//! Converts a web page to text, including headings, tables and code. Pages are untrusted, so nothing in them
-//! is executed or fetched. Scripts, styles, comments and elements hidden by the page's own markup are
-//! omitted. Elements hidden only by a style sheet can't be detected.
+//! Converts a web page to text, including headings, tables and code. Pages are untrusted, so
+//! nothing in them is executed or fetched. Scripts, styles, comments and elements hidden by the
+//! page's own markup are omitted. Elements hidden only by a style sheet cannot be detected.
 //!
 //! The HTML is parsed by `html5gum`. This module decides how the elements are represented as text.
 
@@ -8,8 +8,10 @@ use crate::web::Links;
 use html5gum::{State, Token, Tokenizer};
 use std::collections::HashMap;
 
+/// The text of a page, in the form that a model receives.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Text {
+    /// The title of the page, if it has one.
     pub title: Option<String>,
     pub text: String,
     /// The text outside the main part, as marked by the page itself.
@@ -22,11 +24,11 @@ pub struct Text {
     pub for_scripts: usize,
 }
 
-/// The delimiters of a link number. They are removed from page content, so pages can't forge one.
+/// The delimiters of a link number. They are removed from page content, so a page cannot forge one.
 pub const MARKS: [char; 2] = ['⟦', '⟧'];
 
-/// Remove characters that are invisible to people but not to a model, and those that could imitate a link
-/// number.
+/// Remove characters that are invisible to people but not to a model, and those that could imitate
+/// a link number.
 pub(crate) fn plain(c: char) -> Option<char> {
     match c {
         '\n' | '\t' => Some(c),
@@ -54,6 +56,7 @@ pub(crate) fn plain(c: char) -> Option<char> {
     }
 }
 
+/// The separation between two blocks of text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 enum Gap {
     #[default]
@@ -63,31 +66,37 @@ enum Gap {
     Paragraph,
 }
 
+/// The text as it is built, with the state that the element handlers share.
 #[derive(Default)]
 struct Out {
     text: String,
     /// The separator and the prefix to insert before the next word.
     gap: Gap,
+    /// A prefix such as a heading mark or a list bullet, written with the next text.
     front: String,
+    /// The number of enclosing `pre` elements.
     pre: usize,
     /// The enclosing tables.
     tables: Vec<Table>,
     repeated_bytes: usize,
+    /// The number of enclosing lists.
     lists: usize,
     /// Code has just started. A line break here is not part of it.
     code_starts: bool,
-    /// Superscript or subscript text has just started. A footnote reference must not be mistaken for a digit
-    /// of the preceding number.
+    /// Superscript or subscript text has just started. A footnote reference must not be mistaken
+    /// for a digit of the preceding number.
     script_mark: Option<char>,
-    /// The number has been marked as superscript or subscript, so a digit that follows belongs to a different
-    /// number.
+    /// The number has been marked as superscript or subscript, so a digit that follows belongs to a
+    /// different number.
     marked: bool,
     number_ended: bool,
 }
 
+/// The state of one table.
 #[derive(Default)]
 struct Table {
     in_cell: bool,
+    /// The number of the column that comes next.
     col: usize,
     /// The current cell: its start, and the number of rows and columns it spans.
     cell: Option<(usize, usize, usize)>,
@@ -99,10 +108,12 @@ struct Table {
 const MAX_REPEATED_BYTES: usize = 200_000;
 
 impl Out {
+    /// Whether the text is inside a table cell.
     fn in_cell(&self) -> bool {
         self.tables.last().is_some_and(|t| t.in_cell)
     }
 
+    /// End the current row and start another.
     fn row(&mut self) {
         self.end_cell();
         if self.tables.last().is_some_and(|t| t.col > 0) {
@@ -116,6 +127,7 @@ impl Out {
         self.separate(Gap::Line);
     }
 
+    /// Start a cell, preceded by the column separator.
     fn next_cell(&mut self) {
         let Some(t) = self.tables.last_mut() else {
             return;
@@ -125,8 +137,8 @@ impl Out {
         self.front.push_str("| ");
     }
 
-    /// Repeat a cell that spans several rows or columns in each of them. Otherwise, the cells to its right
-    /// would appear in the wrong column, and a row read in isolation would lack context.
+    /// Repeat a cell that spans several rows or columns in each of them. Otherwise, the cells to
+    /// its right would appear in the wrong column, and a row read in isolation would lack context.
     fn repeat_cell(&mut self, words: &str) {
         self.next_cell();
         self.repeated_bytes += words.len() + 3;
@@ -136,6 +148,7 @@ impl Out {
         }
     }
 
+    /// Insert the cells that extend from earlier rows into this one.
     fn repeat_cells_from_above(&mut self) {
         while self.repeated_bytes < MAX_REPEATED_BYTES {
             let Some(t) = self.tables.last_mut() else {
@@ -155,6 +168,7 @@ impl Out {
         }
     }
 
+    /// Start a cell that spans these numbers of rows and columns.
     fn begin_cell(&mut self, rows: usize, cols: usize) {
         self.end_cell();
         self.repeat_cells_from_above();
@@ -166,6 +180,7 @@ impl Out {
             .for_each(|t| t.cell = Some((at, rows.clamp(1, 200), cols.clamp(1, 20))));
     }
 
+    /// End the current cell and remember the rows that it spans.
     fn end_cell(&mut self) {
         let Some(t) = self.tables.last_mut() else {
             return;
@@ -200,6 +215,7 @@ impl Out {
         }
     }
 
+    /// Separate the next block from the previous one, unless a list item or cell prefix is pending.
     fn separate(&mut self, by: Gap) {
         if !self.front.is_empty() && self.gap != Gap::None {
             // The first block in a list item or a cell starts on the same line.
@@ -209,6 +225,7 @@ impl Out {
         self.gap = self.gap.max(if in_cell { Gap::Space } else { by });
     }
 
+    /// Write the separator and the prefix that are pending.
     fn write_gap(&mut self) {
         let gap = std::mem::take(&mut self.gap);
         if !self.text.is_empty() {
@@ -222,6 +239,7 @@ impl Out {
         self.text.push_str(&std::mem::take(&mut self.front));
     }
 
+    /// Add text, applying the pending separation and any superscript or subscript mark.
     fn push_text(&mut self, words: &str) {
         for character in words.chars().filter_map(plain) {
             if std::mem::take(&mut self.code_starts) && character == '\n' {
@@ -282,8 +300,8 @@ fn is_hidden(name: &str, attr: &dyn Fn(&str) -> Option<String>) -> bool {
         || (name == "dialog" && attr("open").is_none())
 }
 
-/// Elements of a formula whose structure affects its meaning. As plain text, they would be misread: one half
-/// would become twelve.
+/// Elements of a formula whose structure affects its meaning. As plain text, they would be misread:
+/// one half would become twelve.
 const MATH: [&str; 11] = [
     "mfrac",
     "mover",
@@ -330,6 +348,7 @@ const SKIPPED: [&str; 20] = [
 const OPEN_ENDED: [&str; 10] = [
     "p", "li", "td", "th", "tr", "dt", "dd", "option", "tbody", "thead",
 ];
+/// Elements that start a new block of text.
 const BLOCKS: [&str; 32] = [
     "address",
     "article",
@@ -365,6 +384,7 @@ const BLOCKS: [&str; 32] = [
     "hgroup",
 ];
 
+/// The state of one conversion.
 struct Render<'a> {
     links: &'a mut Links,
     out: Out,
@@ -373,7 +393,9 @@ struct Render<'a> {
     skipped: Vec<String>,
     /// The number of enclosing elements for each of the `BLOCKS`.
     around: [u32; BLOCKS.len()],
+    /// Whether the title is being read.
     in_title: bool,
+    /// Whether the text is inside a formula.
     in_math: bool,
     /// The current link and its start.
     link: Option<(String, usize)>,
@@ -397,6 +419,7 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// Add text to the title or the body, unless the current element is omitted.
     fn push_text(&mut self, words: &str) {
         if self.in_title {
             self.done
@@ -416,7 +439,8 @@ impl<'a> Render<'a> {
         };
         if closes {
             let last = open.iter().rposition(|n| n == name);
-            // An element without an end tag ends with its parent. An end tag without a start tag is ignored.
+            // An element without an end tag ends with its parent. An end tag without a start tag is
+            // ignored.
             let around = BLOCKS
                 .iter()
                 .position(|b| *b == name)
@@ -438,13 +462,15 @@ impl<'a> Render<'a> {
                 return false;
             }
         }
-        // Legitimate pages don't nest more deeply. Elements beyond the limit end with their parent.
+        // Legitimate pages do not nest more deeply. Elements beyond the limit end with their
+        // parent.
         if open.len() < 512 {
             open.push(name.to_string());
         }
         true
     }
 
+    /// Number the link that just ended and record its label.
     fn end_link(&mut self) {
         let Some((href, from)) = self.link.take() else {
             return;
@@ -471,6 +497,8 @@ impl<'a> Render<'a> {
         self.done.labels.push((n, label));
     }
 
+    /// Handle a start tag. Omitted elements are recognized first, so that nothing inside them is
+    /// processed.
     fn open(&mut self, name: &str, attr: &dyn Fn(&str) -> Option<String>) {
         if self.is_skipped(name, false) {
             return;
@@ -498,7 +526,7 @@ impl<'a> Render<'a> {
             "title" => self.in_title = self.done.title.is_none(),
             "base" => attr("href").iter().for_each(|h| self.links.based_on(h)),
             "a" => {
-                // Links can't be nested.
+                // Links cannot be nested.
                 self.end_link();
                 self.link = attr("href").map(|h| (h, self.out.text.len()));
             }
@@ -562,6 +590,7 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// Handle an end tag.
     fn close(&mut self, name: &str) {
         if self.is_skipped(name, true) {
             return;
@@ -619,6 +648,7 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// Add the separation that an element causes between blocks.
     fn between(&mut self, name: &str) {
         match name {
             "p" | "blockquote" | "dl" | "details" | "figure" | "hr" => {
@@ -630,6 +660,7 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// Finish the conversion: separate the main part and remove an empty title.
     fn end(mut self) -> Text {
         self.end_link();
         let (whole, mut done) = (self.out.text, self.done);
@@ -658,11 +689,12 @@ impl<'a> Render<'a> {
     }
 }
 
-/// Convert an HTML page. To use a different converter, replace this function. Its input consists of bytes
-/// that have already been fetched, and the only link numbers in its output are those assigned by `links`.
+/// Convert an HTML page. To use a different converter, replace this function. Its input consists of
+/// bytes that have already been fetched, and the only link numbers in its output are those assigned
+/// by `links`.
 pub fn html(page: &str, links: &mut Links) -> Text {
-    // The parser reports each of these characters as an error, so a page consisting only of them would
-    // exhaust the memory.
+    // The parser reports each of these characters as an error, so a page consisting only of them
+    // would exhaust the memory.
     let is_valid = |c: &char| {
         let is_none = ('\u{fdd0}'..='\u{fdef}').contains(c) || *c as u32 & 0xfffe == 0xfffe;
         matches!(c, '\n' | '\t' | '\r') || !(c.is_control() || is_none)
@@ -741,7 +773,8 @@ pub fn other(page: &str, links: &mut Links) -> Text {
 
 // ---- excerpts ----
 
-/// The headings of a page with their line numbers. If there are many, only the highest levels are included.
+/// The headings of a page with their line numbers. If there are many, only the highest levels are
+/// included.
 pub fn outline(text: &str) -> String {
     const MAX_HEADINGS: usize = 40;
     let mut in_code = false;
@@ -772,6 +805,7 @@ pub fn outline(text: &str) -> String {
     out.join("\n")
 }
 
+/// Shorten the text to this many characters, with an ellipsis.
 fn cut(s: &str, most: usize) -> String {
     match s.char_indices().nth(most) {
         Some((at, _)) => format!("{}…", &s[..at]),
@@ -779,13 +813,15 @@ fn cut(s: &str, most: usize) -> String {
     }
 }
 
+/// The words that a search can use, without the most common ones.
 fn words(s: &str) -> impl Iterator<Item = String> + '_ {
     const COMMON: [&str; 30] = [
         "the", "an", "of", "to", "is", "in", "on", "for", "and", "or", "what", "which", "how",
         "does", "do", "by", "when", "it", "be", "at", "with", "from", "not", "are", "that", "this",
         "as", "find", "page", "all",
     ];
-    // Chinese, Japanese and Thai are written without spaces, so each pair of characters is treated as a word.
+    // Chinese, Japanese and Thai are written without spaces, so each pair of characters is treated
+    // as a word.
     let is_dense = |c: char| matches!(c, '\u{e00}'..='\u{eff}' | '\u{2e80}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}');
     let all = s
         .split(|c: char| !c.is_alphanumeric())
@@ -804,11 +840,12 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
         })
 }
 
-/// The excerpts most relevant to these words, in their original order and with line numbers, like the output
-/// of `grep -n`. Relevance is based on word frequency only: rare words have a higher weight than common ones.
+/// The excerpts most relevant to these words, in their original order and with line numbers, like
+/// the output of `grep -n`. Relevance is based on word frequency only: rare words have a higher
+/// weight than common ones.
 pub fn passages(text: &str, wanted: &str, room: usize) -> String {
     const PART: usize = 500;
-    // Split long lines, so that one of them can't use up the available space.
+    // Split long lines, so that one of them cannot use up the available space.
     let mut pieces: Vec<(usize, &str)> = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let mut rest = line;

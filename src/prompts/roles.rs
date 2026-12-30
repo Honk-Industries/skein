@@ -1,6 +1,6 @@
 //! Built-in role Markdown templates and initial seed prompts written once by `skein config`.
 //!
-//! Role file discovery, inheritance, and permission resolution remain in `crate::role`.
+//! Role file discovery, inheritance and permission resolution remain in `crate::role`.
 
 /// The built-in conversation role with no file access.
 pub(crate) const TALK_ROLE: &str = "talk";

@@ -16,29 +16,42 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+/// The hash that precedes the first frame.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// The magic string and the metadata checks of one log format.
 pub struct Layout {
+    /// The word that starts each frame header.
     pub magic: &'static str,
-    /// A check for each metadata field. The flag is true if the field was truncated together with the header.
+    /// A check for each metadata field. The flag is true if the field was truncated together with
+    /// the header.
     pub meta: &'static [fn(&str, bool) -> bool],
 }
 
+/// One intact frame of a log.
 #[derive(Debug)]
 pub struct Frame<'a> {
+    /// The position in the log, starting at 1.
     pub seq: u64,
     pub meta: Vec<&'a str>,
+    /// The stored bytes.
     pub payload: &'a [u8],
+    /// The hash of this frame, which the next frame names as its predecessor.
     pub sha: &'a str,
 }
 
+/// How a log ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tail {
+    /// Every frame is intact.
     Clean,
+    /// The last frame is incomplete, which an interrupted append explains.
     Torn { offset: u64, detail: String },
+    /// A frame is damaged.
     Corrupt { offset: u64, detail: String },
 }
 
+/// The hash of one frame, as 64 ASCII hex bytes, computed without allocating.
 fn digest_bytes(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) -> [u8; 64] {
     let mut seq_buf = [0u8; 20];
     let seq_bytes = format_u64(seq, &mut seq_buf);
@@ -64,6 +77,7 @@ fn digest_bytes(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &
     out
 }
 
+/// Format the sequence number in the tail of the buffer, without allocating.
 fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     if n == 0 {
         buf[19] = b'0';
@@ -84,6 +98,7 @@ fn digest(layout: &Layout, seq: u64, meta: &[&str], prev: &str, payload: &[u8]) 
     String::from_utf8(bytes.to_vec()).expect("hex is valid UTF-8")
 }
 
+/// Whether a frame header is valid, allowing its last token to be incomplete if `torn`.
 fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) -> bool {
     if header
         .bytes()
@@ -122,6 +137,7 @@ fn header_ok(layout: &Layout, header: &str, seq: u64, prev: &str, torn: bool) ->
     })
 }
 
+/// Read one frame at `at`, or say why the rest of the log cannot be read.
 fn read_frame<'a>(
     layout: &Layout,
     raw: &'a [u8],
@@ -145,7 +161,8 @@ fn read_frame<'a>(
         });
     };
     let header = std::str::from_utf8(&rest[..nl]).map_err(|_| corrupt("non-UTF-8 header"))?;
-    // Fast-path exact header validation for the common zero-meta layout (`HJNL2`) without Vec allocations.
+    // Fast-path exact header validation for the common zero-meta layout (`HJNL2`) without Vec
+    // allocations.
     let (meta, len, sha): (Vec<&str>, usize, &str) = if layout.meta.is_empty() {
         if header
             .bytes()
@@ -242,8 +259,8 @@ pub fn parse<'a>(layout: &Layout, raw: &'a [u8]) -> (Vec<Frame<'a>>, Tail) {
     (frames, tail)
 }
 
-/// Like `parse`, for the data that follows frame number `seq` with hash `sha`. Also returns the total length
-/// of the intact frames. Offsets in the tail are relative to the start of `raw`.
+/// Like `parse`, for the data that follows frame number `seq` with hash `sha`. Also returns the
+/// total length of the intact frames. Offsets in the tail are relative to the start of `raw`.
 pub fn parse_after<'a>(
     layout: &Layout,
     raw: &'a [u8],
@@ -272,8 +289,8 @@ pub struct Log {
     seq: u64,
     sha: String,
     failed: bool,
-    /// Don't synchronize after each record. Used only while copying a thread, because an incomplete copy can
-    /// be created again. Records are not durable until `sync` is called.
+    /// Don't synchronize after each record. Used only while copying a thread, because an incomplete
+    /// copy can be created again. Records are not durable until `sync` is called.
     pub defer_sync: bool,
 }
 
@@ -307,8 +324,8 @@ impl Log {
         })
     }
 
-    /// Append one frame, synchronize it unless `defer_sync` is set, and return its hash. After a failure, the
-    /// end of the log is in an unknown state, so all further calls return an error.
+    /// Append one frame, synchronize it unless `defer_sync` is set, and return its hash. After a
+    /// failure, the end of the log is in an unknown state, so all further calls return an error.
     pub fn append(&mut self, payload: &[u8]) -> Result<&str, String> {
         if self.failed {
             return Err("log refuses appends after a failed write".to_string());
@@ -326,6 +343,8 @@ impl Log {
         frame.extend_from_slice(header.as_bytes());
         frame.extend_from_slice(payload);
         frame.extend_from_slice(trailer.as_bytes());
+        // Mark the log as failed before writing, so that a partial frame is never followed by
+        // another.
         self.failed = true;
         self.file
             .write_all(&frame)
@@ -344,7 +363,8 @@ impl Log {
     }
 }
 
-/// Remove an incomplete last record and return the number of bytes removed. Fails if the log is corrupt.
+/// Remove an incomplete last record and return the number of bytes removed. Fails if the log is
+/// corrupt.
 pub fn repair_torn_tail(path: &Path, layout: &Layout) -> Result<u64, String> {
     let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     match parse(layout, &raw).1 {

@@ -32,8 +32,8 @@ impl Fail {
 }
 
 impl Fail {
-    /// Print the error that ends a command. A program can request it as JSON, so that it never has to interpret
-    /// the text: `kind` is the code of the error (`events::code`), if it has one.
+    /// Print the error that ends a command. A program can request it as JSON, so that it never has
+    /// to interpret the text: `kind` is the code of the error (`events::code`), if it has one.
     pub fn report(&self) {
         if std::env::var(skein::ERRORS).as_deref() != Ok("json") {
             return eprintln!("{self}");
