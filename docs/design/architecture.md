@@ -47,7 +47,7 @@ Alternatives that were rejected:
 - **A process ID in a file** can refer to a process that exited after a crash or to an unrelated process.
 - **Waiting for the lock instead of the process** has no time limit and could wait for later work.
 
-Two limitations remain. The working process must open `live` exactly once because closing any descriptor of a file releases a POSIX lock. For that reason, and so that an older window does not mistake it for the answer, the reasoning being received is in a separate file, `reasoning`. macOS provides no way to eliminate the few-microsecond interval between the last check of a process ID and the signal.
+Two limitations remain. The working process must open `live` exactly once because closing any descriptor of a file releases a POSIX lock. For that reason, and so that an older window does not mistake it for the answer, the reasoning being received is in a separate file, `reasoning`. Text is checked for the API key before it is written to either file, because other processes read them immediately and a killed worker cannot remove anything. macOS provides no way to eliminate the few-microsecond interval between the last check of a process ID and the signal.
 
 ## Messages during work
 

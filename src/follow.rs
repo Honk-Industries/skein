@@ -9,7 +9,7 @@
 //! response. The work is stopped by sending SIGTERM to that process.
 //! Followers do not poll; the operating system wakes them.
 
-use crate::credential::begun;
+use crate::credential::KeyFilter;
 use crate::durability::{held_here, hold_path, holder, own_file, plain_file, PosixLock};
 use crate::events::{Event, EventBuilder, Failure};
 use crate::frame::Tail;
@@ -181,8 +181,9 @@ pub struct Live {
     /// The text received so far. Also used if the rest is abandoned.
     text: Arc<Mutex<String>>,
     /// The provider's API key must never be written to a file. Text that could be the beginning of
-    /// the key is held back.
-    key: Option<String>,
+    /// the key is held back, so that the files never have to be corrected, even if Skein is killed.
+    filter: Option<KeyFilter>,
+    reasoning_filter: Option<KeyFilter>,
     written: usize,
     api: Api,
     effect: String,
@@ -191,23 +192,16 @@ pub struct Live {
     reasoning_written: usize,
 }
 
-/// The length of the part of `text` that can be written to a file. `None` if the text contains the
-/// key. `written`: the length of the part written before.
-fn writable(text: &str, written: usize, key: Option<&str>) -> Option<usize> {
-    let Some(key) = key else {
-        return Some(text.len());
-    };
-    // Only scan the newly appended tail plus `key.len()` overlap so streaming stays O(N).
-    let start = written.saturating_sub(key.len());
-    let has_key = text.as_bytes()[start..]
-        .windows(key.len())
-        .any(|w| w == key.as_bytes());
-    (!has_key).then(|| text.len() - begun(text, key))
+/// The length of the part of `text` that can be written to a file, or `None` if the text contains
+/// the key.
+fn releasable(filter: &mut Option<KeyFilter>, text: &str) -> Option<usize> {
+    filter.as_mut().map_or(Some(text.len()), |f| f.read(text))
 }
 
 impl Live {
     /// `file` is `None` if the work cannot be followed by other processes.
     pub fn begin(file: Option<&Arc<PosixLock>>, effect: &str, key: Option<&str>, api: Api) -> Self {
+        let filter = || key.filter(|k| !k.is_empty()).map(KeyFilter::new);
         let mut live_file = None;
         // Created before the new request is announced in `live`, which wakes the followers.
         let reasoning_file = file.and_then(|f| f.sibling(REASONING)).and_then(|path| {
@@ -226,7 +220,8 @@ impl Live {
         Self {
             file: live_file,
             text: Arc::default(),
-            key: key.filter(|k| !k.is_empty()).map(str::to_string),
+            filter: filter(),
+            reasoning_filter: filter(),
             written: 0,
             api,
             effect: effect.to_string(),
@@ -295,7 +290,7 @@ impl Live {
         if self.file.is_none() {
             return;
         }
-        let Some(end) = writable(&text, self.written, self.key.as_deref()) else {
+        let Some(end) = releasable(&mut self.filter, &text) else {
             self.file = None;
             return;
         };
@@ -324,7 +319,7 @@ impl Live {
             return;
         };
         let (text, from) = (&reasoning.text, self.reasoning_written);
-        let Some(end) = writable(text, from, self.key.as_deref()) else {
+        let Some(end) = releasable(&mut self.reasoning_filter, text) else {
             self.reasoning_file = None;
             return;
         };

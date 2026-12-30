@@ -1,9 +1,11 @@
 //! Low-level HTTP transport and JSON parsing for provider requests.
 
+use super::reasoning::of_items;
 use super::{ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
-use crate::credential::begun;
+use crate::credential::KeyFilter;
 use serde::Deserialize;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::OnceLock;
@@ -161,10 +163,8 @@ pub(super) fn connection_error(url: &str, transport: &ureq::Transport) -> String
 /// message, and it must never be stored. This protects against mistakes. It cannot stop a malicious
 /// provider, which already has the key and could encode it. The parsed fields are checked, in which
 /// chunks have been joined, and the body or each event of a stream after decoding escapes. A key
-/// contains no characters that JSON escapes, so a plain search is sufficient. A truncated response
-/// may end in the middle of the key.
+/// contains no characters that JSON escapes. A truncated response may end in the middle of the key.
 pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
-    let cut = |s: &str| begun(s.trim_end(), key) > 0;
     fn any(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
         match v {
             Value::String(s) => f(s),
@@ -173,32 +173,40 @@ pub(super) fn reply_contains_key(reply: &ModelReply, key: &str) -> bool {
             _ => false,
         }
     }
-    let ends_in_it = || {
-        let mut events = reply
-            .raw
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("data:"));
-        cut(&reply.text)
-            || cut(&reply.raw)
-            || reply.items.iter().any(|item| any(item, &cut))
-            || events.any(|e| serde_json::from_str(e).is_ok_and(|v| any(&v, &cut)))
-    };
-    if reply.status != ReplyStatus::Completed && ends_in_it() {
-        return true;
+    /// Like `any`, without the names of fields and types, which are never cut off.
+    fn any_content(v: &Value, f: &dyn Fn(&str) -> bool) -> bool {
+        match v {
+            Value::String(s) => f(s),
+            Value::Array(l) => l.iter().any(|v| any_content(v, f)),
+            Value::Object(m) => m.iter().any(|(k, v)| k != "type" && any_content(v, f)),
+            _ => false,
+        }
     }
-    let has_key = |s: &str| s.contains(key);
-    let decoded_holds = |s: &str| {
-        has_key(s)
-            || (s.contains('\\')
-                && serde_json::from_str::<Value>(s).is_ok_and(|v| any(&v, &has_key)))
+    let filter = RefCell::new(KeyFilter::new(key));
+    let contains = |s: &str| filter.borrow_mut().check(s).is_none();
+    // Only received content can end in a part of the key. Names of fields and Skein's own messages
+    // can resemble the beginning of a key that consists of words.
+    let is_cut = reply.status != ReplyStatus::Completed;
+    let ends_in_it = |s: &str| {
+        let end = filter.borrow_mut().check(s);
+        is_cut && end.is_some_and(|end| end < s.len())
     };
-    serde_json::to_string(reply).map_or(true, |s| has_key(&s))
-        || decoded_holds(&reply.raw)
+    let decoded = |s: &str| {
+        serde_json::from_str(s).is_ok_and(|v| any(&v, &contains) || any_content(&v, &ends_in_it))
+    };
+    let lines = reply.raw.lines();
+    let mut events = lines.filter_map(|l| l.trim().strip_prefix("data:"));
+    // The reasoning is displayed as one text, although it can consist of several items.
+    of_items(&reply.items).is_some_and(|r| contains(&r.text) || ends_in_it(&r.text))
+        || serde_json::to_value(reply).map_or(true, |v| any(&v, &contains))
+        || ends_in_it(&reply.text)
+        || ends_in_it(&reply.raw)
         || reply
-            .raw
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("data:"))
-            .any(decoded_holds)
+            .items
+            .iter()
+            .any(|item| any_content(item, &ends_in_it))
+        || (reply.raw.contains('\\') && decoded(&reply.raw))
+        || events.any(|e| (is_cut || e.contains('\\')) && decoded(e))
 }
 
 /// Read a response to its end, or a stream until `[DONE]`. Data received before an error is kept.
@@ -362,5 +370,52 @@ mod tests {
         assert!(!reply_contains_key(&reply, key));
         reply.status = ReplyStatus::Incomplete;
         assert!(reply_contains_key(&reply, key));
+
+        // A complete response, with the key divided by white space or between two items.
+        reply.status = ReplyStatus::Completed;
+        reply.items.clear();
+        reply.text = "It is sk-test-\n\n12345678.".to_string();
+        assert!(reply_contains_key(&reply, key));
+        reply.text = "It is sk-test-\n\n1234567.".to_string();
+        assert!(!reply_contains_key(&reply, key));
+        let part = |text: &str| serde_json::json!({"type": "reasoning.text", "text": text});
+        reply.items = vec![part("It is sk-test-"), part("12345678.")];
+        assert!(reply_contains_key(&reply, key));
+    }
+
+    #[test]
+    fn keys_that_resemble_field_names_do_not_discard_responses() {
+        let billing = BillingOutcome::NotMetered;
+        for key in [
+            "text-generation-webui",
+            "error-free-local",
+            "status-key",
+            "type-key",
+        ] {
+            let not_sent = "nothing was sent: no model server is reachable".to_string();
+            let reply = ModelReply::without_reply(ReplyStatus::NotSent, billing.clone(), not_sent);
+            assert!(!reply_contains_key(&reply, key), "{key}");
+
+            let interrupted = |text: &str| {
+                let mut reply = ModelReply::without_reply(
+                    ReplyStatus::Incomplete,
+                    billing.clone(),
+                    "the response was interrupted".to_string(),
+                );
+                let detail = serde_json::json!({"type": "reasoning.text", "text": text});
+                let event = serde_json::json!({"choices": [{"delta":
+                    {"content": text, "reasoning_details": [detail]}}]});
+                reply.raw = format!("data: {event}\n\n");
+                reply.text = text.to_string();
+                reply.items = vec![detail];
+                reply
+            };
+            let useful = interrupted("A useful partial answer");
+            assert!(!reply_contains_key(&useful, key), "{key}");
+            for part in [key, &key[..6]] {
+                let reply = interrupted(&format!("It is {part}"));
+                assert!(reply_contains_key(&reply, key), "{part}");
+            }
+        }
     }
 }
