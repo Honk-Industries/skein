@@ -637,11 +637,14 @@ fn watch(
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Err(e) => return Err(format!("read output: {e}")),
             },
-            // kqueue reports the signal before the signal handler runs. Treat the event as
-            // cancellation directly instead of waiting for the handler to set the flag.
+            // kqueue reports the signal before the signal handler runs. Record the cancellation
+            // directly instead of waiting for the handler to set the flag, then honour the caller's
+            // cancellation predicate (some callers use a custom predicate in tests).
             libc::EVFILT_SIGNAL => {
                 crate::interrupt::request_cancellation();
-                return Ok(Some(End::Cancelled));
+                if cancelled() {
+                    return Ok(Some(End::Cancelled));
+                }
             }
             _ => {}
         }
