@@ -175,7 +175,7 @@ Correctness, security, and accurate accounting take precedence, as `DESIGN.md` s
 - **Fewer uncached tokens:** the access note keeps the request prefix unchanged when files or limits change. This affects cost, energy, and time, and the three are measured separately.
 - **Idle use stays at zero:** access changes need no daemon, timer, or polling.
 
-Stages 2, 3, and 5 are compared with release builds of the preceding commit: replay of a large journal, `skein list`, `show -j`, start of a turn, and a switch in the application. Tests count journal reads and process starts instead of asserting times. A slower result is explained or fixed before the next stage.
+Stages 2, 3, and 5 are compared with release builds of the preceding commit: replay of a large journal, `skein list`, `show -j`, start of a turn, and a switch in the application. Tests count journal reads and process starts instead of asserting times. A regression is investigated as a defect, as [`AGENTS.md`](../../AGENTS.md) requires, and resolved before the next stage.
 
 ## Open questions and risks
 
